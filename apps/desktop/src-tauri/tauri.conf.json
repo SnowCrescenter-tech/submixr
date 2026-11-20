@@ -1,0 +1,39 @@
+{
+  "productName": "Submixr",
+  "version": "0.1.0",
+  "identifier": "app.submixr.desktop",
+  "build": { "frontendDist": "../dist" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "popover",
+        "title": "Submixr",
+        "width": 380, "height": 420,
+        "visible": false, "decorations": false,
+        "alwaysOnTop": true, "skipTaskbar": true,
+        "resizable": false, "transparent": true,
+        "url": "index.html"
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "publisher": "Submixr",
+    "category": "Utility",
+    "shortDescription": "虚拟音频线缆：同音源多设备同步输出",
+    "longDescription": "Submixr 用 USB/IP 在用户态模拟 UAC1 声卡，让 Windows 应用把音频同时输出到多台设备。",
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico"
+      }
+    }
+  }
+}
+
+

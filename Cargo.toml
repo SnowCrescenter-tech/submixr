@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/submixr-virt",
+    "crates/submixr-audio",
+    "crates/submixr-dsp",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# 内部 crate
+submixr-virt = { path = "crates/submixr-virt" }
+submixr-dsp = { path = "crates/submixr-dsp" }
+submixr-audio = { path = "crates/submixr-audio" }
+
+# 第三方
+libc = "0.2"
+windows-core = "0.62"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Variant",
+    "Win32_System_Threading",
+    # M2 新增：实时线程需要 MMCSS（AvSetMmThreadCharacteristics），
+    # 以及 fanout demo 的设备枚举/属性读取。
+    "Win32_System_Memory",
+    "Win32_Media_Multimedia",
+    "Win32_UI_Shell",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+strip = "symbols"
+
+[profile.bench]
+opt-level = 3
+lto = "thin"

@@ -1,0 +1,443 @@
+/* =============================================================================
+ * Submixr — 组件基础样式（由 tokens.css 驱动）
+ * =============================================================================
+ *
+ * 这里定义**可复用的原子控件外观**，取代各组件里散落的 Tailwind 色值。
+ * 组件只负责布局（flex/padding），外观一律走这里。
+ *
+ * 为什么不用 Tailwind 的内置控件类：
+ *   1. 原生 checkbox/range 无法做出 iOS 观感，`accent-color` 能改的颜色太少
+ *   2. 审查报告 P1-2：「开关渲染成 13×13 纯白方块，看不出是开关」——
+ *      必须重做成有轨道 + 滑块的真正 switch
+ *   3. 集中在这里才能被 token 层一键换肤
+ * ========================================================================== */
+
+/* ==========================================================================
+ * A. iOS 风格开关（Switch）
+ * ==========================================================================
+ *
+ * 规格（审查报告建议值）：
+ *   轨道 32×18，滑块 14×14
+ *   开 = 品牌色轨道 + 白色滑块右移
+ *   关 = 灰色轨道 + 白色滑块左移
+ *
+ * 用法：
+ *   <button class="swx" role="switch" aria-checked={on} ...>
+ *   <button class="swx" role="switch" aria-checked={on} class:swx-lg={...}>
+ *
+ * 用 <button> 而不是 <input type=checkbox> 的原因：
+ *   需要完全控制轨道/滑块两层视觉，input 的 ::before/::after 能力有限，
+ *   且 button 天然可承载 role="switch" + aria-checked，无障碍等价。
+ */
+
+.swx {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-block;
+  width: 32px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  /* 关态轨道：足够可见但不抢注意力 */
+  background: rgb(255 255 255 / 0.16);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-apple);
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 大号开关（用于主功能区，如 AI 降噪） */
+.swx-lg {
+  width: 38px;
+  height: 22px;
+}
+
+/* 滑块 */
+.swx::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 0 0 0.5px rgb(0 0 0 / 0.08);
+  transition: transform var(--dur-fast) var(--ease-apple);
+}
+
+.swx-lg::after {
+  width: 18px;
+  height: 18px;
+}
+
+/* 开态：品牌色轨道 + 滑块右移 */
+.swx[aria-checked="true"] {
+  background: var(--color-accent);
+}
+
+.swx[aria-checked="true"]::after {
+  transform: translateX(14px);
+}
+
+.swx-lg[aria-checked="true"]::after {
+  transform: translateX(16px);
+}
+
+/* hover / active —— Apple 原则 §1：必须即时反馈 */
+.swx:hover:not(:disabled) {
+  background: rgb(255 255 255 / 0.24);
+}
+.swx[aria-checked="true"]:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+}
+
+.swx:active:not(:disabled)::after {
+  /* 按下时滑块轻微拉伸，手感更"软" */
+  width: 16px;
+}
+.swx-lg:active:not(:disabled)::after {
+  width: 20px;
+}
+
+/* 键盘焦点 */
+.swx:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--surface-window),
+    0 0 0 4px rgb(0 122 255 / 0.6);
+}
+
+.swx:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 开启时的柔光（仅在真正强调的位置用，避免整屏发光） */
+.swx.swx-glow[aria-checked="true"] {
+  box-shadow: 0 0 0 3px var(--color-accent-softer);
+}
+
+/* ==========================================================================
+ * B. 滑块（Range）
+ * ==========================================================================
+ *
+ * 审查报告未直接点名滑块，但原来的 `accent-emerald-500` 在深色下偏暗，
+ * 且轨道/滑块尺寸不统一。这里统一成 Apple 观感：
+ *   轨道 4px 圆角，填充用品牌色，滑块 12px 白色带阴影。
+ *
+ * 用法：<input type="range" class="rng" />
+ *       <input type="range" class="rng rng-success" />   ← 绿色（成功/运行）
+ *       <input type="range" class="rng rng-compact" />   ← 更细（EQ 推子）
+ */
+
+.rng {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  margin: 0;
+  border-radius: var(--radius-pill);
+  /* 轨道底色；实际填充用下方 ::-webkit-slider-runnable-track 的渐变技巧 */
+  background: rgb(255 255 255 / 0.13);
+  cursor: pointer;
+  outline: none;
+}
+
+/* Chromium / WebView2：用 progress 变量画已填充部分 */
+.rng::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: transparent;
+}
+
+.rng::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px; /* (12 - 4) / 2 居中 */
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.45), 0 0 0 0.5px rgb(0 0 0 / 0.1);
+  transition: transform var(--dur-fast) var(--ease-apple),
+    box-shadow var(--dur-fast) var(--ease-apple);
+}
+
+.rng:hover:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+
+.rng:active:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.2);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.5), 0 0 0 4px var(--color-accent-softer);
+}
+
+.rng:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgb(0 122 255 / 0.45);
+}
+
+.rng:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+/* 细版（EQ 10 段推子用，横向空间紧张） */
+.rng-compact {
+  height: 3px;
+}
+.rng-compact::-webkit-slider-runnable-track {
+  height: 3px;
+}
+.rng-compact::-webkit-slider-thumb {
+  width: 9px;
+  height: 9px;
+  margin-top: -3px;
+}
+
+/* 绿色变体（运行态/成功语义） */
+.rng-success::-webkit-slider-thumb {
+  background: #ffffff;
+}
+
+/* ==========================================================================
+ * C. 复选框（多选设备）
+ * ==========================================================================
+ *
+ * 原生 checkbox 在深色下是白色方块，与品牌无关。
+ * 这里换成带品牌色勾选态的自定义框（用 appearance:none + mask 勾）。
+ *
+ * 用法：<input type="checkbox" class="cbx" />
+ */
+
+.cbx {
+  -webkit-appearance: none;
+  appearance: none;
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 4px;
+  background: rgb(255 255 255 / 0.04);
+  cursor: pointer;
+  position: relative;
+  transition: background-color var(--dur-fast) var(--ease-apple),
+    border-color var(--dur-fast) var(--ease-apple);
+}
+
+.cbx:hover:not(:disabled) {
+  border-color: rgb(255 255 255 / 0.32);
+}
+
+.cbx:checked {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+/* 白色对勾 */
+.cbx:checked::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid #ffffff;
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(45deg);
+}
+
+.cbx:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgb(0 122 255 / 0.4);
+}
+
+.cbx:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ==========================================================================
+ * D. 按钮基元
+ * ==========================================================================
+ *
+ * 三类：主按钮（品牌色实底）/ 次按钮（描边）/ 幽灵按钮（无底）
+ */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: 6px 12px;
+  border: none;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  letter-spacing: var(--tracking-normal);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-apple),
+    color var(--dur-fast) var(--ease-apple),
+    border-color var(--dur-fast) var(--ease-apple),
+    transform var(--dur-instant) var(--ease-apple);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 主按钮
+ *
+ * ★ 用 --color-accent-fill（#0066D6）而非 --color-accent（#007AFF）：
+ *   白字压在 #007AFF 上实测 4.02:1，达不到 WCAG AA 4.5:1。
+ *   #0066D6 + 白字 = 5.42:1 ✓ */
+.btn-primary {
+  background: var(--color-accent-fill);
+  color: #ffffff;
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--color-accent-fill-hover);
+}
+.btn-primary:active:not(:disabled) {
+  background: var(--color-accent-fill-pressed);
+}
+
+/* 次按钮（描边） */
+.btn-secondary {
+  background: var(--surface-inset);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: var(--surface-inset-hover);
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+/* 幽灵按钮 */
+.btn-ghost {
+  background: transparent;
+  color: var(--text-tertiary);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--surface-inset);
+  color: var(--text-secondary);
+}
+
+/* 尺寸修饰 */
+.btn-sm {
+  padding: 3px 8px;
+  font-size: var(--text-2xs);
+  border-radius: var(--radius-xs);
+}
+
+/* ==========================================================================
+ * E. 选中胶囊 / 标签
+ * ==========================================================================
+ */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.chip-accent {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-hover);
+}
+
+.chip-success {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.chip-neutral {
+  background: rgb(255 255 255 / 0.08);
+  color: var(--text-tertiary);
+}
+
+/* ==========================================================================
+ * F. 下拉（Select）
+ * ==========================================================================
+ *
+ * 原生 select 的下拉列表由 OS 绘制，无法改；
+ * 但触发框本身可以做得像 iOS 表单行。
+ */
+
+.selx {
+  min-width: 0;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-normal);
+  outline: none;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-apple),
+    border-color var(--dur-fast) var(--ease-apple);
+}
+
+.selx:hover:not(:disabled) {
+  background: var(--surface-inset-hover);
+}
+
+.selx:focus-visible {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-softer);
+}
+
+.selx:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ==========================================================================
+ * G. 卡片
+ * ==========================================================================
+ */
+
+.card {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+  /* Apple §12：卡片不再叠 backdrop-filter，避免两层半透明叠加发灰 */
+}
+
+/* ==========================================================================
+ * H. 无障碍：减少动效
+ * ==========================================================================
+ */
+
+@media (prefers-reduced-motion: reduce) {
+  .swx,
+  .swx::after,
+  .rng::-webkit-slider-thumb,
+  .btn,
+  .cbx,
+  .selx {
+    transition-duration: 0.01ms !important;
+  }
+}

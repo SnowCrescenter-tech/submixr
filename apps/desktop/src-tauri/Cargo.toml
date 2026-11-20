@@ -1,0 +1,76 @@
+[package]
+name = "submixr-desktop"
+version = "0.1.0"
+description = "Submixr 桌面端（托盘常驻 + 浮窗 + 路由抽屉）"
+license = "GPL-3.0-only"
+edition = "2021"
+rust-version = "1.88"
+build = "build.rs"
+
+# 独立 workspace 根：不并入仓库根 workspace。
+# 原因：tauri 2.x 对 rustc 要求与根 workspace 的 rust-version=1.88 冲突，
+# 且根 workspace 的 windows 0.62 与 tauri 需要的 windows 0.61 会产生 duplicate crate。
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# ---- Tauri ----
+# ⚠ 实测（见 内部实测记录）：
+#   1. 写 "2.11" 是 caret 语义，cargo 会解析到 2.12.5（要求 rustc 1.90）→ 必须 "~2.11"
+#   2. tauri 默认 feature 含 "compression"，会把前端资源 br 压缩嵌入；
+#      本机实测压缩后页面脚本静默不执行（DOM 正常、无报错、变量全 undefined）。
+#      必须 default-features = false 并显式挑 feature。
+#   3. 必须用 rustup run 1.95 构建：tauri-build 2.6.3 / tauri-utils 2.9.3 等要求 rustc ≥1.89
+tauri = { version = "~2.11", default-features = false, features = [
+    "wry",
+    "common-controls-v6",
+    "tray-icon",
+    # M7：托盘图标改为读美术交付的 PNG（`icons/tray/*.png`）。
+    # `Image::from_bytes` 需要 PNG 解码能力，默认 features 不含它。
+    # 不加这个会导致 `from_bytes` 返回 Err（图像格式不支持）。
+    "image-png",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# ---- 与 tauri-runtime-wry 2.11.4 对齐的 WebView2 / windows 版本 ----
+# 必须锁 ~0.38：caret 到 0.39 会出现两个 webview2_com_sys，导致
+# `ICoreWebView2Environment` 类型不匹配（E0308）且 tauri 自己编不过。
+webview2-com = "~0.38"
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    # WASAPI 会话控音
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    # M7：规则主动检测里用 Toolhelp32 按 exe 名反查 pid
+    # （会话快照不含 pid，Ducking 需要它才能排除触发者自己）
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+    # M8：系统默认设备切换（IPolicyConfig）+ 端点主音量（IAudioEndpointVolume）
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Variant",
+    "Win32_Devices_FunctionDiscovery",
+] }
+windows-core = "0.61"
+
+# ---- 仓库内部 crate ----
+# 路径基准是 src-tauri/ 本身：apps/desktop/src-tauri → ../../../crates
+submixr-virt = { path = "../../../crates/submixr-virt" }
+submixr-audio = { path = "../../../crates/submixr-audio" }
+# M5：DSP 纯逻辑层（降噪 + EQ + EqualizerAPO 解析）。
+# 不依赖 windows，故与 tauri 的 windows 0.61 无版本冲突。
+submixr-dsp = { path = "../../../crates/submixr-dsp" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

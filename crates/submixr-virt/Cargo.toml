@@ -1,0 +1,16 @@
+[package]
+name = "submixr-virt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Submixr 虚拟音频端点层：USB/IP 服务端 + UAC1 设备模拟"
+
+# 硬约束（PRD §9.1）：本 crate 不得依赖 windows crate。
+# 它是纯协议/状态机实现，必须能在任何平台上单测。
+[dependencies]
+
+[dev-dependencies]
+
+[features]
+default = []

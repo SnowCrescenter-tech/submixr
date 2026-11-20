@@ -1,0 +1,101 @@
+@import "tailwindcss";
+@import "./styles/tokens.css";
+@import "./styles/controls.css";
+
+/*
+ * 全局基础样式。
+ *
+ * 窗口是 DWM 透明的（decorations: false + transparent: true），
+ * 因此 body 必须透明，圆角/背景由 App.svelte 的根 div 提供。
+ *
+ * ★ M10：所有色值来自 styles/tokens.css（设计令牌层）。
+ *   本文件与各组件里**不允许**出现品牌色硬编码。
+ */
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  /* 托盘浮窗不应有文本选中/右键菜单 */
+  user-select: none;
+  -webkit-user-select: none;
+  /* 禁用平滑滚动惯性，浮窗要跟手 */
+  overscroll-behavior: none;
+
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  /* Apple 原则 §15：正文字距接近 0 */
+  letter-spacing: var(--tracking-normal);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+#app {
+  height: 100vh;
+  /*
+   * 显式给宽度（M9 修的真实渲染 bug，勿删）。
+   *
+   * 原来这里只有 height，根组件靠 `w-screen`(100vw) 撑开 ——
+   * 在透明窗口 + 125% 缩放下 `vw` 算出错误值，
+   * 导致内容被压成窄窄一条、右侧大片空白。
+   *
+   * 现在根组件改用 `w-full`（相对父级），所以这里必须给 `100%`。
+   */
+  width: 100%;
+}
+
+/* 细滚动条（默认 Windows 滚动条在深色浮窗里太突兀） */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.14);
+  border-radius: var(--radius-pill);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(255 255 255 / 0.24);
+}
+
+/* 原生 range 的兜底复位（外观由 .rng 提供；未加 class 的旧滑块仍可接受） */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+/* 「已开启」状态（旧版语义类，保留以兼容既有 button）
+ * 新的开关统一用 .swx 控件（styles/controls.css） */
+.is-on {
+  color: var(--color-success);
+  background-color: var(--color-success-soft);
+}
+
+/* 引导进度点：已到达 */
+.is-done {
+  background-color: var(--color-accent);
+}
+
+/* 提示条配色（RouteDrawer / AppCard 共用）
+ *
+ * 不能用 `class:border-amber-500/25={...}` —— Svelte 会把 / 解析成除法运算，
+ * 所以统一用语义类名，颜色写在这里，值全部取自 token 层。 */
+.notice-warn {
+  border-color: rgb(255 159 10 / 0.3);
+  background-color: var(--color-warning-soft);
+}
+.notice-ok {
+  border-color: rgb(52 199 89 / 0.3);
+  background-color: var(--color-success-soft);
+}
+.notice-warn-text {
+  color: var(--color-warning);
+}
+.notice-ok-text {
+  color: var(--color-success);
+}

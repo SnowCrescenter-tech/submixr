@@ -1,0 +1,35 @@
+[package]
+name = "submixr-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Submixr 音频引擎：物理端点抽象、同源 fanout、物理设备间时钟对齐"
+
+# 本 crate 是**平台相关层**，允许依赖 windows crate（与 submixr-virt 相反）。
+# 纯逻辑部分（drift 的 PI 算法、fanout 的分发逻辑）不依赖任何 Windows API，
+# 保证 CI 在无音频设备的环境也能跑单测。
+[dependencies]
+submixr-virt = { workspace = true }
+# DSP 纯逻辑层（降噪 + EQ）。依赖方向是「平台层 → 纯逻辑层」，
+# submixr-dsp 本身不反向依赖任何平台代码，仍可脱机单测。
+submixr-dsp = { workspace = true }
+windows = { workspace = true }
+windows-core = { workspace = true }
+
+# 无锁 SPSC 环形缓冲：实时线程与生产线程之间唯一的通信方式。
+# 严禁在它外面套 Mutex。
+rtrb = "0.3"
+
+# 微调重采样（抗漂移）：实测 396× 实时，余量充足。
+# 放在非实时的 pull 线程里跑，实时线程只做 PCM 拷贝。
+rubato = { version = "0.16", default-features = false }
+
+# 配方系统（`.submixr.json`，PRD §7.1）的序列化。
+# 用 serde 而不是手写 JSON：配方要能分享、要能向前兼容，
+# 手写解析器在加字段时必然出错。
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+default = []

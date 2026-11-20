@@ -1,0 +1,15 @@
+[package]
+name = "submixr-dsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Submixr DSP：AI 降噪、动态均衡器、EqualizerAPO 兼容解析"
+
+# 硬约束：本 crate **不依赖 windows**，纯逻辑，保证任何平台可脱机单测。
+[dependencies]
+# AI 降噪。实测单帧 480 samples @48kHz 耗时 70.3µs（占 10ms 预算 0.7%）。
+# 关闭默认 feature：只要库，不要它的 CLI 工具链（clap/hound/anyhow）。
+nnnoiseless = { version = "0.5", default-features = false }
+
+[dev-dependencies]

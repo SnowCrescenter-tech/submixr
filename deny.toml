@@ -1,0 +1,106 @@
+# cargo-deny 配置 —— M7-A 许可审计 / 发布前合规门禁
+#
+# 适用 workspace：仓库根（crates/submixr-{virt,audio,dsp}，许可 Apache-2.0）
+# 桌面端 apps/desktop/src-tauri 是独立 workspace（GPL-3.0-only），需在该目录下单独运行，
+# 详见 项目内部审计 §5。
+#
+# 运行：
+#   cargo deny check licenses     # 仅许可
+#   cargo deny check              # 许可 + 漏洞 + 禁令 + 来源 全量
+#
+# 配置格式针对 cargo-deny 0.21.0（本机实测版本）。
+
+[graph]
+# 只检查本仓库在 Windows 目标上实际构建的依赖，不纳入被 target_os 排除的包
+# （例如 r-efi 仅在 target_os = "uefi" 时被 getrandom 引入）。
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
+all-features = true
+
+[licenses]
+# 允许的许可证（SPDX 标识符）。
+#
+# 判定依据（详见 项目内部审计 §2）：
+#   MIT / Apache-2.0 / BSD-2-Clause / BSD-3-Clause / ISC / Zlib / 0BSD / Unicode-3.0
+#       —— 宽松许可，与 Apache-2.0 及 GPL-3.0-only 均兼容。
+#   Apache-2.0 WITH LLVM-exception
+#       —— 比 Apache-2.0 更宽松（去掉了与 GPLv2 的冲突）。
+#   MPL-2.0
+#       —— 弱 copyleft，文件级。FSF 认定与 GPLv3 兼容（MPL-2.0 §3.3 次级许可）。
+#          我们不修改其源文件，只链接使用，合规成本为零。
+#   CC0-1.0 / MIT-0 / Unlicense
+#       —— 公有领域等效，最宽松。
+#   BlueOak-1.0.0 / blessing
+#       —— 宽松许可。
+#
+# 未列入本列表的许可一律被拒。尤其注意以下类别绝不允许出现：
+#   GPL-2.0 / GPL-3.0 / AGPL-3.0  —— 强 copyleft，核心库以 Apache-2.0 分发时不能引入
+#   LGPL-2.1 / LGPL-3.0           —— Rust 静态链接，避免
+#   SSPL / BUSL / 商业许可         —— 非开源
+#
+# 例外：若某 crate 声明的是析取式许可（如 "MIT OR LGPL-2.1-or-later"），
+# 我们选择宽松分支即可，无需破例——cargo-deny 会接受 allow 列表命中的任一分支。
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "CC0-1.0",
+    "MIT-0",
+    "Unlicense",
+    "BlueOak-1.0.0",
+    "blessing",
+]
+
+# 许可文本自动识别的置信度阈值。
+# 0.8 = 至少 80% 相似才采信；低于阈值会报错并要求人工确认，
+# 避免"看起来像 MIT"的误判。
+confidence-threshold = 0.8
+
+# 私有 crate 的许可覆盖。
+#
+# 桌面端 workspace（apps/desktop/src-tauri）的根包 submixr-desktop 自身是
+# GPL-3.0-only（PRD §1 双协议治理）。它不是"第三方依赖"，而是我们自己的产物，
+# 因此不能用全局 allow 放行（那等于允许任何 GPL 依赖混入核心库），
+# 只能用 crate 级例外精确授权。
+#
+# 用法（桌面端）：
+#   cd apps/desktop/src-tauri
+#   cargo deny --config ../../../deny.toml --manifest-path Cargo.toml check licenses
+exceptions = [
+    { crate = "submixr-desktop", allow = ["GPL-3.0-only"] },
+]
+
+[bans]
+# 同一 crate 允许多版本共存，仅告警不阻断。
+# 原因：根 workspace 用 windows 0.62，桌面端 tauri 需要 windows 0.61，
+# 这是 Tauri 生态的客观现状，无法消除。
+multiple-versions = "warn"
+# 依赖声明里使用通配符版本时放行（本仓库未使用，留作兼容）
+wildcards = "allow"
+deny = []
+skip = []
+skip-tree = []
+
+[advisories]
+# 漏洞库路径。CI 首次运行会 clone RustSec 咨询库到此处。
+db-path = "~/.cargo/advisory-dbs"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+# 需要忽略的具体 advisory / yanked 版本。每加一条都必须在注释里写理由与核实日期。
+ignore = []
+
+[sources]
+# 只信任 crates.io 官方索引。任何 git 源或未知 registry 一律拒绝，
+# 防止依赖被替换为恶意源。
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
