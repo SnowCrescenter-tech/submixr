@@ -16,16 +16,40 @@
    *   这样界面上一定有品牌色，且语义清楚：蓝=主输出通路，绿=输入通路正常。
    */
   import { onTick } from "../lib/ticker";
+  import { outputPeak, micPeak, sessionPeak } from "../lib/telemetry";
 
   interface Props {
-    /** 0.0–1.0 线性峰值 */
-    value: number;
+    /**
+     * 数据源选择（**不是数值**）。
+     *
+     * # 为什么这里传"读哪个通道"而不是传"当前值"
+     *
+     * 电平是 60Hz 的。如果把峰值当 prop 传进来，上游就必须把每帧的值写进
+     * `$state` 才能让 prop 更新 —— 那正是本文件头警告的 **104% 单核**问题
+     * （`TrayPopover` 原来的写法：`outPeak = $state(0)` + 每帧赋值）。
+     *
+     * 改成"自己订阅"后：数据在 `telemetry.ts` 的普通对象里，
+     * 本组件每帧读一次、直写 `element.style.*`，**全程不触发任何重渲染**。
+     *
+     * - `output`：默认渲染端点峰值
+     * - `mic`：默认采集端点峰值
+     * - `{ session: hash }`：某个会话的峰值（hash 与 `AppRow.hash` 一致）
+     */
+    source?: "output" | "mic" | { session: number };
     height?: number;
     tone?: "output" | "mic";
     peakHoldMs?: number;
   }
 
-  let { value = 0, height = 3, tone = "output", peakHoldMs = 800 }: Props = $props();
+  let { source = "output", height = 3, tone = "output", peakHoldMs = 800 }: Props = $props();
+
+  /** 按 `source` 读当前帧的真实峰值（每帧调用，无分配）。 */
+  function read(): number {
+    const s = source;
+    if (s === "output") return outputPeak();
+    if (s === "mic") return micPeak();
+    return sessionPeak(s.session);
+  }
 
   // 普通变量（非 $state）：bind:this 赋值不触发重渲染
   //
@@ -35,6 +59,8 @@
   let barEl: HTMLDivElement | undefined;
   // svelte-ignore non_reactive_update
   let peakEl: HTMLDivElement | undefined;
+  // svelte-ignore non_reactive_update
+  let trackEl: HTMLDivElement | undefined;
 
   // 本地平滑值 —— 普通变量，**不是 $state**，不触发重渲染
   let shown = 0;
@@ -42,7 +68,11 @@
   let peakAt = 0;
 
   onTick(() => {
-    const target = value;
+    const target = read();
+
+    // 完整包络在这里做（Rust 侧只做了轻度 peak-hold 去抖，不叠加第二层）。
+    // attack 0.7：上升沿跟得快，有"电流感"
+    // decay 0.12：下降沿拖尾，观感平滑
     shown += (target - shown) * (target > shown ? 0.7 : 0.12);
 
     if (barEl) {
@@ -58,17 +88,24 @@
     if (peakEl) {
       peakEl.style.left = (Math.max(0, Math.min(1, peak)) * 100).toFixed(1) + "%";
     }
+
+    // a11y 值同样直写 DOM：**不能**放回模板里绑 `aria-valuenow={...}`，
+    // 那会让 `shown` 变回响应式依赖，把 104% 单核问题带回来。
+    if (trackEl) {
+      trackEl.setAttribute("aria-valuenow", String(Math.round(Math.max(0, Math.min(1, shown)) * 100)));
+    }
   });
 </script>
 
 <div
+  bind:this={trackEl}
   class="meter-track"
   style="height:{height}px"
   role="meter"
   aria-label={tone === "mic" ? "麦克风电平" : "输出电平"}
   aria-valuemin="0"
   aria-valuemax="100"
-  aria-valuenow={Math.round(Math.max(0, Math.min(1, value)) * 100)}
+  aria-valuenow="0"
 >
   <div bind:this={barEl} class="meter-fill" class:meter-fill-mic={tone === "mic"} style="width:0%"></div>
   {#if peakHoldMs > 0}

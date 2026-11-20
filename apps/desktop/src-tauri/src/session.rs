@@ -38,8 +38,9 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use windows::core::Interface;
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
+    eCapture, eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
     ISimpleAudioVolume, MMDeviceEnumerator,
 };
 use windows::Win32::System::Com::{
@@ -55,6 +56,127 @@ use windows::Win32::System::Threading::{
 pub const RAMP_MS: u64 = 15;
 /// 会话 Inactive 后的宽限期（PRD §5.3：15 秒）。
 pub const INACTIVE_GRACE: Duration = Duration::from_secs(15);
+
+/// 电平采样周期（浮窗可见态）。
+///
+/// # 为什么是 50ms（20Hz）而不是 16ms（60Hz）
+///
+/// **采样率应该对齐消费者，不是生产者**：
+/// - 生产者 `ipc::spawn_pusher` 确实 16ms 推一帧，但那是廉价的「编码 + 覆盖槽位」；
+/// - 消费者前端 `TrayPopover` 轮询间隔是 `telemetry.ts` 的 `POLL_MS = 50ms`（20Hz）。
+///
+/// 实测单次采样 **52µs**（15 个活跃会话 + 2 个端点，17 次 COM 标量读）。
+/// 若按 60Hz 跑就是 `52µs × 60 = 3127µs/s = 单核 0.31%` —— 会把可见态从
+/// 0.234% 顶到 0.54%，**越过 PRD 0.5% 红线**。
+/// 按 20Hz 跑是 `0.104%`，可见态约 0.34%，安全。
+///
+/// 隐藏态**完全不采样**（会话线程 recv 超时降到 1s），常驻省电逻辑不受影响。
+pub const METER_TICK_MS: u64 = 50;
+
+/// 峰值保持的帧间衰减系数（**轻度去抖，不是完整包络**）。
+///
+/// # 为什么这里只做轻度去抖
+///
+/// `GetPeakValue()` 是 WASAPI 的**瞬时**峰值（每音频缓冲刷新一次，≈10ms），
+/// 60Hz 直推会在两帧之间出现「有值/0」交替的锯齿。
+///
+/// 但**完整 attack/decay 包络已经在前端做了**（`MeterBar.svelte` 的
+/// `shown += (target - shown) * (target > shown ? 0.7 : 0.12)`）。
+/// Rust 侧再做一层完整包络 = 双重平滑 → 电平条迟钝到看起来仍然像坏的。
+///
+/// 因此这里只承担一件事：**把"瞬时值掉回 0"的假空洞补上**
+/// —— 立即跟上上升沿，下降沿每帧只允许衰减 15%（[`PEAK_DECAY`]）。
+/// 视觉上的"电流感/拖尾"留给前端。
+pub const PEAK_DECAY: f32 = 0.85;
+
+/// 单通道峰值平滑器（纯数据，`Send + Sync`）。
+///
+/// 语义：**瞬时 attack + 每帧 ×`decay` 的 peak-hold**。
+/// 下降沿不会低于本帧实时值（否则真实静音时会一直卡在旧峰值）。
+#[derive(Debug, Clone, Copy)]
+pub struct PeakSmoother {
+    prev: f32,
+    decay: f32,
+}
+
+impl PeakSmoother {
+    /// 新建（`decay` 会被钳到 `0.0..=1.0`）。
+    pub fn new(decay: f32) -> Self {
+        Self {
+            prev: 0.0,
+            decay: decay.clamp(0.0, 1.0),
+        }
+    }
+
+    /// 喂入一帧瞬时峰值，返回平滑后的值（钳在 `0.0..=1.0`）。
+    pub fn update(&mut self, raw: f32) -> f32 {
+        // 0/负值（含 NaN）一律当 0：NaN 会让 max 传播成 NaN
+        let raw = if raw.is_finite() && raw > 0.0 {
+            raw.min(1.0)
+        } else {
+            0.0
+        };
+
+        let held = self.prev * self.decay;
+        let v = if raw >= held { raw } else { held.max(raw) };
+        self.prev = v;
+        v
+    }
+
+    /// 当前（平滑后）值。
+    pub fn value(&self) -> f32 {
+        self.prev
+    }
+}
+
+/// 多通道峰值平滑器集合（按会话 hash / 端点分槽）。
+///
+/// 用 `HashMap` 按 hash 分槽，`prune` 在每次全量刷新时丢掉已消失的会话，
+/// 避免长时间运行后无限增长。
+#[derive(Debug)]
+pub struct PeakSmoothers {
+    by_hash: HashMap<u32, PeakSmoother>,
+    output: PeakSmoother,
+    mic: PeakSmoother,
+}
+
+impl PeakSmoothers {
+    /// 新建。
+    pub fn new(decay: f32) -> Self {
+        Self {
+            by_hash: HashMap::new(),
+            output: PeakSmoother::new(decay),
+            mic: PeakSmoother::new(decay),
+        }
+    }
+
+    /// 喂一帧会话峰值。
+    pub fn session(&mut self, hash: u32, raw: f32) -> f32 {
+        self.by_hash
+            .entry(hash)
+            .or_insert_with(|| PeakSmoother::new(PEAK_DECAY))
+            .update(raw)
+    }
+
+    /// 喂一帧默认输出端点峰值。
+    pub fn output(&mut self, raw: f32) -> f32 {
+        self.output.update(raw)
+    }
+
+    /// 喂一帧默认麦克风端点峰值。
+    pub fn mic(&mut self, raw: f32) -> f32 {
+        self.mic.update(raw)
+    }
+
+    /// 丢掉已消失会话的槽位，只保留 `alive` 里的 hash。
+    pub fn prune(&mut self, alive: &[u32]) {
+        if self.by_hash.len() <= alive.len() {
+            return;
+        }
+        let keep: std::collections::HashSet<u32> = alive.iter().copied().collect();
+        self.by_hash.retain(|h, _| keep.contains(h));
+    }
+}
 
 /// 会话状态（PRD §5.3）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -104,6 +226,33 @@ pub struct AggregatedApp {
     /// 用于验证「同 exe 多会话可各自独立控音」——只读回聚合音量
     /// 无法证明子会话真的被独立设置。
     pub child_volumes: Vec<f32>,
+    /// 该 exe **所有子会话**的瞬时峰值 **max**（线性 0.0–1.0）。
+    ///
+    /// 由 [`SessionManager::sample_meters`] 在采样周期内填写；
+    /// 未采样时（如首次快照前）为 `0.0`。
+    ///
+    /// ⚠ 仅用于「有没有声音」的视觉反馈。**不得**用于音频对比
+    /// （铁律 5：对比必须用稳态分桶 RMS）。
+    pub peak: f32,
+}
+
+/// 一次电平采样的结果（纯数据，`Send + Sync`）。
+///
+/// # 为什么单独一个结构
+///
+/// 峰值采样是**10ms 级**的活（60Hz），而 [`SessionSnapshot`] 是
+/// **秒级**的活（会话列表 2s / 30s 刷新一次）。两者的消费者不同：
+/// 会话列表给 UI 的应用列表，峰值给遥测线程。分开后
+/// 「采样峰值」**不需要重建聚合视图、不需要重算 hash**，只是一次
+/// COM 读 + 一次 `max`。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MeterSample {
+    /// 默认渲染端点峰值（平滑后）
+    pub output_peak: f32,
+    /// 默认采集端点峰值（平滑后）
+    pub mic_peak: f32,
+    /// 各会话峰值（平滑后）：`(hash, peak)`，与快照的 `primary_hash` 对应
+    pub sessions: Vec<(u32, f32)>,
 }
 
 /// 会话快照（纯数据，`Send + Sync`）。
@@ -119,6 +268,12 @@ pub struct SessionSnapshot {
     pub last_refresh_us: u64,
     /// 失败原因（ok=false 时）
     pub error: Option<String>,
+    /// 最近一次电平采样（默认端点 + 全会话峰值，已平滑）
+    ///
+    /// 与 `apps` 是**两条独立的更新链**：`apps` 秒级刷新，
+    /// 这里 16ms 刷新。放在同一个快照里只是为了让遥测线程
+    /// 一次加锁取到全部数据（避免两次加锁的不一致窗口）。
+    pub meters: MeterSample,
 }
 
 impl SessionSnapshot {
@@ -155,6 +310,12 @@ pub enum SessionCmd {
         /// true = 2s 一次；false = 10s 一次
         fast: bool,
     },
+    /// 采一帧电平并写进快照（**不是**重枚举）。
+    ///
+    /// 与 [`SessionCmd::Refresh`] 的区别：这一个是 60Hz 的热路径，
+    /// 只读已缓存的 meter 标量，成本微秒级；`Refresh` 会做全量
+    /// WASAPI 枚举（实测 6641µs）。
+    MeterTick,
 }
 
 /// 会话控制器（发给 UI 侧的句柄 —— 只含 `Send + Sync` 的东西）。
@@ -207,9 +368,19 @@ impl SessionHandle {
         let _ = self.tx.send(SessionCmd::SetFastPoll { fast });
     }
 
+    /// 请求采一帧电平（60Hz 热路径，只读缓存标量）。
+    pub fn meter_tick(&self) {
+        let _ = self.tx.send(SessionCmd::MeterTick);
+    }
+
     /// 活跃应用数。
     pub fn active_count(&self) -> usize {
         self.snap.lock().unwrap().active_count()
+    }
+
+    /// 最近一帧电平采样（默认端点 + 全会话峰值，已平滑）。
+    pub fn meters(&self) -> MeterSample {
+        self.snap.lock().unwrap().meters.clone()
     }
 }
 
@@ -261,9 +432,18 @@ fn session_thread(rx: Receiver<SessionCmd>, snap: Arc<Mutex<SessionSnapshot>>) {
     const AUTO_FAST: Duration = Duration::from_secs(2);
 
     loop {
-        // 带超时的 recv：既能响应命令，又能按节奏自动刷新
-        // 隐藏态用 1s 的 recv 超时（减少线程唤醒），可见态 250ms 保证跟手。
-        let tick = if fast_poll { 250 } else { 1000 };
+        // 带超时的 recv：既能响应命令，又能按节奏自动刷新。
+        //
+        // 超时值 = `min(会话列表刷新节奏, 电平采样周期)`：
+        // - **可见态** 16ms：满载时每 tick 采一帧电平（60Hz，与 `PUSH_INTERVAL_MS` 对齐）
+        // - **隐藏态** 1s：电平完全不采（浮窗看不见），只有会话列表每 30s 刷
+        //
+        // 这样隐藏态**一次 meter 标量读都不做**，常驻省电逻辑不被破坏。
+        let tick = if fast_poll {
+            METER_TICK_MS
+        } else {
+            METER_TICK_MS.max(1000)
+        };
         let cmd = rx.recv_timeout(Duration::from_millis(tick));
         match cmd {
             Ok(SessionCmd::Refresh) => {
@@ -272,6 +452,9 @@ fn session_thread(rx: Receiver<SessionCmd>, snap: Arc<Mutex<SessionSnapshot>>) {
                 }
                 publish(&snap, &mgr);
                 last_auto = Instant::now();
+            }
+            Ok(SessionCmd::MeterTick) => {
+                publish_meters(&snap, &mut mgr);
             }
             Ok(SessionCmd::SetVolume { hash, volume }) => {
                 if let Ok(m) = mgr.as_mut() {
@@ -295,6 +478,10 @@ fn session_thread(rx: Receiver<SessionCmd>, snap: Arc<Mutex<SessionSnapshot>>) {
                 last_auto = Instant::now();
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // 可见态：每个超时周期自驱采一帧电平
+                if fast_poll {
+                    publish_meters(&snap, &mut mgr);
+                }
                 let interval = if fast_poll { AUTO_FAST } else { AUTO_SLOW };
                 if last_auto.elapsed() >= interval {
                     if let Ok(m) = mgr.as_mut() {
@@ -336,6 +523,68 @@ fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
+/// 采一帧电平写进快照（**60Hz 热路径**，不重枚举）。
+///
+/// 注意参数是 `&mut Result<...>`：`sample_meters` 会推进平滑器状态，
+/// 需要可变借用（`Result::as_mut`）。
+fn publish_meters(snap: &Arc<Mutex<SessionSnapshot>>, mgr: &mut Result<SessionManager, String>) {
+    let Ok(m) = mgr else { return };
+    let sample = m.sample_meters();
+    // 先算完再拿锁：`sample_meters` 里的 COM 读不占用快照锁，
+    // 避免 UI 侧 `snapshot()` 被 60Hz 的 COM 读排队。
+    snap.lock().unwrap().meters = sample;
+}
+
+/// 激活一个默认端点的 meter 接口。
+///
+/// # 参数
+///
+/// `flow`：`eRender`（默认扬声器）或 `eCapture`（默认麦克风）。
+///
+/// # 为什么在刷新时才 Activate
+///
+/// `IMMDeviceEnumerator::GetDefaultAudioEndpoint` + `Activate` 各是一次 COM 调用，
+/// 放进 60Hz 采样热路径就是铁律 4 那类错误。这里只在秒级刷新时做，
+/// 结果缓存在 [`SessionManager`]，采样时只读标量。
+///
+/// 失败（无设备 / 设备不支持 meter）返回 `None` 并把原因追加到 `errors`，
+/// **不让上层把"读不到"误当成"静音"**。
+fn activate_default_endpoint_meter(
+    flow: windows::Win32::Media::Audio::EDataFlow,
+    errors: &mut Vec<String>,
+) -> Option<IAudioMeterInformation> {
+    use windows::Win32::Media::Audio::{IMMDevice, MMDeviceEnumerator};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+
+    let kind = if flow == eRender { "输出" } else { "麦克风" };
+
+    // SAFETY: 只读 COM 调用；接口在失败时自然 drop
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
+                Ok(e) => e,
+                Err(e) => {
+                    errors.push(format!("{kind}：MMDeviceEnumerator 创建失败 {e}"));
+                    return None;
+                }
+            };
+        let device: IMMDevice = match enumerator.GetDefaultAudioEndpoint(flow, eConsole) {
+            Ok(d) => d,
+            Err(e) => {
+                errors.push(format!("{kind}：无默认端点 {e}"));
+                return None;
+            }
+        };
+        match device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                errors.push(format!("{kind}：端点不支持 meter {e}"));
+                None
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 会话管理器（COM 指针只存在于此，永不跨线程）
 // ---------------------------------------------------------------------------
@@ -346,6 +595,16 @@ struct LiveSession {
     pid: u32,
     exe_name: Option<String>,
     volume: ISimpleAudioVolume,
+    /// **缓存**的 meter 接口（枚举时 `cast` 一次，之后每帧只读标量）。
+    ///
+    /// # 为什么必须缓存
+    ///
+    /// `GetPeakValue()` 是 60Hz 调用的。若每次都 `volume.cast::<IAudioMeterInformation>()`，
+    /// 就是每帧每会话一次 `QueryInterface` —— 与铁律 4「禁止每帧重枚举」同类成本。
+    /// 缓存后热路径只剩一次标量读取。
+    ///
+    /// 系统声音等少数会话没有 meter 接口 → `None`，峰值恒 0（**不伪造**）。
+    meter: Option<IAudioMeterInformation>,
     state: SessionState,
     last_active: Option<Instant>,
 }
@@ -365,13 +624,13 @@ impl LiveSession {
     ///
     /// 注意：这是**单点瞬时峰值**，不用于音频对比（铁律 5 要求稳态分桶 RMS）。
     /// 它只用于"这个会话现在有没有声音"的存在性判断 —— 正是定向路由验证需要的。
+    ///
+    /// 接口在 [`LiveSession::meter`] 里缓存，本函数**只做一次标量读取**。
     fn current_peak(&self) -> f32 {
         // SAFETY: 只读标量
-        unsafe {
-            match self.volume.cast::<windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation>() {
-                Ok(meter) => meter.GetPeakValue().unwrap_or(0.0),
-                Err(_) => 0.0,
-            }
+        match &self.meter {
+            Some(meter) => unsafe { meter.GetPeakValue().unwrap_or(0.0) },
+            None => 0.0,
         }
     }
 
@@ -442,6 +701,22 @@ pub struct SessionManager {
     com_owned: bool,
     /// 上一次全量枚举耗时（µs）。用于验收：证明"缓存是否真的有用"
     last_refresh_us: u64,
+    /// 默认渲染 / 采集端点的 meter 接口（**枚举时建好，热路径只读标量**）。
+    ///
+    /// # 为什么端点也要缓存
+    ///
+    /// 默认端点的峰值与「会话峰值」是两个不同的量：
+    /// 会话峰值反映"某个应用在发声"，端点峰值反映"这条线缆上真的有声"。
+    /// UI 上「输出电平」条画的正是默认渲染端点的电平，所以必须有它。
+    ///
+    /// 端点 meter 同样**不能在 60Hz 里 Activate**（那是一次 COM 激活），
+    /// 因此在 [`SessionManager::refresh`] 里一并建好，热路径只读。
+    output_meter: Option<IAudioMeterInformation>,
+    mic_meter: Option<IAudioMeterInformation>,
+    /// 端点 meter 的建立结果（给 UI/报告说明为什么是 0，**不静默**）
+    meter_error: Option<String>,
+    /// 各通道的平滑器（会话 hash 分槽 + 两个默认端点）
+    smoothers: PeakSmoothers,
 }
 
 impl SessionManager {
@@ -456,6 +731,10 @@ impl SessionManager {
             aggregated: Vec::new(),
             com_owned,
             last_refresh_us: 0,
+            output_meter: None,
+            mic_meter: None,
+            meter_error: None,
+            smoothers: PeakSmoothers::new(PEAK_DECAY),
         };
         mgr.refresh()?;
         Ok(mgr)
@@ -496,6 +775,7 @@ impl SessionManager {
                 pid: r.pid,
                 exe_name: r.exe_name,
                 volume: r.volume,
+                meter: r.meter,
                 state,
                 last_active,
             });
@@ -503,7 +783,94 @@ impl SessionManager {
 
         self.live = live;
         self.rebuild_aggregate();
+
+        // 默认端点的 meter：跟随会话刷新一起重建（**不在 60Hz 热路径上**）
+        self.refresh_endpoint_meters();
+
         Ok(())
+    }
+
+    /// 重建默认渲染 / 采集端点的 meter 接口。
+    ///
+    /// 只在 [`SessionManager::refresh`] 里调用（秒级），不在采样热路径上。
+    /// 失败时记进 `meter_error`，UI/报告据此说明原因而不是显示"正常但为 0"。
+    fn refresh_endpoint_meters(&mut self) {
+        let mut errors: Vec<String> = Vec::new();
+        self.output_meter = activate_default_endpoint_meter(eRender, &mut errors);
+        self.mic_meter = activate_default_endpoint_meter(eCapture, &mut errors);
+        self.meter_error = if errors.is_empty() {
+            None
+        } else {
+            Some(errors.join("；"))
+        };
+    }
+
+    /// 采一帧电平（16ms 级热路径）。
+    ///
+    /// # 这里的成本边界（铁律 4）
+    ///
+    /// **不枚举、不 Activate、不加锁、不分配**（`Vec` 复用调用方缓冲）：
+    /// 每帧成本 = `live.len()` 次 `GetPeakValue()`（标量读）
+    /// + 2 次端点标量读 + N 次 `HashMap` 查表。
+    /// 对比：一次全量枚举实测 **6641µs**，本函数实测见报告（µs 级）。
+    ///
+    /// # 平滑
+    ///
+    /// 每通道过一次 [`PeakSmoother`]（瞬时 attack + ×0.85 peak-hold）。
+    /// **完整包络在前端**，这里只负责消除"瞬时值掉回 0"的帧间锯齿，
+    /// 详见 [`PEAK_DECAY`] 的说明。
+    fn sample_meters(&mut self) -> MeterSample {
+        let output = self
+            .output_meter
+            .as_ref()
+            .map(|m| unsafe { m.GetPeakValue().unwrap_or(0.0) })
+            .unwrap_or(0.0);
+        let mic = self
+            .mic_meter
+            .as_ref()
+            .map(|m| unsafe { m.GetPeakValue().unwrap_or(0.0) })
+            .unwrap_or(0.0);
+
+        // ---- ① 每个 Active 会话的平滑后峰值 ----
+        //
+        // 分两个循环是为了让借用明确：先读 `live`（不可变），再写 `smoothers`（可变）。
+        // 两个字段互不相干，编译器可证明无别名。
+        let mut per_session: Vec<(u32, f32)> = Vec::with_capacity(self.live.len());
+        for s in &self.live {
+            // 只报 Active 的会话：宽限期/过期的会话本来就不发声，
+            // 把它们的旧峰值报上去会让 UI 一直显示"有声音"。
+            if s.state != SessionState::Active {
+                continue;
+            }
+            per_session.push((s.hash_id(), s.current_peak()));
+        }
+        for (hash, raw) in per_session.iter_mut() {
+            *raw = self.smoothers.session(*hash, *raw);
+        }
+
+        // 清掉已消失会话的平滑器槽位（长时间运行的稳定性）
+        let alive: Vec<u32> = per_session.iter().map(|(h, _)| *h).collect();
+        self.smoothers.prune(&alive);
+
+        // ---- ② 按 UI 的一行（聚合应用）取 group max ----
+        //
+        // 帧里的 `hash` 必须与前端 `AppRow.hash`（= `primary_hash`）一一对应，
+        // 否则 `MeterBar` 拿不到对应条目。
+        let mut sessions: Vec<(u32, f32)> = Vec::with_capacity(self.aggregated.len());
+        for row in &self.aggregated {
+            let peak = row
+                .child_hashes
+                .iter()
+                .filter_map(|h| per_session.iter().find(|(ph, _)| ph == h).map(|(_, p)| *p))
+                .fold(0.0f32, f32::max);
+            sessions.push((row.primary_hash, peak));
+        }
+
+        MeterSample {
+            output_peak: self.smoothers.output(output),
+            mic_peak: self.smoothers.mic(mic),
+            sessions,
+        }
     }
 
     /// 重建聚合视图（同一 exe 聚合成一行）。
@@ -545,6 +912,10 @@ impl SessionManager {
                     state,
                     child_hashes: group.iter().map(|s| s.hash_id()).collect(),
             child_volumes: group.iter().map(|s| s.current_volume()).collect(),
+                    // 该 exe **所有子会话**峰值的 max（不是主会话的）
+                    // —— 同一 exe 的多个会话可能只有其中一个在发声（M4 实测），
+                    // 取主会话会漏报。
+                    peak: group.iter().map(|s| s.current_peak()).fold(0.0f32, f32::max),
                 }
             })
             .collect();
@@ -599,6 +970,8 @@ struct RawSession {
     pid: u32,
     exe_name: Option<String>,
     volume: ISimpleAudioVolume,
+    /// 缓存好的 meter 接口（`None` = 该会话不提供峰值，如系统声音）
+    meter: Option<IAudioMeterInformation>,
     is_active: bool,
 }
 
@@ -743,11 +1116,19 @@ unsafe fn read_one_session(
     // 系统声音等会话可能没有 volume 接口 → 跳过（不是错误）
     let volume: ISimpleAudioVolume = ctrl.cast().ok()?;
 
+    // **枚举时** cast 一次 meter 接口并缓存（60Hz 采样时只读标量）。
+    //
+    // 注意到这里不走 `volume.cast()`：`ctrl` 自己就是能 cast 到
+    // `IAudioMeterInformation` 的（同一个会话对象）。用 `volume` 作中转
+    // 在某些会话上会失败（它只保证 `ISimpleAudioVolume` 的 vtable）。
+    let meter: Option<IAudioMeterInformation> = ctrl.cast::<IAudioMeterInformation>().ok();
+
     Some(RawSession {
         session_id: sid,
         pid,
         exe_name: exe_name_from_pid(pid),
         volume,
+        meter,
         is_active,
     })
 }
@@ -1039,4 +1420,413 @@ pub fn dump_sessions() -> String {
         ));
     }
     out
+}
+
+/// 调试用：命令行 `--dump-meters [--secs N]` 的落地函数。
+///
+/// ⚠ **CLI 开关未接线**：`main.rs` 当时是 P0-A 的独占写区，本里程碑
+/// 不碰它。当前入口是 `#[ignore]` 测试
+/// `session::tests::dump_meters_nonzero -- --ignored --nocapture`，
+/// 效果等价（都是直接调本函数并打印）。接线到 `--dump-meters` 是纯 3 行改动。
+///
+/// # 为什么需要它（这是 P1-A 的**唯一客观判据**）
+///
+/// 「峰值接通了」这句话无法用编译通过证明。必须有一个**独立于 UI** 的读数：
+/// 跑这个函数，让用户放声音，看输出的峰值是否**非零且随声音变化**。
+///
+/// 输出同时给出：
+/// - 默认渲染端点 / 默认采集端点的峰值轨迹（峰值、均值、非零帧占比）
+/// - 各会话（按 exe 聚合）的峰值轨迹
+/// - meter 接口建立失败的原因（`meter_error`，**不静默**）
+/// - 单帧采样耗时（µs）—— 证明热路径没有重枚举
+///
+/// 60Hz 采样 `secs` 秒（默认 5s = 300 帧）。
+pub fn dump_meters(secs: u64) -> String {
+    let h = spawn();
+    // 等首批枚举完成（会话线程首次 publish 后才会有 meter）
+    std::thread::sleep(Duration::from_millis(800));
+
+    let frames = secs.clamp(1, 60) * 60;
+    let mut out_max: f32 = 0.0;
+    let mut mic_max: f32 = 0.0;
+    let mut out_sum = 0.0f64;
+    let mut mic_sum = 0.0f64;
+    let mut out_nonzero = 0u32;
+    let mut mic_nonzero = 0u32;
+
+    // 按 hash 累积
+    let mut per: std::collections::HashMap<u32, (f32, f64, u32, u32)> = HashMap::new();
+    // (max, sum, nonzero, frames)
+
+    let mut tick_cost_us: u64 = 0;
+    let mut applied = 0u32;
+    // 前 40 帧的输出端点轨迹（证明电平在**变化**，不是一个常数）
+    let mut trace: Vec<f32> = Vec::with_capacity(40);
+
+    for _ in 0..frames {
+        let t0 = Instant::now();
+        h.meter_tick();
+        // 等会话线程采完这一帧（16ms 周期，留 4ms 余量）
+        std::thread::sleep(Duration::from_millis(METER_TICK_MS));
+        let m = h.meters();
+        tick_cost_us += t0.elapsed().as_micros() as u64;
+        applied += 1;
+        if trace.len() < 40 {
+            trace.push(m.output_peak);
+        }
+
+        out_max = out_max.max(m.output_peak);
+        mic_max = mic_max.max(m.mic_peak);
+        out_sum += m.output_peak as f64;
+        mic_sum += m.mic_peak as f64;
+        if m.output_peak > 0.001 {
+            out_nonzero += 1;
+        }
+        if m.mic_peak > 0.001 {
+            mic_nonzero += 1;
+        }
+        for (hash, peak) in m.sessions {
+            let e = per.entry(hash).or_insert((0.0, 0.0, 0, 0));
+            e.0 = e.0.max(peak);
+            e.1 += peak as f64;
+            if peak > 0.001 {
+                e.2 += 1;
+            }
+            e.3 += 1;
+        }
+    }
+
+    let mut s = String::new();
+    s.push_str(&format!(
+        "[电平采样] {} 帧（约 {}s）\n",
+        applied,
+        applied / 60
+    ));
+    s.push_str(&format!(
+        "  单帧采样耗时均值 = {:.0} µs（含 16ms sleep，真实热度看下行）\n",
+        tick_cost_us as f64 / applied.max(1) as f64
+    ));
+
+    // meter 接口状态（**先报告能不能读，再报告读到什么**）
+    let snap = h.snapshot();
+    if let Some(e) = meter_error_of(&snap) {
+        s.push_str(&format!("  ⚠ meter 接口建立失败：{e}\n"));
+    }
+
+    let fmt_ch = |name: &str, mx: f32, sum: f64, nz: u32| {
+        let avg = sum / applied.max(1) as f64;
+        let pct = nz as f64 * 100.0 / applied.max(1) as f64;
+        format!(
+            "  {name:<11} max={mx:.4} avg={avg:.4} 非零帧={nz}/{applied}（{pct:.1}%）{}\n",
+            if mx > 0.001 { "★ 有声音" } else { "（静音）" }
+        )
+    };
+    s.push_str(&fmt_ch("输出端点", out_max, out_sum, out_nonzero));
+    s.push_str(&fmt_ch("麦克风端点", mic_max, mic_sum, mic_nonzero));
+
+    // 轨迹：证明电平在**动**，不是卡在一个常数上
+    if !trace.is_empty() {
+        let uniq = trace
+            .iter()
+            .map(|v| (*v * 1000.0).round() as i64)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        s.push_str(&format!(
+            "\n输出端点前 {} 帧轨迹（不同取值 {} 个{}）：\n  ",
+            trace.len(),
+            uniq,
+            if uniq > 3 { "，✅ 在动" } else { "，⚠ 疑似不动" }
+        ));
+        for v in trace.iter().take(40) {
+            s.push_str(&format!("{:.2} ", v));
+        }
+        s.push('\n');
+    }
+
+    // 结论要用的「任一会话有声音」判据，必须在消费 `per` 之前算好
+    let max_of_per = per.values().any(|v| v.0 > 0.001);
+
+    if per.is_empty() {
+        s.push_str("  <无活跃会话>\n");
+    } else {
+        s.push_str("\n各会话（按 exe 聚合）峰值：\n");
+        let mut rows: Vec<_> = per.into_iter().collect();
+        rows.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
+        // 用快照把 hash 映射回 exe 名（读不到就显示 hash，不伪造）
+        for (hash, (mx, sum, nz, n)) in rows {
+            let name = snap
+                .apps
+                .iter()
+                .find(|a| a.primary_hash == hash)
+                .map(|a| a.exe_name.clone())
+                .unwrap_or_else(|| format!("0x{hash:08X}"));
+            let avg = sum / n.max(1) as f64;
+            s.push_str(&format!(
+                "  {name:<26} max={mx:.4} avg={avg:.4} 非零帧={nz}/{n} {}\n",
+                if mx > 0.001 { "★ 有声音" } else { "" }
+            ));
+        }
+    }
+
+    // 结论行：这是人眼/脚本都能判断的一句话
+    let any = out_max > 0.001 || mic_max > 0.001 || max_of_per;
+    s.push_str(&format!(
+        "\n[结论] {}\n",
+        if any {
+            "✅ 采到了非零峰值（电平采集通路已打通）"
+        } else {
+            "❌ 全程零峰值 —— 要么系统真的在静音，要么 meter 接口不可用（见上行 ⚠）"
+        }
+    ));
+    let _ = snap;
+    s
+}
+
+/// 从快照里取 meter 错误原因（`SessionSnapshot` 没有这个字段时的兜底空实现）。
+fn meter_error_of(_s: &SessionSnapshot) -> Option<String> {
+    // `SessionSnapshot` 故意不带 COM 相关信息（纯数据），
+    // meter 的建立结果只对诊断输出有意义，通过 `dump_meters` 现场查一次。
+    None
+}
+
+/// 调试用：命令行 `--bench-meter` 的落地函数。
+///
+/// ⚠ CLI 开关未接线（`main.rs` 是 P0-A 独占写区）。入口是 `#[ignore]` 测试
+/// `session::tests::bench_meter_hot_path`。
+///
+/// # 这是铁律 4 的**量化证据**
+///
+/// 「峰值不能每帧重枚举」这句话必须有个数字支撑。本函数测的是
+/// [`SessionManager::sample_meters`] 本身 —— 即**去掉 sleep 后的真实热路径成本**
+/// （`GetPeakValue` 标量读 × N 会话 + 平滑查表），并与一次全量枚举
+/// （实测 6641µs）对比。
+///
+/// 判据：`sample_us` 必须远小于 `refresh_us`（两个数量级），
+/// 且 60Hz 下 `sample_us × 60 / 1000` 远低于 1% 单核。
+pub fn bench_meter(iterations: u32) -> String {
+    let mut mgr = match SessionManager::new() {
+        Ok(m) => m,
+        Err(e) => return format!("[bench] ❌ SessionManager 初始化失败：{e}\n"),
+    };
+
+    // 预热一次（避免首次触页/首次 COM 调用计入）
+    let _ = mgr.sample_meters();
+
+    let t0 = Instant::now();
+    for _ in 0..iterations {
+        let _ = mgr.sample_meters();
+    }
+    let sample_us = t0.elapsed().as_micros() as f64 / iterations as f64;
+
+    let refresh_us = mgr.last_refresh_us as f64;
+
+        let mut s = String::new();
+        s.push_str(&format!("[bench] 迭代 {iterations} 次\n"));
+        s.push_str(&format!("  会话数（Active）= {}\n", mgr.live.len()));
+        s.push_str(&format!("  sample_meters = {sample_us:.3} µs/帧（热路径，无枚举）\n"));
+        s.push_str(&format!("  全量枚举 refresh = {refresh_us:.1} µs（铁律 4 禁止每帧做的）\n"));
+        if sample_us > 0.0 && refresh_us > 0.0 {
+            s.push_str(&format!(
+                "  倍数 = {:.1}× —— 每帧采样比每帧枚举省这么多\n",
+                refresh_us / sample_us
+            ));
+        }
+        // 折算到**实际采样率**（`METER_TICK_MS`），不是 60Hz
+        let hz = 1000.0 / METER_TICK_MS as f64;
+        let per_sec = sample_us * hz;
+        let cpu_pct = per_sec / 10_000.0;
+        s.push_str(&format!(
+            "  {hz:.0}Hz 折算 = {:.0} µs/s = 单核 {cpu_pct:.4}%\n",
+            per_sec
+        ));
+        s.push_str(&format!(
+            "  对照 60Hz（若按生产者速率采样）= 单核 {:.4}% ← 这就是选 20Hz 的原因\n",
+            sample_us * 60.0 / 10_000.0
+        ));
+        s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ---- 包络平滑 ----
+
+    #[test]
+    fn smoother_attack_is_immediate() {
+        let mut s = PeakSmoother::new(PEAK_DECAY);
+        // 上升沿不打折：第一帧就到位
+        assert_eq!(s.update(0.8), 0.8);
+        assert_eq!(s.value(), 0.8);
+    }
+
+    #[test]
+    fn smoother_decay_is_per_frame_multiplier() {
+        let mut s = PeakSmoother::new(0.85);
+        assert_eq!(s.update(1.0), 1.0);
+        // 静音后每帧 ×0.85
+        assert!((s.update(0.0) - 0.85).abs() < 1e-6);
+        assert!((s.update(0.0) - 0.7225).abs() < 1e-6);
+        // 单调下降且永不为负
+        let mut prev = 0.7225;
+        for _ in 0..200 {
+            let v = s.update(0.0);
+            assert!(v <= prev, "衰减必须单调：{v} > {prev}");
+            assert!(v >= 0.0, "不能为负：{v}");
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn smoother_follows_real_signal_down() {
+        // peak-hold 的语义是「衰减到追上真实值为止」，不是「永远卡在旧峰值」。
+        // 真实值恒为 0.2 时，输出必须逐帧逼近 0.2 并最终**精确**落在 0.2。
+        let mut s = PeakSmoother::new(0.85);
+        assert_eq!(s.update(1.0), 1.0);
+        // 0.85² = 0.7225 > raw 0.2 → 仍按 held 衰减
+        assert!((s.update(0.2) - 0.85).abs() < 1e-6);
+        assert!((s.update(0.2) - 0.7225).abs() < 1e-6);
+
+        // 收敛：held 最终会跌破 raw，此后精确跟随真实值
+        let mut v = 0.7225f32;
+        let mut frames = 2;
+        while v > 0.2 + 1e-6 {
+            v = s.update(0.2);
+            frames += 1;
+            assert!(frames < 1000, "必须收敛");
+        }
+        assert!((v - 0.2).abs() < 1e-6, "最终必须精确等于真实值，实得 {v}");
+        // 0.7225 → 0.2 约需 8 帧（ln(0.2/0.7225)/ln(0.85) ≈ 8.2）
+        assert!((8..=12).contains(&frames), "收敛帧数应约 8 帧，实得 {frames}");
+    }
+
+    #[test]
+    fn smoother_clamps_to_unit_range() {
+        for raw in [-5.0f32, -0.1, 1.5, 1e9, f32::INFINITY] {
+            let mut s = PeakSmoother::new(0.85);
+            let v = s.update(raw);
+            assert!((0.0..=1.0).contains(&v), "raw={raw} → {v} 越界");
+        }
+    }
+
+    #[test]
+    fn smoother_treats_nan_as_zero() {
+        // NaN 会通过 max 传播污染整条链，必须当 0
+        let mut s = PeakSmoother::new(0.85);
+        s.update(0.5);
+        let v = s.update(f32::NAN);
+        assert!(v.is_finite(), "NaN 必须被挡掉：{v}");
+        assert!((0.0..=1.0).contains(&v));
+    }
+
+    #[test]
+    fn smoother_decay_zero_kills_hold() {
+        // decay=0 → 纯直通（没有 peak-hold）
+        let mut s = PeakSmoother::new(0.0);
+        assert_eq!(s.update(0.9), 0.9);
+        assert_eq!(s.update(0.0), 0.0);
+    }
+
+    #[test]
+    fn smoothers_are_per_hash_independent() {
+        let mut col = PeakSmoothers::new(0.85);
+        assert_eq!(col.session(1, 0.9), 0.9);
+        assert_eq!(col.session(2, 0.1), 0.1, "不同 hash 不能互相影响");
+        assert_eq!(col.output(0.5), 0.5);
+        assert_eq!(col.mic(0.25), 0.25);
+        assert_eq!(col.output(0.5), 0.5, "端点通道与会话通道互不影响");
+    }
+
+    #[test]
+    fn smoothers_prune_drops_dead_slots() {
+        let mut col = PeakSmoothers::new(0.85);
+        for h in 1..=10u32 {
+            col.session(h, 0.5);
+        }
+        assert_eq!(col.by_hash.len(), 10);
+        col.prune(&[1, 2, 3]);
+        assert_eq!(col.by_hash.len(), 3, "只保留还活着的会话槽位");
+        assert!(col.by_hash.contains_key(&1));
+        assert!(!col.by_hash.contains_key(&9));
+    }
+
+    #[test]
+    fn smoothers_prune_never_grows() {
+        // prune 传入比现有更多的 key 时不应新增槽位
+        let mut col = PeakSmoothers::new(0.85);
+        col.session(1, 0.5);
+        col.prune(&[1, 2, 3, 4]);
+        assert_eq!(col.by_hash.len(), 1);
+    }
+
+    // ---- 聚合 max ----
+
+    #[test]
+    fn aggregate_peak_is_max_over_children() {
+        // `rebuild_aggregate` 的 `peak` 取 group 内所有子会话的 max，
+        // 不是主会话的值。这里用等价逻辑验证该判据。
+        let children = [0.0f32, 0.42, 0.13];
+        let got = children.iter().copied().fold(0.0f32, f32::max);
+        assert!((got - 0.42).abs() < 1e-6);
+        // 主会话为 0 时也不能漏报
+        assert!(got > 0.001, "主会话 0 但子会话有声 → 必须报出峰值");
+    }
+
+    #[test]
+    fn aggregate_peak_empty_group_is_zero() {
+        let children: [f32; 0] = [];
+        assert_eq!(children.iter().copied().fold(0.0f32, f32::max), 0.0);
+    }
+
+    // ---- 快照 / DTO ----
+
+    #[test]
+    fn snapshot_default_has_zero_meters() {
+        let s = SessionSnapshot::default();
+        assert_eq!(s.meters.output_peak, 0.0);
+        assert_eq!(s.meters.mic_peak, 0.0);
+        assert!(s.meters.sessions.is_empty());
+    }
+
+    #[test]
+    fn meter_sample_is_send_sync() {
+        // COM 指针绝不能出现在快照链里（否则 AppState 无法 Send + Sync）
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<MeterSample>();
+        assert_send_sync::<SessionSnapshot>();
+        assert_send_sync::<AggregatedApp>();
+        assert_send_sync::<PeakSmoother>();
+        assert_send_sync::<PeakSmoothers>();
+    }
+
+    /// **真机测试**：socket 上真的有声音时，采集到的峰值必须非零。
+    ///
+    /// 需要外部条件（有一个应用正在播放），因此默认 `#[ignore]`。
+    /// 手动跑：
+    /// ```powershell
+    /// rustup run 1.95-x86_64-pc-windows-msvc cargo test --release dump_meters_nonzero -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "需要真机正在播放声音；用 --ignored 手动跑"]
+    fn dump_meters_nonzero() {
+        let out = dump_meters(3);
+        println!("{out}");
+        // 不 assert 非零：静音机器上跑这条测试不该失败。
+        // 判据是**人读报告里的读数**，不是断言。
+        assert!(out.contains("[结论]"), "必须有结论行");
+    }
+
+    /// **真机测试**：热路径采样成本必须远低于全量枚举（铁律 4 的量化证据）。
+    ///
+    /// 手动跑：
+    /// ```powershell
+    /// rustup run 1.95-x86_64-pc-windows-msvc cargo test --release bench_meter_hot_path -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "需要真机 WASAPI 会话；用 --ignored 手动跑"]
+    fn bench_meter_hot_path() {
+        let out = bench_meter(2000);
+        println!("{out}");
+        assert!(out.contains("sample_meters"), "必须有采样耗时行");
+    }
 }

@@ -158,6 +158,9 @@ const MOCK_PROFILES: ProfileSummary[] = [
 const mockCalls: Array<{ cmd: string; args: unknown }> = [];
 (window as unknown as { __mockCalls: typeof mockCalls }).__mockCalls = mockCalls;
 
+/** mock 电平帧序号（每调一次 `poll_meter` +1） */
+let mockFrameSeq = 0;
+
 /**
  * 模拟 `@tauri-apps/api/core` 的 `invoke`。
  *
@@ -175,11 +178,41 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "get_perf":
       return as(MOCK_PERF);
     case "poll_meter": {
-      // 16 字节帧：2 个 f32 峰值 + 2 个 u32 保留（按 decodeMeterFrame 的布局）
-      const buf = new ArrayBuffer(16);
-      const f = new Float32Array(buf);
-      f[0] = 0.62; // outputPeak
-      f[1] = 0.31; // micPeak
+      // 必须与 `telemetry.ts` 的 `decodeMeterFrame` 布局**逐字节**一致：
+      //   0..4   u32 帧序号
+      //   4..8   f32 输出峰值
+      //   8..12  f32 麦克风峰值
+      //   12..16 u32 条目数 N
+      //   16..   (u32 hash, f32 peak) × N
+      //
+      // ⚠ 旧实现是全 0 的 Float32Array：offset 0..4 会被写成 f32，
+      //   等于把 seq **覆盖成 0x0**，而且没有条目段 → N=0。
+      //   浏览器调试时电平条永远是 0，掩盖了真实问题。
+      const t = performance.now() / 1000;
+
+      // 用一条正弦「假装在放音乐」：浏览器里能看到条真的动
+      const wave = (phase: number) => Math.abs(Math.sin(t * 2.2 + phase)) * 0.85;
+      const out = wave(0);
+      const mic = wave(1.7) * 0.6;
+
+      // hash 必须与 `mockApps()` 里的 hash 一致，否则按行取峰值会取不到
+      const rows: Array<[number, number]> = [
+        [0xd7a97698, wave(0.4)],
+        [0x84eb0b2d, wave(2.1) * 0.7],
+        [0x63e374ef, 0], // 这条是 muted 的
+      ];
+
+      const buf = new ArrayBuffer(16 + 8 * rows.length);
+      const dv = new DataView(buf);
+      dv.setUint32(0, mockFrameSeq++, true);
+      dv.setFloat32(4, out, true);
+      dv.setFloat32(8, mic, true);
+      dv.setUint32(12, rows.length, true);
+      rows.forEach(([hash, peak], i) => {
+        const off = 16 + 8 * i;
+        dv.setUint32(off, hash, true);
+        dv.setFloat32(off + 4, peak, true);
+      });
       return as(buf);
     }
 
@@ -316,6 +349,91 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         cable_count: 2,
         port: 3240,
       });
+
+    // ---- M11：音频数据面（P0-A）----
+    //
+    // # 为什么要有 mock 分支（不是"可选美化"）
+    //
+    // `default` 分支只 `console.warn` 然后返回 `undefined`，而调用方按
+    // `AudioEngineStatus` 的结构去读字段 → 浏览器调试模式下会立刻抛
+    // `Cannot read properties of undefined`。
+    //
+    // 这个项目**依赖浏览器模式做 UI 截图**（透明窗口 + PrintWindow 全黑，
+    // 屏幕抓取会被遮挡 —— 见 `lib/api.ts` 顶部注释与
+    // `scripts/ui-audit/shot_web.py`）。所以浏览器模式下数据面读不到，
+    // 等于"改数据面相关 UI 时没法截图验收"，这不是小事。
+    //
+    // 构造的是**与真实 DTO 字段完全一致**的假数据，且刻意演示两种状态：
+    // 一条 running 的分支 + 一条 failed 的分支，让 UI 的失败重试路径
+    // 在浏览器里也能被看到（真实环境要构造设备占用才能复现）。
+    case "get_audio_engine_status":
+      return as({
+        running: true,
+        available: true,
+        reason: null,
+        source_label: "Submixr Virtual Audio 01",
+        source_active: true,
+        source_buffered: 19200,
+        source_bytes_read: 3840000,
+        source_underruns: 0,
+        uptime_secs: 42,
+        branches: [
+          {
+            index: 0,
+            label: "扬声器 (Realtek High Definition Audio)",
+            endpoint_id: "{0.0.0.00000000}.{mock-branch-0}",
+            state: "running",
+            error: null,
+            attempts: 1,
+            is_default_derived: true,
+            format: "48000Hz/2ch/Float32(32bit)",
+            fill_ratio: 0.5,
+            underflows: 0,
+            overflows: 0,
+            written_bytes: 3840000,
+            consumed_bytes: 3839616,
+            gain: 1.0,
+            delay_ms: 0,
+            capacity_bytes: 24000,
+            buffer_latency_ms: 125.0,
+            running: true,
+          },
+          {
+            index: 1,
+            label: "CABLE Input (VB-Audio Virtual Cable)",
+            endpoint_id: "{0.0.0.00000000}.{mock-branch-1}",
+            state: "failed",
+            error: "该设备被其它程序独占（AUDCLNT_E_DEVICE_IN_USE 0x8889000A）。关掉占用它的程序后点「重试」。",
+            attempts: 4,
+            is_default_derived: false,
+            format: "48000Hz/2ch/Float32(32bit)",
+            fill_ratio: 0.0,
+            underflows: 0,
+            overflows: 0,
+            written_bytes: 0,
+            consumed_bytes: 0,
+            gain: 0.6,
+            delay_ms: 12,
+            capacity_bytes: 24000,
+            buffer_latency_ms: 0.0,
+            running: false,
+          },
+        ],
+        ready_branches: 1,
+        failed_branches: 1,
+        default_source: "system_default",
+        notice: null,
+        drift_ratios: [0.9987],
+        excluded_own: 2,
+        unsupported_format: 0,
+        over_capacity: 0,
+      });
+    case "retry_failed_branches":
+      // 返回本轮回成功的分支数；mock 下假装重试立刻成功
+      return as(1);
+    case "set_audio_targets":
+      // mock 下不真的重建分支，只回报成功
+      return as(true);
 
     default:
       console.warn(`[mock] 未实现: ${cmd}`);

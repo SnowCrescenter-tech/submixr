@@ -69,3 +69,116 @@ export function decodeMeterFrame(buf: ArrayBuffer): MeterFrame | null {
 export function peakToDb(peak: number): number {
   return 20 * Math.log10(Math.max(peak, 1e-6));
 }
+
+// ---------------------------------------------------------------------------
+// 模块级最新帧槽（**故意不是 Svelte `$state`**）
+// ---------------------------------------------------------------------------
+//
+// # 为什么必须是普通对象
+//
+// 电平帧是 60Hz 的。若把它放进 `$state`，每帧都会触发 Svelte 重算 `$derived`
+// 并对整棵组件树做 DOM diff —— `MeterBar.svelte` 的文件头记着实测后果：
+// **主进程吃到 104% 单核**（占满一个核）。
+//
+// 正确的分工是：
+//   轮询线程（本模块的 `ingestMeterFrame`）→ 写这个普通对象（零重渲染）
+//   `MeterBar` 的 `onTick` → 每帧读它 → 直写 `element.style.width`
+//
+// 即：**数据在模块里，视觉在 DOM 上，两者都不经过 Svelte 响应式系统**。
+
+/** 最近一帧电平（所有字段已由 Rust 侧平滑/钳制）。 */
+export interface MeterStore {
+  /** 默认渲染端点峰值（0..1） */
+  outputPeak: number;
+  /** 默认采集端点峰值（0..1） */
+  micPeak: number;
+  /** 各会话峰值：`hash → peak`（hash 与 `AppRow.hash` 一致） */
+  sessions: Map<number, number>;
+  /** 帧序号（诊断：判断数据是否真的在流动） */
+  seq: number;
+  /** 是否收到过至少一帧 */
+  hasFrame: boolean;
+  /** 最近一帧的本地时刻（`performance.now()`，诊断用） */
+  lastAt: number;
+}
+
+/**
+ * 全局唯一的电平槽。
+ *
+ * ⚠ 这是**普通对象**，不是 `$state`。改它不会触发任何组件重渲染 —— 这正是设计意图。
+ */
+export const meterStore: MeterStore = {
+  outputPeak: 0,
+  micPeak: 0,
+  sessions: new Map<number, number>(),
+  seq: 0,
+  hasFrame: false,
+  lastAt: 0,
+};
+
+/**
+ * 解一帧二进制并写入 [`meterStore`]。
+ *
+ * 返回 `true` 表示这一帧被接受（头部完整、N 条齐全）。
+ * 空帧（`poll_meter` 在两次推送之间返回空数组）返回 `false` 且**不改动**槽位
+ * —— 否则两次推送之间电平会掉回 0，视觉上闪烁。
+ */
+export function ingestMeterFrame(buf: ArrayBuffer): boolean {
+  const f = decodeMeterFrame(buf);
+  if (!f) return false;
+
+  meterStore.outputPeak = clamp01(f.outputPeak);
+  meterStore.micPeak = clamp01(f.micPeak);
+  meterStore.seq = f.seq;
+  meterStore.hasFrame = true;
+  meterStore.lastAt = performance.now();
+
+  // 原地更新，不新建 Map（避免每帧分配 → GC 抖动）
+  meterStore.sessions.clear();
+  for (const s of f.sessions) {
+    meterStore.sessions.set(s.hash, clamp01(s.peak));
+  }
+  return true;
+}
+
+/** 读默认输出端点峰值。 */
+export function outputPeak(): number {
+  return meterStore.outputPeak;
+}
+
+/** 读默认麦克风端点峰值。 */
+export function micPeak(): number {
+  return meterStore.micPeak;
+}
+
+/** 读某会话峰值（`hash` = `AppRow.hash`）。没有条目时返回 0。 */
+export function sessionPeak(hash: number): number {
+  return meterStore.sessions.get(hash) ?? 0;
+}
+
+/** 把任意数值钳进 `0..=1`（NaN → 0）。 */
+function clamp01(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return v > 1 ? 1 : v;
+}
+
+// ---------------------------------------------------------------------------
+// 轮询入口（模块级单例）
+// ---------------------------------------------------------------------------
+
+/**
+ * 轮询间隔（ms）。
+ *
+ * # 这个数字与后端 `session::METER_TICK_MS` 是**同一个契约**
+ *
+ * 后端按这个速率采电平（20Hz），前端按同一速率取。**两边必须一致**：
+ * - 前端更快 → 拿到重复帧，白花 IPC
+ * - 前端更慢 → 丢帧，观感跳
+ *
+ * # 为什么是 20Hz 而不是 60Hz
+ *
+ * 后端单次采样实测 52µs（15 会话）。60Hz 是单核 0.31%，会把可见态
+ * 从 0.234% 顶到 0.54% —— 越过 PRD 0.5% 红线。20Hz 是 0.104%。
+ * 而 20Hz + `MeterBar` 的 0.7/0.12 包络，观感与 60Hz 无异。
+ */
+export const POLL_MS = 50;

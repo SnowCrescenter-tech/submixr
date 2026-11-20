@@ -253,6 +253,46 @@ export const api = {
 
   /** 探测系统音频控制能力（不可用时 UI 要说明原因，不能静默灰显） */
   probeSystemAudio: () => invoke<SystemAudioSupport>("probe_system_audio"),
+
+  // ---- P0-A：音频数据面（虚拟线缆 → 多台物理设备）----
+  //
+  // 这一组是「核心卖点是否真的在出声」的唯一观测入口。
+  // 后端的数据流：虚拟线缆 playback_ring → FanoutEngine → 各物理设备渲染线程。
+
+  /**
+   * 读数据面实时状态。
+   *
+   * **零 WASAPI 开销**（只读原子量 + 已采好的快照），可以安全轮询。
+   * `running=false` 时 `reason` 必然非空 —— UI 必须原样展示，不能只灰显。
+   */
+  getAudioEngineStatus: () => invoke<AudioEngineStatus>("get_audio_engine_status"),
+
+  /**
+   * 设置数据面要接哪些设备（勾选列表 → 真生效）。
+   *
+   * `deviceIndices` 与 `listDevices()` 的 `index` 同语义。
+   * 会重建分支（`FanoutEngine` 的分支集合在创建时固定，crate 不动），
+   * 因此有一次短暂断音；勾设备是低频操作，UI 可提示「正在切换」。
+   *
+   * 失败（`Err`）时必须原样展示 —— 尤其「全是自有虚拟设备」这一条：
+   * 虚拟线缆再输出到虚拟线缆会自激振荡。
+   */
+  setAudioTargets: (deviceIndices: number[]) =>
+    invoke<boolean>("set_audio_targets", { deviceIndices }),
+
+  /** 重连数据面：重新枚举物理端点并全部接上，返回接了几条分支 */
+  restartAudioEngine: () => invoke<number>("restart_audio_engine"),
+
+  /**
+   * 重试所有**失败**的分支（设备被独占等暂时性故障恢复后调这个）。
+   *
+   * 引擎只在有限次退避重试后就停手并标 `failed` —— 因为
+   * `AUDCLNT_E_DEVICE_IN_USE` 可能是长期占用，自动无限重试只会白烧 CPU。
+   * 用户刚关掉 OBS，点一下这个按钮比我们猜重试时机可靠。
+   *
+   * 返回重建后**仍失败**的分支数（0 = 全部恢复）。
+   */
+  retryFailedBranches: () => invoke<number>("retry_failed_branches"),
 };
 
 /** 一个音频端点（输出/输入通用） */
@@ -339,6 +379,118 @@ export interface ProfileSummary {
   rule_count: number;
   branch_count: number;
   denoise_mix: number;
+}
+
+// ---- P0-A：音频数据面 ----
+
+/** 一个输出分支的实时状态，镜像 Rust 的 `AudioBranchStatusDto` */
+export interface AudioBranchStatus {
+  /** 分支索引（与 `drift_ratios` 同序） */
+  index: number;
+  /** 设备名（用户可见） */
+  label: string;
+  /** WASAPI 端点 ID */
+  endpoint_id: string;
+  /**
+   * 生命周期状态。
+   *
+   * **`failed` 时绝不能显示成正常** —— 真机验收抓到过
+   * 「日志写 8 条已启动、实际 7 条工作」的谎报。
+   */
+  state: "starting" | "running" | "failed" | "stopped";
+  /** 失败原因（`state === "failed"` 时必然非空，含 HRESULT 的可执行解释） */
+  error: string | null;
+  /** 已尝试启动次数（说明"重试过但仍失败"） */
+  attempts: number;
+  /**
+   * 该分支是否由「系统默认输出设备」推导而来（而非用户勾选）。
+   *
+   * 首次启动默认接 1 条系统默认设备。UI 可显示
+   * 「正在送往：X（系统默认）」而不是让"透明一跳"变成黑箱。
+   */
+  is_default_derived: boolean;
+  /** 该分支混音格式描述，如 `48000Hz/2ch/Float32(32bit)` */
+  format: string;
+  /**
+   * 当前缓冲水位 0.0–1.0。
+   *
+   * PI 抗漂移的目标是 **0.5**。长期贴 0 = 供给不足（会听到断音），
+   * 长期贴 1 = 设备消费慢（延迟上升）。
+   */
+  fill_ratio: number;
+  /** 下溢次数（理想 0） */
+  underflows: number;
+  /** 上溢（丢弃）次数 */
+  overflows: number;
+  /** 已写入该分支的字节数 */
+  written_bytes: number;
+  /** 该分支已交给 WASAPI 的字节数 */
+  consumed_bytes: number;
+  /** 分路增益 0.0–1.0（UI 滑块值） */
+  gain: number;
+  /** 延迟补偿 ms（−100..+100） */
+  delay_ms: number;
+  /** 缓冲容量（字节） */
+  capacity_bytes: number;
+  /** 当前缓冲深度对应的延迟（毫秒） */
+  buffer_latency_ms: number;
+  /** 该分支渲染线程是否在跑（等价于 `state === "running"`） */
+  running: boolean;
+}
+
+/**
+ * 音频数据面状态，镜像 Rust 的 `AudioEngineStatusDto`。
+ *
+ * 判据：`ready_branches > 0 && branches[*].consumed_bytes > 0`
+ * 才说明「虚拟线缆的话真的送到物理设备了」。
+ */
+export interface AudioEngineStatus {
+  /** 引擎是否在跑（puller + 至少一条渲染线程） */
+  running: boolean;
+  /** 是否可用（当前等价于 running，留独立字段便于将来区分"空转"） */
+  available: boolean;
+  /** 不可用原因。**不可用时必然非空** —— UI 必须展示 */
+  reason: string | null;
+  /** 音源线缆名（`Submixr Virtual Audio 01`） */
+  source_label: string;
+  /** 音源播放口是否激活（主机是否在往里推数据） */
+  source_active: boolean;
+  /** 音源积压字节数（200ms 采样） */
+  source_buffered: number;
+  /** 音源累计读出字节数 */
+  source_bytes_read: number;
+  /** 音源欠载次数（读到 0 字节） */
+  source_underruns: number;
+  /** 引擎运行时长（秒） */
+  uptime_secs: number;
+  /** 各分支状态 */
+  branches: AudioBranchStatus[];
+  /**
+   * **真正在出声**的分支数。
+   *
+   * UI 必须用 `ready_branches / branches.length` 表达就绪率，
+   * 不能写"已启动 N 条" —— 那就是谎报。
+   */
+  ready_branches: number;
+  /** 失败的分支数（UI 应显示重试按钮） */
+  failed_branches: number;
+  /**
+   * 默认目标的选取依据：
+   * - `system_default` —— 正常，就是系统默认输出设备
+   * - `fallback_own_device` —— 系统默认是 Submixr 线缆，已退化到物理设备
+   * - `fallback_no_default` —— 读不到系统默认，已退化
+   */
+  default_source: "system_default" | "fallback_own_device" | "fallback_no_default" | "none";
+  /** 需要提示用户的说明（退化 / 恢复失败等；正常时为 null） */
+  notice: string | null;
+  /** 各分支 PI 补偿比例（1.0 ± 0.005） */
+  drift_ratios: number[];
+  /** 被排除的我们自己的虚拟设备数（防自激振荡的现场证据） */
+  excluded_own: number;
+  /** 因采样率/声道不匹配被跳过的端点数 */
+  unsupported_format: number;
+  /** 因超过上限未启用的端点数 */
+  over_capacity: number;
 }
 // ---- 滑块滚轮微调（PRD §5.3：±2%，Shift ±1%，Ctrl ±5%）----
 

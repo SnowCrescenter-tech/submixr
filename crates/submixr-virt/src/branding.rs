@@ -90,8 +90,58 @@ pub fn is_our_device(display_name: &str) -> bool {
     display_name.starts_with(DEVICE_PREFIX)
 }
 
-/// 从设备显示名里解析出线缆号。
+/// 判断一个 **WASAPI 端点友好名**是否属于 Submixr 的虚拟设备（[`is_our_device`] 的伴生函数）。
 ///
+/// # 为什么需要它 —— `is_our_device` 对真实端点名恒返回 false
+///
+/// [`is_our_device`] 判据是 `starts_with(DEVICE_PREFIX)`，它匹配的是
+/// **产品名**（[`product_name`] 的产出：`Submixr Virtual Audio 01`）。
+///
+/// 但 WASAPI 的 `PKEY_Device_FriendlyName` 不是产品名，而是
+/// `"{端点类型} ({产品名})"` 的嵌套形式。真机实测（2026-11-21）：
+///
+/// ```text
+/// 扬声器 (Submixr Virtual Audio 01)   ← 前缀是"扬声器"，产品名在括号里
+/// 麦克风 (Submixr Virtual Audio 01)
+/// 扬声器 (Submixr Virtual Audio 02)
+/// ```
+///
+/// 于是 `is_our_device("扬声器 (Submixr Virtual Audio 01)") == false` ——
+/// **任何"用 `is_our_device` 过滤枚举结果"的代码都会静默失效**。
+///
+/// # 失效后果（为什么这个函数是必需的，不是锦上添花）
+///
+/// 同源多设备输出（fanout）会把我们自己的虚拟线缆当成普通物理设备接上，
+/// 形成 **虚拟线缆 → 虚拟线缆的自激振荡**：读到自己的输出又写回自己，
+/// 音量无限累积。这是 PRD 铁律 17「注释里写了 ≠ 代码里做了」的实例。
+///
+/// # 匹配规则（两条，任一命中即判定为我们的设备）
+///
+/// 1. **整体**以 [`DEVICE_PREFIX`] 开头 —— 某些枚举路径直接给产品名
+///    （USB 描述符、`setupapi` 列表、以及 [`product_name`] 本身）。
+/// 2. **任一括号段**以 [`DEVICE_PREFIX`] 开头 —— Windows 的真实嵌套形式。
+///
+/// 两个判据都用 `starts_with` 而非 `contains`：用户可能把物理设备改名成
+/// `My Submixr Test`，`contains` 会误杀（与 [`is_our_device`] 同一纪律）。
+///
+/// # 为什么要遍历**所有**括号段
+///
+/// 端点名可能形如 `扬声器 (Realtek) (Submixr Virtual Audio 04)`。
+/// 若只取最外层（`find('(')`..`rfind(')')`）会把两段拼成
+/// `Realtek) (Submixr Virtual Audio 04`，前缀判据失效。
+#[must_use]
+pub fn is_our_endpoint_name(display_name: &str) -> bool {
+    if is_our_device(display_name) {
+        return true;
+    }
+    display_name
+        .split('(')
+        .skip(1)
+        .filter_map(|seg| seg.split(')').next())
+        .any(|inner| is_our_device(inner.trim()))
+}
+
+/// 从设备显示名里解析出线缆号。
 /// 用于把 WASAPI 枚举到的端点映射回具体的 `Device`。
 ///
 /// # 返回
@@ -165,8 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn is_our_device_rejects_foreign() {
-        assert!(!is_our_device("Realtek High Definition Audio"));
+    fn is_our_device_rejects_foreign() {        assert!(!is_our_device("Realtek High Definition Audio"));
         assert!(!is_our_device("CABLE Input (VB-Audio Virtual Cable)"));
         assert!(!is_our_device("Voicemeeter In 3"));
         assert!(!is_our_device(""));
@@ -197,5 +246,88 @@ mod tests {
         // 用户把某个设备改名成带前缀但格式不对的样子，不应被解析成线缆
         assert_eq!(parse_cable_number("Submixr Virtual Audio Foo 01"), None);
         assert_eq!(parse_cable_number("Submixr 01"), None);
+    }
+
+    // ------------------------------------------------------------------
+    // is_our_endpoint_name：WASAPI 友好名的嵌套形式
+    //
+    // 这一组是**真机回归保护**：2026-11-21 实测发现
+    // `is_our_device` 对 WASAPI 端点名恒返回 false，若用它过滤
+    // fanout 的目标端点会造成「虚拟线缆 → 虚拟线缆」自激振荡。
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn endpoint_name_detects_windows_nested_form() {
+        // 本机真机实测的名字形式（产品名在括号里）
+        assert!(is_our_endpoint_name("扬声器 (Submixr Virtual Audio 01)"));
+        assert!(is_our_endpoint_name("麦克风 (Submixr Virtual Audio 02)"));
+        assert!(is_our_endpoint_name("扬声器 (Submixr Virtual Audio 30)"));
+    }
+
+    #[test]
+    fn is_our_device_alone_is_insufficient_on_endpoint_names() {
+        // ★ 这就是必须存在 is_our_endpoint_name 的理由：
+        // 同一个字符串，底层判据给 false，伴生函数给 true。
+        let wasapi_name = "扬声器 (Submixr Virtual Audio 01)";
+        assert!(
+            !is_our_device(wasapi_name),
+            "底层判据对 WASAPI 端点名应为 false（正是坑所在）"
+        );
+        assert!(
+            is_our_endpoint_name(wasapi_name),
+            "伴生函数必须能识别嵌套形式"
+        );
+    }
+
+    #[test]
+    fn endpoint_name_still_accepts_product_name_form() {
+        // 某些枚举路径（USB 描述符 / setupapi）直接给产品名
+        for n in [1usize, 2, 10] {
+            let product = product_name(n);
+            assert!(is_our_device(&product));
+            assert!(is_our_endpoint_name(&product), "产品名直给也要认：{product}");
+        }
+    }
+
+    #[test]
+    fn endpoint_name_checks_all_bracket_segments() {
+        // 多段括号：任意一段命中都要排除（只取最外层会漏）
+        assert!(is_our_endpoint_name("扬声器 (Realtek) (Submixr Virtual Audio 04)"));
+        assert!(is_our_endpoint_name("A (B) (C) (Submixr Virtual Audio 05)"));
+    }
+
+    #[test]
+    fn endpoint_name_rejects_all_physical_devices() {
+        // 本机 2026-11-21 实测存在的物理/第三方虚拟端点，一个都不能误杀
+        for name in [
+            "GENERIC.DISPLAY (NVIDIA High Definition Audio)",
+            "U34G2G4R3 (NVIDIA High Definition Audio)",
+            "扬声器 (Steam Streaming Speakers)",
+            "扬声器 (ToDesk Virtual Audio)",
+            "扬声器 (网易虚拟音频设备)",
+            "CABLE Input (VB-Audio Virtual Cable)",
+            "Voicemeeter In 3 (VB-Audio Voicemeeter VAIO)",
+            "Voicemeeter Out A1 (VB-Audio Voicemeeter VAIO)",
+        ] {
+            assert!(!is_our_endpoint_name(name), "误杀物理设备：{name}");
+        }
+    }
+
+    #[test]
+    fn endpoint_name_keeps_starts_with_discipline() {
+        // 与 is_our_device 同一纪律：前缀在中间不算
+        assert!(!is_our_endpoint_name("扬声器 (My Submixr Test)"));
+        assert!(!is_our_endpoint_name("My Submixr Test"));
+        assert!(!is_our_endpoint_name(""));
+        assert!(!is_our_endpoint_name("(Realtek)"));
+        // 未闭合括号不应 panic。
+        //
+        // 未闭合时 `split(')').next()` 取到的是剩余全部内容，
+        // 所以带产品名前缀的**仍会被判定为我们的设备** ——
+        // 这是**更安全**的方向（宁可多排除一个不可能的端点，
+        // 也不要把自己的线缆漏进 fanout 造成自激振荡）。
+        assert!(is_our_endpoint_name("扬声器 (Submixr Virtual Audio 01"));
+        assert!(is_our_endpoint_name("扬声器 (Submixr Virtual Audio"));
+        assert!(!is_our_endpoint_name("扬声器 (Realtek"));
     }
 }

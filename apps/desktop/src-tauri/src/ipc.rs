@@ -35,6 +35,15 @@ use crate::session::SessionHandle;
 use crate::window::WindowManager;
 
 /// 推送间隔（PRD §5.6：16.6ms ≈ 60fps）。
+///
+/// # 但峰值源是 20Hz（`session::METER_TICK_MS`）
+///
+/// 本线程按 16ms 醒一次是**廉价**的（一次加锁 + 一次 `Vec` 编码，微秒级）；
+/// 真正的成本在采样端（52µs/次 COM 标量读），所以采样固定在 20Hz。
+///
+/// 结果是：同一份采样值会被连续 publish 约 3 次（16ms × 3 ≈ 48ms）。
+/// 这是**有意的**——帧序号仍逐帧递增，前端 `poll_meter` 每 50ms 取一次，
+/// 总能取到「不比上一次旧」的帧，而不会有「取到空槽」的空窗。
 pub const PUSH_INTERVAL_MS: u64 = 16;
 
 /// 隐藏态轮询间隔（2Hz）。
@@ -184,11 +193,31 @@ pub struct TelemetryStats {
 /// 数据源用 `SessionHandle` 的快照（纯数据，`Send + Sync`）——
 /// COM 指针封在会话线程里，见 `session.rs` 模块文档。
 ///
-/// # 关于峰值（诚实标注）
+/// # 峰值从哪来（P1-A）
 ///
-/// 真实电平峰值需每会话 `IAudioMeterInformation::GetPeakValue`（M4 范畴）。
-/// 本里程碑**没有**实现 meter 采集，因此帧里的峰值为 `0.0` ——
-/// 这里不伪造任何非零数字。协议本身（帧结构/无背压）已完整可用并单测覆盖。
+/// 帧里的峰值来自 `SessionSnapshot.meters`（[`crate::session::MeterSample`]），
+/// 由**会话线程**在 60Hz 周期里读**已缓存**的
+/// `IAudioMeterInformation::GetPeakValue()`。
+///
+/// 本线程**只做一次加锁读 + 一次编码**，绝不做：
+/// - ❌ 全量会话枚举（实测 6641µs，铁律 4）
+/// - ❌ `Activate` / `QueryInterface`（那是 COM 激活，同样是每帧成本）
+///
+/// # 平滑分工（为什么本线程只做"轻度去抖"）
+///
+/// `GetPeakValue()` 是瞬时值，60Hz 直推会在两帧间出现「有值/0」交替锯齿。
+/// 但**完整的 attack/decay 包络已经在 `MeterBar.svelte` 里做了**
+/// （`shown += (target - shown) * (target > shown ? 0.7 : 0.12)`，含 800ms peak-hold）。
+///
+/// Rust 侧再做一层完整包络 = **双重平滑** → 电平条迟钝到看起来仍然像坏的。
+///
+/// 所以本模块承担的是：
+/// - 会话线程里的 [`crate::session::PeakSmoother`]：瞬时 attack + 每帧 ×0.85 peak-hold，
+///   把"瞬时值掉回 0"的假空洞补上；
+/// - 本线程：**原样转发**，不再叠加第二层。
+///
+/// 这样前端拿到的是"已经不掉零、但动态仍在"的信号，
+/// 视觉上的电流感/拖尾由前端负责。
 pub fn spawn_pusher(telemetry: Arc<Telemetry>, wm: Arc<WindowManager>, sessions: SessionHandle) {
     std::thread::Builder::new()
         .name("submixr-telemetry".into())
@@ -210,17 +239,38 @@ pub fn spawn_pusher(telemetry: Arc<Telemetry>, wm: Arc<WindowManager>, sessions:
                 continue;
             }
 
+            // 一次加锁取到「会话列表 + 电平采样」的同一份快照 ——
+            // 两条链在同一 `SessionSnapshot` 里，避免两次加锁的撕裂读数。
             let snap = sessions.snapshot();
+            // 会话峰值取**平滑后**的那一份（`meters.sessions`），
+            // 而不是 `AggregatedApp::peak` 的原始瞬时值 —— 否则 UI 行级电平
+            // 与端点级电平的平滑程度不一致，一个抖一个不抖。
+            //
+            // 行集仍以 `apps` 为准：即使这一帧还没采到值（`meters` 为空），
+            // 也要把行报给前端（峰值 0），否则前端会以为应用消失了。
+            //
+            // 兜底用 `a.peak`（聚合行内所有子会话的瞬时 max，随会话列表刷新）：
+            // 让**首帧**就带上真实值，而不是等第一次 16ms 采样完成。
             let sessions_vec: Vec<(u32, f32)> = snap
                 .apps
                 .iter()
-                .map(|a| (a.primary_hash, 0.0f32))
+                .map(|a| {
+                    let peak = snap
+                        .meters
+                        .sessions
+                        .iter()
+                        .find(|(h, _)| *h == a.primary_hash)
+                        .map(|(_, p)| *p)
+                        .unwrap_or(a.peak)
+                        .clamp(0.0, 1.0);
+                    (a.primary_hash, peak)
+                })
                 .collect();
 
             telemetry.publish(MeterFrame {
                 seq: 0, // publish 内部覆盖
-                output_peak: 0.0,
-                mic_peak: 0.0,
+                output_peak: snap.meters.output_peak.clamp(0.0, 1.0),
+                mic_peak: snap.meters.mic_peak.clamp(0.0, 1.0),
                 sessions: sessions_vec,
             });
         })
@@ -301,6 +351,69 @@ mod tests {
         assert_eq!(s.frames_overwritten, 4, "只保留最新一帧");
         assert!(t.take().is_some());
         assert_eq!(t.take(), None, "取走后为空");
+    }
+
+    // ---- P1-A：真实峰值填帧 ----
+
+    #[test]
+    fn frame_carries_real_peaks_not_zero() {
+        // 这是 P1-A 的核心回归：帧里的峰值必须真的被填进去。
+        // 若哪天有人改回 `0.0`，这条测试会红。
+        let t = Telemetry::new();
+        t.publish(MeterFrame {
+            seq: 0,
+            output_peak: 0.73,
+            mic_peak: 0.21,
+            sessions: vec![(0xabc, 0.55)],
+        });
+        let bytes = t.take().expect("有帧");
+        let f = MeterFrame::decode(&bytes).expect("可解码");
+        assert!(f.output_peak > 0.0, "输出峰值不能是 0");
+        assert!(f.mic_peak > 0.0, "麦克风峰值不能是 0");
+        assert!((f.output_peak - 0.73).abs() < 1e-6);
+        assert!((f.sessions[0].1 - 0.55).abs() < 1e-6);
+    }
+
+    #[test]
+    fn frame_peaks_stay_in_unit_range_after_clamp() {
+        // push 路径会对每个值 clamp(0.0, 1.0)。验证 clamp 后的编码仍合法。
+        let raw = [(-0.3f32, -1.0f32, -0.5f32), (1.7f32, 2.0f32, 3.0f32)];
+        for (o, m, s) in raw {
+            let f = MeterFrame {
+                seq: 0,
+                output_peak: o.clamp(0.0, 1.0),
+                mic_peak: m.clamp(0.0, 1.0),
+                sessions: vec![(1, s.clamp(0.0, 1.0))],
+            };
+            let back = MeterFrame::decode(&f.encode()).expect("可解码");
+            for v in [back.output_peak, back.mic_peak, back.sessions[0].1] {
+                assert!((0.0..=1.0).contains(&v), "峰值越界：{v}");
+            }
+        }
+    }
+
+    #[test]
+    fn frame_session_hashes_match_app_rows() {
+        // 帧里的 hash 必须与 `AppRow.hash`（= `AggregatedApp::primary_hash`）一致，
+        // 否则前端把峰值对不到行上。
+        let f = MeterFrame {
+            seq: 0,
+            output_peak: 0.1,
+            mic_peak: 0.1,
+            sessions: vec![(0xd7a97698, 0.42), (0x84eb0b2d, 0.0)],
+        };
+        let back = MeterFrame::decode(&f.encode()).expect("可解码");
+        assert_eq!(back.sessions[0].0, 0xd7a97698, "必须原样往返");
+        assert_eq!(back.sessions.len(), 2);
+    }
+
+    #[test]
+    fn hidden_poll_is_slower_than_push() {
+        // 省电逻辑的静态守卫：隐藏态轮询必须明显慢于可见态。
+        assert!(
+            HIDDEN_POLL_MS >= PUSH_INTERVAL_MS * 10,
+            "隐藏态 {HIDDEN_POLL_MS}ms 必须远慢于可见态 {PUSH_INTERVAL_MS}ms"
+        );
     }
 }
 

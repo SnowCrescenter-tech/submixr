@@ -85,7 +85,10 @@ pub mod ring;
 pub mod uac1;
 pub mod usbip;
 
-pub use branding::{DEVICE_PREFIX, is_our_device, parse_cable_number, product_name, serial_number};
+pub use branding::{
+    is_our_device, is_our_endpoint_name, parse_cable_number, product_name, serial_number,
+    DEVICE_PREFIX,
+};
 pub use ring::AudioRing;
 pub use uac1::{CaptureWriteResult, Descriptors, Device, SetupPacket, Uac1Error};
 pub use usbip::{Server, ServerConfig, UsbIpError};

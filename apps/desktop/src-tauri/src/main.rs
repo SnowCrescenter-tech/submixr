@@ -25,6 +25,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod art_tokens;
+mod audio_engine;
 mod driver_status;
 mod virtual_audio;
 mod system_audio;
@@ -153,6 +154,11 @@ pub struct AppState {
     /// 用 `Mutex<Option<..>>` 是因为 `AppState` 已在 `manage()` 里被 move，
     /// 而启动子系统需要 `AppHandle`（只能在 `setup` 里拿到）。
     virt_audio: Mutex<Option<virtual_audio::VirtualAudioSubsystem>>,
+    /// P0-A 音频数据面：虚拟线缆播放环 → fanout → 各物理设备。
+    ///
+    /// 与 `virt_audio` 分开存：数据面是**独立生命周期**的
+    /// （虚拟音频失败时它不可用但不 panic，虚拟音频成功时它要能重启）。
+    audio_engine: Arc<audio_engine::AudioEngine>,
 }
 
 /// M5 DSP 设置（镜像到前端）。
@@ -596,15 +602,49 @@ fn set_session_mute(state: tauri::State<'_, Arc<AppState>>, hash: u32, mute: boo
 }
 
 /// 设置**引擎级**分路增益（各分路独立）。
+///
+/// # P0-A：现在真的下发了
+///
+/// 以前只改 `Router` 的字段，**没有任何消费者**（改动静默无效）。
+/// 现在两件事都做：
+/// 1. `Router` 记下 UI 状态（供 `list_apps` / 持久化读回）
+/// 2. `AudioEngine` 真正生效（写该分支的 Q16 定点增益，渲染线程下一次回调就乘上）
+///
+/// # 为什么用端点 ID 而不是 branch index 去下发
+///
+/// `Router` 的分支索引与 `AudioEngine` 的运行期分支索引**不保证同序**：
+/// 引擎只接物理端点（自有虚拟设备已被排除），而 `Router` 里可能有
+/// 名字对不上/已掉线的分路。按端点 ID 下发不会串路。
 #[tauri::command]
 fn set_branch_ratio(state: tauri::State<'_, Arc<AppState>>, index: usize, ratio: f64) -> bool {
-    state.router.set_branch_ratio(index, ratio)
+    let ok = state.router.set_branch_ratio(index, ratio);
+    if let Some(ep) = branch_endpoint_id(&state, index) {
+        state.audio_engine.set_branch_gain(&ep, ratio);
+    }
+    ok
 }
 
 /// 设置分路延迟补偿（−100..+100 ms，PRD §5.5）。
+///
+/// 与 [`set_branch_ratio`] 同理：`Router` 存 UI 状态，`AudioEngine` 真生效
+/// （各分支渲染线程的延迟线，启动时已预分配好容量）。
 #[tauri::command]
 fn set_branch_delay(state: tauri::State<'_, Arc<AppState>>, index: usize, ms: i32) -> bool {
-    state.router.set_branch_delay(index, ms)
+    let ok = state.router.set_branch_delay(index, ms);
+    if let Some(ep) = branch_endpoint_id(&state, index) {
+        state.audio_engine.set_branch_delay(&ep, ms);
+    }
+    ok
+}
+
+/// `Router` 分支索引 → 端点 ID（下发到引擎时用）。
+fn branch_endpoint_id(state: &Arc<AppState>, index: usize) -> Option<String> {
+    state
+        .router
+        .snapshot()
+        .branches
+        .get(index)
+        .map(|b| b.fingerprint.endpoint_id.clone())
 }
 
 /// 勾选/取消勾选某应用的分路。
@@ -692,6 +732,115 @@ fn enable_multi_out(state: tauri::State<'_, Arc<AppState>>, device_indices: Vec<
         state.router.set_app(r);
     }
     labels
+}
+
+// ===========================================================================
+// P0-A：音频数据面（虚拟线缆 → fanout → 多台物理设备）
+// ===========================================================================
+
+/// 读音频数据面的实时状态（UI 状态条 / 诊断用）。
+///
+/// # 为什么这个命令是"只读且零 WASAPI"
+///
+/// 轮询安全：它只读引擎的原子量 + 已有的统计快照，
+/// **不枚举设备**（铁律 4：每帧重枚举实测劣化 5.6×）。
+/// 音源水位是 200ms 监控线程采好的，这里不加锁去读 `Device`。
+#[tauri::command]
+fn get_audio_engine_status(state: tauri::State<'_, Arc<AppState>>) -> audio_engine::AudioEngineStatusDto {
+    state.audio_engine.status()
+}
+
+/// 设置数据面要接哪些输出设备（UI 勾选列表 → 真生效）。
+///
+/// `device_indices` 与 `list_devices` 返回的 `index` 同语义
+/// （即 `Router` 的分支索引，不是 WASAPI 全量枚举的下标），
+/// 这里先解析成端点 ID 再交给引擎。
+///
+/// 返回 `Err(原因)` 时 UI 必须原样展示 —— 不可用要有原因。
+#[tauri::command]
+fn set_audio_targets(
+    state: tauri::State<'_, Arc<AppState>>,
+    device_indices: Vec<usize>,
+) -> Result<bool, String> {
+    let table = state.router.snapshot();
+    let mut targets = Vec::with_capacity(device_indices.len());
+    let mut skipped_own = 0usize;
+    for &i in &device_indices {
+        let Some(b) = table.branches.get(i) else {
+            continue;
+        };
+        let label = b.label.clone();
+        // 防自激振荡：虚拟线缆输出到虚拟线缆
+        if !audio_engine::is_target_endpoint(&label) {
+            skipped_own += 1;
+            continue;
+        }
+        // 混音格式必须现查（Router 不存格式），这一步本来就只在用户操作时跑
+        let eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+        let Some(ep) = eps
+            .iter()
+            .find(|e| e.device.endpoint_id == b.fingerprint.endpoint_id)
+        else {
+            continue; // 设备已掉线：跳过（降级由 Router 的 resolve 负责提示）
+        };
+        if !audio_engine::format_is_directly_convertible(ep.mix_format) {
+            continue;
+        }
+        targets.push(audio_engine::BranchTarget {
+            endpoint_id: ep.device.endpoint_id.clone(),
+            label: ep.device.friendly_name.clone(),
+            format: ep.mix_format,
+        });
+    }
+    if skipped_own > 0 {
+        return Err(format!(
+            "已排除 {skipped_own} 个 Submixr 虚拟设备：把虚拟线缆再输出到虚拟线缆会自激振荡。\
+             请选择物理扬声器/耳机。"
+        ));
+    }
+    if targets.is_empty() {
+        return Err("所选设备当前都不在线（或格式不受支持），没有可接的输出".into());
+    }
+    state.audio_engine.set_targets(targets)?;
+    Ok(true)
+}
+
+/// 重连一次数据面：重新枚举物理端点并全部接上（最多 [`audio_engine::MAX_BRANCHES`] 条）。
+///
+/// 用户点「重新检测」时调这个。虚拟音频子系统没起来时返回原因而不 panic。
+#[tauri::command]
+fn restart_audio_engine(state: tauri::State<'_, Arc<AppState>>) -> Result<usize, String> {
+    let registry = {
+        let guard = state.virt_audio.lock();
+        match guard {
+            Ok(g) => g.as_ref().and_then(|s| s.registry()),
+            Err(p) => p.into_inner().as_ref().and_then(|s| s.registry()),
+        }
+    };
+    let Some(registry) = registry else {
+        return Err(
+            "虚拟音频子系统未就绪，无法启动数据面。请先在安装程序里勾选\
+             「安装虚拟音频支持」，或检查服务端口是否被占用。"
+                .into(),
+        );
+    };
+    state.audio_engine.start(&registry)?;
+    Ok(state.audio_engine.status().branches.len())
+}
+
+/// 重试所有失败的分支（设备被独占等暂时性故障恢复后调这个）。
+///
+/// # 为什么需要用户手动触发
+///
+/// [`audio_engine::BranchState`] 的文档说明了：`AUDCLNT_E_DEVICE_IN_USE`
+/// 可能是长期占用，自动无限重试只会白烧 CPU。引擎在有限次退避重试后
+/// 就停手并标 `Failed`，把"什么时候再试"的决定权交给用户 ——
+/// 他刚关掉 OBS，点一下这个按钮，比我们猜一个重试时机可靠得多。
+///
+/// 返回重建后**仍失败**的分支数（0 = 全部恢复）。
+#[tauri::command]
+fn retry_failed_branches(state: tauri::State<'_, Arc<AppState>>) -> Result<usize, String> {
+    state.audio_engine.retry_failed_branches()
 }
 
 /// 分路最终实际响度（端点级 × 引擎级）—— UI 提示用。
@@ -1452,6 +1601,12 @@ fn main() {
     let args_skip_warmup = args.iter().any(|a| a == "--no-warmup");
     let args_no_session = args.iter().any(|a| a == "--no-session");
     let args_no_telemetry = args.iter().any(|a| a == "--no-telemetry");
+    // 因素分解用：不启动音频数据面（隔离 puller + 渲染线程 + PI 循环的 CPU 贡献）。
+    //
+    // 与 `--no-session`（隔离 WASAPI 会话枚举）同性质、同一命名风格 ——
+    // 归因靠测量不靠类比（铁律 15）。常驻 CPU 采样必须能这样拆开，
+    // 否则"涨了多少是数据面造成的"只是猜测。
+    let args_no_audio = args.iter().any(|a| a == "--no-audio-data");
     // M6 挂账 4：UI 点验模式。
     //
     // 启动 GUI → 等前端就绪 → **在真实前端里**调用 DSP 的 IPC 命令
@@ -1620,6 +1775,11 @@ fn main() {
             set_endpoint_mute,
             get_endpoint_mute,
             probe_system_audio,
+            // ---- P0-A：音频数据面（虚拟线缆 → 多物理设备）----
+            get_audio_engine_status,
+            set_audio_targets,
+            restart_audio_engine,
+            retry_failed_branches,
         ])
         .manage(Arc::new(AppState {
             wm: wm.clone(),
@@ -1634,6 +1794,9 @@ fn main() {
             // 用 Mutex<Option<..>> 而不是在 setup 里 manage 一次，
             // 是因为 AppState 已经在 manage 里被 move 走了，无法再追加字段。
             virt_audio: Mutex::new(None),
+            // P0-A：数据面引擎在这里创建（未启动 = "尚未启动"状态），
+            // 真正 start 在 setup 里 `virtual_audio::start()` 之后。
+            audio_engine: Arc::new(audio_engine::AudioEngine::new()),
         }))
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1731,6 +1894,132 @@ fn main() {
                 if let Ok(mut g) = st.virt_audio.lock() {
                     *g = Some(subsystem);
                 };
+
+                // ---- P0-A：等虚拟音频就绪后再启动音频数据面 ----
+                //
+                // # 为什么必须等 Ready 而不是直接 start
+                //
+                // `virtual_audio::start()` 把 attach 丢进了后台线程
+                //（`usbip attach` 1–3 秒/条），返回时状态通常还是 `Starting`。
+                // 此时 Windows 里那 4 个端点**还没出现**，
+                // `enumerate_render_endpoints()` 只能看到别的设备 ——
+                // 数据面会接错设备（甚至一条都接不上）。
+                //
+                // # 为什么放到独立线程
+                //
+                // Ready 要等 1–6 秒，阻塞 `setup` 会让窗口/托盘迟迟不出现
+                // （冷启动首帧指标直接崩，PRD 红线 200ms）。
+                // 所以这里轮询状态，就绪后才真正 start 数据面。
+                let engine = Arc::clone(&st.audio_engine);
+                if args_no_audio {
+                    eprintln!("[audio] --no-audio-data：数据面已禁用（因素分解用）");
+                } else {
+                std::thread::Builder::new()
+                    .name("submixr-audio-boot".into())
+                    .spawn(move || {
+                        let deadline = Instant::now() + Duration::from_secs(30);
+                        let registry = {
+                            let st2 = Arc::clone(&st);
+                            loop {
+                                let (status, reg) = {
+                                    let guard = st2.virt_audio.lock();
+                                    match guard {
+                                        Ok(g) => match g.as_ref() {
+                                            Some(s) => (Some(s.status()), s.registry()),
+                                            None => (None, None),
+                                        },
+                                        Err(p) => {
+                                            let g = p.into_inner();
+                                            match g.as_ref() {
+                                                Some(s) => (Some(s.status()), s.registry()),
+                                                None => (None, None),
+                                            }
+                                        }
+                                    }
+                                };
+                                match status {
+                                    // 就绪 → 立即接管
+                                    Some(s) if s.is_available() => break reg,
+                                    // 明确失败 → 不空等，直接降级并说清原因
+                                    Some(
+                                        virtual_audio::VirtualAudioStatus::DriverMissing
+                                        | virtual_audio::VirtualAudioStatus::AttachFailed { .. }
+                                        | virtual_audio::VirtualAudioStatus::ServerFailed { .. },
+                                    ) => {
+                                        eprintln!(
+                                            "[audio] 虚拟音频不可用，数据面不启动（不影响其它功能）"
+                                        );
+                                        return;
+                                    }
+                                    // 还在启动 / 尚未写入 → 继续等
+                                    _ => {}
+                                }
+                                if Instant::now() >= deadline {
+                                    eprintln!("[audio] 等虚拟音频就绪超时（30s），数据面不启动");
+                                    return;
+                                }
+                                std::thread::sleep(Duration::from_millis(150));
+                            }
+                        };
+
+                        let Some(registry) = registry else {
+                            eprintln!("[audio] 拿不到设备注册表，数据面不启动");
+                            return;
+                        };
+                        // 幂等：已在跑就直接返回（例如用户先点了「重新检测」）
+                        match engine.start(&registry) {
+                            Ok(()) => {
+                                // 给渲染线程一点时间完成 Initialize（含退避重试首轮）
+                                std::thread::sleep(Duration::from_millis(400));
+                                let s = engine.status();
+                                // ★ 诚实日志：就绪数 / 总数，而不是"已启动 N 条"
+                                // （真机验收抓到过「✅ 8 条」而实际 7 条工作的谎报）
+                                if s.failed_branches == 0 {
+                                    eprintln!(
+                                        "[audio] ✅ 数据面已就绪：{}/{} 条分支，音源「{}」",
+                                        s.ready_branches,
+                                        s.branches.len(),
+                                        s.source_label
+                                    );
+                                } else {
+                                    eprintln!(
+                                        "[audio] ⚠️ 数据面 {}/{} 条分支就绪（{} 条失败），音源「{}」",
+                                        s.ready_branches,
+                                        s.branches.len(),
+                                        s.failed_branches,
+                                        s.source_label
+                                    );
+                                }
+                                eprintln!(
+                                    "[audio]    默认目标依据：{}，排除自有虚拟设备 {} 个",
+                                    s.default_source, s.excluded_own
+                                );
+                                for b in &s.branches {
+                                    match (&b.state[..], &b.error) {
+                                        ("failed", Some(e)) => {
+                                            eprintln!("[audio]    · ❌ {} —— {e}", b.label)
+                                        }
+                                        ("running", _) => eprintln!(
+                                            "[audio]    · ✅ {}{}  ({})",
+                                            b.label,
+                                            if b.is_default_derived { "（系统默认）" } else { "" },
+                                            b.format
+                                        ),
+                                        (st, _) => eprintln!("[audio]    · ⏳ {}  ({st})", b.label),
+                                    }
+                                }
+                                if let Some(n) = &s.notice {
+                                    eprintln!("[audio]    ⚠️ {n}");
+                                }
+                            }
+                            Err(e) => {
+                                // 降级：程序照常运行，UI 会显示原因（绝不 panic）
+                                eprintln!("[audio] ⚠️ 数据面未启动：{e}");
+                            }
+                        }
+                    })
+                    .ok();
+                }
             }
 
             // ---- 冷启动首帧测量 → 然后进入常驻 ----
@@ -2723,6 +3012,32 @@ fn auto_run(h: &tauri::AppHandle, mode: &str, verbose: bool) {
                 Err(e) => eprintln!("[peaks] ❌ {e}"),
             }
         }
+        // ---- M11：电平采集验收（P1-A）----
+        //
+        // 这两个模式是 `session::dump_meters` / `session::bench_meter` 的 CLI 入口。
+        // 之前只有 `#[ignore]` 测试能触发，真机验收时不好用 —— 用 CLI 更方便：
+        //
+        //   submixr-desktop.exe --auto dump-meters --secs 3
+        //   submixr-desktop.exe --auto bench-meter --iters 2000
+        //
+        // ⚠️ 真机验证的正确流程（踩过的坑，别重犯）：
+        //   `cargo test --release` 本身要编译 30s+，如果同时放一段 20s 的音轨，
+        //   等测试真正跑起来音轨早结束了 → 恒读到 0，会误判成「电平采集坏了」。
+        //   正确做法：先 `cargo test --release --no-run` 编译好，再直接跑
+        //   `target\release\submixr-desktop.exe --auto dump-meters`，音源同步起播。
+        "dump-meters" => {
+            let secs: u64 = std::env::args().position(|a| a == "--secs")
+                .and_then(|i| std::env::args().nth(i+1))
+                .and_then(|v| v.parse().ok()).unwrap_or(3);
+            eprintln!("{}", session::dump_meters(secs));
+        }
+        "bench-meter" => {
+            let iters: u32 = std::env::args().position(|a| a == "--iters")
+                .and_then(|i| std::env::args().nth(i+1))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(2000);
+            eprintln!("{}", session::bench_meter(iters));
+        }
         // 清理测试残留：把某 pid 恢复为系统默认
         "policy-restore" => {
             let pid: u32 = std::env::args()
@@ -2991,6 +3306,163 @@ fn auto_run(h: &tauri::AppHandle, mode: &str, verbose: bool) {
             window::show_popover(h);
             std::thread::sleep(Duration::from_millis(800));
             window::hide_popover(h);
+        }
+        // 【P0-A】音频数据面真机验收：证明「播放环的数据真的被取出来送到物理设备」。
+        //
+        // # 判据（必须可证伪，不能只看"引擎启动了"）
+        //
+        // 1. `running == true` 且分支数 > 0
+        // 2. `source_bytes_read > 0` —— 播放环里**真的读到了字节**
+        //    （需要有应用在往虚拟线缆里推数据；没有就是环境限制，如实报）
+        // 3. `consumed_bytes > 0` —— 这些字节**真的被渲染线程交给 WASAPI 了**
+        // 4. `excluded_own` 记录（本轮太阳多虚拟设备都在 Windows 里时才有值）
+        "audio-engine" => {
+            let st = h.state::<Arc<AppState>>();
+            let secs: u64 = std::env::args()
+                .position(|a| a == "--secs")
+                .and_then(|i| std::env::args().nth(i + 1))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(10);
+
+            eprintln!("[audio] === P0-A 数据面真机验收 ===");
+
+            // ---- 阶段 1：确认端点已在 Windows 里枚举出来 ----
+            let eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+            let own = eps
+                .iter()
+                .filter(|e| audio_engine::is_our_endpoint_name(e.name()))
+                .count();
+            eprintln!(
+                "[audio] 阶段1 渲染端点 {} 个（其中自有虚拟设备 {own} 个）",
+                eps.len()
+            );
+
+            // ---- 阶段 2：等引擎把分支接起来 ----
+            let mut started = false;
+            for i in 0..120 {
+                let stt = st.audio_engine.status();
+                if stt.running && !stt.branches.is_empty() {
+                    eprintln!(
+                        "[audio] 阶段2 ✅ 引擎已启动（等了 {:.1}s）：{}/{} 条分支就绪，音源「{}」",
+                        i as f64 * 0.25,
+                        stt.ready_branches,
+                        stt.branches.len(),
+                        stt.source_label
+                    );
+                    eprintln!(
+                        "[audio]    默认目标依据：{}，排除自有虚拟设备 {} 个",
+                        stt.default_source, stt.excluded_own
+                    );
+                    for b in &stt.branches {
+                        eprintln!(
+                            "[audio]    [{}] {}  state={} 默认推导={} 尝试{}次{}",
+                            b.index,
+                            b.label,
+                            b.state,
+                            b.is_default_derived,
+                            b.attempts,
+                            b.error.as_ref().map(|e| format!(" 错误={e}")).unwrap_or_default()
+                        );
+                    }
+                    if let Some(n) = &stt.notice {
+                        eprintln!("[audio]    ⚠️ {n}");
+                    }
+                    started = true;
+                    break;
+                }
+                if let Some(r) = &stt.reason {
+                    if i == 0 {
+                        eprintln!("[audio] 阶段2 当前状态：{r}");
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if !started {
+                let stt = st.audio_engine.status();
+                eprintln!(
+                    "[audio] ❌ 阶段2 数据面未启动：{}",
+                    stt.reason.unwrap_or_else(|| "原因未知".into())
+                );
+                eprintln!("[audio] === 验收结束（未通过）===");
+                std::thread::sleep(Duration::from_millis(300));
+                return;
+            }
+
+            // ---- 阶段 3：观测数据真的流动 ----
+            eprintln!(
+                "[audio] 阶段3 观测 {secs}s：需要有用应用往「Submixr Virtual Audio 01」推数据",
+            );
+            eprintln!("[audio]        （在 Windows 声音里把播放器输出选成它，或运行 --tone）");
+            let base = st.audio_engine.status();
+            let base_read = base.source_bytes_read;
+            let base_consumed: u64 = base.branches.iter().map(|b| b.consumed_bytes).sum();
+
+            let deadline = Instant::now() + Duration::from_secs(secs);
+            let mut last_print = Instant::now();
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(200));
+                if last_print.elapsed() >= Duration::from_secs(2) {
+                    last_print = Instant::now();
+                    let s = st.audio_engine.status();
+                    let consumed: u64 = s.branches.iter().map(|b| b.consumed_bytes).sum();
+                    let under: u64 = s.branches.iter().map(|b| b.underflows).sum();
+                    eprintln!(
+                        "[audio]   读源 {:>8} B  消耗 {:>8} B  音源积压 {:>6} B  活跃{}  下溢 {}  自有排除 {}",
+                        s.source_bytes_read,
+                        consumed,
+                        s.source_buffered,
+                        if s.source_active { "是" } else { "否" },
+                        under,
+                        s.excluded_own
+                    );
+                }
+            }
+
+            let s = st.audio_engine.status();
+            let read = s.source_bytes_read - base_read;
+            let consumed: u64 = s.branches.iter().map(|b| b.consumed_bytes).sum();
+            let consumed_delta = consumed - base_consumed;
+
+            eprintln!();
+            eprintln!("[audio] === 判定 ===");
+            eprintln!("[audio] 1. 引擎运行          : {}", if s.running { "✅" } else { "❌" });
+            eprintln!(
+                "[audio] 2. 分支数 {}        : {}",
+                s.branches.len(),
+                if s.branches.is_empty() { "❌" } else { "✅" }
+            );
+            eprintln!(
+                "[audio] 3. 播放环读到字节 {read} : {}",
+                if read > 0 {
+                    "✅ 虚拟线缆→fanout 已通"
+                } else {
+                    "⚠️ 0 —— 无应用向虚拟线缆推数据（环境限制，非链路故障）"
+                }
+            );
+            eprintln!(
+                "[audio] 4. 渲染线程交出 {consumed_delta} : {}",
+                if consumed_delta > 0 {
+                    "✅ fanout→物理设备 已通"
+                } else {
+                    "⚠️ 0 —— 同上，无音源时不会有数据"
+                }
+            );
+            for b in &s.branches {
+                eprintln!(
+                    "[audio]    [{}] {} 水{:.0}% 写{} 耗{} 下溢{} 上溢{} 线程{}",
+                    b.index,
+                    b.label,
+                    b.fill_ratio * 100.0,
+                    b.written_bytes,
+                    b.consumed_bytes,
+                    b.underflows,
+                    b.overflows,
+                    if b.running { "活" } else { "停" }
+                );
+            }
+            eprintln!("[audio] === 验收结束 ===");
+            std::thread::sleep(Duration::from_millis(300));
+            h.exit(0);
         }
         // 展开但**立刻停 rAF**：隔离"rAF 循环在跑"这一单一变量
         "expanded-frozen" => {

@@ -5,6 +5,13 @@
 #   2. 生成 THIRD_PARTY_NOTICES.md（复用 M7-A 的许可证扫描结果）
 #   3. 调 makensis 编译安装包
 #
+# ★ 铁律 19（用户可见字符串单一来源）
+#   本脚本生成的 README.txt 里**不写任何设备名字面量**。
+#   设备名一律从 crates/submixr-virt/src/branding.rs 解析
+#   （DEVICE_PREFIX + PRODUCT_KIND + 两位线缆号 = product_name(n)），
+#   并在组装前用**产物 exe 反查**该名字确实存在 —— 解析失败或对不上就硬失败，
+#   而不是悄悄写一个和产品注册名不一致的 README（这正是本脚本上一版的缺陷）。
+#
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\build-installer.ps1
 #   powershell ... -File .\build-installer.ps1 -SkipBuild     # 跳过 cargo build
@@ -13,6 +20,7 @@
 
 param(
     [switch]$SkipBuild,
+    [switch]$SkipFrontend,
     [string]$NSISPath = '',
     [string]$Version = '0.1.0'
 )
@@ -31,6 +39,102 @@ $AppExe = Join-Path $SrcTauri 'target\release\submixr-desktop.exe'
 function Write-Step { param([string]$Message) Write-Host "`n>>> $Message" -ForegroundColor Cyan }
 function Write-Ok { param([string]$Message) Write-Host "    OK  $Message" -ForegroundColor Green }
 function Write-Warn2 { param([string]$Message) Write-Host "    !!  $Message" -ForegroundColor Yellow }
+function Write-Fail { param([string]$Message) Write-Host "    XX  $Message" -ForegroundColor Red }
+
+# ─────────────────── 写文本文件（编码必须确定）───────────────────
+#
+# 为什么不用 `Set-Content -Encoding UTF8`：
+#   这个参数在 Windows PowerShell 5.1 与 PowerShell 7 下**语义不同** ——
+#   5.1 写 UTF-8 **带 BOM**，7.x 写 UTF-8 **不带 BOM**。
+#   本脚本的用法注释同时给了 powershell.exe 和 pwsh，所以用 -Encoding UTF8
+#   会让同一个脚本在不同宿主下产出不同字节的文件。
+#   实测：上一版 README.txt 是带 BOM 的（PS 5.1 产出），本次在 pwsh 7.5 下
+#   重跑后变成无 BOM —— 面向中文 Windows 用户用记事本打开时可能乱码。
+#
+# 所以这里自己写字节：**始终 UTF-8 with BOM**（Windows 记事本/写字板对
+# 无 BOM 的 UTF-8 中文仍可能按 ANSI 解释）。
+function Write-Utf8BomFile {
+    param([string]$Path, [string]$Content)
+    $enc = New-Object System.Text.UTF8Encoding($true)   # $true = 带 BOM
+    [System.IO.File]::WriteAllText($Path, $Content, $enc)
+}
+
+# ─────────────────── 设备名解析（铁律 19：单一来源）───────────────────
+#
+# 为什么在构建脚本里解析 Rust 源码，而不是在这里再写一遍常量：
+#   上一版 README.txt 写死 "Virtual Cable 01"，而产品实际注册的设备名是
+#   "Submixr Virtual Audio 01"。用户在声音设置里找不到 README 说的名字 ——
+#   这不是笔误，是「同一字符串两处维护」的必然结果。
+#   所以这里**只读取** branding.rs，不复制它的值。
+#
+# 解析对象（crates/submixr-virt/src/branding.rs）：
+#   pub const DEVICE_PREFIX: &str = "Submixr";
+#   const PRODUCT_KIND: &str = "Virtual Audio";
+#   fn product_name(n) -> format!("{DEVICE_PREFIX} {PRODUCT_KIND} {n:02}")
+#
+# 取舍：为什么不用正则硬啃 Rust 全文
+#   只要上面两条 `const` 的书写形式不变就能解析；若将来改写成 `concat!` 之类，
+#   这里会**明确报错并打印文件路径**，让维护者立刻知道要改哪儿 ——
+#   宁可构建失败，也不要生成一个名字对不上的 README。
+function Get-BrandingConst {
+    param([string]$Source, [string]$Name)
+
+    # 匹配： [pub] const NAME: &['static] str = "VALUE";
+    # 允许 pub 缺省、允许 &'static str、允许额外空白。
+    $pattern = '(?m)^\s*(?:pub\s+)?const\s+' + [regex]::Escape($Name) +
+               '\s*:\s*&(?:\s*''\w+\s*)?str\s*=\s*"(?<v>(?:[^"\\]|\\.)*)"\s*;'
+    $m = [regex]::Match($Source, $pattern)
+    if (-not $m.Success) { return $null }
+    return $m.Groups['v'].Value
+}
+
+$BrandingRs = Join-Path $RepoRoot 'crates\submixr-virt\src\branding.rs'
+Write-Step "解析设备名（单一来源：crates\submixr-virt\src\branding.rs）"
+
+if (-not (Test-Path $BrandingRs)) {
+    Write-Fail "找不到品牌定义文件：$BrandingRs"
+    Write-Fail '  README.txt 里的设备名必须来自它，拒绝生成可能过时的文案。'
+    exit 1
+}
+
+$brandingSrc = Get-Content $BrandingRs -Raw -Encoding UTF8
+$DevicePrefix = Get-BrandingConst -Source $brandingSrc -Name 'DEVICE_PREFIX'
+$ProductKind = Get-BrandingConst -Source $brandingSrc -Name 'PRODUCT_KIND'
+
+if (-not $DevicePrefix -or -not $ProductKind) {
+    Write-Fail "无法从 $BrandingRs 解析出 DEVICE_PREFIX / PRODUCT_KIND"
+    Write-Fail "  DEVICE_PREFIX = $(if ($DevicePrefix) { "'$DevicePrefix'" } else { '<未找到>' })"
+    Write-Fail "  PRODUCT_KIND  = $(if ($ProductKind) { "'$ProductKind'" } else { '<未找到>' })"
+    Write-Fail '  请检查 branding.rs 里这两个常量的书写形式是否变成了本脚本不认识的样子。'
+    exit 1
+}
+
+# product_name(n) 的规则："{DEVICE_PREFIX} {PRODUCT_KIND} {NN}"（两位数字）
+# 这里只用于 README 举例（01 号线缆），真正的线缆号由产品运行时决定。
+function Format-DeviceName {
+    param([int]$CableNumber)
+    return '{0} {1} {2:D2}' -f $DevicePrefix, $ProductKind, $CableNumber
+}
+
+$DeviceName01 = Format-DeviceName -CableNumber 1
+$DeviceName02 = Format-DeviceName -CableNumber 2
+Write-Ok "DEVICE_PREFIX = '$DevicePrefix'  PRODUCT_KIND = '$ProductKind'"
+Write-Ok "示例设备名   = '$DeviceName01' / '$DeviceName02'"
+
+# ── 交叉校验：解析出来的名字必须真的在产物 exe 里 ──
+#
+# 为什么要多这一步：
+#   branding.rs 里 product_name() 的**拼接格式**是代码逻辑（"{P} {K} {n:02}"），
+#   只解析常量拿不到格式。若将来格式变（例如加中划线），常量解析仍然成功，
+#   README 却会再次与产品不符。用 exe 做一次存在性反查，能把这类漂移挡住。
+#   注意：Rust 的 &str 常量以 UTF-8 形式进二进制，因此用 UTF-8 探测。
+function Test-ExeContainsString {
+    param([string]$ExePath, [string]$Needle)
+    if (-not (Test-Path $ExePath)) { return $null }   # null = 无法判定
+    $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $ExePath))
+    $utf8 = [System.Text.Encoding]::UTF8.GetString($bytes)
+    return $utf8.Contains($Needle)
+}
 
 # ─────────────────────────── 1. 找 makensis ───────────────────────────
 Write-Step '定位 makensis（NSIS 编译器）'
@@ -60,6 +164,33 @@ if (-not $makensis) {
 Write-Ok "makensis = $makensis"
 
 # ─────────────────────────── 2. 构建 exe（可选）───────────────────────────
+#
+# ★ 前端必须先构建：本安装包分发的是 **编译进 exe 的前端**（tauri.conf.json
+#   的 frontendDist=../dist，由 tauri-build 在编译期嵌入）。
+#   教训：上一版安装包是 15:33 的产物，而 M9/M10 的前端改动在 17:21 才编译进
+#   target\release\submixr-desktop.exe —— 即「有人重编了 exe，却没人重跑安装器」，
+#   或「重跑了安装器但 dist 是旧的」。两种都会让分发物落后于源码。
+#   所以出包前一律重跑 vite build，除非显式 -SkipFrontend。
+if (-not $SkipBuild -and -not $SkipFrontend) {
+    Write-Step '构建前端（npm run build）'
+    Push-Location $DesktopDir
+    try {
+        # vite build 会清空并重写 dist，保证嵌入的是一致快照（不会新旧文件混杂）
+        & npm run build
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host 'npm run build 失败' -ForegroundColor Red
+            exit 1
+        }
+        Write-Ok 'frontend dist 已重建'
+    } finally {
+        Pop-Location
+    }
+} elseif (-not $SkipFrontend) {
+    Write-Warn2 '跳过前端构建（-SkipBuild）'
+} else {
+    Write-Warn2 '跳过前端构建（-SkipFrontend），将打包现有 dist'
+}
+
 if (-not $SkipBuild) {
     Write-Step '构建 Tauri 应用（rustup run 1.95 cargo build --release）'
     # Cargo.toml 里注明必须用 1.95：tauri-build 2.6.3 要求 rustc >= 1.89，
@@ -85,6 +216,22 @@ if (-not (Test-Path $AppExe)) {
 }
 $exeSize = [math]::Round((Get-Item $AppExe).Length / 1MB, 2)
 Write-Ok "主程序 $AppExe ($exeSize MB)"
+
+# ── 设备名一致性交叉校验（解析值 ←→ 真实 exe）──
+#
+# 找不到 exe 里的名字时**硬失败**：说明 README 会写出产品注册名之外的东西，
+# 这正是本次要修的缺陷。用 -SkipBuild 打完包才发现名字不对会更贵。
+$nameInExe = Test-ExeContainsString -ExePath $AppExe -Needle $DeviceName01
+if ($null -eq $nameInExe) {
+    Write-Warn2 "无法读取 $AppExe，跳过设备名反查"
+} elseif ($nameInExe) {
+    Write-Ok "设备名反查通过：exe 内含 '$DeviceName01'"
+} else {
+    Write-Fail "设备名反查失败：$AppExe 里找不到 '$DeviceName01'"
+    Write-Fail '  README.txt 里写的设备名将与产品实际注册的名字不一致。'
+    Write-Fail '  可能原因：branding.rs 的 product_name() 拼接格式变了，或 exe 是旧的。'
+    exit 1
+}
 
 # ─────────────────────────── 3. 组装 dist_stage ───────────────────────────
 Write-Step "组装 dist_stage → $Stage"
@@ -153,6 +300,16 @@ if (Test-Path $driverSrc) {
 }
 
 # 3.4 README（安装后可见）
+#
+# ★ 这里**不允许出现设备名字面量** —— 一律用上面从 branding.rs 解析出的
+#   $DeviceName01 / $DeviceName02。铁律 19：用户可见字符串单一来源。
+#
+# 功能可用性表必须与产品实际能力一致（不要写"支持"而实际没接线）：
+#   判据来自 内部状态核查 §3 + 本次复跑确认：
+#   src-tauri 中 read_playback_data / write_capture_data / NoiseSuppressor
+#   等数据面符号**代码命中 0 处** —— 虚拟端点能出现，但没有任何线程把
+#   播放环的数据送去物理设备。所以在"同音源多设备输出"上标注实际状态，
+#   而不是照着里程碑名字写"可用"。
 @"
 Submixr ${Version}
 ====================
@@ -162,9 +319,14 @@ Submixr ${Version}
 ## 快速开始
 
 1. 启动 Submixr（托盘图标常驻）
-2. 首次启动自动创建 2 条虚拟音频线缆
-3. 在 Windows 声音设置里选择 "Virtual Cable 01" 作为输出设备
+2. 首次启动自动创建 2 条虚拟音频线缆（设备名 ${DeviceName01}、${DeviceName02}）
+3. 在 Windows 声音设置里选择 "${DeviceName01}" 作为输出设备
 4. 在 Submixr 里把该线缆路由到你的耳机 / 音箱 / 蓝牙设备
+
+> 设备名说明：Windows 声音设置里显示的名称形如
+> "${DeviceName01}"（以 "${DevicePrefix}" 开头）。
+> 若声音设置里看不到它，请确认虚拟音频驱动已安装：
+> 托盘菜单会显示驱动状态，也可重新运行安装程序勾选驱动组件。
 
 ## 功能可用性
 
@@ -173,8 +335,11 @@ Submixr ${Version}
 | 单应用音量 / 静音 | 可用 | 可用 |
 | 单应用换输出设备 | 可用 | 可用 |
 | EQ | 可用 | 可用（仅受管路径） |
-| 同音源多设备输出 | 可用 | 不可用 |
-| 虚拟麦克风降噪 | 可用 | 不可用（仅本地试听） |
+| 同音源多设备输出 | **部分可用**：虚拟音频端点会被创建，但音频数据面尚未接线，暂不保证出声 | 不可用 |
+| 虚拟麦克风降噪 | **部分可用**：同上，采集侧尚未接线 | 不可用（仅本地试听） |
+
+> 上表如实反映 ${Version} 的状态。"部分可用"是本版本已知限制，
+> 不是安装失败 —— 单应用控音 / 路由 / EQ 不受影响，可正常使用。
 
 ## 【重要】关于 USB 设备瞬断
 
@@ -204,7 +369,7 @@ Submixr ${Version}
 
 Submixr 本体：GPL-3.0
 第三方组件：见 THIRD_PARTY_NOTICES.md
-"@ | Set-Content -Path (Join-Path $Stage 'README.txt') -Encoding UTF8
+"@ | ForEach-Object { Write-Utf8BomFile -Path (Join-Path $Stage 'README.txt') -Content $_ }
 Write-Ok 'README.txt'
 
 # 3.5 第三方声明（从 M7-A 的许可证扫描生成）
@@ -238,7 +403,7 @@ if (Test-Path $licensesCsv) {
         $lic = $row.license
         [void]$sb.AppendLine("| $name | $ver | $lic |")
     }
-    $sb.ToString() | Set-Content -Path $noticesPath -Encoding UTF8
+    Write-Utf8BomFile -Path $noticesPath -Content $sb.ToString()
     Write-Ok "THIRD_PARTY_NOTICES.md（$($rows.Count) 个组件，来自 out\m7a\licenses.csv）"
 } else {
     @"
@@ -251,18 +416,19 @@ if (Test-Path $licensesCsv) {
 - Virtual Cables 0.5.13 — BSD-2-Clause（参考实现）
 - Tauri 2.11 — MIT OR Apache-2.0
 - 完整清单请运行 M7-A 的 license_scan.ps1 生成
-"@ | Set-Content -Path $noticesPath -Encoding UTF8
+"@ | ForEach-Object { Write-Utf8BomFile -Path $noticesPath -Content $_ }
     Write-Warn2 'THIRD_PARTY_NOTICES.md 为占位版本（缺 licenses.csv）'
 }
 
 # 3.6 LICENSE
 $licenseSrc = Join-Path $RepoRoot 'LICENSE'
 if (Test-Path $licenseSrc) {
+    # 仓库根的 LICENSE 原样复制（字节不动），不重新编码
     Copy-Item $licenseSrc (Join-Path $Stage 'LICENSE.txt') -Force
     Write-Ok 'LICENSE.txt'
 } else {
-    'Submixr 本体采用 GPL-3.0-only 许可证。完整文本见 https://www.gnu.org/licenses/gpl-3.0.txt' |
-        Set-Content -Path (Join-Path $Stage 'LICENSE.txt') -Encoding UTF8
+    Write-Utf8BomFile -Path (Join-Path $Stage 'LICENSE.txt') `
+        -Content 'Submixr 本体采用 GPL-3.0-only 许可证。完整文本见 https://www.gnu.org/licenses/gpl-3.0.txt'
     Write-Warn2 'LICENSE.txt 为占位（仓库根无 LICENSE 文件）'
 }
 

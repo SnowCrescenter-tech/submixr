@@ -22,8 +22,8 @@
    */
   import { api } from "../lib/api";
   import type { AppRow, EndpointItem, ProfileSummary, SystemAudioSupport } from "../lib/api";
-  import { onTick, gatedInterval } from "../lib/ticker";
-  import { decodeMeterFrame } from "../lib/telemetry";
+  import { gatedInterval } from "../lib/ticker";
+  import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
   import AppCard from "./AppCard.svelte";
   import MeterBar from "./MeterBar.svelte";
   import Onboarding from "./Onboarding.svelte";
@@ -37,8 +37,6 @@
   let { drawerOpen, onToggleDrawer }: Props = $props();
 
   let apps = $state<AppRow[]>([]);
-  let outPeak = $state(0);
-  let micPeak = $state(0);
   let showOnboarding = $state(false);
   let loadError = $state<string | null>(null);
   let perf = $state<string>("");
@@ -347,22 +345,28 @@
     return stop;
   });
 
-  // ---- 电平帧：挂受控循环 ----
-  let lastPoll = 0;
-  onTick(async (now) => {
-    if (now - lastPoll < 60) return;
-    lastPoll = now;
-    try {
-      const buf = await api.pollMeter();
-      if (!buf || buf.byteLength < 16) return;
-      const f = decodeMeterFrame(buf);
-      if (f) {
-        outPeak = f.outputPeak;
-        micPeak = f.micPeak;
-      }
-    } catch {
-      /* 轮询失败不影响 UI */
-    }
+  // ---- 电平帧：由 `telemetry.ts` 模块级轮询写入普通对象 ----
+  //
+  // ★ 这里**故意没有任何峰值状态**。
+  //
+  // 原实现是 `let outPeak = $state(0)` + 每帧 `outPeak = f.outputPeak`：
+  // 60Hz 写 `$state` 会让 Svelte 重算 `$derived` 并对整棵组件树做 DOM diff
+  // —— `MeterBar.svelte` 文件头记录的实测后果是 **104% 单核**。
+  // 只是因为峰值恒为 0 时 diff 无变化，这个 bug 一直被掩盖。
+  //
+  // 现在：数据进 `meterStore`（普通对象），`MeterBar` 自己 `onTick` 读并发
+  // 直写 `element.style`。**两者都不经过响应式系统**。
+  //
+  // 轮询本身也搬进了 `telemetry.ts`（`ingestMeterFrame`），
+  // 避免「多个消费者各自轮询」把 IPC 打爆。
+  $effect(() => {
+    // 受可见性门控：窗口隐藏时完全停表（铁律：隐藏态 CPU 红线）
+    const stop = gatedInterval(() => {
+      api.pollMeter().then(ingestMeterFrame).catch(() => {
+        /* 轮询失败不影响 UI */
+      });
+    }, POLL_MS);
+    return stop;
   });
 
   // 性能自证（每 5s 刷一次显示）
@@ -468,7 +472,7 @@
 
         <!-- 3px 输出电平条 -->
         <div class="mt-1.5">
-          <MeterBar value={outPeak} height={3} tone="output" />
+          <MeterBar source="output" height={3} tone="output" />
         </div>
 
         <!-- 麦克风区 -->
@@ -511,7 +515,7 @@
         </div>
 
         <div class="mt-1.5">
-          <MeterBar value={micPeak} height={3} tone="mic" />
+          <MeterBar source="mic" height={3} tone="mic" />
         </div>
       </header>
 

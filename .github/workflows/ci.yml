@@ -1,0 +1,196 @@
+# Submixr CI 门禁（Windows / GitHub Actions）
+#
+# 本地等价入口：`pwsh -File scripts/ci.ps1`（5 项门禁，逐项计时 + 汇总）。
+# 本 workflow 的步骤顺序与那 5 项**一一对应**，唯一差异是 CI 上每一步是独立
+# job/step，失败会立即截断（本地脚本是"失败继续跑、最后汇总"）。
+# 详细说明见 docs/CI与构建指南.md。
+#
+# --- 两个 workspace 是这个仓库最容易踩的坑 ---
+#   根 workspace            crates/submixr-{virt,audio,dsp}，rust-version=1.88，windows 0.62
+#   桌面端独立 workspace     apps/desktop/src-tauri（Cargo.toml 里有空 [workspace] 表），
+#                           tauri 2.x 要求 rustc >= 1.89、windows 0.61
+#   所以桌面端**必须**用 1.95 工具链，且**必须**在它自己的目录里跑 cargo。
+#
+# --- 为什么没有 `cargo build` 桌面端 ---
+#   1. 桌面端 test profile 已经会把 tauri 的编译期资源（tauri-codegen 嵌入 dist/、
+#      build.rs 走 tauri_build::build()）全部跑一遍，`cargo test --release` 相比
+#      `cargo build --release` 只多链接一个测试二进制，覆盖率等价而墙钟时间更短。
+#   2. 端到端 `tauri build`（出 NSIS 安装包）在 CI 上不可行也不必要：
+#      它需要 NSIS + 驱动二进制（installer/driver/*.sys|.cat|.inf 非公开产物），
+#      且整套安装/卸载验证需要真实声卡与管理员权限，属"真机交付"，不属于门禁。
+#      出包由 installer/build-installer.ps1 在真机上完成。
+#   3. 因此这里用 `cargo test --release` 而不是 `cargo build`。若将来要加打包校验，
+#      应另开 workflow 并跑自托管 runner。
+#
+# --- 顺序约束：前端必须早于桌面端 ---
+#   tauri.conf.json 的 build.frontendDist = "../dist"，而 tauri-codegen 在
+#   release/test 构建时会校验该目录存在，不存在直接 panic：
+#     The `frontendDist` configuration is set to `"../dist"` but this path doesn't exist
+#   `apps/desktop/dist/` 被 .gitignore 排除，所以干净 clone 上**必须先 npm run build**，
+#   否则桌面端 cargo test 连编译都过不去。本地 ci.ps1 有 Ensure-FrontendDist 自动补建，
+#   CI 上则显式把 frontend job 放在 desktop job 之前并 download/restore 产物。
+
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+# 同一分支的重复触发自动取消旧运行，省 CI 额度
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 让 cargo 输出稳定、可复制（与 scripts/ci.ps1 保持一致）
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: '0'
+  # 桌面端 workspace 使用的小版本工具链；见文件头说明
+  DESKTOP_TOOLCHAIN: 1.95-x86_64-pc-windows-msvc
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # [3/5 的前置] 前端构建：必须先于桌面端（见文件头"顺序约束"）
+  # ---------------------------------------------------------------------------
+  frontend:
+    name: 前端构建（vite）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: 安装依赖
+        working-directory: apps/desktop
+        shell: pwsh
+        run: |
+          # package-lock.json 若未入库就退回 npm install
+          if (Test-Path package-lock.json) { npm ci } else { npm install --no-audit --no-fund }
+
+      - name: 构建前端
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm run build
+
+      # dist/ 是 gitignore 的，桌面端 job 需要它才能编译
+      - name: 上传 dist 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: apps/desktop/dist
+          retention-days: 3
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # [1/5] 根 workspace 测试
+  # ---------------------------------------------------------------------------
+  root-tests:
+    name: 根 workspace 测试
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 与本地一致：根 workspace 走默认 stable（当前 1.88），不去动它
+      - name: 安装 Rust 工具链（stable）
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: 缓存 cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          # 两个 workspace 的 target 目录不同，共享同一个 ~/.cargo 缓存
+          workspaces: '. -> target'
+
+      - name: cargo test --workspace --release
+        shell: pwsh
+        # 注意：根 workspace 里有 3 个基于 wall-clock 的实时性测试，机器满载会假失败。
+        # 本地 ci.ps1 有自动重试；CI runner 是独占的，通常不会触发。
+        # 若这里偶发失败，先看失败名是否在下面这 3 个里：
+        #   fanout::tests::engine_start_stop_lifecycle
+        #   fanout::tests::source_underrun_is_counted
+        #   mic_chain::tests::wait_until_running_succeeds_when_set
+        run: cargo test --workspace --release --locked
+
+  # ---------------------------------------------------------------------------
+  # [2/5] 桌面端测试（独立 workspace + 1.95 工具链）
+  # ---------------------------------------------------------------------------
+  desktop-tests:
+    name: 桌面端测试（1.95 工具链）
+    runs-on: windows-latest
+    needs: frontend # 必须先拿到 dist/，见文件头"顺序约束"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载前端产物
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: apps/desktop/dist
+
+      - name: 安装 1.95 工具链（桌面端专用）
+        uses: dtolnay/rust-toolchain@master
+        with:
+          # 桌面端 tauri-build 2.6.x / tauri-utils 2.9.x 要求 rustc >= 1.89；
+          # 根 workspace 的 rust-version=1.88 不能用于这里。
+          toolchain: ${{ env.DESKTOP_TOOLCHAIN }}
+
+      - name: 缓存 cargo（桌面端 target）
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'apps/desktop/src-tauri -> target'
+          key: desktop-tauri
+
+      - name: cargo test --release（桌面端 workspace）
+        shell: pwsh
+        working-directory: apps/desktop/src-tauri
+        run: |
+          # 用 rustup run 锁定工具链：即使 shell 的默认 toolchain 变了也不会误用 1.88
+          rustup run $env:DESKTOP_TOOLCHAIN cargo test --release --locked
+
+  # ---------------------------------------------------------------------------
+  # [4/5] + [5/5] 许可门禁（cargo-deny）
+  # ---------------------------------------------------------------------------
+  licenses:
+    name: 许可合规（cargo-deny）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+
+      # 固定 cargo-deny 版本以复现本机实测（0.21.0）。deny.toml 的注释也写死了
+      # "配置格式针对 cargo-deny 0.21.0"。升级需同步改 deny.toml 并本地复验。
+      - name: 安装 cargo-deny 0.21.0
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.21.0
+
+      - name: 根 workspace 许可门禁
+        shell: pwsh
+        # 用法见 deny.toml 注释：只查许可（vulnerabilities/advisories 不在本门禁范围）
+        run: cargo deny check licenses
+
+      - name: 桌面端许可门禁（独立 workspace）
+        shell: pwsh
+        working-directory: apps/desktop/src-tauri
+        # 在该目录下运行会自动向上发现仓库根的 deny.toml，
+        # 其中 exceptions 已为 submixr-desktop 授权 GPL-3.0-only
+        run: cargo deny check licenses

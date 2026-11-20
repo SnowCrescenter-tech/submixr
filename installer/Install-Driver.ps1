@@ -122,6 +122,67 @@ function Get-Sha256Hex {
     }
 }
 
+# ── 0.9 解析 64 位 pnputil.exe（跨位数调用坑，2026-11-21 真机定位）──
+#
+# # 这个坑是什么（务必不要"简化"掉）
+#
+# NSIS 安装器是 **32 位（x86）进程**，它 fork 出来的 PowerShell 继承位数，
+# 在 WOW64 下运行。而 `pnputil.exe` **只存在于 64 位 System32，
+# SysWOW64 里没有对应副本**（它不是 WOW64 重定向的子系统程序）。
+#
+# 实测判据（同一份脚本，只改宿主位数）：
+#   64 位 PowerShell → `(Get-Command pnputil.exe)` 命中 C:\Windows\system32\pnputil.exe → exit 0
+#   32 位 PowerShell → `Get-Command` 返回 NOT FOUND → 调用处抛 CommandNotFoundException
+#
+# # 为什么这会造成"装完看不到虚拟声卡"
+#
+# 脚本设了 `$ErrorActionPreference = 'Stop'`，所以 `& pnputil.exe` 抛异常后
+# **在 `Exit-WithCode` 之前就崩了** → `driver-exit.txt` 根本没写出来
+# → NSIS 读不到退出码，只能判失败 → `USBIP_INSTALLED` 被写成 0
+# → 桌面端 `detect_driver_installed()` 判为「未安装」
+# → 虚拟音频子系统降级 `DriverMissing` → 核心功能整体不可用。
+#
+# 即：**一个路径解析问题，伪装成了「驱动装失败」。**
+# （这条与 `driver_status.rs` 那个"标记为 0 就短路"的放大器缺陷是两个独立问题，
+#   两者叠加才是完整的失效链；两处都已修。）
+#
+# 修法：显式走 `$env:SystemRoot\System32\` 拿 64 位副本。
+# 从 32 位进程访问 `C:\Windows\System32` 会被 WOW64 重定向到 SysWOW64，
+# 所以这里用 `Sysnative`（32 位进程访问真实 System32 的专用别名，
+# 64 位进程下不存在此别名）。两套路径依次尝试，确保任何宿主位数都能命中。
+function Resolve-PnPUtil {
+    $candidates = @()
+
+    # Sysnative：仅在 32 位进程下存在，指向真实 64 位 System32 —— 首选
+    if (-not [Environment]::Is64BitProcess) {
+        $candidates += (Join-Path $env:SystemRoot 'Sysnative\pnputil.exe')
+    }
+    # 64 位进程下 System32 就是真的
+    $candidates += (Join-Path $env:SystemRoot 'System32\pnputil.exe')
+    # 兜底：PATH 里的（正常不会用到）
+    $candidates += 'pnputil.exe'
+
+    foreach ($c in $candidates) {
+        try {
+            $cmd = Get-Command $c -ErrorAction Stop
+            if ($cmd -and $cmd.Source) {
+                Write-Ok2 "pnputil → $($cmd.Source)"
+                return $cmd.Source
+            }
+        } catch {
+            continue
+        }
+    }
+
+    # 一个都找不到：必须**先**写退出码文件再退出，否则 NSIS 又读不到退出码，
+    # 又会被误判成"驱动装失败"——这正是本节要根治的失效链。
+    Write-Bad2 '找不到 pnputil.exe（64 位 System32 与 Sysnative 均不可用）'
+    Write-Bad2 '  这通常意味着系统文件损坏；请运行 sfc /scannow 后重试。'
+    Exit-WithCode 1
+}
+
+$PnPUtil = Resolve-PnPUtil
+
 # ── 1. 文件完整性校验 ──
 Write-Step2 '校验驱动文件完整性（铁律：一个字节都不能改）'
 
@@ -237,7 +298,7 @@ if ($Uninstall) {
     foreach ($infName in @('usbip2_ude.inf', 'usbip2_filter.inf')) {
         $infPath = Join-Path $DriverDir $infName
         Write-Host "    卸载 $infName ..."
-        $out = & pnputil.exe /delete-driver $infPath /uninstall /force 2>&1
+        $out = & $PnPUtil /delete-driver $infPath /uninstall /force 2>&1
         $code = $LASTEXITCODE
         if ($code -eq 0) {
             Write-Ok2 "$infName 已卸载"
@@ -255,53 +316,78 @@ if ($Uninstall) {
 # ═══════════════════════════════════════════════════════════════
 #  安装分支
 # ═══════════════════════════════════════════════════════════════
+#  安装单个驱动包：**成败只看退出码，不看文本**
+# ═══════════════════════════════════════════════════════════════
+#
+# # 为什么不能用文本匹配（第三层根因，2026-11-21 真机定位）
+#
+# `pnputil /add-driver` 对**已存在**的驱动包返回 **259 = ERROR_NO_MORE_ITEMS**。
+# 这是**成功**（驱动已在系统里，无需更新），但退出码非 0。
+#
+# 旧实现靠文本识别这种情况，正则全是英文：
+#     'Already exists in the system' / 'up-to-date' / 'Driver package added successfully'
+# 而 `pnputil` **按系统 UI 语言本地化输出**。中文系统下实测文本是：
+#     已成功添加驱动程序包。(系统中已存在)
+# → 五个英文正则全部失配 → 判定成真失败 → exit 1
+# → `USBIP_INSTALLED` 被写成 0 → 桌面端判 `DriverMissing` → 核心功能整体不可用。
+#
+# # 最隐蔽的一点：手动跑是好的
+#
+# 直接 `& pnputil.exe` 时实测输出**英文**（旧正则碰巧命中，exit 0）；
+# 只有 NSIS 的 `nsExec::ExecToStack` 链路才稳定复现中文输出。
+# 这是典型的「手动正常、装机器上才坏」—— 与铁律 17 同类的带毒陷阱。
+#
+# # 正确判据
+#
+#   - 退出码 `0`   = 新增成功
+#   - 退出码 `259` = 已存在（正常，**视同成功**）
+#   - 其它         = 真失败
+#
+# 文本**只用来挑选给人看的措辞**（"已存在"还是"新装"），不参与成败判定。
+# 这样无论系统语言是中文/英文/日文，判定都一致。
+function Install-DriverPackage {
+    param(
+        [Parameter(Mandatory = $true)][string]$InfPath,
+        [Parameter(Mandatory = $true)][string]$Label
+    )
+
+    $out = & $PnPUtil /add-driver $InfPath /install 2>&1
+    $code = $LASTEXITCODE
+    $outText = ($out | Out-String)
+
+    $EXIT_OK = 0
+    $EXIT_ALREADY_PRESENT = 259   # ERROR_NO_MORE_ITEMS = 驱动包已存在于系统
+
+    if ($code -ne $EXIT_OK -and $code -ne $EXIT_ALREADY_PRESENT) {
+        Write-Bad2 "$Label 安装失败（退出码 $code）"
+        $out | ForEach-Object { Write-Host "        $_" -ForegroundColor Red }
+        return $false
+    }
+
+    # 下面只决定措辞，不影响上面的成败判定。
+    # 多语言都列上，匹配不到也最多是措辞不准，不会误判失败。
+    $looksAlready = ($code -eq $EXIT_ALREADY_PRESENT) -or
+                    ($outText -match 'already exists|up-to-date|is already installed') -or
+                    ($outText -match '已存在|已经是|最新')
+
+    if ($looksAlready) {
+        Write-Ok2 "$Label 已存在于系统中（无需重复安装，退出码 $code）"
+    } else {
+        Write-Ok2 "$Label 安装成功"
+    }
+
+    return $true
+}
+
 Write-Step2 '安装 usbip2_filter（USB 过滤器驱动）'
 # 顺序很重要：filter 必须先于 ude 安装，否则 ude 创建的虚拟设备不会被 filter 接管。
-$out = & pnputil.exe /add-driver (Join-Path $DriverDir 'usbip2_filter.inf') /install 2>&1
-$code = $LASTEXITCODE
-$outText = ($out | Out-String)
-
-# ⚠️ pnputil 退出码语义（实测踩到的坑）：
-#   259 (ERROR_NO_MORE_ITEMS) = 「驱动包已存在于系统，无需更新」——
-#   这是**成功**场景（重复安装 / 升级安装），但 $LASTEXITCODE 非 0。
-#   如果只看退出码，重跑安装器会误报失败 → USBIP_INSTALLED 被写成 0
-#   → UI 误判「驱动未安装」而永久降级。必须结合输出内容判定。
-$alreadyPresent = $outText -match 'Already exists in the system' -or
-                  $outText -match 'already exists' -or
-                  $outText -match 'up-to-date' -or
-                  $outText -match 'is already installed'
-$addedOk = $outText -match 'Driver package added successfully'
-
-if ($code -ne 0 -and -not ($alreadyPresent -or $addedOk)) {
-    Write-Bad2 "usbip2_filter 安装失败（退出码 $code）"
-    $out | ForEach-Object { Write-Host "        $_" -ForegroundColor Red }
+if (-not (Install-DriverPackage -InfPath (Join-Path $DriverDir 'usbip2_filter.inf') -Label 'usbip2_filter')) {
     Exit-WithCode 1
-}
-if ($alreadyPresent) {
-    Write-Ok2 'usbip2_filter 已存在于系统中（无需重复安装）'
-} else {
-    Write-Ok2 'usbip2_filter 安装成功'
 }
 
 Write-Step2 '安装 usbip2_ude（USB 设备仿真驱动）'
-$out = & pnputil.exe /add-driver (Join-Path $DriverDir 'usbip2_ude.inf') /install 2>&1
-$code = $LASTEXITCODE
-$outText = ($out | Out-String)
-$alreadyPresent = $outText -match 'Already exists in the system' -or
-                  $outText -match 'already exists' -or
-                  $outText -match 'up-to-date' -or
-                  $outText -match 'is already installed'
-$addedOk = $outText -match 'Driver package added successfully'
-
-if ($code -ne 0 -and -not ($alreadyPresent -or $addedOk)) {
-    Write-Bad2 "usbip2_ude 安装失败（退出码 $code）"
-    $out | ForEach-Object { Write-Host "        $_" -ForegroundColor Red }
+if (-not (Install-DriverPackage -InfPath (Join-Path $DriverDir 'usbip2_ude.inf') -Label 'usbip2_ude')) {
     Exit-WithCode 1
-}
-if ($alreadyPresent) {
-    Write-Ok2 'usbip2_ude 已存在于系统中（无需重复安装）'
-} else {
-    Write-Ok2 'usbip2_ude 安装成功'
 }
 
 # ── 复制 usbip.exe 到安装目录（客户端工具，供诊断/手动 attach）──

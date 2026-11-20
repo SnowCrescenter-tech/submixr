@@ -77,9 +77,35 @@ pub fn usbip_driver_installed() -> bool {
 }
 
 /// 实际检测（不走缓存）。
+///
+/// # 为什么标记为 `0` 时**不能**直接返回 false（实测缺陷，2026-11-21 修）
+///
+/// 早期实现是 `if let Some(flag) = read_installer_flag() { return flag; }`，
+/// 即安装器标记一旦存在就**短路**后面的实测判据。
+///
+/// 真机踩到的后果：本机 `HKLM\...\Uninstall\Submixr\USBIP_INSTALLED = 0`
+/// （M7-B 记录过的「静默安装标记异常」遗留 —— `/S` 静默安装时驱动 Section
+/// 退出码 -1，标记写成了 0，但驱动**实际装好了**：服务 Running、`.sys` 在
+/// DriverStore 里）。于是：
+///
+/// * `detect_driver_installed()` 返回 false
+/// * UI 提示「请安装虚拟音频驱动」
+/// * 虚拟音频子系统直接降级 `DriverMissing`，核心功能整体不可用
+///
+/// 即：**一个已经坏掉的标记，压过了三个都指向「已安装」的实物证据。**
+///
+/// 正确语义是**不对称**的：
+/// * 标记 `1` → 可信的肯定，直接返回 true（安装器明确说装了）
+/// * 标记 `0` → **只是安装器的看法**，实物证据优先。标记可能是静默安装
+///   写错的、也可能是用户手动卸载驱动但没改标记 —— 都不能当作「没装」的
+///   终局结论，必须继续查服务注册项与驱动文件
+/// * 标记不存在 → 走实测判据
+///
+/// 这与铁律 14「`S_OK` 不等于成功」同源：不可信的信号不能短路可信的验证。
 pub fn detect_driver_installed() -> bool {
-    if let Some(flag) = read_installer_flag() {
-        return flag;
+    // 标记为 1 才短路；为 0 时继续实测（见函数文档）
+    if read_installer_flag() == Some(true) {
+        return true;
     }
     if driver_service_registered() {
         return true;
@@ -271,5 +297,42 @@ mod tests {
                 "本机存在 usbip2_ude 服务注册项，检测函数却返回 false —— 回退判据有 bug"
             );
         }
+    }
+
+    /// 回归测试：安装器标记为 `0` 时**不得**短路实测判据。
+    ///
+    /// # 这条测试防的是什么
+    ///
+    /// 2026-11-21 真机发现：`HKLM\...\Uninstall\Submixr\USBIP_INSTALLED = 0`
+    /// （静默安装 `/S` 写错的陈旧标记），而驱动实际装好（服务 Running、
+    /// `.sys` 在 DriverStore）。旧实现 `if let Some(flag) { return flag; }`
+    /// 让这个坏标记压过三个「已安装」证据，导致 UI 谎报「请安装驱动」、
+    /// 虚拟音频整体降级。
+    ///
+    /// 正确语义是**不对称**的：`1` 可信可短路，`0` 必须继续查实物证据。
+    ///
+    /// 本测试不依赖本机是否有坏标记，只断言「标记与实物证据冲突时，
+    /// 实物证据赢」。若本机无坏标记，本条退化为恒真（不会假红）。
+    #[test]
+    fn installer_flag_zero_must_not_override_hardware_evidence() {
+        let flag = read_installer_flag();
+
+        // 标记为 1：直接 true，无争议
+        if flag == Some(true) {
+            assert!(detect_driver_installed(), "标记为 1 时必须判定为已安装");
+            return;
+        }
+
+        // 标记为 0 或不存在：结论必须与实物证据一致
+        let has_evidence = driver_service_registered() || driver_file_exists();
+        assert_eq!(
+            detect_driver_installed(),
+            has_evidence,
+            "安装器标记 = {:?}，实物证据 = {}。\
+             标记为 0 时不得短路实测判据（这正是 2026-11-21 修复的缺陷：\
+             USBIP_INSTALLED=0 但驱动确实装着，旧代码却报「未安装」）",
+            flag,
+            has_evidence
+        );
     }
 }

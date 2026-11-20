@@ -423,12 +423,36 @@ Section "虚拟音频支持（安装 usbip-win2 驱动）" SecDriver
         DetailPrint "驱动安装脚本退出码（来自 nsExec）：$R1"
     ${EndIf}
 
-    ; 用 IntCmp 做数值比较：NSIS 会把 "0$\r$\n" 解析成整数 0，
-    ; 因此不需要手工清理行尾字符（这点比 StrCmp 安全得多）。
-    ${If} $R1 == "0"
+    ; ⚠️ 必须用单等号 `=`（IntCmp），**不能**用双等号 `==`（StrCmp）。
+    ;
+    ; # 这不是风格问题，是 2026-11-21 真机查出来的第 4 层缺陷
+    ;
+    ; 本段注释在旧版里就写着"用 IntCmp 做数值比较"，但下面两行代码写的是
+    ; `${If} $R1 == "0"` —— 而 LogicLib.nsh 里：
+    ;     !macro _== ... StrCmp `${_a}` `${_b}` ...    ; 字符串比较
+    ;     !macro _=  ... IntCmp `${_a}` `${_b}` ...    ; 数值比较
+    ; 即 `==` 是 StrCmp，与注释声称的 IntCmp 相反。
+    ;
+    ; 后果：`$R1` 来自 `FileRead`，内容是 `"0\r\n"`（带行尾），
+    ; 与 `"0"` 字符串比较**不相等** → 永远落进 ${Else} 的"未成功完成"分支
+    ; → `USBIP_INSTALLED` 写不进去（保持 0）→ 桌面端判定 DriverMissing
+    ; → 用户装完看不到虚拟声卡。
+    ;
+    ; 最小复现（用真实字节 30 0D 0A 的退出码文件，同一份输入）：
+    ;     A) ${If} $R1 == "0"   → NOT MATCHED   ← 旧代码
+    ;     B) ${If} $R1 =  "0"   → MATCHED       ← 现在
+    ;
+    ; 这是"注释里写了 ≠ 代码里做了"（铁律 17）的又一个实例：
+    ; 注释正确描述了做法，代码却没那样做，而且因为注释看起来对，
+    ; 三层排查都没人怀疑到这一行。
+    ;
+    ; 注意：$R1 从**文件**读，带 CR/LF，必须用 IntCmp 自动忽略行尾；
+    ; 而本文件其它地方（如恢复点检查）的 `$0 == "0"` 是 `nsExec::Pop`
+    ; 拿到的**纯数字无行尾**，那里用 StrCmp 是正确的，不要一起改。
+    ${If} $R1 = "0"
         WriteRegDWORD HKLM "${APP_REGKEY}" "USBIP_INSTALLED" 1
         DetailPrint "驱动安装成功（USB 设备应已自动重连）。"
-    ${ElseIf} $R1 == "2"
+    ${ElseIf} $R1 = "2"
         MessageBox MB_ICONEXCLAMATION|MB_OK \
             "驱动安装需要管理员权限，但当前进程未获得。$\r$\n$\r$\n\
              Submixr 主程序已安装，但「同音源多设备输出」与「虚拟麦克风降噪」不可用。$\r$\n\
