@@ -293,6 +293,19 @@ export const api = {
    * 返回重建后**仍失败**的分支数（0 = 全部恢复）。
    */
   retryFailedBranches: () => invoke<number>("retry_failed_branches"),
+
+  // ---- M11：虚拟音频子系统状态 ----
+  //
+  // # 为什么这个必须暴露给 UI（此前前端从未调用，是真实缺口）
+  //
+  // 虚拟音频有 6 种状态，其中 4 种是**失败态**（驱动没装 / 挂载失败 /
+  // 服务端起不来 / 还没启动）。用户如果看不到，就只能面对一个"点了没反应"
+  // 或"没声音但不知道为什么"的界面。
+  //
+  // 后端 `VirtualAudioStatus::user_message()` 已经写好了**每种状态的人话说明**
+  // （含"影响什么、不影响什么、该怎么办"），前端只要显示出来即可 ——
+  // 不显示等于把这份工作白做了。
+  getVirtualAudioStatus: () => invoke<VirtualAudioStatus>("get_virtual_audio_status"),
 };
 
 /** 一个音频端点（输出/输入通用） */
@@ -307,6 +320,32 @@ export interface SystemAudioSupport {
   available: boolean;
   /** 不可用原因 —— 不能为 null 却 available=false */
   reason: string | null;
+}
+
+/**
+ * 虚拟音频子系统状态，镜像 Rust 的 `VirtualAudioStatusDto`。
+ *
+ * 6 种状态里有 4 种是失败态。**`available === false` 时 `message` 必然非空**，
+ * 且后端已经写好了"影响什么 / 不影响什么 / 该怎么办"，UI 直接展示即可。
+ */
+export interface VirtualAudioStatus {
+  /** 机器可读状态名（前端按它分支配色/图标） */
+  status:
+    | "starting"
+    | "ready"
+    | "driver_missing"
+    | "attach_failed"
+    | "server_failed"
+    | "not_started"
+    | "unknown";
+  /** 虚拟音频功能是否可用 */
+  available: boolean;
+  /** 人话说明（不可用时必须说清原因与影响范围） */
+  message: string;
+  /** 已挂载的线缆条数（仅 ready 时非零） */
+  cable_count: number;
+  /** 服务端端口（仅 ready 时非零） */
+  port: number;
 }
 
 /** 定向路由结果 */

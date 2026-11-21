@@ -434,6 +434,17 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "set_audio_targets":
       // mock 下不真的重建分支，只回报成功
       return as(true);
+    case "restart_audio_engine":
+      // 返回重启后接上的分支数；mock 下固定 1 条
+      return as(1);
+    case "get_virtual_audio_status":
+      return as({
+        status: "ready",
+        available: true,
+        message: "虚拟音频已就绪",
+        cable_count: 2,
+        port: 3240,
+      });
 
     default:
       console.warn(`[mock] 未实现: ${cmd}`);

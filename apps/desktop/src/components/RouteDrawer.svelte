@@ -16,7 +16,12 @@
    */
   import { api } from "../lib/api";
   import DspPanel from "./DspPanel.svelte";
-  import type { DeviceOption, RouteSupport } from "../lib/api";
+  import type {
+    DeviceOption,
+    RouteSupport,
+    AudioEngineStatus,
+    VirtualAudioStatus,
+  } from "../lib/api";
 
   interface Props {
     /** 浮窗当前是否展开抽屉 */
@@ -28,6 +33,90 @@
 
   let devices = $state<DeviceOption[]>([]);
   let selected = $state<Set<number>>(new Set());
+
+  // ---- M11：音频数据面状态（P0-A 建好的后端能力，此前前端从未调用）----
+  /** 引擎实时状态（分支就绪率、失败分支、默认目标依据） */
+  let engine = $state<AudioEngineStatus | null>(null);
+  /** 正在切换分支（勾选是低频操作，但有 1 次短暂断音，要提示） */
+  let switching = $state(false);
+  /** 数据面操作失败提示（勾选回滚、重试失败等） */
+  let engineNotice = $state<string | null>(null);
+  /** 正在重试失败分支 */
+  let retrying = $state(false);
+
+  /**
+   * 虚拟音频子系统状态（驱动缺失 / 挂载失败 / 服务端起不来 / 就绪）。
+   *
+   * 后端已经为每种状态写好了人话说明（含"影响什么、不影响什么、该怎么办"），
+   * 这里只负责显示。**不可用时必须显示**，否则用户面对一个没声音的界面
+   * 却不知道原因。
+   */
+  let virtStatus = $state<VirtualAudioStatus | null>(null);
+
+  async function refreshVirtStatus() {
+    try {
+      virtStatus = await api.getVirtualAudioStatus();
+    } catch {
+      /* 读不到就不显示，不阻断 */
+    }
+  }
+
+  /**
+   * 拉一次引擎状态。
+   *
+   * ⚠️ 这是**低频**调用（用户打开抽屉、勾选设备、点重试时），
+   * 绝不能放进 60Hz 的 tick 循环 —— 那是铁律 11 的同类错误。
+   */
+  async function refreshEngine() {
+    try {
+      engine = await api.getAudioEngineStatus();
+      // 分支列表的勾选状态以引擎为准（后端是真相），而不是前端自己记
+      if (engine.branches.length > 0 && devices.length > 0) {
+        const want = new Set<number>();
+        for (const b of engine.branches) {
+          if (b.state === "stopped") continue;
+          const idx = devices.findIndex((d) => d.endpoint_id === b.endpoint_id);
+          if (idx >= 0) want.add(idx);
+        }
+        // 只在用户没在勾选时同步，避免把手上的操作冲掉
+        if (!switching && want.size > 0) selected = want;
+      }
+    } catch (e) {
+      engineNotice = `读取数据面状态失败：${e}`;
+    }
+  }
+
+  /** 重试所有失败的分支（例如设备先前被 OBS 独占，用户关掉后点这里） */
+  async function retryBranches() {
+    if (retrying) return;
+    retrying = true;
+    engineNotice = null;
+    try {
+      const n = await api.retryFailedBranches();
+      engineNotice = n > 0 ? `已恢复 ${n} 条分支` : "重试完成，但没有分支恢复（设备可能仍被占用）";
+      await refreshEngine();
+    } catch (e) {
+      engineNotice = `重试失败：${e}`;
+    } finally {
+      retrying = false;
+    }
+  }
+
+  /** 重启整个数据面（换系统默认设备后、或引擎异常时的兜底） */
+  async function restartEngine() {
+    if (switching) return;
+    switching = true;
+    engineNotice = null;
+    try {
+      const n = await api.restartAudioEngine();
+      engineNotice = `数据面已重启，接 ${n} 条分支`;
+      await refreshEngine();
+    } catch (e) {
+      engineNotice = `重启失败：${e}`;
+    } finally {
+      switching = false;
+    }
+  }
   let loading = $state(false);
 
   async function refresh() {
@@ -50,17 +139,59 @@
     if (open && !lastOpen) {
       lastOpen = true;
       refresh();
+      // 同时拉一次数据面状态（低频，仅抽屉打开时）
+      refreshEngine();
+      refreshVirtStatus();
     } else if (!open && lastOpen) {
       lastOpen = false;
     }
   });
 
+  /**
+   * 勾选/取消勾选一台输出设备。
+   *
+   * # ⚠️ 这里同时要做两件事，缺一不可（2026-11-21 修的真实缺陷）
+   *
+   * 旧实现只调 `api.setAppBranches("*", ...)` —— 那只写 `Router` 的**内存表**，
+   * 属于「按应用路由」的配置层。**它不会驱动音频数据面。**
+   *
+   * 后果（实测）：用户在抽屉里勾了「耳机 + 音箱」，UI 显示已勾选，
+   * 但 `AudioEngine` 根本不知道 —— 声音还是只从系统默认那 1 台出。
+   * 这正是「前后端没打通」的典型形态：控件有反应、后端有字段、数据面不动。
+   *
+   * 现在两条腿都走：
+   * 1. `setAudioTargets` —— **真正重建 fanout 分支**，这是让勾选生效的那一步
+   * 2. `setAppBranches` —— 保留按应用路由的配置语义（其它功能仍依赖它）
+   *
+   * 顺序上**先**设数据面：它可能失败（例如用户把一个都被独占的设备勾进来），
+   * 失败时要让勾选状态回滚，而不是留下一个"看起来勾上了但没生效"的假象。
+   */
   async function toggleDevice(idx: number) {
+    const before = new Set(selected);
     if (selected.has(idx)) selected.delete(idx);
     else selected.add(idx);
     selected = new Set(selected);
-    // 同步给后端（勾选列表语义，不是总线）
-    await api.setAppBranches("*", [...selected]);
+
+    switching = true;
+    engineNotice = null;
+    try {
+      // ① 真正驱动数据面（失败会 throw）
+      await api.setAudioTargets([...selected]);
+      // ② 同时保留配置语义（失败不致命，不阻断主流程）
+      try {
+        await api.setAppBranches("*", [...selected]);
+      } catch {
+        /* 配置层失败不影响数据面已生效，忽略 */
+      }
+    } catch (e) {
+      // 数据面没生效 → **必须回滚勾选状态**，否则用户以为成功了
+      selected = before;
+      engineNotice = `勾选未生效：${e}`;
+      return;
+    } finally {
+      switching = false;
+    }
+    await refreshEngine();
   }
 
   async function setDelay(index: number, ms: number) {
@@ -226,9 +357,124 @@
       </div>
     {/if}
 
+    <!--
+      ★ M11：虚拟音频子系统状态
+
+      # 为什么必须显示（此前前端从未调用 get_virtual_audio_status）
+
+      这是"装完看不到虚拟声卡"那一整条链的**用户可见出口**。虚拟音频有 6 种
+      状态，4 种是失败态：驱动没装 / 挂载失败 / 服务端起不来 / 还没启动。
+
+      后端 `VirtualAudioStatus::user_message()` 为每种状态都写了完整人话
+      （原因 + 影响范围 + 该怎么办），前端不显示 = 白写。
+
+      ⚠️ 只在**不可用**时显示。可用时显示"虚拟音频已就绪"是噪音 ——
+      用户不需要知道一件正常工作的事。
+    -->
+    {#if virtStatus && !virtStatus.available && virtStatus.status !== "starting"}
+      <div class="banner banner-info mb-2">
+        <p class="banner-title-info">虚拟音频不可用</p>
+        <p class="banner-body-info">{virtStatus.message}</p>
+        <p class="banner-fine">
+          状态：{virtStatus.status}
+          {#if virtStatus.cable_count > 0}· 已挂载 {virtStatus.cable_count} 条线缆{/if}
+        </p>
+        <button class="btn btn-primary btn-sm mt-2 w-full" onclick={refreshVirtStatus}>
+          重新检测
+        </button>
+      </div>
+    {/if}
+
     <!-- 应用 → 设备指派（勾选列表，PRD §5.4） -->
     <section>
       <h3 class="section-label">设备指派</h3>
+
+      <!--
+        ★ M11：音频数据面状态（P0-A 后端能力，此前前端从未调用）
+
+        # 为什么必须显示这个
+
+        勾选设备后，用户需要知道**到底有没有生效**。后端 `AudioEngine` 的分支
+        可能因为设备被独占（AUDCLNT_E_DEVICE_IN_USE）而起不来，这时：
+
+        - 如果只让 checkbox 显示"已勾选"，用户会以为成功 → **谎报**
+        - 真相是 ready 1/2，另一条需要关掉占用程序后重试
+
+        所以这里显式展示 `ready_branches / branches.length`，失败分支带原因和
+        重试按钮。这条原则来自真机验收抓到的"日志写 8 条已启动、实际 7 条工作"。
+      -->
+      {#if engine}
+        <div class="inset-row mt-1.5 mb-2">
+          <div class="flex items-center justify-between gap-2">
+            <p class="fine-print" style:color="var(--text-secondary)">
+              {#if engine.running}
+                正在送往 {engine.ready_branches}/{engine.branches.length} 台设备
+              {:else}
+                数据面未运行
+              {/if}
+            </p>
+            {#if engine.failed_branches > 0}
+              <button
+                class="btn btn-sm shrink-0"
+                disabled={retrying}
+                onclick={retryBranches}
+                title="重试失败的分支（设备被占用时，先关掉占用它的程序）"
+              >
+                {retrying ? "重试中…" : `重试 ${engine.failed_branches} 条`}
+              </button>
+            {:else}
+              <button
+                class="btn btn-sm shrink-0"
+                disabled={switching}
+                onclick={restartEngine}
+                title="重建数据面（换过系统默认设备、或没声音时用）"
+              >
+                {switching ? "重启中…" : "重启数据面"}
+              </button>
+            {/if}
+          </div>
+
+          <!-- 失败分支：逐条显示原因（不能只说"失败"） -->
+          {#each engine.branches.filter((b) => b.state === "failed") as b (b.endpoint_id)}
+            <p class="fine-print mt-1" style:color="var(--color-warning)">
+              · {b.label}：{b.error ?? "启动失败"}
+            </p>
+          {/each}
+
+          <!-- 默认目标退化说明（系统默认是虚拟线缆 / 读不到默认设备时） -->
+          {#if engine.default_source !== "system_default" && engine.notice}
+            <p class="fine-print mt-1" style:color="var(--color-warning)">{engine.notice}</p>
+          {/if}
+
+          <!-- 音源是否活跃：能直接看出"有没有声音进来" -->
+          <p class="fine-print mt-1">
+            音源：{engine.source_label}
+            <span style:color={engine.source_active ? "var(--color-success)" : "var(--text-tertiary)"}>
+              {engine.source_active ? "· 有音频流入" : "· 当前无音频"}
+            </span>
+          </p>
+        </div>
+      {/if}
+
+      <!-- 数据面操作提示（勾选回滚、重试结果） -->
+      {#if engineNotice}
+        <div class="inset-row mb-2">
+          <p class="fine-print" style:color="var(--color-warning)">{engineNotice}</p>
+          <button
+            class="mt-1 text-[var(--text-2xs)] underline-offset-2 hover:underline"
+            style:color="var(--text-tertiary)"
+            onclick={() => (engineNotice = null)}
+          >
+            知道了
+          </button>
+        </div>
+      {/if}
+
+      {#if switching}
+        <p class="fine-print mb-1" style:color="var(--color-warning)">
+          正在切换分路，会有一次短暂断音…
+        </p>
+      {/if}
 
       {#if loading}
         <p class="empty-hint">加载中…</p>

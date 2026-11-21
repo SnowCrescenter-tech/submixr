@@ -224,6 +224,40 @@
     }
   }
 
+  // ---- M11：重新检测应用（真枚举，不是读快照）----
+  /** 正在检测（防重复点击） */
+  let redetecting = $state(false);
+
+  /**
+   * 主动让 Rust 侧**重新枚举音频会话**，再拉快照。
+   *
+   * # 为什么不能只调 `reload()`
+   *
+   * `reload()` 走的是 `list_apps` —— 它读的是**已有的会话快照**
+   * （Rust 侧每 2 秒自己枚举一次，零 WASAPI 开销）。
+   * 所以「重新检测应用」按钮旧实现只是**把同一份旧快照又读了一遍**，
+   * 用户点了之后立刻新开的播放器仍然不出现 —— 这就是"点了没反应"。
+   *
+   * `refresh_sessions` 才是真的触发一次全量枚举（实测约 6.6ms），
+   * 然后返回活跃会话数。这才是"重新检测"该做的事。
+   */
+  async function redetectApps() {
+    if (redetecting) return;
+    redetecting = true;
+    actionError = null;
+    try {
+      const n = await api.refreshSessions();
+      await reload();
+      if (n === 0) {
+        actionError = "已重新检测，当前没有应用在发声。播放任意音频后会自动出现。";
+      }
+    } catch (e) {
+      actionError = `重新检测失败：${e}`;
+    } finally {
+      redetecting = false;
+    }
+  }
+
   // ---- M8：各操作 ----
 
   /** 切换系统默认输出设备 */
@@ -559,8 +593,8 @@
                 ⊕ 让两个都出声
               </button>
             {/if}
-            <button class="btn btn-secondary btn-sm mt-1 w-full" onclick={() => reload()}>
-              重新检测应用
+            <button class="btn btn-secondary btn-sm mt-1 w-full" onclick={redetectApps}>
+              {redetecting ? "检测中…" : "重新检测应用"}
             </button>
           </div>
         {:else}

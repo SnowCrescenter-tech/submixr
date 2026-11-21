@@ -801,6 +801,14 @@ fn set_audio_targets(
     if targets.is_empty() {
         return Err("所选设备当前都不在线（或格式不受支持），没有可接的输出".into());
     }
+    // ★ 持久化勾选（2026-11-21 补的坑）
+    //
+    // 不持久化的话，用户每天开机都要重新勾一遍 → "支持多设备"只在当次运行内成立。
+    // **写盘失败不阻断生效**：勾选已经生效了，落盘失败只影响下次启动，
+    // 不该因此告诉用户"操作失败"。
+    if let Err(e) = audio_engine::save_targets(&targets) {
+        eprintln!("[audio] ⚠️ 勾选已生效，但落盘失败（下次启动不会恢复）：{e}");
+    }
     state.audio_engine.set_targets(targets)?;
     Ok(true)
 }
@@ -1966,6 +1974,50 @@ fn main() {
                             eprintln!("[audio] 拿不到设备注册表，数据面不启动");
                             return;
                         };
+
+                        // ★ 恢复用户上次的勾选（2026-11-21 补的坑）
+                        //
+                        // # 为什么要在 start 之前做
+                        //
+                        // `engine.start(&registry)` 会按「默认目标策略」自动接
+                        // 1 条系统默认设备。如果用户上次勾了「耳机 + 音箱」，
+                        // 我们要覆盖掉这个默认选择 —— 而不是先接默认再重建，
+                        // 那样会在启动瞬间让声音先出一次系统默认设备
+                        // （用户听到一秒钟的"从别处冒出来"）。
+                        //
+                        // # 找不到的设备怎么办
+                        //
+                        // 跳过并记日志。**不用"最像的那台"顶替** ——
+                        // 耳机没插着就少一条，不能擅自换成音箱。
+                        match audio_engine::load_targets() {
+                            None => {
+                                eprintln!("[audio] 没有保存的勾选，按默认策略接系统默认设备");
+                            }
+                            Some(saved) if saved.is_empty() => {
+                                eprintln!("[audio] 保存的勾选是空的（用户取消过全部），按默认策略接");
+                            }
+                            Some(saved) => {
+                                let (targets, missing) =
+                                    audio_engine::resolve_saved_targets(&saved);
+                                if targets.is_empty() {
+                                    eprintln!(
+                                        "[audio] 保存的 {} 条勾选当前一条都不在线，按默认策略接",
+                                        saved.len()
+                                    );
+                                } else {
+                                    eprintln!(
+                                        "[audio] 恢复上次勾选：{}/{} 条在线",
+                                        targets.len(),
+                                        saved.len()
+                                    );
+                                    for m in &missing {
+                                        eprintln!("[audio]    · 跳过 {m}");
+                                    }
+                                    engine.set_targets(targets).ok();
+                                }
+                            }
+                        }
+
                         // 幂等：已在跑就直接返回（例如用户先点了「重新检测」）
                         match engine.start(&registry) {
                             Ok(()) => {
@@ -3306,6 +3358,111 @@ fn auto_run(h: &tauri::AppHandle, mode: &str, verbose: bool) {
             window::show_popover(h);
             std::thread::sleep(Duration::from_millis(800));
             window::hide_popover(h);
+        }
+        // 列出可选输出目标 / 勾选设备（给「勾选持久化」提供可验证的 CLI 入口）。
+        //
+        // # 为什么需要这个 CLI（2026-11-21 补的坑）
+        //
+        // 验证「勾选持久化」原本必须自动化点 UI —— 而 UI 是 WebView，
+        // 点它的成本比验证本身还高（这与 P0-A 当初缺 `--tone` 是同一类问题：
+        // **产品能力没有 CLI 入口 = 无法客观验证**）。
+        //
+        // 用法：
+        //   submixr-desktop.exe --auto audio-targets              # 列出候选设备
+        //   submixr-desktop.exe --auto audio-targets --set 1,3    # 勾选第 1、3 台并落盘
+        "audio-targets" => {
+            let st = h.state::<Arc<AppState>>();
+            let eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+
+            let mut usable: Vec<usize> = Vec::new();
+            eprintln!("[targets] === 可用输出设备（--set 用下面的序号）===");
+            for (i, ep) in eps.iter().enumerate() {
+                let name = ep.device.friendly_name.clone();
+                let own = audio_engine::is_our_endpoint_name(&name);
+                let convertible = audio_engine::format_is_directly_convertible(ep.mix_format);
+                let tag = if own {
+                    "自有虚拟设备（不可选）"
+                } else if !convertible {
+                    "格式不受支持（不可选）"
+                } else {
+                    usable.push(i);
+                    "可选"
+                };
+                eprintln!("[targets]   [{i:>2}] {name}  —— {tag}  ({})", ep.mix_format);
+            }
+            eprintln!("[targets] 可选序号：{usable:?}");
+
+            let set_arg = std::env::args()
+                .position(|a| a == "--set")
+                .and_then(|i| std::env::args().nth(i + 1));
+            let Some(set_arg) = set_arg else {
+                eprintln!("[targets] 未指定 --set，仅列出。用 --set 1,3 勾选。");
+                std::thread::sleep(Duration::from_millis(300));
+                return;
+            };
+
+            let want: Vec<usize> = set_arg
+                .split(',')
+                .filter_map(|s| s.trim().parse::<usize>().ok())
+                .collect();
+            let mut targets = Vec::new();
+            let mut rejected: Vec<String> = Vec::new();
+            for &i in &want {
+                let Some(ep) = eps.get(i) else {
+                    rejected.push(format!("{i}（不存在）"));
+                    continue;
+                };
+                let name = ep.device.friendly_name.clone();
+                if audio_engine::is_our_endpoint_name(&name) {
+                    rejected.push(format!("{i}({name})（自有虚拟设备，会自激振荡）"));
+                    continue;
+                }
+                if !audio_engine::format_is_directly_convertible(ep.mix_format) {
+                    rejected.push(format!("{i}({name})（格式不支持）"));
+                    continue;
+                }
+                targets.push(audio_engine::BranchTarget {
+                    endpoint_id: ep.device.endpoint_id.clone(),
+                    label: name,
+                    format: ep.mix_format,
+                });
+            }
+
+            for r in &rejected {
+                eprintln!("[targets] ❌ 拒绝 {r}");
+            }
+            if targets.is_empty() {
+                eprintln!("[targets] ❌ 没有可接的目标（全被拒绝）");
+                std::thread::sleep(Duration::from_millis(300));
+                return;
+            }
+
+            // 与 UI 完全相同的两条路径：落盘 + 生效
+            match audio_engine::save_targets(&targets) {
+                Ok(()) => eprintln!(
+                    "[targets] ✅ 已落盘 {} 条 → {:?}",
+                    targets.len(),
+                    audio_engine::persist_path()
+                ),
+                Err(e) => eprintln!("[targets] ⚠️ 落盘失败：{e}"),
+            }
+            match st.audio_engine.set_targets(targets.clone()) {
+                Ok(()) => {
+                    eprintln!("[targets] ✅ 已生效 {} 条分支", targets.len());
+                    for t in &targets {
+                        eprintln!("[targets]    · {}", t.label);
+                    }
+                }
+                Err(e) => eprintln!("[targets] ❌ 生效失败：{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(600));
+            let s = st.audio_engine.status();
+            eprintln!(
+                "[targets] 状态：{}/{} 就绪，失败 {}",
+                s.ready_branches,
+                s.branches.len(),
+                s.failed_branches
+            );
         }
         // 【P0-A】音频数据面真机验收：证明「播放环的数据真的被取出来送到物理设备」。
         //

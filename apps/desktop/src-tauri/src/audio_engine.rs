@@ -76,6 +76,153 @@ use submixr_virt::branding;
 use submixr_virt::uac1::Device;
 use submixr_virt::usbip::SharedDevice;
 
+// ===========================================================================
+// 用户勾选的持久化（2026-11-21 补的坑：重启后勾选丢失）
+// ===========================================================================
+//
+// # 之前是什么状态
+//
+// `set_targets` 只改内存里的分支集合。用户勾了「耳机 + 音箱」，
+// 关掉程序再打开 —— 又只剩系统默认那 1 条。**勾选等于白勾。**
+//
+// # 为什么现在补
+//
+// 这不是"锦上添花的记忆功能"，而是**多设备同播这个核心功能可用性的前提**：
+// 用户的目标场景（每天开机听歌）不可能每次都手动重新勾一遍。
+// 没有持久化，"支持多设备"就只在当次运行内成立。
+//
+// # 存什么
+//
+// 只存**端点 ID 列表**（不是索引）：索引会随设备增删而漂移
+// （插个 U 盘、开个 OBS 就会变），端点 ID 才是稳定的。
+//
+// # 兼容性
+//
+// 存的是**设备指纹**而非裸 ID —— `endpoint_id` 会随 USB 换口变化，
+// 指纹里有 `container_id` 可以做降级匹配。这里为了简单只存 ID + 名字，
+// 恢复时按 ID 精确匹配；找不到就跳过（并记录），不猜、不错接。
+//
+// 文件位置：`%APPDATA%\Submixr\audio_targets.json`
+// （与 `routes.json` / `active_profile.submixr.json` 同目录，便于用户排查）
+
+/// 落盘的持久化结构。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct PersistedTargets {
+    /// 用户勾选的端点（按勾选顺序）。
+    pub targets: Vec<PersistedTarget>,
+}
+
+/// 单条持久化目标。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PersistedTarget {
+    /// WASAPI 端点 ID（稳定标识，恢复时按它精确匹配）。
+    pub endpoint_id: String,
+    /// 保存时的设备名（仅用于日志/提示，**不作为匹配依据**）。
+    pub label: String,
+}
+
+/// 持久化文件路径：`%APPDATA%\Submixr\audio_targets.json`。
+#[must_use]
+pub fn persist_path() -> std::path::PathBuf {
+    match std::env::var("APPDATA") {
+        Ok(d) if !d.is_empty() => std::path::PathBuf::from(d)
+            .join("Submixr")
+            .join("audio_targets.json"),
+        _ => std::path::PathBuf::from("audio_targets.json"),
+    }
+}
+
+/// 保存勾选（原子写：先写 `.tmp` 再 rename，避免断电留下半个文件）。
+///
+/// **失败不致命**：持久化失败不该让"勾选生效"这件事失败，
+/// 所以只在 stderr 记一行，返回值只用于测试。
+pub fn save_targets(targets: &[BranchTarget]) -> std::io::Result<()> {
+    let p = persist_path();
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let data = PersistedTargets {
+        targets: targets
+            .iter()
+            .map(|t| PersistedTarget {
+                endpoint_id: t.endpoint_id.clone(),
+                label: t.label.clone(),
+            })
+            .collect(),
+    };
+    let json = serde_json::to_string_pretty(&data)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, &p)?;
+    Ok(())
+}
+
+/// 读取上次保存的勾选。
+///
+/// 返回 `None` = 没有保存过（首次启动）；`Some(vec)` = 有保存（可能是空的，
+/// 表示用户明确取消了所有勾选）。
+///
+/// 文件损坏时返回 `None` 并把坏文件改名备份（`.bad`）——
+/// **不因一个坏文件让程序起不来**。
+#[must_use]
+pub fn load_targets() -> Option<Vec<PersistedTarget>> {
+    let p = persist_path();
+    let text = match std::fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            eprintln!("[audio] 读取勾选失败（{p:?}）：{e}");
+            return None;
+        }
+    };
+    match serde_json::from_str::<PersistedTargets>(&text) {
+        Ok(d) => Some(d.targets),
+        Err(e) => {
+            eprintln!("[audio] 勾选文件损坏（{p:?}）：{e}；已备份为 .bad，本次按未保存处理");
+            let _ = std::fs::rename(&p, p.with_extension("json.bad"));
+            None
+        }
+    }
+}
+
+/// 把保存的端点 ID 解析成当前还在线的目标。
+///
+/// **找不到的设备直接跳过并在 stderr 记录** —— 不猜、不用"最像的那台"顶替。
+/// 用户的耳机没插着就不该被换成音箱，宁可少一条也不接错。
+#[must_use]
+pub fn resolve_saved_targets(saved: &[PersistedTarget]) -> (Vec<BranchTarget>, Vec<String>) {
+    let eps = enumerate_render_endpoints().unwrap_or_default();
+    let mut out = Vec::new();
+    let mut missing = Vec::new();
+
+    for s in saved {
+        // 防自激振荡：即使文件里被手工写了我们的虚拟设备，也要挡掉
+        if !is_target_endpoint(&s.label) {
+            missing.push(format!("{}（自有虚拟设备，已拒绝）", s.label));
+            continue;
+        }
+        let Some(ep) = eps
+            .iter()
+            .find(|e| e.device.endpoint_id == s.endpoint_id)
+        else {
+            missing.push(format!("{}（当前不在线）", s.label));
+            continue;
+        };
+        if !format_is_directly_convertible(ep.mix_format) {
+            missing.push(format!("{}（格式不受支持）", s.label));
+            continue;
+        }
+        out.push(BranchTarget {
+            endpoint_id: ep.device.endpoint_id.clone(),
+            label: ep.device.friendly_name.clone(),
+            format: ep.mix_format,
+        });
+    }
+    (out, missing)
+}
+
 /// 最多同时打开几条物理输出分支。
 ///
 /// # 为什么必须有上限
@@ -100,10 +247,56 @@ const GAIN_UNITY_Q16: u32 = 65_536;
 /// P0-A 只接 01 的播放环；02 的采集/降噪是另一条线（见任务书「明确没做」）。
 pub const SOURCE_CABLE_INDEX: usize = 0;
 
+/// 是否该做一次自动重连（纯逻辑，可单测）。
+///
+/// # 为什么要抽成函数
+///
+/// 内联在 `monitor_tick` 里就没法单测 —— 而这条逻辑有一个很容易搞错的
+/// 边界：**首次失败必须立刻试**（`None` = 还没试过），之后才受冷却约束。
+/// 写错了的典型症状是"插上设备永远不恢复"，而肉眼看不出来。
+///
+/// 抽出来之后 `monitor_tick` 和测试用的是**同一份判断**，不存在
+/// "测的和跑的不是同一个东西"的问题。
+///
+/// # 参数
+///
+/// * `has_failed` —— 当前是否有 `Failed` 状态的分支
+/// * `last_attempt` —— 上次自动重连的时刻（`None` = 从未试过）
+/// * `cooldown` —— 冷却时长
+#[must_use]
+fn should_auto_reconnect(
+    has_failed: bool,
+    last_attempt: Option<Instant>,
+    cooldown: Duration,
+) -> bool {
+    if !has_failed {
+        return false;
+    }
+    match last_attempt {
+        // 从未试过 → 立刻试（首次恢复不该等 30 秒）
+        None => true,
+        // 试过 → 冷却期满才再试
+        Some(t) => t.elapsed() >= cooldown,
+    }
+}
+
 /// 监控线程的观测节奏（PRD §3.4：200ms）。
 const MONITOR_TICK: Duration = Duration::from_millis(DRIFT_OBSERVE_INTERVAL_MS);
 /// 监控线程的停止检查粒度（让 `stop()` 不必等满 200ms）。
 const MONITOR_SLICE: Duration = Duration::from_millis(20);
+
+/// 自动重连的冷却时间：有分支失败后，至少等这么久才自动再试一次。
+///
+/// # 为什么必须冷却（而不是"发现失败就重连"）
+///
+/// `monitor_tick` 每 200ms 跑一次。设备被 OBS/UAC 独占时**会持续失败**，
+/// 若每个 tick 都重连 = 每秒 5 轮 WASAPI `Initialize`（每轮还含 4 次退避重试）。
+/// 那不是"自动恢复"，那是把一条 CPU 热点从 0.27% 干到不可接受。
+///
+/// 30 秒的依据：设备热插拔的实际恢复通常在 1–5 秒内；30 秒能覆盖
+/// "插上耳机几秒内自动恢复"，又不会在长期占用时白烧。
+/// 用户等不及可以点 UI 上的「重试」（`retry_failed_branches` 不等冷却）。
+const AUTO_RECONNECT_COOLDOWN: Duration = Duration::from_secs(30);
 
 // ---------------------------------------------------------------------------
 // 目标设备选择
@@ -200,6 +393,14 @@ pub struct TargetSelection {
 pub enum DefaultTargetSource {
     /// 就是系统默认渲染端点，无退化。
     SystemDefault,
+    /// **用户自己勾选的**（来自 `set_targets` 或上次保存的勾选）。
+    ///
+    /// # 为什么要单独一个变体（2026-11-21）
+    ///
+    /// 其它三个变体都描述"系统帮我挑的"，而这一条是"用户挑的"。
+    /// 混在 `SystemDefault` 里会让 UI 显示「（系统默认）」而实际用户勾了 3 台 ——
+    /// 又一次谎报。分开之后 UI 能准确说「正在送往 3 台设备（你选的）」。
+    UserSelected,
     /// 系统默认**是我们自己的虚拟设备** → 已退化到第一条可用物理端点。
     FallbackFromOwnDevice {
         /// 被跳过的系统默认设备名（给用户看）。
@@ -213,7 +414,8 @@ impl DefaultTargetSource {
     /// 是否发生了退化（UI 应提示）。
     #[must_use]
     pub fn is_degraded(&self) -> bool {
-        !matches!(self, Self::SystemDefault)
+        // 用户自己选的不是"退化" —— 退化特指"系统帮我挑了别的东西"
+        !matches!(self, Self::SystemDefault | Self::UserSelected)
     }
 
     /// 给用户看的一句话说明（无退化时返回 `None` —— 正常情况不用打扰用户）。
@@ -221,6 +423,8 @@ impl DefaultTargetSource {
     pub fn note(&self) -> Option<String> {
         match self {
             Self::SystemDefault => None,
+            // 用户自己选的 → 无需提示（他知道自己勾了什么）
+            Self::UserSelected => None,
             Self::FallbackFromOwnDevice { original } => Some(format!(
                 "系统默认输出是「{original}」（Submixr 虚拟线缆本身），\
                  为避免自激振荡已自动改送到「第一条物理输出设备」。\
@@ -886,6 +1090,17 @@ struct EngineState {
     ///
     /// 端点 ID 集合。用户一旦手动勾选，`set_targets` 会把它清空。
     default_derived: Vec<String>,
+    /// 上次**自动重连**尝试的时刻（`None` = 还没试过）。
+    ///
+    /// # 为什么需要这个字段（热插拔自动重连）
+    ///
+    /// `monitor_tick` 每 200ms 跑一次。如果每次发现"有失败分支"就重连，
+    /// 而设备被 OBS 长期独占时永远重连不上 —— 就变成每 200ms 一轮
+    /// WASAPI Initialize 的忙循环，纯烧 CPU 和日志。
+    ///
+    /// 所以只在**失败之后、且冷却期已过**才试一次，避免把"自动恢复"
+    /// 做成新的 CPU 问题（这跟 `BRANCH_RETRY_DELAYS_MS` 是同一类考量）。
+    last_auto_reconnect: Option<Instant>,
 }
 
 impl EngineState {
@@ -1059,6 +1274,7 @@ impl AudioEngine {
                 selection: TargetSelection::default(),
                 default_source: DefaultTargetSource::FallbackNoSystemDefault,
                 default_derived: Vec::new(),
+                last_auto_reconnect: None,
             }),
             controls: Mutex::new(BTreeMap::new()),
             monitor: Mutex::new(None),
@@ -1125,28 +1341,96 @@ impl AudioEngine {
             }
         };
 
-        // ---- 默认目标：**只接 1 条 = 系统默认输出设备**（决策 B）----
+        // ---- 目标选择：优先用户已勾选的，其次才是默认策略 ----
         //
-        // 绝不自动全选：真机实测自动全选接了 8 条，CPU 从 0.271% 涨到
-        // 3.750%（PRD §5.2 红线 0.5% 的 7 倍），且用户没勾任何设备
-        // 却莫名多出 8 路声音。见 `select_default_target` 的文档。
-        let system_default = crate::system_audio::get_default_render();
-        let default_sel = select_default_target(&endpoints, system_default.as_deref());
-        let Some(target) = default_sel.target.clone() else {
-            let selection = select_targets(&endpoints, MAX_BRANCHES);
-            let reason = format!(
-                "没有可用的物理输出设备（枚举 {} 个端点：排除自有虚拟设备 {}、\
-                 采样率/声道不匹配 {}）",
-                endpoints.len(),
-                selection.excluded_own,
-                selection.unsupported_format
-            );
-            self.mark_unavailable_with(reason.clone(), selection);
-            return Err(reason);
+        // # ⚠️ 这里有个必须遵守的顺序（2026-11-21 修的真实缺陷）
+        //
+        // 早期实现**无条件**用 `select_default_target` 覆盖目标：
+        //
+        //     let targets = vec![target.clone()];   // 永远只有系统默认那 1 条
+        //
+        // 后果（实测抓到）：启动流程里先 `set_targets(恢复的勾选)` 再 `start()`，
+        // 日志打印「恢复上次勾选：2/2 条在线」，但接着就被 start 覆盖成 1 条 ——
+        // 用户勾的两台设备、重启后只剩系统默认一台。**勾选持久化白做了。**
+        //
+        // 现在的规则：
+        // * `desired` 里已有用户勾选（`set_targets` 先跑过）→ **尊重它**
+        // * 没有（首次启动 / 用户没勾过）→ 走默认策略，只接 1 条系统默认
+        //
+        // 「绝不自动全选」这条原则不变：默认路径仍然只接 1 条。
+        let preset = {
+            let g = self.lock();
+            g.desired.clone()
         };
-        let targets = vec![target.clone()];
-        // 保留完整枚举统计供 UI 展示"为什么只接了 1 条"
-        let selection = select_targets(&endpoints, MAX_BRANCHES);
+
+        let (targets, selection, default_source_label, default_derived_ids) = if !preset.is_empty() {
+            // 用户勾过 → 用勾选的（但要重新校验端点是否还在线）
+            let alive: Vec<BranchTarget> = preset
+                .iter()
+                .filter(|t| {
+                    endpoints
+                        .iter()
+                        .any(|e| e.device.endpoint_id == t.endpoint_id)
+                })
+                .cloned()
+                .collect();
+            if alive.is_empty() {
+                // 勾选的设备全都掉了 → 退回默认策略，而不是接 0 条（0 条等于不出声）
+                eprintln!("[audio] 勾选的设备当前全都不在线，退回默认策略");
+                let system_default = crate::system_audio::get_default_render();
+                let default_sel = select_default_target(&endpoints, system_default.as_deref());
+                let Some(target) = default_sel.target.clone() else {
+                    let sel = select_targets(&endpoints, MAX_BRANCHES);
+                    let reason = format!(
+                        "没有可用的物理输出设备（枚举 {} 个端点：排除自有虚拟设备 {}、\
+                         采样率/声道不匹配 {}）",
+                        endpoints.len(),
+                        sel.excluded_own,
+                        sel.unsupported_format
+                    );
+                    self.mark_unavailable_with(reason.clone(), sel);
+                    return Err(reason);
+                };
+                (
+                    vec![target.clone()],
+                    select_targets(&endpoints, MAX_BRANCHES),
+                    default_sel.source.clone(),
+                    vec![target.endpoint_id.clone()],
+                )
+            } else {
+                let n = alive.len();
+                let sel = select_targets(&endpoints, MAX_BRANCHES);
+                eprintln!("[audio] 使用用户勾选的 {n} 条目标（不套用默认策略）");
+                // 勾选的是用户自己选的，不是"默认推导"的
+                (alive, sel, DefaultTargetSource::UserSelected, Vec::new())
+            }
+        } else {
+            // 首次启动 / 没勾过 → 默认只接 1 条系统默认设备
+            //
+            // 绝不自动全选：真机实测自动全选接了 8 条，CPU 从 0.271% 涨到
+            // 3.750%（PRD §5.2 红线 0.5% 的 7 倍），且用户没勾任何设备
+            // 却莫名多出 8 路声音。见 `select_default_target` 的文档。
+            let system_default = crate::system_audio::get_default_render();
+            let default_sel = select_default_target(&endpoints, system_default.as_deref());
+            let Some(target) = default_sel.target.clone() else {
+                let sel = select_targets(&endpoints, MAX_BRANCHES);
+                let reason = format!(
+                    "没有可用的物理输出设备（枚举 {} 个端点：排除自有虚拟设备 {}、\
+                     采样率/声道不匹配 {}）",
+                    endpoints.len(),
+                    sel.excluded_own,
+                    sel.unsupported_format
+                );
+                self.mark_unavailable_with(reason.clone(), sel);
+                return Err(reason);
+            };
+            (
+                vec![target.clone()],
+                select_targets(&endpoints, MAX_BRANCHES),
+                default_sel.source.clone(),
+                vec![target.endpoint_id.clone()],
+            )
+        };
 
         // ---- 建 live 实例（fanout + 每分支渲染线程）----
         let live = match self.build_live(&device, &targets) {
@@ -1164,9 +1448,11 @@ impl AudioEngine {
             g.unavailable_reason = None;
             // `desired` 必须是**实际接上的**目标，不是全量枚举列表 ——
             // 否则 status() 会把没接的设备也列出来（又一次谎报）。
-            g.desired = targets;
-            g.default_derived = vec![target.endpoint_id.clone()];
-            g.default_source = default_sel.source.clone();
+            g.desired = targets.clone();
+            // 只有"默认策略挑出来的"才算 default_derived；
+            // 用户自己勾的不该被标成"系统默认推导"
+            g.default_derived = default_derived_ids;
+            g.default_source = default_source_label;
             g.source_label = source_label;
             g.source_device = Some(device);
             g.started_at = Some(Instant::now());
@@ -1414,6 +1700,7 @@ impl AudioEngine {
             failed_branches,
             default_source: match &g.default_source {
                 DefaultTargetSource::SystemDefault => "system_default",
+                DefaultTargetSource::UserSelected => "user_selected",
                 DefaultTargetSource::FallbackFromOwnDevice { .. } => "fallback_own_device",
                 DefaultTargetSource::FallbackNoSystemDefault => "fallback_no_default",
             }
@@ -1693,50 +1980,114 @@ impl AudioEngine {
         }
     }
 
-    /// 一次监控跳动：PI 抗漂移闭环 + 音源水位采样。
+    /// 一次监控跳动：PI 抗漂移闭环 + 音源水位采样 + **失败分支自动重连**。
     ///
     /// 这是 PRD §3.4 规定的 200ms 节奏，也是 M2 真机整定过的写法：
     /// `fill_ratios()` → `DriftCompensator::observe` → `set_branch_ratio`。
     /// **没有最后一步，PI 就只是"算而无用"**（demo 里的原话）。
     fn monitor_tick(&self) {
-        let mut g = self.lock();
-        if let Some(live) = g.live.as_mut() {
-            let fills = live.fanout.fill_ratios();
-            for (i, f) in fills.iter().enumerate() {
-                live.drift.observe(i, *f);
-            }
-            for i in 0..fills.len() {
-                let _ = live.fanout.set_branch_ratio(i, live.drift.target_ratio(i));
+        // 自动重连的决策在这里算，**但实际重连必须放到锁外做**：
+        // `set_targets` 会自己拿锁，在持锁时调用会死锁（std::sync::Mutex 不可重入）。
+        let mut should_reconnect = false;
+
+        {
+            let mut g = self.lock();
+            if let Some(live) = g.live.as_mut() {
+                let fills = live.fanout.fill_ratios();
+                for (i, f) in fills.iter().enumerate() {
+                    live.drift.observe(i, *f);
+                }
+                for i in 0..fills.len() {
+                    let _ = live.fanout.set_branch_ratio(i, live.drift.target_ratio(i));
+                }
+
+                // ---- 把渲染线程的 "首帧已到" 原子标记提升成 Running ----
+                //
+                // 实时回调里不能加锁（铁律），所以它只做 `first_fill.store(true)`。
+                // 在这里（非实时、可加锁）翻译成用户可见的生命周期状态。
+                // 滞后最多 200ms，但**绝不谎报**：没成功 Initialize 的分支
+                // 永远不会被标成 Running。
+                for b in &live.branches {
+                    if b.first_fill.load(Ordering::Acquire) {
+                        set_state(&b.state, |s| {
+                            if matches!(s, BranchState::Starting) {
+                                *s = BranchState::Running;
+                            }
+                        });
+                    }
+                }
+
+                // ---- 热插拔自动重连（2026-11-21 补的坑）----
+                //
+                // # 之前是什么状态
+                //
+                // 分支失败后（设备拔掉 / 被独占）**只能手动点重试**。
+                // 用户插回耳机后没声音，也不知道要去点一下。
+                //
+                // # 判据
+                //
+                // * 有 failed 分支（不是 Starting —— 那是在正常启动中，别打断）
+                // * 距上次自动重连已过冷却期（避免忙循环）
+                //
+                // 冷却期从"上次尝试"算，不是从"上次失败"算 ——
+                // 否则持续失败时会每 30 秒重连一次但每次都是新失败，
+                // 仍然符合预期（30s 一次不烧 CPU），这里选择从尝试算更简单。
+                let has_failed = live
+                    .branches
+                    .iter()
+                    .any(|b| matches!(*b.state.lock().unwrap_or_else(|p| p.into_inner()), BranchState::Failed { .. }));
+
+                if has_failed {
+                    // 判据抽在 `should_auto_reconnect` 里（可单测）
+                    if should_auto_reconnect(
+                        has_failed,
+                        g.last_auto_reconnect,
+                        AUTO_RECONNECT_COOLDOWN,
+                    ) {
+                        g.last_auto_reconnect = Some(Instant::now());
+                        should_reconnect = true;
+                    }
+                }
             }
 
-            // ---- 把渲染线程的 "首帧已到" 原子标记提升成 Running ----
-            //
-            // 实时回调里不能加锁（铁律），所以它只做 `first_fill.store(true)`。
-            // 在这里（非实时、可加锁）翻译成用户可见的生命周期状态。
-            // 滞后最多 200ms，但**绝不谎报**：没成功 Initialize 的分支
-            // 永远不会被标成 Running。
-            for b in &live.branches {
-                if b.first_fill.load(Ordering::Acquire) {
-                    set_state(&b.state, |s| {
-                        if matches!(s, BranchState::Starting) {
-                            *s = BranchState::Running;
-                        }
-                    });
-                }
+            if let Some(dev) = g.source_device.clone() {
+                // 先算出值再写回 `g`：`dev.lock()` 的守卫会借住 `g.source_device`，
+                // 直接在同一语句里写 `g.*` 会触发 E0502（可变借用与不可变借用重叠）。
+                let (buffered, active) = match dev.lock() {
+                    Ok(d) => (d.playback_buffered(), d.playback_active()),
+                    Err(p) => {
+                        let d = p.into_inner();
+                        (d.playback_buffered(), d.playback_active())
+                    }
+                };
+                g.source_buffered = buffered;
+                g.source_active = active;
             }
         }
-        if let Some(dev) = g.source_device.clone() {
-            // 先算出值再写回 `g`：`dev.lock()` 的守卫会借住 `g.source_device`，
-            // 直接在同一语句里写 `g.*` 会触发 E0502（可变借用与不可变借用重叠）。
-            let (buffered, active) = match dev.lock() {
-                Ok(d) => (d.playback_buffered(), d.playback_active()),
-                Err(p) => {
-                    let d = p.into_inner();
-                    (d.playback_buffered(), d.playback_active())
-                }
+
+        // ---- 锁外执行重连（`set_targets` 内部会拿锁）----
+        if should_reconnect {
+            let targets = {
+                let g = self.lock();
+                g.desired.clone()
             };
-            g.source_buffered = buffered;
-            g.source_active = active;
+            if !targets.is_empty() {
+                eprintln!("[audio] 检测到失败分支，尝试自动重连…");
+                match self.set_targets(targets) {
+                    Ok(()) => {
+                        // 给渲染线程一点时间完成 Initialize（退避首轮 0ms）
+                        std::thread::sleep(Duration::from_millis(150));
+                        let s = self.status();
+                        eprintln!(
+                            "[audio] 自动重连结果：{}/{} 条就绪（失败 {}）",
+                            s.ready_branches,
+                            s.branches.len(),
+                            s.failed_branches
+                        );
+                    }
+                    Err(e) => eprintln!("[audio] 自动重连失败：{e}"),
+                }
+            }
         }
     }
 }
@@ -2325,5 +2676,200 @@ mod tests {
         for key in ["ready_branches", "failed_branches", "default_source", "notice"] {
             assert!(json.get(key).is_some(), "DTO 缺字段 {key}");
         }
+    }
+
+    // ---- 勾选持久化（2026-11-21 补的坑：重启后勾选丢失）----
+
+    /// 串行化守卫：持久化测试都要改进程级环境变量 `APPDATA`。
+    ///
+    /// # 为什么必须有这个锁（实测踩到的）
+    ///
+    /// `std::env::set_var("APPDATA", ...)` 是**进程级全局状态**，
+    /// 而 cargo test 默认并行跑。四个持久化测试各设各的目录时，
+    /// A 刚设好目录、B 就把它改成自己的 → A 读写到错误位置 → 假失败。
+    ///
+    /// 实测：单独跑全过，一起跑 3/4 失败。属于测试自身的缺陷，
+    /// 不是被测代码的问题。用一把进程内锁把它们串起来。
+    static PERSIST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 在隔离的临时 APPDATA 下跑一段测试体，结束后自动清理并还原。
+    fn with_isolated_appdata(tag: &str, f: impl FnOnce()) {
+        let _guard = PERSIST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = std::env::temp_dir().join(format!("submixr-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::env::var("APPDATA").ok();
+        std::env::set_var("APPDATA", &dir);
+
+        // 测试体即使 panic 也要还原环境，否则会污染后续测试
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+
+        match old {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// 保存→读取 往返：端点 ID 与名字都要原样回来。
+    ///
+    /// 这也是"持久化真的落盘了"的证明，不是只写内存。
+    #[test]
+    fn save_then_load_targets_roundtrip() {
+        with_isolated_appdata("persist", || {
+            let targets = vec![
+                BranchTarget {
+                    endpoint_id: "{0.0.0.00000000}.{aaa}".into(),
+                    label: "扬声器 (Realtek)".into(),
+                    format: AudioFormat::float32_stereo(),
+                },
+                BranchTarget {
+                    endpoint_id: "{0.0.0.00000000}.{bbb}".into(),
+                    label: "耳机 (USB DAC)".into(),
+                    format: AudioFormat::float32_stereo(),
+                },
+            ];
+
+            save_targets(&targets).expect("保存应成功");
+
+            // 文件真的存在（证明是落盘而不是只留内存）
+            assert!(
+                persist_path().exists(),
+                "落盘文件应存在：{:?}",
+                persist_path()
+            );
+
+            let loaded = load_targets().expect("应能读回");
+            assert_eq!(loaded.len(), 2, "条数应一致");
+            assert_eq!(loaded[0].endpoint_id, "{0.0.0.00000000}.{aaa}");
+            assert_eq!(loaded[0].label, "扬声器 (Realtek)");
+            assert_eq!(loaded[1].endpoint_id, "{0.0.0.00000000}.{bbb}");
+        });
+    }
+
+    /// 没保存过时返回 `None`（而不是空 vec）—— 语义要能和"用户取消了全部"区分开。
+    #[test]
+    fn load_returns_none_when_never_saved() {
+        with_isolated_appdata("nofile", || {
+            assert!(load_targets().is_none(), "首次启动应返回 None");
+        });
+    }
+
+    /// 文件损坏时必须**降级而不是崩**：返回 None 并把坏文件改名备份。
+    ///
+    /// 这条防的是"用户手工改坏了 json，程序就再也起不来"。
+    #[test]
+    fn corrupted_file_is_backed_up_not_fatal() {
+        with_isolated_appdata("bad", || {
+            let p = persist_path();
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "{ this is not json ").unwrap();
+
+            let r = load_targets();
+            assert!(r.is_none(), "损坏文件应按 None 处理，不能 panic");
+            assert!(!p.exists(), "坏文件应被改名移走");
+            let bad = p.with_extension("json.bad");
+            assert!(bad.exists(), "应留下 .bad 备份供排查：{bad:?}");
+        });
+    }
+
+    /// 空列表也是合法状态（用户主动取消了所有勾选）。
+    #[test]
+    fn empty_targets_roundtrip_is_some_not_none() {
+        with_isolated_appdata("empty", || {
+            save_targets(&[]).expect("保存空列表应成功");
+            let loaded = load_targets();
+            assert!(loaded.is_some(), "保存过（哪怕是空的）就不是 None");
+            assert_eq!(loaded.unwrap().len(), 0);
+        });
+    }
+
+    /// 恢复时**自有虚拟设备必须被拒绝**，哪怕文件里被手工写了。
+    ///
+    /// 防的是：用户/脚本编辑了 json，把 Submixr 自己的线缆写进去 →
+    /// 启动即自激振荡。
+    #[test]
+    fn resolve_rejects_own_virtual_device_from_file() {
+        let saved = vec![PersistedTarget {
+            endpoint_id: "{0.0.0.00000000}.{own}".into(),
+            label: "扬声器 (Submixr Virtual Audio 01)".into(),
+        }];
+        let (targets, missing) = resolve_saved_targets(&saved);
+        assert!(targets.is_empty(), "自有虚拟设备不得成为目标");
+        assert_eq!(missing.len(), 1, "应记录为什么被跳过");
+        assert!(missing[0].contains("自有虚拟设备"), "实际：{}", missing[0]);
+    }
+
+    // ---- 热插拔自动重连的判定（2026-11-21 补的坑）----
+
+    /// 没有失败分支时**绝不**重连（否则每 200ms 白跑一轮重建）。
+    #[test]
+    fn no_failed_branch_means_no_reconnect() {
+        assert!(!should_auto_reconnect(
+            false,
+            None,
+            Duration::from_secs(30)
+        ));
+        // 即使冷却期已过很久，没失败就不该动
+        assert!(!should_auto_reconnect(
+            false,
+            Some(Instant::now()),
+            Duration::from_secs(30)
+        ));
+    }
+
+    /// 首次失败必须**立刻**重连（`None` = 从未试过），不能等满 30 秒。
+    ///
+    /// 这条是易错边界：若写成 `Some(t) if elapsed < cooldown => false` 而
+    /// 漏了 `None` 分支，症状是"插上设备后要等 30 秒才恢复"，用户以为坏了。
+    #[test]
+    fn first_failure_reconnects_immediately() {
+        assert!(
+            should_auto_reconnect(true, None, Duration::from_secs(30)),
+            "首次失败应立即尝试重连"
+        );
+    }
+
+    /// 冷却期内不重复重连（防忙循环 —— 设备被 OBS 长期独占时的关键保护）。
+    #[test]
+    fn cooldown_blocks_immediate_retry() {
+        let just_now = Instant::now();
+        assert!(
+            !should_auto_reconnect(true, Some(just_now), Duration::from_secs(30)),
+            "刚试过就不该再试"
+        );
+    }
+
+    /// 冷却期满后恢复重连（否则一次失败就永久放弃）。
+    #[test]
+    fn cooldown_expiry_allows_retry() {
+        // 用一个"很久以前"的时刻模拟冷却期满
+        let long_ago = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .expect("60 秒前应可表示");
+        assert!(
+            should_auto_reconnect(true, Some(long_ago), Duration::from_secs(30)),
+            "冷却期满后应允许重试"
+        );
+    }
+
+    /// 冷却时长必须是个正数且不短到失去意义。
+    ///
+    /// 防的是"有人把它改成 0"→ 退化成每 tick 重连 → 忙循环。
+    #[test]
+    fn auto_reconnect_cooldown_is_sane() {
+        assert!(
+            AUTO_RECONNECT_COOLDOWN >= Duration::from_secs(5),
+            "冷却期过短会退化成忙循环，实际 {:?}",
+            AUTO_RECONNECT_COOLDOWN
+        );
+        assert!(
+            AUTO_RECONNECT_COOLDOWN <= Duration::from_secs(300),
+            "冷却期过长会让热插拔恢复显得不可用，实际 {:?}",
+            AUTO_RECONNECT_COOLDOWN
+        );
     }
 }
