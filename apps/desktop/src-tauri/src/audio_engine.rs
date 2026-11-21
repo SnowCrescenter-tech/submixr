@@ -257,6 +257,33 @@ const MONITOR_TICK: Duration = Duration::from_millis(DRIFT_OBSERVE_INTERVAL_MS);
 /// 监控线程的停止检查粒度（让 `stop()` 不必等满 200ms）。
 const MONITOR_SLICE: Duration = Duration::from_millis(20);
 
+/// 失败分支的**兜底重试间隔**（事件驱动之外的保险丝）。
+///
+/// # 为什么必须存在这个兜底（2026-11-21 审计抓到的真回归）
+///
+/// 纯事件驱动的 `maybe_reconnect_on_device_change` 只在收到
+/// `IMMNotificationClient` 回调时才重连。但**最常见的恢复场景不发事件**：
+///
+/// | 场景 | 发设备事件吗 |
+/// |---|---|
+/// | 插上/拔掉耳机（USB） | ✅ 发 |
+/// | 用户改系统默认输出 | ✅ 发 |
+/// | **关掉占着设备的 OBS / 独占程序** | ❌ **不发** |
+/// | 驱动从挂起恢复 | ❌ 通常不发 |
+///
+/// 后两行里设备**变得可用了**，但我们收不到通知 → 分支永久停在 Failed。
+/// 第一版实现漏了这个，比旧的 30s 自愈**更差**（旧代码注释明确写着
+/// 冷却期正是为 OBS 独占设计的）。
+///
+/// # 为什么是 5s 而不是旧的 30s
+///
+/// 5s 已经比旧实现快 6 倍。再短的话，若设备被长期独占（用户就是要它一直开着
+/// OBS），我们会持续每 N 秒重建一轮 —— 5s 一轮的代价（每轮 4 次退避重试后放弃）
+/// 在 CPU 上是可忽略的，用户等 5 秒也符合"关掉占用程序后几秒内恢复"的预期。
+///
+/// **只在有 Failed 分支时才会走到这里**；无失败分支时零成本。
+const FAILED_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
 // ---------------------------------------------------------------------------
 // 目标设备选择
 // ---------------------------------------------------------------------------
@@ -1061,6 +1088,17 @@ struct EngineState {
     ///
     /// 初值 `0` 必须与信号初值一致，否则启动瞬间会被误判成"有新事件"。
     last_device_event_seq: u64,
+    /// 上次**失败分支兜底重试**的时刻（`None` = 还没试过）。
+    ///
+    /// # 为什么需要它（审计抓到的真回归的修法）
+    ///
+    /// `IMMNotificationClient` 覆盖不了"设备没变化但变得可用了"
+    /// （关掉占用设备的 OBS 是典型）。这条字段是**保险丝**：
+    /// 有 Failed 分支时，`monitor_tick` 会检查距上次尝试是否超过
+    /// [`FAILED_RETRY_INTERVAL`]，超了就再试一轮。
+    ///
+    /// 只在有失败分支时才被读写 —— 正常运行时零成本。
+    last_failed_retry: Option<Instant>,
 }
 
 impl EngineState {
@@ -1268,6 +1306,7 @@ impl AudioEngine {
                 default_source: DefaultTargetSource::FallbackNoSystemDefault,
                 default_derived: Vec::new(),
                 last_device_event_seq: 0,
+                last_failed_retry: None,
             }),
             controls: Mutex::new(BTreeMap::new()),
             monitor: Mutex::new(None),
@@ -2307,13 +2346,29 @@ impl AudioEngine {
 
     /// 设备变化后尝试重建失败分支（事件驱动，非轮询）。
     ///
-    /// # 判据
+    /// # ⚠️ 2026-11-21 修正：不能只依赖设备事件（审计抓到的真回归）
     ///
-    /// 只有**事件序号变了**才动。号没变 = 系统没报告任何设备变化 = 什么都不做
-    /// （这是 99.99% 的时候）。相比旧的"每 200ms 遍历分支状态 + 判冷却"，
-    /// 这里是一次原子读。
+    /// 第一版实现（`b910cae`）是纯事件驱动：`没新事件 → return`。
+    /// **这漏掉了最常见的恢复场景**：
     ///
-    /// 另外仍然要求"真有失败分支"才重建 —— 插个 U 盘就重建整个音频栈是胡闹。
+    /// > 用户关掉占着音箱的 OBS → 设备变得可用 → 但我们收不到任何
+    /// > `IMMNotificationClient` 事件（设备没插拔、默认设备没变）
+    ///
+    /// 于是那条分支**永久停在 Failed**，只能手动点「重试」——
+    /// 比改动前的「每 30s 自愈」还差。
+    ///
+    /// 旧代码注释里写得很清楚，冷却期正是为 OBS 独占设计的
+    /// （`BRANCH_RETRY_DELAYS_MS` 那段的文档）。
+    ///
+    /// # 现在：事件优先 + 低频兜底
+    ///
+    /// | 触发源 | 延迟 | 作用 |
+    /// |---|---|---|
+    /// | 设备事件（插拔/默认变更） | 系统回调，<200ms | 快路径 |
+    /// | **失败兜底**（下面这段） | `FAILED_RETRY_INTERVAL` | 覆盖"设备没变但变可用了" |
+    ///
+    /// 兜底**只在有 Failed 分支时才跑**（无失败分支时零成本），
+    /// 且间隔 5s —— 比旧的 30s 更快恢复，也比每 200ms 轮询省得多。
     fn maybe_reconnect_on_device_change(&self) {
         // 拿监听器（可能没起：COM 环境异常时引擎照常工作，只是没有自动重连）
         let listener = {
@@ -2328,21 +2383,7 @@ impl AudioEngine {
         };
 
         let current = listener.signal().seq();
-        let last = {
-            let g = self.lock();
-            g.last_device_event_seq
-        };
-        if current == last {
-            return; // 没有新事件
-        }
-
-        // 先记下已处理到哪：避免重连耗时期间又来事件被重复处理
-        {
-            let mut g = self.lock();
-            g.last_device_event_seq = current;
-        }
-
-        let (targets, has_failed) = {
+        let (last, has_failed, targets, last_retry) = {
             let g = self.lock();
             let failed = g.live.as_ref().is_some_and(|live| {
                 live.branches.iter().any(|b| {
@@ -2352,13 +2393,45 @@ impl AudioEngine {
                     )
                 })
             });
-            (g.desired.clone(), failed)
+            (
+                g.last_device_event_seq,
+                failed,
+                g.desired.clone(),
+                g.last_failed_retry,
+            )
         };
+
+        // 没有任何失败分支 → 什么都不用做（这是绝大多数时候，零成本）
         if !has_failed || targets.is_empty() {
+            // 顺手把事件序号追上，避免下次有失败时把陈旧事件当成新的
+            if current != last {
+                self.lock().last_device_event_seq = current;
+            }
             return;
         }
 
-        eprintln!("[audio] 设备变化事件（seq {last}→{current}），尝试重连失败分支…");
+        // ---- 决定这次要不要重连 ----
+        let by_event = current != last;
+        let by_fallback = match last_retry {
+            None => true,
+            Some(prev) => prev.elapsed() >= FAILED_RETRY_INTERVAL,
+        };
+
+        if !by_event && !by_fallback {
+            return; // 既没新事件，兜底间隔也没到
+        }
+
+        // 记下已处理到哪 / 记下本次尝试时刻（**先记**，避免重连耗时期间重复触发）
+        {
+            let mut g = self.lock();
+            g.last_device_event_seq = current;
+            g.last_failed_retry = Some(Instant::now());
+        }
+
+        eprintln!(
+            "[audio] 尝试重连失败分支（触发源：{}，seq {last}→{current}）…",
+            if by_event { "设备事件" } else { "失败兜底" }
+        );
         match self.set_targets(targets) {
             Ok(()) => {
                 // 给渲染线程一点时间完成 Initialize（退避首轮 0ms）
@@ -3388,5 +3461,63 @@ mod tests {
             engine.device_event_seq().is_none(),
             "停止后必须回到 None"
         );
+    }
+
+    // ---- 失败分支兜底重试（2026-11-21 审计抓到的真回归的修法）----
+
+    /// 兜底间隔必须存在且合理。
+    ///
+    /// # 这条防的是什么（真回归重演）
+    ///
+    /// 第一版纯事件驱动删掉了旧的「30s 自愈」，导致
+    /// **「关掉占着设备的 OBS」这个最常见的恢复场景收不到任何事件**
+    /// → 分支永久停在 Failed，只能手动点重试。
+    ///
+    /// 所以必须有兜底间隔。但也不能太短（长期独占时会反复重建）：
+    /// 5s 是折中，比旧实现快 6 倍。
+    #[test]
+    fn failed_retry_interval_is_sane() {
+        assert!(
+            FAILED_RETRY_INTERVAL >= Duration::from_secs(2),
+            "兜底过短会在设备长期独占时反复重建，实际 {:?}",
+            FAILED_RETRY_INTERVAL
+        );
+        assert!(
+            FAILED_RETRY_INTERVAL <= Duration::from_secs(30),
+            "兜底过长会让 OBS 释放后恢复变慢（旧实现 30s 正是被诟病点），实际 {:?}",
+            FAILED_RETRY_INTERVAL
+        );
+    }
+
+    /// 兜底时刻初值必须是 `None`（= 首次失败立刻试，不等满一个间隔）。
+    #[test]
+    fn last_failed_retry_starts_none() {
+        let engine = AudioEngine::new();
+        let g = engine.lock();
+        assert!(
+            g.last_failed_retry.is_none(),
+            "初值必须是 None：首次失败应立即兜底，而不是等 5 秒"
+        );
+    }
+
+    /// **纯逻辑**：兜底判据（`None` → 立即；超间隔 → 允许；未超 → 不动）。
+    ///
+    /// 抽成独立函数便于单测——`maybe_reconnect_on_device_change` 需要真实
+    /// 引擎状态，而这条判据本身是纯的。
+    #[test]
+    fn fallback_judgement_cases() {
+        let judge = |last: Option<Instant>, interval: Duration| match last {
+            None => true,
+            Some(prev) => prev.elapsed() >= interval,
+        };
+        // 首次 → 立即
+        assert!(judge(None, Duration::from_secs(5)));
+        // 刚试过 → 不动
+        assert!(!judge(Some(Instant::now()), Duration::from_secs(5)));
+        // 很久以前 → 允许
+        let long_ago = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .expect("60 秒前应可表示");
+        assert!(judge(Some(long_ago), Duration::from_secs(5)));
     }
 }

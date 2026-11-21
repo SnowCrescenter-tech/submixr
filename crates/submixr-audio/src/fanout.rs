@@ -527,10 +527,27 @@ fn write_into(
     }
     if written > 0 {
         counters.written.fetch_add(written as u64, Ordering::Relaxed);
-        // fill = 容量 - 剩余可写槽位
-        let fill = capacity.saturating_sub(producer.slots());
-        counters.fill.store(fill as u32, Ordering::Relaxed);
     }
+    // ★ 水位**必须无条件更新**，不能只在 `written > 0` 时更新（2026-11-21 修）
+    //
+    // # 原来的 bug
+    //
+    // `fill` 只在成功写入时刷新。而**断供期间 puller 一个字节都不写**
+    // （上游没数据），于是 `fill` 冻结在上次的值 —— 真机实测：环已经被
+    // 抽空到 0，`fill_ratio` 仍显示 92.3%。
+    //
+    // # 后果（用户可见）
+    //
+    // UI 的水位显示在"没声音"的时候**不会掉**，看起来一切正常。
+    // 这正是本项目反复要防的那类缺陷：**界面显示 ≠ 真实状态**。
+    //
+    // 修法：读 `producer.slots()` 算出真实水位（O(1)、无锁、可在 puller 里调），
+    // 放在 `if` 外面无条件执行。断供时它会如实掉到 0。
+    //
+    // 注意：`slots()` 是剩余可写槽位，所以
+    //   fill = capacity - slots  （已占用字节数）
+    let fill = capacity.saturating_sub(producer.slots());
+    counters.fill.store(fill as u32, Ordering::Relaxed);
     written
 }
 
