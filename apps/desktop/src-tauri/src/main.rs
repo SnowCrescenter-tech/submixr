@@ -1385,6 +1385,17 @@ fn apply_profile(
     state: tauri::State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<String, String> {
+    apply_profile_impl(&state, &name)
+}
+
+/// `apply_profile` 的实际实现（抽出来是为了 CLI 能走**完全相同**的路径）。
+///
+/// # 为什么要抽
+///
+/// CLI 验证（`--auto apply-profile`）如果自己再写一遍落地逻辑，
+/// 就会出现「测的和跑的不是同一个东西」——
+/// 那正是本项目反复踩到的那类问题（文档写 A、代码做 B）。
+fn apply_profile_impl(state: &Arc<AppState>, name: &str) -> Result<String, String> {
     use submixr_dsp::eq::DynamicEq;
 
     let Some((profile, _is_builtin)) = profiles::find(&name) else {
@@ -1524,6 +1535,17 @@ fn apply_profile(
     } else {
         lines.push("自动化规则: 无".into());
     }
+
+    // ---- 5. 把 DSP 设置真的下发到麦克风链路（2026-11-21 补）----
+    //
+    // # 补的是什么（与 `set_denoise` 是同一类缺陷）
+    //
+    // 上面第 1、2 步已经把配方里的降噪/EQ 写进了 `AppState.dsp` 并读回验证，
+    // 但**没有通知麦克风链路**。后果：应用配方后读回值全对、
+    // UI 显示"已应用 ✅"，而声音毫无变化 —— 又是一次"读回成功 ≠ 真的生效"。
+    //
+    // 这一行把配方里的 DSP 真正接上（与 UI 手动改设置走**同一条路径**）。
+    apply_dsp_to_engine(&state);
 
     let head = format!(
         "配方「{}」已应用{}：",
@@ -3517,6 +3539,78 @@ fn auto_run(h: &tauri::AppHandle, mode: &str, verbose: bool) {
             window::show_popover(h);
             std::thread::sleep(Duration::from_millis(800));
             window::hide_popover(h);
+        }
+        // 应用配方并验证 DSP 真的下发（给「配方是否真落地」提供 CLI 入口）。
+        //
+        // # 为什么需要它（2026-11-21）
+        //
+        // `apply_profile` 会把配方里的降噪/EQ 写进 `AppState.dsp` 并读回验证，
+        // 但原本**没有通知麦克风链路** —— 结果读回值全对、UI 显示"已应用 ✅"，
+        // 声音毫无变化。修好之后需要能客观验证这一点。
+        //
+        // 用法：
+        //   submixr-desktop.exe --auto apply-profile --name 直播分轨
+        "apply-profile" => {
+            let st = h.state::<Arc<AppState>>();
+            let name = std::env::args()
+                .position(|a| a == "--name")
+                .and_then(|i| std::env::args().nth(i + 1))
+                .unwrap_or_else(|| "直播分轨".to_string());
+
+            eprintln!("[profile] === 应用配方「{name}」 ===");
+            // 应用前记录 DSP 状态
+            let before = {
+                let s = st.dsp.lock().unwrap();
+                (s.denoise_enabled, s.denoise_mix, s.eq_enabled)
+            };
+            eprintln!(
+                "[profile] 应用前：降噪={} mix={} EQ={}",
+                before.0, before.1, before.2
+            );
+
+            // 直接调命令体（与 UI 同一路径）
+            match apply_profile_impl(&st, &name) {
+                Ok(report) => {
+                    eprintln!("[profile] {report}");
+                }
+                Err(e) => {
+                    eprintln!("[profile] ❌ {e}");
+                    std::thread::sleep(Duration::from_millis(300));
+                    return;
+                }
+            }
+
+            // 应用后：DSP 设置 + 麦克风链路是否真的起来了
+            let after = {
+                let s = st.dsp.lock().unwrap();
+                (s.denoise_enabled, s.denoise_mix, s.eq_enabled)
+            };
+            eprintln!(
+                "[profile] 应用后：降噪={} mix={} EQ={}",
+                after.0, after.1, after.2
+            );
+
+            // 等麦克风链路响应（apply_dsp_to_engine 是同步的，但起线程要时间）
+            std::thread::sleep(Duration::from_millis(800));
+            let mic = st.audio_engine.mic_status();
+            let want_mic = after.1 > 0 || after.2;
+            eprintln!("[profile] === 判定 ===");
+            if want_mic {
+                if mic.running {
+                    eprintln!(
+                        "[profile] 麦克风链路 ✅ 已随配方启动（捕获 {} 帧）",
+                        mic.captured_frames
+                    );
+                } else {
+                    eprintln!(
+                        "[profile] 麦克风链路 ⚠️ 未启动（预期降级）：{}",
+                        mic.reason.as_deref().unwrap_or("原因未知")
+                    );
+                }
+            } else {
+                eprintln!("[profile] 配方未启用降噪/EQ，麦克风链路不需要启动 ✅");
+            }
+            std::thread::sleep(Duration::from_millis(300));
         }
         // 麦克风链路（降噪）验证 CLI。
         //
