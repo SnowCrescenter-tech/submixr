@@ -25,7 +25,7 @@
    * `$state` 只在**松手后**（`onchange`）同步一次。
    */
   import { api } from "../lib/api";
-  import type { DspSettings } from "../lib/api";
+  import type { DspSettings, MicChainStatus } from "../lib/api";
 
   interface Props {
     /** 抽屉是否展开（展开时才加载设置） */
@@ -37,6 +37,27 @@
   let settings = $state<DspSettings | null>(null);
   let warnings = $state<string[]>([]);
   let loading = $state(false);
+
+  /**
+   * 麦克风链路状态（2026-11-21 补）。
+   *
+   * # 为什么要显示
+   *
+   * 降噪原本是"假开关"：`set_denoise` 只改字段、没有消费者，用户打开开关
+   * 声音毫无变化。接线后需要让用户能**确认它真的在处理** ——
+   * 判据是 `denoise_frames` 持续增长，不是"开关在开的位置"。
+   *
+   * 没有物理麦时显示 `reason`（本机就是这种情况），而不是静默无反应。
+   */
+  let micStatus = $state<MicChainStatus | null>(null);
+
+  async function loadMicStatus() {
+    try {
+      micStatus = await api.getMicChainStatus();
+    } catch {
+      /* 读不到就不显示，不阻断面板 */
+    }
+  }
 
   // 预置曲线（PRD §5.5：Flat / 流行 / 古典 / 自定义）
   // ★ M10：界面语言统一为中文（审查 P2-5）
@@ -66,6 +87,7 @@
     if (open && !lastOpen) {
       lastOpen = true;
       load();
+      loadMicStatus();
     } else if (!open && lastOpen) {
       lastOpen = false;
     }
@@ -187,6 +209,33 @@
       <p class="dsp-hint">
         0% 为原声，100% 为全降噪。仅开启时实例化模型，关闭零开销。
       </p>
+
+      <!--
+        ★ 真实运行状态（2026-11-21 补）
+
+        # 为什么必须显示这个
+
+        降噪原本是"假开关"：`set_denoise` 只改字段、没有任何线程消费它。
+        接线之后仍然要让用户能**确认它真的在处理** —— 判据是
+        `denoise_frames` 在增长，不是"开关显示在开的位置"。
+
+        没有物理麦时显示原因（本机就是这种情况，73 个端点无物理麦），
+        而不是让用户对着一个开着的开关怀疑自己听不出来。
+      -->
+      {#if settings.denoise_enabled && micStatus}
+        <p class="dsp-hint mt-1">
+          {#if micStatus.running}
+            <span style:color="var(--color-success)">
+              正在处理 · 麦克风 {micStatus.endpoint_id ? "已连接" : ""} ·
+              已处理 {micStatus.denoise_frames} 帧
+            </span>
+          {:else}
+            <span style:color="var(--color-warning)">
+              降噪未生效：{micStatus.reason ?? "麦克风链路未启动"}
+            </span>
+          {/if}
+        </p>
+      {/if}
     </div>
 
     <!-- ---------------- 均衡器 ---------------- -->

@@ -1090,6 +1090,74 @@ fn get_dsp_settings(state: tauri::State<'_, Arc<AppState>>) -> DspSettingsDto {
     DspSettingsDto::from(&*s)
 }
 
+/// 把当前 DSP 设置**真正下发给麦克风链路**（而不是只改字段）。
+///
+/// # 这个函数补的是什么坑（2026-11-21）
+///
+/// 之前 `set_denoise` / `set_eq_enabled` / `set_eq_band(s)` / `load_eqapo_config`
+/// **全都只改 `AppState.dsp` 的字段**，全仓没有任何线程消费它们。
+///
+/// 用户打开「AI 降噪」开关 → 界面变了 → **声音完全没有变化**。
+/// 这是最坏的一类假开关：控件有反应、设置能落盘，唯一缺的是"真的处理声音"。
+///
+/// # 行为
+///
+/// * 降噪混度 > 0 或 EQ 开启 → 启动（或重启）麦克风链路以应用新参数
+/// * 两者都关 → 停止链路（省资源，并让虚拟麦直通静音而不是被处理）
+/// * 没有物理麦克风 → 只记原因，**不影响多设备输出**
+///
+/// 重启而非热更新：`run_mic_chain` 的参数在启动时固定。降噪开关是低频操作
+/// （用户拖 EQ 滑块会高频调，但那种情况下面做了去抖，见 `set_eq_band`）。
+fn apply_dsp_to_engine(state: &Arc<AppState>) {
+    // 取参数快照（不持锁去调引擎，避免死锁）
+    let (mix, eq_on) = {
+        let s = state.dsp.lock().unwrap();
+        (s.denoise_mix, s.eq_enabled)
+    };
+    let want_mic = mix > 0 || eq_on;
+
+    if !want_mic {
+        // 都关了 → 停掉链路
+        state.audio_engine.stop_mic();
+        return;
+    }
+
+    // 拿设备注册表（虚拟麦克风就是第 1 条线缆）
+    let registry = {
+        let guard = state.virt_audio.lock();
+        match guard {
+            Ok(g) => g.as_ref().and_then(|s| s.registry()),
+            Err(p) => p.into_inner().as_ref().and_then(|s| s.registry()),
+        }
+    };
+    let Some(registry) = registry else {
+        // 虚拟音频子系统没起来 → 降噪不可用，但不影响播放方向
+        return;
+    };
+
+    let params = {
+        let s = state.dsp.lock().unwrap();
+        dsp_params_from(&s)
+    };
+    match state.audio_engine.start_mic(&registry, params) {
+        Ok(()) => {}
+        Err(e) => {
+            // 已经由 start_mic 写了 reason 并打印；这里不重复刷屏
+            let _ = e;
+        }
+    }
+}
+
+/// `DspSettings` → `audio_engine::DspParams`（最小必要集）。
+fn dsp_params_from(s: &DspSettings) -> audio_engine::DspParams {
+    audio_engine::DspParams {
+        denoise_mix: if s.denoise_enabled { s.denoise_mix } else { 0 },
+        eq_enabled: s.eq_enabled,
+        preamp_db: s.preamp_db,
+        band_gains: s.band_gains.clone(),
+    }
+}
+
 /// 设置降噪开关与混度。
 ///
 /// # 为什么"关闭"要传 enabled=false 而不是 mix=0
@@ -1103,10 +1171,15 @@ fn set_denoise(
     enabled: bool,
     mix: u8,
 ) -> DspSettingsDto {
-    let mut s = state.dsp.lock().unwrap();
-    s.denoise_enabled = enabled;
-    s.denoise_mix = mix.min(100);
-    DspSettingsDto::from(&*s)
+    let out = {
+        let mut s = state.dsp.lock().unwrap();
+        s.denoise_enabled = enabled;
+        s.denoise_mix = mix.min(100);
+        DspSettingsDto::from(&*s)
+    };
+    // ★ 真的下发到麦克风链路（此前只改字段，开关是假的）
+    apply_dsp_to_engine(&state);
+    out
 }
 
 /// 设置 EQ 开关与预放大。
@@ -1116,11 +1189,16 @@ fn set_eq_enabled(
     enabled: bool,
     preamp_db: f32,
 ) -> DspSettingsDto {
-    let mut s = state.dsp.lock().unwrap();
-    s.eq_enabled = enabled;
-    // 与 submixr_dsp::eq::PREAMP_MIN_DB/MAX_DB 保持一致
-    s.preamp_db = preamp_db.clamp(-20.0, 20.0);
-    DspSettingsDto::from(&*s)
+    let out = {
+        let mut s = state.dsp.lock().unwrap();
+        s.eq_enabled = enabled;
+        // 与 submixr_dsp::eq::PREAMP_MIN_DB/MAX_DB 保持一致
+        s.preamp_db = preamp_db.clamp(-20.0, 20.0);
+        DspSettingsDto::from(&*s)
+    };
+    // ★ 真的下发到麦克风链路（此前只改字段，开关是假的）
+    apply_dsp_to_engine(&state);
+    out
 }
 
 /// 设置某一段的增益（滑块拖动时高频调用）。
@@ -1135,16 +1213,68 @@ fn set_eq_band(
     index: usize,
     gain_db: f32,
 ) -> Result<DspSettingsDto, String> {
-    let mut s = state.dsp.lock().unwrap();
-    if index >= s.band_gains.len() {
-        return Err(format!(
-            "段索引 {index} 越界（共 {} 段）",
-            s.band_gains.len()
-        ));
+    let out = {
+        let mut s = state.dsp.lock().unwrap();
+        if index >= s.band_gains.len() {
+            return Err(format!(
+                "段索引 {index} 越界（共 {} 段）",
+                s.band_gains.len()
+            ));
+        }
+        // 与 submixr_dsp::eq::GAIN_MIN_DB/MAX_DB 保持一致
+        s.band_gains[index] = gain_db.clamp(-24.0, 24.0);
+        DspSettingsDto::from(&*s)
+    };
+    // ★ 下发到麦克风链路 —— **但要防抖**
+    //
+    // # 为什么这里不能像其它 setter 一样直接调
+    //
+    // 这个命令在用户**拖动 EQ 滑块时高频触发**（每次 mousemove）。
+    // 而 `apply_dsp_to_engine` 走的是"停掉链路 → 重建线程 + 重新打开 WASAPI 采集"，
+    // 一次约几十毫秒。拖一次滑块触发几十次重建 = 可听见的断续 + 白烧 CPU。
+    //
+    // 做法：记录"最近一次改动时刻"，由一个后台线程在**静默 250ms 后**才真正下发。
+    // 用户松手 250ms 后参数就生效，拖动过程中不重建。
+    schedule_dsp_apply(&state);
+    Ok(out)
+}
+
+/// EQ 单段拖动时的去抖：静默 `EQ_DEBOUNCE_MS` 后才真正下发。
+///
+/// 用一个全局的"代次"计数器实现（每来一次请求 +1）：
+/// 后台线程醒来后发现代次又变了，就把自己那次作废，等下一轮。
+/// 这样拖动过程中只有最后那次会真的生效。
+fn schedule_dsp_apply(state: &Arc<AppState>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// EQ 单段滑块的去抖时长：拖动停止这么久后才真正重建链路。
+    ///
+    /// 250ms 的依据：人手拖动的自然停顿通常 > 200ms；
+    /// 再短会在慢速拖动时反复重建（约几十毫秒一次，可听见断续）。
+    const EQ_DEBOUNCE_MS: u64 = 250;
+
+    static GEN: AtomicU64 = AtomicU64::new(0);
+    static SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    let my_gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    // 已经有等待中的线程 → 它醒来会看到代次变了，自己作废；这里直接返回
+    if SCHEDULED.swap(true, Ordering::SeqCst) {
+        return;
     }
-    // 与 submixr_dsp::eq::GAIN_MIN_DB/MAX_DB 保持一致
-    s.band_gains[index] = gain_db.clamp(-24.0, 24.0);
-    Ok(DspSettingsDto::from(&*s))
+    let st = Arc::clone(state);
+    std::thread::Builder::new()
+        .name("submixr-dsp-debounce".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(EQ_DEBOUNCE_MS));
+            // 期间又有新请求 → 让新线程去处理
+            if GEN.load(Ordering::SeqCst) != my_gen {
+                SCHEDULED.store(false, Ordering::SeqCst);
+                return;
+            }
+            apply_dsp_to_engine(&st);
+            SCHEDULED.store(false, Ordering::SeqCst);
+        })
+        .ok();
 }
 
 /// 批量设置全部段的增益（载入预置曲线）。
@@ -1153,18 +1283,23 @@ fn set_eq_bands(
     state: tauri::State<'_, Arc<AppState>>,
     gains: Vec<f32>,
 ) -> Result<DspSettingsDto, String> {
-    let mut s = state.dsp.lock().unwrap();
-    if gains.len() != s.band_gains.len() {
-        return Err(format!(
-            "增益数量 {} 与段数 {} 不一致",
-            gains.len(),
-            s.band_gains.len()
-        ));
-    }
-    for (dst, src) in s.band_gains.iter_mut().zip(gains.iter()) {
-        *dst = src.clamp(-24.0, 24.0);
-    }
-    Ok(DspSettingsDto::from(&*s))
+    let out = {
+        let mut s = state.dsp.lock().unwrap();
+        if gains.len() != s.band_gains.len() {
+            return Err(format!(
+                "增益数量 {} 与段数 {} 不一致",
+                gains.len(),
+                s.band_gains.len()
+            ));
+        }
+        for (dst, src) in s.band_gains.iter_mut().zip(gains.iter()) {
+            *dst = src.clamp(-24.0, 24.0);
+        }
+        DspSettingsDto::from(&*s)
+    };
+    // ★ 真的下发（整组设置是低频操作，直接重启链路可接受）
+    apply_dsp_to_engine(&state);
+    Ok(out)
 }
 
 /// 载入 EqualizerAPO 配置文本，返回警告列表（非阻塞黄色提示）。
@@ -1193,7 +1328,30 @@ fn load_eqapo_config(
         }
     }
 
+    // ★ 载入配置是低频操作（用户点「导入」），直接下发
+    apply_dsp_to_engine(&state);
+
     Ok(warnings.iter().map(|w| w.to_string()).collect())
+}
+
+/// 麦克风链路状态（降噪是否真的在跑、处理了多少帧）。
+///
+/// # 为什么需要这个 IPC（2026-11-21 补）
+///
+/// 降噪原本是"假开关"：改了字段但没有任何线程消费。接线之后，
+/// 用户需要能确认**它真的在跑**（而不是又一次看起来成功）。
+///
+/// 返回里带 `captured_frames` / `denoise_frames` —— 有物理麦时这两个数会增长，
+/// 是"真的在处理"的直接证据。没有物理麦时 `running=false` + `reason`。
+#[tauri::command]
+fn get_mic_chain_status(state: tauri::State<'_, Arc<AppState>>) -> audio_engine::MicChainStatusDto {
+    let mut dto = state.audio_engine.mic_status();
+    // 补齐当前设置里的真实值（引擎侧不知道用户设置的 mix/enabled）
+    if let Ok(s) = state.dsp.lock() {
+        dto.denoise_enabled = s.denoise_enabled;
+        dto.denoise_mix = if s.denoise_enabled { s.denoise_mix } else { 0 };
+    }
+    dto
 }
 
 // ---------------------------------------------------------------------------
@@ -1756,6 +1914,7 @@ fn main() {
             set_eq_enabled,
             set_eq_band,
             set_eq_bands,
+            get_mic_chain_status,
             load_eqapo_config,
             // ---- M9：配方管理 ----
             list_profiles,
@@ -3358,6 +3517,88 @@ fn auto_run(h: &tauri::AppHandle, mode: &str, verbose: bool) {
             window::show_popover(h);
             std::thread::sleep(Duration::from_millis(800));
             window::hide_popover(h);
+        }
+        // 麦克风链路（降噪）验证 CLI。
+        //
+        // # 为什么需要它（2026-11-21）
+        //
+        // 降噪原本是"假开关"（只改字段无消费者）。接线后要能客观验证它真的
+        // 起来了 / 真的在降级 —— 而不是只靠"点一下 UI 看看"。
+        //
+        // 用法：
+        //   submixr-desktop.exe --auto mic-chain                    # 查状态
+        //   submixr-desktop.exe --auto mic-chain --enable --secs 5   # 开启并观测
+        "mic-chain" => {
+            let st = h.state::<Arc<AppState>>();
+            let secs: u64 = std::env::args()
+                .position(|a| a == "--secs")
+                .and_then(|i| std::env::args().nth(i + 1))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(5);
+            let enable = std::env::args().any(|a| a == "--enable");
+
+            if enable {
+                // 走与 UI 完全相同的路径：改设置 → apply_dsp_to_engine
+                {
+                    let mut s = st.dsp.lock().unwrap();
+                    s.denoise_enabled = true;
+                    s.denoise_mix = 80;
+                }
+                apply_dsp_to_engine(&st);
+                eprintln!("[mic] 已开启降噪（mix=80），观测 {secs}s…");
+            }
+
+            // 等链路起来（含重试）
+            for i in 0..40 {
+                let m = st.audio_engine.mic_status();
+                if m.running {
+                    eprintln!(
+                        "[mic] ✅ 链路已运行（等了 {:.1}s）：麦克风 {}",
+                        i as f64 * 0.25,
+                        if m.endpoint_id.is_empty() {
+                            "<未知>"
+                        } else {
+                            &m.endpoint_id
+                        }
+                    );
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+
+            let deadline = Instant::now() + Duration::from_secs(secs);
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(500));
+                let m = st.audio_engine.mic_status();
+                eprintln!(
+                    "[mic]   running={} 捕获 {} 帧 / 降噪 {} 帧 / 写入 {} B / 丢弃 {}",
+                    m.running,
+                    m.captured_frames,
+                    m.denoise_frames,
+                    m.written_bytes,
+                    m.dropped_frames
+                );
+                if let Some(r) = &m.reason {
+                    eprintln!("[mic]   ⚠️ 原因：{r}");
+                }
+            }
+
+            let m = st.audio_engine.mic_status();
+            eprintln!("[mic] === 判定 ===");
+            if m.running {
+                let ok = m.captured_frames > 0;
+                eprintln!(
+                    "[mic] 链路运行 ✅ / 捕获到音频 {}（{} 帧）",
+                    if ok { "✅" } else { "❌（无物理麦输入）" },
+                    m.captured_frames
+                );
+            } else {
+                eprintln!(
+                    "[mic] 链路未运行 —— 这是**预期降级**（没有物理麦克风时）：{}",
+                    m.reason.as_deref().unwrap_or("原因未知")
+                );
+            }
+            std::thread::sleep(Duration::from_millis(300));
         }
         // 列出可选输出目标 / 勾选设备（给「勾选持久化」提供可验证的 CLI 入口）。
         //

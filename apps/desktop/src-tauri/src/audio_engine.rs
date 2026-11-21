@@ -67,9 +67,12 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use submixr_audio::drift::DriftCompensator;
-use submixr_audio::endpoint::{enumerate_render_endpoints, run_render_thread, EndpointInfo};
+use submixr_audio::endpoint::{
+    enumerate_capture_endpoints, enumerate_render_endpoints, run_render_thread, EndpointInfo,
+};
 use submixr_audio::fanout::{FanoutEngine, SharedSource, TargetSpec, BRANCH_BUFFER_MS};
 use submixr_audio::format::{AudioFormat, SampleBits};
+use submixr_audio::mic_chain::{run_mic_chain, MicChainConfig, MicChainStats};
 use submixr_audio::registry::DeviceRegistry;
 use submixr_audio::{BranchCounters, DRIFT_OBSERVE_INTERVAL_MS, SAMPLE_RATE, CHANNELS};
 use submixr_virt::branding;
@@ -1248,6 +1251,16 @@ pub struct AudioEngine {
     monitor: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// 监控线程停止信号。
     monitor_stop: Arc<AtomicBool>,
+    /// 麦克风链路运行期句柄（`None` = 未启动）。
+    ///
+    /// # 为什么与播放方向分开存（而不是塞进 EngineState）
+    ///
+    /// 播放（多设备输出）与录制（降噪）**失败互不影响**：
+    /// 没有物理麦时降噪不可用，但多设备输出照常；反之亦然。
+    /// 合成一份状态会让"一个方向起不来"误伤另一个方向。
+    mic: Mutex<Option<MicRuntime>>,
+    /// 麦克风链路的不可用原因（给 UI；与播放方向的 reason 分开）。
+    mic_reason: Mutex<Option<String>>,
 }
 
 impl Default for AudioEngine {
@@ -1279,6 +1292,8 @@ impl AudioEngine {
             controls: Mutex::new(BTreeMap::new()),
             monitor: Mutex::new(None),
             monitor_stop: Arc::new(AtomicBool::new(false)),
+            mic: Mutex::new(None),
+            mic_reason: Mutex::new(None),
         }
     }
 
@@ -1559,6 +1574,152 @@ impl AudioEngine {
         std::thread::sleep(Duration::from_millis(120));
         Ok(self.status().failed_branches)
     }
+
+    // ---- 麦克风链路：启动 / 停止 / 状态 ----
+
+    /// 启动麦克风链路（虚拟麦克风降噪 + EQ）。
+    ///
+    /// # 之前的假开关（2026-11-21 修）
+    ///
+    /// `set_denoise` 只改 `AppState.dsp` 字段，**没有任何线程消费它** ——
+    /// 用户打开「AI 降噪」，声音完全没有变化。这是最坏的一类假开关：
+    /// 控件有反应、设置能落盘，唯一缺的是"真的处理声音"。
+    ///
+    /// # 失败降级（关键：不能影响播放方向）
+    ///
+    /// 没有物理麦克风 / 端口被占 / 驱动异常时**只记录原因**，不 panic、
+    /// 不影响多设备输出。UI 会显示「降噪不可用：<原因>」。
+    ///
+    /// 返回 `Err(原因)` 时 UI 必须原样展示。
+    pub fn start_mic(
+        self: &Arc<Self>,
+        registry: &Arc<DeviceRegistry>,
+        dsp: DspParams,
+    ) -> Result<(), String> {
+        // 已在跑 → 幂等返回（先停再起，以便应用新的 dsp 参数）
+        self.stop_mic();
+
+        // 虚拟麦克风 = 第 1 条线缆的 capture 方向（与播放共用同一个 Device）
+        let Some(device) = registry.device(SOURCE_CABLE_INDEX) else {
+            let reason = format!("设备注册表里没有第 {} 条虚拟线缆", SOURCE_CABLE_INDEX + 1);
+            self.set_mic_reason(&reason);
+            return Err(reason);
+        };
+
+        // 枚举物理采集端点并挑一支
+        let caps = enumerate_capture_endpoints().unwrap_or_default();
+        let system_default = crate::system_audio::get_default_capture();
+        let Some(mic) = pick_microphone(&caps, system_default.as_deref()) else {
+            let reason = format!(
+                "没有找到可用的物理麦克风（枚举 {} 个采集端点，其中自有虚拟设备已被排除）。\
+                 多设备输出不受此影响。",
+                caps.len()
+            );
+            self.set_mic_reason(&reason);
+            return Err(reason);
+        };
+
+        let config = MicChainConfig {
+            endpoint_id: mic.device.endpoint_id.clone(),
+            denoise_mix: dsp.denoise_mix,
+            eq_enabled: dsp.eq_enabled,
+            cable_number: SOURCE_CABLE_INDEX + 1,
+        };
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stats = Arc::new(MicChainStats::default());
+        let stop_thread = Arc::clone(&stop);
+        let stats_thread = Arc::clone(&stats);
+        let device_thread = Arc::clone(&device);
+        // EQ：把当前设置的各段增益装成 DynamicEq（None = 不处理）
+        let eq = dsp.build_eq();
+
+        let handle = std::thread::Builder::new()
+            .name("submixr-mic-chain".into())
+            .spawn(move || {
+                if let Err(e) = run_mic_chain(config, device_thread, stop_thread, stats_thread, eq) {
+                    eprintln!("[mic] 麦克风链路退出：{e}");
+                }
+            })
+            .map_err(|e| format!("启动麦克风线程失败：{e}"))?;
+
+        let endpoint_label = mic.device.friendly_name.clone();
+        if let Ok(mut slot) = self.mic.lock() {
+            *slot = Some(MicRuntime {
+                stop,
+                handle: Some(handle),
+                stats,
+                endpoint_id: mic.device.endpoint_id.clone(),
+            });
+        }
+        if let Ok(mut r) = self.mic_reason.lock() {
+            *r = None;
+        }
+        eprintln!(
+            "[mic] ✅ 麦克风链路已启动：{endpoint_label} → 虚拟麦克风（降噪 {}%，EQ {}）",
+            dsp.denoise_mix,
+            if dsp.eq_enabled { "开" } else { "关" }
+        );
+        Ok(())
+    }
+
+    /// 停止麦克风链路（幂等）。
+    pub fn stop_mic(&self) {
+        let rt = {
+            let mut slot = match self.mic.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            slot.take()
+        };
+        if let Some(mut rt) = rt {
+            rt.stop.store(true, Ordering::Release);
+            if let Some(h) = rt.handle.take() {
+                let _ = h.join();
+            }
+            eprintln!("[mic] 麦克风链路已停止");
+        }
+    }
+
+    /// 麦克风链路状态（给 UI）。
+    #[must_use]
+    pub fn mic_status(&self) -> MicChainStatusDto {
+        let reason = self
+            .mic_reason
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        let guard = match self.mic.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        match guard.as_ref() {
+            Some(rt) => MicChainStatusDto {
+                running: true,
+                reason: None,
+                endpoint_id: rt.endpoint_id.clone(),
+                captured_frames: rt.stats.captured_frames.load(Ordering::Relaxed),
+                written_bytes: rt.stats.written_bytes.load(Ordering::Relaxed),
+                denoise_frames: rt.stats.denoise_frames.load(Ordering::Relaxed),
+                dropped_frames: rt.stats.dropped_frames.load(Ordering::Relaxed),
+                denoise_enabled: true,
+                denoise_mix: 0, // 由调用方（IPC）补齐真实值
+            },
+            None => MicChainStatusDto {
+                running: false,
+                reason,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn set_mic_reason(&self, reason: &str) {
+        if let Ok(mut r) = self.mic_reason.lock() {
+            *r = Some(reason.to_string());
+        }
+        eprintln!("[mic] ⚠️ {reason}");
+    }
+
 
     /// 从一次枚举结果里按索引挑目标并下发（UI 的「一键启用同播」用）。
     ///
@@ -2102,6 +2263,243 @@ impl Drop for AudioEngine {
             }
         }
         self.lock().stop_live();
+    }
+}
+
+// ===========================================================================
+// 麦克风链路（虚拟麦克风降噪 / EQ）
+// ===========================================================================
+//
+// # 之前是什么状态（2026-11-21 补的最大一处坑）
+//
+// `set_denoise` / `set_eq_enabled` **只改 `AppState.dsp` 的几个字段**，
+// 全仓没有任何线程消费它们 —— 用户打开「AI 降噪」开关，**不会有任何效果**。
+//
+// 这是最坏的一类假开关：控件有反应、后端有字段、设置还能落盘，
+// 唯一缺的是"真的处理声音"。用户会以为降噪坏了或者自己听不出来。
+//
+// # 链路形状（与播放方向对称）
+//
+// ```text
+// 物理麦克风 ──WASAPI 回环/直采──► run_mic_chain（48kHz 单声道）
+//                                    │ 降噪 nnnoiseless + EQ biquad
+//                                    ▼
+//                            Device::write_capture_data
+//                                    │ 虚拟线缆的 capture_ring
+//                                    ▼
+//                          主机等时 IN(0x82) ──► Discord / 录音机等
+// ```
+//
+// # 为什么单独放一个结构而不是塞进 LiveEngine
+//
+// 播放方向（分支）与录制方向（麦克风）**失败互不影响**：
+// 没有物理麦克风时降噪不可用，但多设备输出照常工作，反之亦然。
+// 合成一个结构会让"一个方向起不来"误伤另一个方向。
+//
+// # 硬约束
+//
+// * `run_mic_chain` 内部自己 `CoInitializeEx`（COM 非 Send）
+// * 只操作 `state.dsp` 快照，不在实时路径上加锁
+// * 停止必须 join，否则留下悬挂线程
+
+/// 传给麦克风链路的 DSP 参数快照。
+///
+/// # 为什么单独定义一个结构，而不是直接用 `main::DspSettings`
+///
+/// `DspSettings` 定义在 `main.rs`（Tauri 层），而本模块是纯音频引擎层。
+/// 直接引用会让 `audio_engine` 反向依赖 UI 层，也不好单测。
+/// 这个结构是**最小必要集**，且能自己造 `DynamicEq`（见 `build_eq`）。
+#[derive(Debug, Clone, Default)]
+pub struct DspParams {
+    /// 降噪干湿混度 0..=100（0 = 不处理）。
+    pub denoise_mix: u8,
+    /// 是否启用 EQ。
+    pub eq_enabled: bool,
+    /// 预放大（dB）。
+    pub preamp_db: f32,
+    /// 各段增益（dB）。
+    pub band_gains: Vec<f32>,
+}
+
+impl DspParams {
+    /// 按当前参数构造 `DynamicEq`；未启用 EQ 时返回 `None`（等于不处理）。
+    ///
+    /// 单段设置失败时**跳过该段并继续** —— 一个坏参数不该让整条降噪链路起不来。
+    fn build_eq(&self) -> Option<submixr_dsp::eq::DynamicEq> {
+        if !self.eq_enabled || self.band_gains.is_empty() {
+            return None;
+        }
+        let mut eq = submixr_dsp::eq::DynamicEq::new(self.band_gains.len());
+        eq.set_enabled(true);
+        eq.set_preamp(self.preamp_db);
+        for (i, g) in self.band_gains.iter().enumerate() {
+            // 默认 Q=1.0（与 UI 的滑块语义一致）
+            if let Err(e) = eq.set_band(i, *g, 1.0) {
+                eprintln!("[mic] EQ 第 {i} 段设置失败（跳过）：{e}");
+            }
+        }
+        Some(eq)
+    }
+}
+
+/// 麦克风链路运行期句柄。
+struct MicRuntime {
+    /// 停止信号（`run_mic_chain` 阻塞轮询它）。
+    stop: Arc<AtomicBool>,
+    /// 工作线程句柄。
+    handle: Option<std::thread::JoinHandle<()>>,
+    /// 统计（可跨线程读，用于 status 上报）。
+    stats: Arc<MicChainStats>,
+    /// 当前使用的物理麦克风端点 ID（换麦时需要对比）。
+    endpoint_id: String,
+}
+
+/// 麦克风链路的可观测状态（给 UI 用）。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MicChainStatusDto {
+    /// 是否在跑（有物理麦且链路已启动）。
+    pub running: bool,
+    /// 不可用原因（`running == false` 时可能非空）。
+    pub reason: Option<String>,
+    /// 物理麦克风端点 ID（空 = 没选到）。
+    pub endpoint_id: String,
+    /// 已捕获帧数。
+    pub captured_frames: u64,
+    /// 写入虚拟麦克风的字节数。
+    pub written_bytes: u64,
+    /// 已处理降噪帧数。
+    pub denoise_frames: u64,
+    /// 因主机未读取而丢弃的帧数（正常现象：没人在录音）。
+    pub dropped_frames: u64,
+    /// 当前降噪开关（来自 DSP 设置）。
+    pub denoise_enabled: bool,
+    /// 当前降噪混度 0..=100。
+    pub denoise_mix: u8,
+}
+
+// ---------------------------------------------------------------------------
+// 纯逻辑：选哪支麦克风（可单测，不碰 WASAPI）
+// ---------------------------------------------------------------------------
+
+/// 从候选采集端点里挑一支可用的物理麦克风。
+///
+/// # 规则（按优先级）
+///
+/// 1. 系统默认采集端点 —— 用户期望"降噪作用在他正在用的麦上"
+/// 2. 默认端点不可用 → 第一支非自有端点
+///
+/// # 为什么要排除自有端点
+///
+/// 我们自己的虚拟线缆也会注册**采集端点**（`麦克风 (Submixr Virtual Audio 01)`）。
+/// 若把它当麦克风来源，数据流变成「虚拟麦 → 处理 → 虚拟麦」自激振荡。
+/// 这与播放方向的 `is_target_endpoint` 是**同一条纪律**。
+///
+/// 返回 `None` = 没有任何可用物理麦克风（本机 73 端点无物理麦时就是这种情况）。
+#[must_use]
+fn pick_microphone(
+    endpoints: &[EndpointInfo],
+    system_default: Option<&str>,
+) -> Option<EndpointInfo> {
+    let usable = |e: &EndpointInfo| is_target_endpoint(e.name());
+
+    // 1) 系统默认，且不是我们自己的
+    if let Some(def) = system_default {
+        if let Some(e) = endpoints
+            .iter()
+            .find(|e| e.device.endpoint_id == def && usable(e))
+        {
+            return Some(e.clone());
+        }
+    }
+    // 2) 兜底：第一支可用的
+    endpoints.iter().find(|e| usable(e)).cloned()
+}
+
+#[cfg(test)]
+mod mic_tests {
+    use super::*;
+    use submixr_audio::fingerprint::DeviceId;
+
+    fn cap(name: &str) -> EndpointInfo {
+        EndpointInfo {
+            device: DeviceId::new(format!("{{cap-{name}}}"), String::new(), name, true),
+            mix_format: AudioFormat::cd_quality(),
+            buffer_frames: 0,
+        }
+    }
+
+    /// 优先选系统默认那支（用户期望降噪作用于正在用的麦）。
+    #[test]
+    fn prefers_system_default_microphone() {
+        let eps = vec![cap("麦克风 (Realtek)"), cap("麦克风 (USB DAC)")];
+        let default_id = eps[1].device.endpoint_id.clone();
+        let picked = pick_microphone(&eps, Some(&default_id)).expect("应选中");
+        assert_eq!(picked.name(), "麦克风 (USB DAC)");
+    }
+
+    /// **自有虚拟麦克风必须被排除**（否则自激振荡）。
+    ///
+    /// 这是与播放方向 `is_target_endpoint` 对称的一条纪律。
+    #[test]
+    fn rejects_own_virtual_microphone() {
+        let eps = vec![
+            cap("麦克风 (Submixr Virtual Audio 01)"),
+            cap("麦克风 (Realtek)"),
+        ];
+        // 即使系统默认是我们自己的虚拟麦，也不能选它
+        let own_id = eps[0].device.endpoint_id.clone();
+        let picked = pick_microphone(&eps, Some(&own_id)).expect("应退化到真实麦");
+        assert_eq!(
+            picked.name(),
+            "麦克风 (Realtek)",
+            "不能选自有虚拟设备 —— 会自激振荡"
+        );
+    }
+
+    /// 一支可用麦克风都没有时返回 `None`（不 panic、不瞎选）。
+    #[test]
+    fn returns_none_when_no_usable_microphone() {
+        // 全部是我们自己的虚拟麦
+        let eps = vec![cap("麦克风 (Submixr Virtual Audio 01)")];
+        assert!(pick_microphone(&eps, None).is_none());
+        // 空列表
+        assert!(pick_microphone(&[], None).is_none());
+    }
+
+    /// 系统默认端点不在候选里时，退化为第一支可用。
+    #[test]
+    fn falls_back_when_default_missing() {
+        let eps = vec![cap("麦克风 (Realtek)")];
+        let picked = pick_microphone(&eps, Some("{不存在}")).expect("应退化");
+        assert_eq!(picked.name(), "麦克风 (Realtek)");
+    }
+
+    /// DTO 必须是可序列化的纯数据（UI 要能拿到）。
+    #[test]
+    fn mic_status_dto_is_serializable() {
+        let dto = MicChainStatusDto {
+            running: true,
+            reason: None,
+            endpoint_id: "{x}".into(),
+            captured_frames: 100,
+            written_bytes: 19200,
+            denoise_frames: 100,
+            dropped_frames: 0,
+            denoise_enabled: true,
+            denoise_mix: 80,
+        };
+        let j = serde_json::to_value(&dto).unwrap();
+        for k in [
+            "running",
+            "endpoint_id",
+            "captured_frames",
+            "written_bytes",
+            "denoise_frames",
+            "denoise_enabled",
+            "denoise_mix",
+        ] {
+            assert!(j.get(k).is_some(), "DTO 缺字段 {k}");
+        }
     }
 }
 

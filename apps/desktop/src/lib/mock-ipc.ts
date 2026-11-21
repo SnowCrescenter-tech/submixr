@@ -437,13 +437,18 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "restart_audio_engine":
       // 返回重启后接上的分支数；mock 下固定 1 条
       return as(1);
-    case "get_virtual_audio_status":
+    case "get_mic_chain_status":
+      // mock 下假装有一支物理麦在跑（真实环境无麦时 running=false + reason 非空）
       return as({
-        status: "ready",
-        available: true,
-        message: "虚拟音频已就绪",
-        cable_count: 2,
-        port: 3240,
+        running: true,
+        reason: null,
+        endpoint_id: "{0.0.1.00000000}.{mock-mic}",
+        captured_frames: 48000,
+        written_bytes: 192000,
+        denoise_frames: 48000,
+        dropped_frames: 0,
+        denoise_enabled: true,
+        denoise_mix: 80,
       });
 
     default:

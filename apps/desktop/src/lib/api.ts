@@ -306,6 +306,17 @@ export const api = {
   // （含"影响什么、不影响什么、该怎么办"），前端只要显示出来即可 ——
   // 不显示等于把这份工作白做了。
   getVirtualAudioStatus: () => invoke<VirtualAudioStatus>("get_virtual_audio_status"),
+
+  // ---- M11：麦克风链路状态（降噪是否真的在跑）----
+  //
+  // # 为什么需要这个
+  //
+  // 降噪原本是"假开关"：`set_denoise` 只改字段，没有任何线程消费。
+  // 接线后用户需要能确认它**真的在处理**，而不是又一次"看起来成功"。
+  //
+  // 判据：有物理麦时 `captured_frames` / `denoise_frames` 会持续增长。
+  // 没有物理麦时 `running === false` 且 `reason` 非空。
+  getMicChainStatus: () => invoke<MicChainStatus>("get_mic_chain_status"),
 };
 
 /** 一个音频端点（输出/输入通用） */
@@ -346,6 +357,33 @@ export interface VirtualAudioStatus {
   cable_count: number;
   /** 服务端端口（仅 ready 时非零） */
   port: number;
+}
+
+/**
+ * 麦克风链路状态，镜像 Rust 的 `MicChainStatusDto`。
+ *
+ * `running === true` 时 `captured_frames` / `denoise_frames` 会持续增长 ——
+ * 这是"降噪真的在处理声音"的直接证据，不是"开关打开了"。
+ */
+export interface MicChainStatus {
+  /** 链路是否在跑（有物理麦且已启动） */
+  running: boolean;
+  /** 不可用原因（`running === false` 时可能非空） */
+  reason: string | null;
+  /** 使用的物理麦克风端点 ID */
+  endpoint_id: string;
+  /** 已捕获帧数 */
+  captured_frames: number;
+  /** 写入虚拟麦克风的字节数 */
+  written_bytes: number;
+  /** 已处理降噪帧数 */
+  denoise_frames: number;
+  /** 因主机未读取而丢弃的帧数（正常：没人在录音） */
+  dropped_frames: number;
+  /** 降噪开关 */
+  denoise_enabled: boolean;
+  /** 降噪混度 0..=100 */
+  denoise_mix: number;
 }
 
 /** 定向路由结果 */
