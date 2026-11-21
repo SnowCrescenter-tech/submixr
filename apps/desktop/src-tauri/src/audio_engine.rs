@@ -1208,6 +1208,18 @@ pub struct AudioEngine {
     monitor: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// 监控线程停止信号。
     monitor_stop: Arc<AtomicBool>,
+    /// 唤醒监控线程的 Condvar 载体（`stop()` 用它**立刻**打断 200ms 等待）。
+    ///
+    /// # 为什么需要它（替换"20ms 分片睡眠"）
+    ///
+    /// 旧写法为及时响应 `stop()`，把 200ms 拆成 10 个 20ms 片，每秒醒 50 次
+    /// 做原子读，其中 49 次什么都没干。而 stop 延迟仍是最多 20ms。
+    ///
+    /// 有 Condvar 之后：稳态正好 5 次/秒（PI 需要的节奏），
+    /// `stop()` 一次 `notify_all` 立即返回 —— **更省且更快**。
+    ///
+    /// 元组里的 `Mutex<()>` 不放数据，只是 `Condvar::wait` 的标准载体。
+    monitor_wake: Arc<(std::sync::Mutex<()>, std::sync::Condvar)>,
     /// 麦克风链路运行期句柄（`None` = 未启动）。
     ///
     /// # 为什么与播放方向分开存（而不是塞进 EngineState）
@@ -1260,6 +1272,7 @@ impl AudioEngine {
             controls: Mutex::new(BTreeMap::new()),
             monitor: Mutex::new(None),
             monitor_stop: Arc::new(AtomicBool::new(false)),
+            monitor_wake: Arc::new((std::sync::Mutex::new(()), std::sync::Condvar::new())),
             mic: Mutex::new(None),
             mic_reason: Mutex::new(None),
             device_events: Mutex::new(None),
@@ -1466,6 +1479,8 @@ impl AudioEngine {
     /// 停止数据面（幂等）+ 停监控线程。
     pub fn stop(&self) {
         self.monitor_stop.store(true, Ordering::Release);
+        // ★ 立刻唤醒：否则要等满一个 200ms 周期才退出（旧实现靠 20ms 分片逼近）
+        self.monitor_wake.1.notify_all();
         let handle = {
             let mut slot = self.monitor.lock();
             match slot {
@@ -2159,18 +2174,38 @@ impl AudioEngine {
         self.monitor_stop.store(false, Ordering::Release);
         let weak = Arc::downgrade(self);
         let stop = Arc::clone(&self.monitor_stop);
+        let wake = Arc::clone(&self.monitor_wake);
         let handle = std::thread::Builder::new()
             .name("submixr-audio-monitor".into())
+            // # 为什么用 Condvar 而不是"20ms 分片 sleep"
+            //
+            // 旧写法为了能及时响应 stop()，把 200ms 拆成 10 个 20ms 片：
+            //
+            // ```text
+            // while slept < 200ms { sleep(20ms); slept += 20ms; }
+            // ```
+            //
+            // 代价是**每秒醒 50 次**做一次原子读，其中 49 次什么都没干。
+            // 这点开销单看很小，但它正是用户批评的那种"能异步就用事件，
+            // 别靠轮询" —— 而且它对 stop 延迟的帮助也是假的：
+            // 真要精确唤醒，条件变量一次就够，不必靠高频轮询逼近。
+            //
+            // 现在：`wait_timeout_while(200ms)` 一次等到点，`stop()` 用
+            // `notify_all` 立刻唤醒 —— **stop 延迟从"最多 20ms"降到"立刻"**，
+            // 而稳态唤醒次数从 50 次/秒降到 5 次/秒（正好是 PI 需要的节奏）。
             .spawn(move || loop {
-                // 分段睡眠：让 stop() 不必等满一个 200ms 周期
-                let mut slept = Duration::ZERO;
-                while slept < MONITOR_TICK {
-                    if stop.load(Ordering::Acquire) {
-                        return;
-                    }
-                    std::thread::sleep(MONITOR_SLICE);
-                    slept += MONITOR_SLICE;
+                // 等到下一个 200ms 周期，或直到 stop() 唤醒我们
+                {
+                    let guard = wake.0.lock().unwrap_or_else(|p| p.into_inner());
+                    let (_guard, _timed_out) = wake
+                        .1
+                        .wait_timeout_while(guard, MONITOR_TICK, |_| {
+                            !stop.load(Ordering::Acquire)
+                        })
+                        .unwrap_or_else(|p| p.into_inner());
+                    // 退出块 → 释放 guard
                 }
+
                 if stop.load(Ordering::Acquire) {
                     return;
                 }
@@ -2327,6 +2362,7 @@ impl Drop for AudioEngine {
     fn drop(&mut self) {
         // 兜底：即使调用方忘了 stop，也不留悬挂的渲染线程。
         self.monitor_stop.store(true, Ordering::Release);
+        self.monitor_wake.1.notify_all();
         if let Ok(mut slot) = self.monitor.lock() {
             if let Some(h) = slot.take() {
                 let _ = h.join();
