@@ -3554,6 +3554,151 @@ fn auto_run(h: &tauri::AppHandle, mode: &str, verbose: bool) {
             std::thread::sleep(Duration::from_millis(800));
             window::hide_popover(h);
         }
+        // 【P0】内置测试音源：往虚拟线缆喂正弦波，**完全绕开系统默认设备**。
+        //
+        // # 为什么这是 P0（本轮第二次被同一件事挡住后落地）
+        //
+        // 验证「音频真的流到物理设备」原先是：编译外部 COM 工具 →
+        // 改系统默认设备 → `mciSendString` 播放 → 事后恢复。
+        // 上一轮为它付过一次代价，本轮又卡在同一步。
+        //
+        // 有了 `--tone`，验证是**一条命令**：
+        //
+        // ```text
+        // submixr-desktop.exe --auto tone --secs 10
+        //   ↓ 直接往虚拟线缆的 playback_ring 写正弦波
+        //   ↓ 数据面把它 fanout 到物理设备
+        //   ↓ 本命令同时打印 read/consumed 读数
+        // ```
+        //
+        // # 为什么写正弦波而不是静音
+        //
+        // 静音会让 `read` 增长但无法区分"通路通了"和"引擎在读空环"。
+        // 正弦波（440Hz + 慢颤音）能让人耳确认、也能让电平条动起来。
+        //
+        // # 参数
+        //
+        // * `--secs N`    时长（默认 5）
+        // * `--freq F`    频率（默认 440）
+        // * `--amp P`     幅度 0..=100（默认 25，避免震耳朵）
+        // * `--tremolo`   加 0.8Hz 颤音（便于区分"真的在动"与"卡住"）
+        "tone" => {
+            let st = h.state::<Arc<AppState>>();
+            let arg = |name: &str| {
+                std::env::args()
+                    .position(|a| a == name)
+                    .and_then(|i| std::env::args().nth(i + 1))
+            };
+            let secs: u64 = arg("--secs").and_then(|v| v.parse().ok()).unwrap_or(5);
+            let freq: f64 = arg("--freq").and_then(|v| v.parse().ok()).unwrap_or(440.0);
+            let amp: u32 = arg("--amp").and_then(|v| v.parse().ok()).unwrap_or(25);
+            let amp = amp.min(100) as f64 / 100.0;
+            let tremolo = std::env::args().any(|a| a == "--tremolo");
+
+            eprintln!("[tone] === 内置测试音源 ===");
+            eprintln!("[tone] {freq}Hz {:.0}% 幅度 / {secs}s{}", amp * 100.0,
+                if tremolo { " / 0.8Hz 颤音" } else { "" });
+
+            let Some(device) = st.audio_engine.source_device() else {
+                eprintln!("[tone] ❌ 数据面未启动（音源未绑定），无法注入");
+                std::thread::sleep(Duration::from_millis(300));
+                return;
+            };
+
+            // 格式固定用虚拟线缆的 UAC1 描述符：48kHz/2ch/16bit
+            let format = submixr_audio::format::AudioFormat::cd_quality();
+            let frame_bytes = format.frame_bytes().max(1);
+            // 一次写 10ms 的量，避免一次性灌爆环
+            let chunk_frames = (format.sample_rate as usize / 100).max(1);
+            let chunk_bytes = chunk_frames * frame_bytes;
+
+            let before = st.audio_engine.status();
+            eprintln!(
+                "[tone] 注入前：read={} consumed={} buffered={}",
+                before.source_bytes_read,
+                before
+                    .branches
+                    .iter()
+                    .map(|b| b.consumed_bytes)
+                    .sum::<u64>(),
+                before.source_buffered
+            );
+
+            let start = Instant::now();
+            let deadline = start + Duration::from_secs(secs);
+            let mut phase = 0f64;
+            let phase_inc = 2.0 * std::f64::consts::PI * freq / format.sample_rate as f64;
+            let mut written_total = 0u64;
+            let mut dropped_total = 0u64;
+            let mut buf = vec![0u8; chunk_bytes];
+
+            while Instant::now() < deadline {
+                // 生成 16bit 立体声正弦（带可选颤音）
+                let mut w = 0usize;
+                for _ in 0..chunk_frames {
+                    let g = if tremolo {
+                        // 0.7 + 0.3·sin(0.8Hz)：故意让电平起伏
+                        let t = start.elapsed().as_secs_f64();
+                        0.7 + 0.3 * (2.0 * std::f64::consts::PI * 0.8 * t).sin()
+                    } else {
+                        1.0
+                    };
+                    let v = (phase.sin() * amp * g * 32767.0 * 0.9) as i16;
+                    let bytes = v.to_le_bytes();
+                    // 左右声道相同
+                    buf[w..w + 2].copy_from_slice(&bytes);
+                    buf[w + 2..w + 4].copy_from_slice(&bytes);
+                    w += 4;
+                    phase += phase_inc;
+                    if phase > 2.0 * std::f64::consts::PI {
+                        phase -= 2.0 * std::f64::consts::PI;
+                    }
+                }
+
+                // 写进虚拟线缆。未激活时 `write_playback` 会接受并丢弃（铁律 1），
+                // 所以这里要检查返回值区分"真的写进去了"和"主机没在拉"。
+                let n = match device.lock() {
+                    Ok(mut d) => d.write_playback(&buf),
+                    Err(p) => p.into_inner().write_playback(&buf),
+                };
+                if n == buf.len() {
+                    written_total += n as u64;
+                } else {
+                    dropped_total += (buf.len() - n) as u64;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+
+            let after = st.audio_engine.status();
+            let consumed: u64 = after.branches.iter().map(|b| b.consumed_bytes).sum();
+            eprintln!("\n[tone] === 注入结果 ===");
+            eprintln!("[tone] 我方写入虚拟线缆：{written_total} 字节（丢弃 {dropped_total}）");
+            eprintln!(
+                "[tone] 引擎读到            ：{} 字节（注入前 {}，增量 {}）",
+                after.source_bytes_read,
+                before.source_bytes_read,
+                after.source_bytes_read - before.source_bytes_read
+            );
+            eprintln!(
+                "[tone] 渲染线程交出        ：{consumed} 字节（注入前 {}，增量 {}）",
+                before.branches.iter().map(|b| b.consumed_bytes).sum::<u64>(),
+                consumed - before.branches.iter().map(|b| b.consumed_bytes).sum::<u64>()
+            );
+            eprintln!("\n[tone] === 判定 ===");
+            let read_delta = after.source_bytes_read - before.source_bytes_read;
+            let consumed_delta = consumed - before.branches.iter().map(|b| b.consumed_bytes).sum::<u64>();
+            if read_delta > 0 && consumed_delta > 0 {
+                eprintln!("[tone] ✅ 全链路通：我写 {written_total} → 引擎读 {read_delta} → 设备交出 {consumed_delta}");
+                eprintln!("[tone]    （字节级验证；声音是否正确需人耳/声学测量）");
+            } else if read_delta > 0 {
+                eprintln!("[tone] ⚠️ 引擎读到了但没交出去：检查物理设备是否被独占/掉线");
+                eprintln!("[tone]    read Δ={read_delta} consumed Δ={consumed_delta}");
+            } else {
+                eprintln!("[tone] ❌ 引擎没读到数据：虚拟线缆播放口未激活（主机没在拉）");
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
         // 设备事件监听验证（证明热插拔是事件驱动而非轮询）。
         //
         // # 用法

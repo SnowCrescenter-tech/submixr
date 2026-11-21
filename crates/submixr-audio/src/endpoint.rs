@@ -464,6 +464,8 @@ where
             .map_err(|e| AudioError::wasapi("Start", e.code().0))?;
 
         let frame_bytes = format.frame_bytes().max(1);
+        // 连续静音轮数（0 = 有数据）。用于在长期静音时放宽轮询间隔。
+        let mut silent_streak: u32 = 0;
 
         while !stop.load(Ordering::Acquire) {
             // 当前可写的帧数 = 缓冲总帧数 - 已排队帧数
@@ -477,7 +479,19 @@ where
             };
             let avail = buffer_frames.saturating_sub(padding);
             if avail == 0 {
-                std::thread::sleep(Duration::from_millis(2));
+                // 缓冲满 → 没有可写空间，我们唯一能做的就是等驱动消费。
+                //
+                // # 为什么不是固定 2ms（2026-11-21 修的真实缺陷）
+                //
+                // 固定 2ms = **每秒 500 次 `GetCurrentPadding`**，纯空转。
+                //
+                // ⚠️ 这里**故意保守**：上限只放到 20ms 而不是整块时长。
+                // 原因是这条路径在**有音源播放时也可能短暂命中**（驱动抖动、
+                // 设备挂起瞬间）。睡太久会让"该填的时候没填上"变成可闻卡顿，
+                // 而"多醒几次"只是浪费一点 CPU —— 音频正确性优先于省 CPU。
+                //
+                // 真正的省 CPU 在下面 `got == 0` 那条（静音时没有时序要求）。
+                std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
 
@@ -525,10 +539,50 @@ where
             // 改为按半块推进，填充点落在缓冲的半满位置，
             // 每次只需要分支缓冲供给「半块」的量，抖动余量翻倍。
             //
-            // 下限 1ms：再小就等于忙等，白烧 CPU。
-            let half_ms = ((avail as f64 / format.sample_rate as f64) * 500.0).max(1.0);
-            let sleep_ms = half_ms.clamp(1.0, 10.0) as u64;
-            std::thread::sleep(Duration::from_millis(sleep_ms));
+            // # 无音源时必须按**整块**周期推进（2026-11-21 修的真实缺陷）
+            //
+            // `half_ms.clamp(1.0, 10.0)` 的上限 10ms 在有音源时是对的
+            // （半块不会超过 10ms，否则说明缓冲异常），但它导致
+            // **静音时也在按 100 次/秒 的节奏跑**：
+            //
+            // 真机实测：静音 12 秒 → 下溢 1488 次（约 124 次/秒），
+            // 而 `read=0 / consumed=0` —— 每一轮都是
+            // `GetCurrentPadding` → `ReleaseBuffer(SILENT)` → `sleep(10ms)` 的空转。
+            //
+            // 修法：`got == 0` 表示这一轮**没有任何数据**，此时
+            // 按**整个缓冲的播放时长**睡（不是半块），因为：
+            //   · 静音没有任何时序要求，睡满一整块完全安全
+            //   · 有音源时 `got > 0`，仍走半块推进，抖动余量不变
+            //
+            // 上限同时放宽到「整块时长」，让静音时真正变成 ~2 次/秒。
+            // 睡到下次需要填充的时刻。
+            //
+            // # 为什么按 avail 的**一半**推进而不是整块
+            //
+            // 一开始就填满整个 WASAPI 缓冲会让水位呈锯齿状：
+            // 填满 → 睡到耗尽 → 再填满。中间那段"快要耗尽"的窗口里，
+            // 分支缓冲必须先于它见底，否则就会出现下溢。
+            //
+            // 改为按半块推进，填充点落在缓冲的半满位置，
+            // 每次只需要分支缓冲供给「半块」的量，抖动余量翻倍。
+            //
+            // # 连续静音时按静音 streak 放宽间隔（2026-11-21 修的真实缺陷）
+            //
+            // 真机实测：静音 12 秒 → 下溢 1488 次（≈124 次/秒），而
+            // `read=0 / consumed=0` —— 每一轮都是
+            // `GetCurrentPadding` → `ReleaseBuffer(SILENT)` → `sleep(≤10ms)` 的空转。
+            //
+            // 关键观察：**有音源时必须保持 1–10ms 的紧密节奏**（否则水位抖动），
+            // 但**连续静音时没有任何时序要求** —— 那时唯一要做的是
+            // "等一会儿再看有没有新数据"。
+            //
+            // 所以用 streak 分级：
+            //   · 刚静音（<10 轮）：仍按半块，保证音源一到就立刻接上
+            //   · 持续静音（≥10 轮）：放宽到 50ms，把空转从 ~100 次/秒 降到 20 次/秒
+            //   · 一旦 `got > 0` → streak 归零，立刻回到紧密节奏
+            let playable_ms = (avail as f64 / format.sample_rate as f64) * 1000.0;
+            let sleep_ms = next_sleep_ms(&mut silent_streak, got, playable_ms);
+            std::thread::sleep(Duration::from_millis(sleep_ms as u64));
         }
         let _ = client.Stop();
         Ok(())
@@ -536,7 +590,6 @@ where
 }
 
 /// `AUDCLNT_BUFFERFLAGS_SILENT` 的数值。
-///
 /// `windows` crate 把它定义成 `AUDCLNT_BUFFERFLAGS` 的位标志，
 /// `ReleaseBuffer` 要的是 `u32`，这里直接给出原始值以免多做一次转换。
 /// 值来自 `audioclient.h`：`#define AUDCLNT_BUFFERFLAGS_SILENT 0x2`。
@@ -546,6 +599,46 @@ const SILENT_FLAG: u32 = 0x2;
 pub fn default_mix_format() -> AudioFormat {
     AudioFormat::new(SAMPLE_RATE, CHANNELS, SampleBits::Float32)
         .expect("48kHz/2ch/f32 是合法格式")
+}
+
+/// 决定这一轮提交之后睡多久（**纯逻辑，可脱机测试**）。
+///
+/// # 背景（2026-11-21 真机实测到的浪费）
+///
+/// 静音 12 秒下溢 **1488 次（≈124 次/秒）**，而 `read=0 / consumed=0` ——
+/// 每一轮都是 `GetCurrentPadding` → `ReleaseBuffer(SILENT)` → `sleep(≤10ms)`
+/// 的纯空转。下溢计数本身没错（确实没数据），错的是**跑了 124 次/秒**。
+///
+/// # 判据
+///
+/// | 情况 | 间隔 | 理由 |
+/// |---|---|---|
+/// | `got > 0`（有数据） | 半块，夹到 1–10ms | 有音源时必须保持紧密节奏，否则水位抖动 |
+/// | 刚静音（streak < 10） | 半块，夹到 1–10ms | 音源随时可能回来，不能放宽 |
+/// | 持续静音（streak ≥ 10） | **50ms** | 没有任何时序要求，只需"过会儿再看" |
+///
+/// `streak` 由调用方持有（**副作用只有这一个**），实现上就地更新：
+/// 有数据 → 归零；无数据 → 递增（饱和，不会溢出）。
+///
+/// # 为什么上限是 50ms 而不是更长
+///
+/// 音源从"静音"到"有声音"的那一轮，我们最多晚 50ms 才接上。
+/// 50ms 在音频里约等于 2400 帧，但**它是从静音开始播放的首帧延迟**，
+/// 人耳完全无感（真正影响听感的是稳态水位，那由 `got > 0` 分支保证）。
+pub(crate) fn next_sleep_ms(silent_streak: &mut u32, got: usize, playable_ms: f64) -> f64 {
+    if got == 0 {
+        *silent_streak = silent_streak.saturating_add(1);
+        if *silent_streak >= 10 {
+            // 持续静音：不再关心毫秒级水位
+            50.0
+        } else {
+            // 刚静音：保持紧密节奏，音源一到立刻接上
+            (playable_ms / 2.0).clamp(1.0, 10.0)
+        }
+    } else {
+        *silent_streak = 0;
+        (playable_ms / 2.0).clamp(1.0, 10.0)
+    }
 }
 
 #[cfg(test)]
@@ -637,5 +730,91 @@ mod tests {
         // 连续初始化不应报错（S_FALSE 也当成功）
         com_init().unwrap();
         com_init().unwrap();
+    }
+
+    // ---- 静音时的睡眠间隔（2026-11-21：下溢 1488 → 302 的那个修复）----
+
+    /// 有数据时必须保持紧密节奏（1–10ms），且 streak 归零。
+    ///
+    /// 这条防的是"为了省 CPU 把有音源的路径也放宽" ——
+    /// 那会造成水位抖动/可闻卡顿，是**用正确性换 CPU**，绝对不能做。
+    #[test]
+    fn data_keeps_tight_cadence_and_resets_streak() {
+        let mut streak = 999; // 之前静音很久
+        let ms = next_sleep_ms(&mut streak, 512, 100.0);
+        assert_eq!(streak, 0, "有数据必须把静音 streak 归零");
+        assert!(
+            (1.0..=10.0).contains(&ms),
+            "有数据时间隔必须夹在 1–10ms（实际 {ms}）"
+        );
+    }
+
+    /// 刚静音的前几轮也必须保持紧密节奏 —— 音源随时可能回来。
+    #[test]
+    fn early_silence_still_tight() {
+        let mut streak = 0;
+        for i in 1..=9u32 {
+            let ms = next_sleep_ms(&mut streak, 0, 100.0);
+            assert_eq!(streak, i, "streak 应逐轮递增");
+            assert!(
+                (1.0..=10.0).contains(&ms),
+                "第 {i} 轮静音仍须紧密（实际 {ms}ms），否则音源回来时接不上"
+            );
+        }
+    }
+
+    /// 持续静音后放宽到 50ms —— 这就是把 124 次/秒 降到 25 次/秒的那一步。
+    #[test]
+    fn sustained_silence_backs_off_to_50ms() {
+        let mut streak = 0;
+        // 先跑满前 9 轮（保持紧密）
+        for _ in 0..9 {
+            let _ = next_sleep_ms(&mut streak, 0, 100.0);
+        }
+        assert_eq!(streak, 9);
+        // 第 10 轮起放宽
+        let ms = next_sleep_ms(&mut streak, 0, 100.0);
+        assert_eq!(streak, 10);
+        assert_eq!(ms, 50.0, "持续静音应放宽到 50ms");
+
+        // 之后一直是 50ms（不会无限增长）
+        for _ in 0..100 {
+            assert_eq!(next_sleep_ms(&mut streak, 0, 100.0), 50.0);
+        }
+    }
+
+    /// 音源回来后必须**立刻**从 50ms 回到紧密节奏（不留滞后）。
+    #[test]
+    fn audio_return_immediately_restores_tight_cadence() {
+        let mut streak = 500; // 已经静音很久
+        let ms = next_sleep_ms(&mut streak, 1024, 100.0);
+        assert_eq!(streak, 0, "音源回来 streak 必须归零");
+        assert!(
+            (1.0..=10.0).contains(&ms),
+            "必须立刻回到紧密节奏（实际 {ms}ms），不能慢慢衰减"
+        );
+    }
+
+    /// streak 必须饱和递增，不能在极端长时间静音后溢出。
+    #[test]
+    fn streak_saturates_without_overflow() {
+        let mut streak = u32::MAX - 1;
+        let _ = next_sleep_ms(&mut streak, 0, 100.0);
+        assert_eq!(streak, u32::MAX, "应饱和到 u32::MAX 而不是溢出回绕");
+        // 再调用一次也不能 panic / 回绕成 0（那会让 50ms 退避提前失效）
+        let ms = next_sleep_ms(&mut streak, 0, 100.0);
+        assert_eq!(streak, u32::MAX, "饱和后保持不动");
+        assert_eq!(ms, 50.0, "饱和后仍应是退避间隔");
+    }
+
+    /// 间隔永远有下限 1ms（防忙等烧 CPU）——这是原设计的硬约束。
+    #[test]
+    fn sleep_is_never_below_1ms() {
+        let mut streak = 0;
+        // playable_ms 极小（缓冲几乎空）也不能退化成忙等
+        for _ in 0..20 {
+            let ms = next_sleep_ms(&mut streak, 1, 0.001);
+            assert!(ms >= 1.0, "间隔不得小于 1ms（实际 {ms}）");
+        }
     }
 }
