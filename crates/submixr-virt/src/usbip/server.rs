@@ -64,8 +64,28 @@ const MAX_ISO_RESERVATION: Duration = Duration::from_millis(250);
 /// 等待线程检查取消标志 / 关机标志的粒度。
 const WAIT_CHUNK: Duration = Duration::from_millis(2);
 
-/// `serve()` 轮询 accept 的间隔（监听器设为非阻塞以便响应关机）。
-const ACCEPT_POLL: Duration = Duration::from_millis(2);
+/// `serve()` 轮询 accept 的**初始**间隔（监听器设为非阻塞以便响应关机）。
+///
+/// # 为什么要退避（2026-11-21 优化）
+///
+/// 固定 2ms 轮询 = **每秒 500 次唤醒**，而稳态下这些唤醒全是
+/// "没有新连接"的空转。USB/IP 客户端（usbip-win2 驱动）只在
+/// 挂载/重连时连一次，所以 99.99% 的时间都是空的。
+///
+/// 但**不能**直接改回阻塞 `accept()`：Windows 上 `shutdown()`
+/// 不会打断阻塞中的 accept（见 `serve()` 开头的注释），
+/// 那样关机要等到下一个连接才生效。
+///
+/// 折中：**指数退避**——空闲越久轮询越稀，有连接立刻复位。
+/// 2ms → 4 → 8 → 16 → 32 → 50（封顶）。稳态 ~20 次/秒 而非 500 次/秒，
+/// 而新连接的最坏发现延迟只有 50ms（对人手插拔完全无感）。
+const ACCEPT_POLL_MIN: Duration = Duration::from_millis(2);
+
+/// accept 轮询间隔的上限（退避封顶）。
+///
+/// 50ms 的依据：USB/IP 挂载是低频操作（人手插拔 / 驱动重连），
+/// 50ms 延迟不可感知；而每秒 20 次空转对一个常驻服务是可接受的成本。
+const ACCEPT_POLL_MAX: Duration = Duration::from_millis(50);
 
 /// 握手阶段读超时：连上来却不发请求的连接不能永久占线程。
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -265,10 +285,14 @@ impl Server {
         let occupancy: Occupancy = Arc::new(Mutex::new(HashMap::new()));
         let next_connection_id = AtomicU64::new(0);
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
+        // 当前轮询间隔（指数退避：空闲越久越稀，有连接立刻复位）
+        let mut poll = ACCEPT_POLL_MIN;
 
         while !shutdown.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((stream, peer)) => {
+                    // 有连接进来 → 退避复位（下一轮立刻再检查，可能有连续挂载）
+                    poll = ACCEPT_POLL_MIN;
                     // 关掉非阻塞继承，连接线程用普通阻塞 I/O（BIO 更简单）。
                     if let Err(error) = stream.set_nonblocking(false) {
                         if self.config.verbose {
@@ -303,7 +327,9 @@ impl Server {
                     }));
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(ACCEPT_POLL);
+                    // 没有新连接 → 指数退避（封顶 ACCEPT_POLL_MAX）
+                    thread::sleep(poll);
+                    poll = (poll * 2).min(ACCEPT_POLL_MAX);
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error.into()),
