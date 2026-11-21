@@ -26,6 +26,7 @@
 
 mod art_tokens;
 mod audio_engine;
+mod device_events;
 mod driver_status;
 mod virtual_audio;
 mod system_audio;
@@ -2250,6 +2251,19 @@ fn main() {
                                 eprintln!("[audio] ⚠️ 数据面未启动：{e}");
                             }
                         }
+
+                        // ---- 注册设备事件监听（热插拔走系统回调，不再轮询）----
+                        //
+                        // # 为什么放在数据面启动之后
+                        //
+                        // 监听是"设备变化时重建"的触发器。数据面还没起时
+                        // 重建没有意义；数据面起好之后再挂上，语义最干净。
+                        //
+                        // # 为什么失败也不影响启动
+                        //
+                        // 起不来只意味着"拔插设备不会自动重连"，
+                        // 多设备输出本身照常工作。不能因为监听失败就不出声。
+                        engine.start_device_events();
                     })
                     .ok();
                 }
@@ -3539,6 +3553,80 @@ fn auto_run(h: &tauri::AppHandle, mode: &str, verbose: bool) {
             window::show_popover(h);
             std::thread::sleep(Duration::from_millis(800));
             window::hide_popover(h);
+        }
+        // 设备事件监听验证（证明热插拔是事件驱动而非轮询）。
+        //
+        // # 用法
+        //
+        //   submixr-desktop.exe --auto device-events --secs 30
+        //
+        // 运行期间**手动拔插任意音频设备**，计数会立刻增长。
+        // 若计数一直为 0 而设备确实变了 → 监听没生效（不能只看"注册成功"）。
+        "device-events" => {
+            let st = h.state::<Arc<AppState>>();
+            let secs: u64 = std::env::args()
+                .position(|a| a == "--secs")
+                .and_then(|i| std::env::args().nth(i + 1))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(30);
+
+            eprintln!("[events] === 设备事件监听验证 ===");
+            let started = st.audio_engine.start_device_events();
+            eprintln!(
+                "[events] 本次启动监听：{}",
+                if started { "是（新注册）" } else { "否（已在跑或起不来）" }
+            );
+
+            let Some(seq0) = st.audio_engine.device_event_seq() else {
+                eprintln!("[events] ❌ 监听未运行 —— 热插拔不会自动重连");
+                eprintln!("[events]    多设备输出本身不受影响，可用 UI「重试」恢复");
+                std::thread::sleep(Duration::from_millis(300));
+                return;
+            };
+            eprintln!("[events] ✅ 监听已注册，起始序号 {seq0}");
+            eprintln!("[events] 观测 {secs}s —— 现在请拔插任意音频设备（耳机/U 盘声卡）");
+            eprintln!("[events] 预期：插拔后序号在**几十毫秒内**增长（不是等 30 秒轮询）");
+
+            let deadline = Instant::now() + Duration::from_secs(secs);
+            let mut last = seq0;
+            let mut changes = 0usize;
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(200));
+                let Some(now) = st.audio_engine.device_event_seq() else {
+                    break;
+                };
+                if now != last {
+                    changes += 1;
+                    let c = st.audio_engine.device_event_counters();
+                    eprintln!(
+                        "[events]   🔔 序号 {last} → {now}（第 {changes} 次变化）\n\
+                         [events]      新增 {} / 状态 {} / 移除 {} / 默认 {}",
+                        c.map(|x| x.0).unwrap_or(0),
+                        c.map(|x| x.1).unwrap_or(0),
+                        c.map(|x| x.2).unwrap_or(0),
+                        c.map(|x| x.3).unwrap_or(0)
+                    );
+                    eprintln!("[events]      ↑ 这就是事件驱动：延迟 = 系统回调，无轮询");
+                    last = now;
+                }
+            }
+
+            let Some(final_seq) = st.audio_engine.device_event_seq() else {
+                return;
+            };
+            eprintln!("[events] === 判定 ===");
+            if final_seq > seq0 {
+                eprintln!(
+                    "[events] ✅ 监听到 {changes} 次设备变化（序号 {seq0} → {final_seq}）"
+                );
+            } else {
+                eprintln!(
+                    "[events] 监听已注册但本次未观察到设备变化（序号仍为 {seq0}）。\n\
+                     [events]    这不代表监听失效 —— 只是 {secs}s 内没插拔设备。\n\
+                     [events]    要验证请重跑并在观测期内真的拔插一次。"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(300));
         }
         // 应用配方并验证 DSP 真的下发（给「配方是否真落地」提供 CLI 入口）。
         //

@@ -79,6 +79,8 @@ use submixr_virt::branding;
 use submixr_virt::uac1::Device;
 use submixr_virt::usbip::SharedDevice;
 
+use crate::device_events::DeviceEventListener;
+
 // ===========================================================================
 // 用户勾选的持久化（2026-11-21 补的坑：重启后勾选丢失）
 // ===========================================================================
@@ -250,56 +252,10 @@ const GAIN_UNITY_Q16: u32 = 65_536;
 /// P0-A 只接 01 的播放环；02 的采集/降噪是另一条线（见任务书「明确没做」）。
 pub const SOURCE_CABLE_INDEX: usize = 0;
 
-/// 是否该做一次自动重连（纯逻辑，可单测）。
-///
-/// # 为什么要抽成函数
-///
-/// 内联在 `monitor_tick` 里就没法单测 —— 而这条逻辑有一个很容易搞错的
-/// 边界：**首次失败必须立刻试**（`None` = 还没试过），之后才受冷却约束。
-/// 写错了的典型症状是"插上设备永远不恢复"，而肉眼看不出来。
-///
-/// 抽出来之后 `monitor_tick` 和测试用的是**同一份判断**，不存在
-/// "测的和跑的不是同一个东西"的问题。
-///
-/// # 参数
-///
-/// * `has_failed` —— 当前是否有 `Failed` 状态的分支
-/// * `last_attempt` —— 上次自动重连的时刻（`None` = 从未试过）
-/// * `cooldown` —— 冷却时长
-#[must_use]
-fn should_auto_reconnect(
-    has_failed: bool,
-    last_attempt: Option<Instant>,
-    cooldown: Duration,
-) -> bool {
-    if !has_failed {
-        return false;
-    }
-    match last_attempt {
-        // 从未试过 → 立刻试（首次恢复不该等 30 秒）
-        None => true,
-        // 试过 → 冷却期满才再试
-        Some(t) => t.elapsed() >= cooldown,
-    }
-}
-
 /// 监控线程的观测节奏（PRD §3.4：200ms）。
 const MONITOR_TICK: Duration = Duration::from_millis(DRIFT_OBSERVE_INTERVAL_MS);
 /// 监控线程的停止检查粒度（让 `stop()` 不必等满 200ms）。
 const MONITOR_SLICE: Duration = Duration::from_millis(20);
-
-/// 自动重连的冷却时间：有分支失败后，至少等这么久才自动再试一次。
-///
-/// # 为什么必须冷却（而不是"发现失败就重连"）
-///
-/// `monitor_tick` 每 200ms 跑一次。设备被 OBS/UAC 独占时**会持续失败**，
-/// 若每个 tick 都重连 = 每秒 5 轮 WASAPI `Initialize`（每轮还含 4 次退避重试）。
-/// 那不是"自动恢复"，那是把一条 CPU 热点从 0.27% 干到不可接受。
-///
-/// 30 秒的依据：设备热插拔的实际恢复通常在 1–5 秒内；30 秒能覆盖
-/// "插上耳机几秒内自动恢复"，又不会在长期占用时白烧。
-/// 用户等不及可以点 UI 上的「重试」（`retry_failed_branches` 不等冷却）。
-const AUTO_RECONNECT_COOLDOWN: Duration = Duration::from_secs(30);
 
 // ---------------------------------------------------------------------------
 // 目标设备选择
@@ -1093,17 +1049,18 @@ struct EngineState {
     ///
     /// 端点 ID 集合。用户一旦手动勾选，`set_targets` 会把它清空。
     default_derived: Vec<String>,
-    /// 上次**自动重连**尝试的时刻（`None` = 还没试过）。
+    /// 已处理到的设备事件序号（`device_events::DeviceEventSignal::seq`）。
     ///
-    /// # 为什么需要这个字段（热插拔自动重连）
+    /// # 为什么用序号而不是"时间戳 + 冷却"
     ///
-    /// `monitor_tick` 每 200ms 跑一次。如果每次发现"有失败分支"就重连，
-    /// 而设备被 OBS 长期独占时永远重连不上 —— 就变成每 200ms 一轮
-    /// WASAPI Initialize 的忙循环，纯烧 CPU 和日志。
+    /// 时间戳/冷却那套是**轮询方案**的产物：因为要定期检查"是不是该重试了"，
+    /// 所以必须限制检查频率以免空转。
     ///
-    /// 所以只在**失败之后、且冷却期已过**才试一次，避免把"自动恢复"
-    /// 做成新的 CPU 问题（这跟 `BRANCH_RETRY_DELAYS_MS` 是同一类考量）。
-    last_auto_reconnect: Option<Instant>,
+    /// 事件驱动之后判据变简单了：**号变了 = 系统报告过设备变化**。
+    /// 没有定时器、没有冷却、稳态零开销，响应延迟 = 系统回调延迟。
+    ///
+    /// 初值 `0` 必须与信号初值一致，否则启动瞬间会被误判成"有新事件"。
+    last_device_event_seq: u64,
 }
 
 impl EngineState {
@@ -1261,6 +1218,17 @@ pub struct AudioEngine {
     mic: Mutex<Option<MicRuntime>>,
     /// 麦克风链路的不可用原因（给 UI；与播放方向的 reason 分开）。
     mic_reason: Mutex<Option<String>>,
+    /// 音频设备事件监听（`IMMNotificationClient`）。
+    ///
+    /// # 为什么是 `Option`
+    ///
+    /// 监听可能起不来（COM 环境异常 / 注册被拒）。那种情况引擎照常工作，
+    /// 只是**没有自动重连** —— 而不是整个音频子系统不可用。
+    /// 这种"可选增强"的语义用 `Option` 表达最准。
+    ///
+    /// 用 `Arc` 是因为 `maybe_reconnect_on_device_change` 要在**不持锁**的情况下
+    /// 读 `signal()`（那只碰原子量），持有 `Arc` 克隆即可。
+    device_events: Mutex<Option<Arc<DeviceEventListener>>>,
 }
 
 impl Default for AudioEngine {
@@ -1287,13 +1255,14 @@ impl AudioEngine {
                 selection: TargetSelection::default(),
                 default_source: DefaultTargetSource::FallbackNoSystemDefault,
                 default_derived: Vec::new(),
-                last_auto_reconnect: None,
+                last_device_event_seq: 0,
             }),
             controls: Mutex::new(BTreeMap::new()),
             monitor: Mutex::new(None),
             monitor_stop: Arc::new(AtomicBool::new(false)),
             mic: Mutex::new(None),
             mic_reason: Mutex::new(None),
+            device_events: Mutex::new(None),
         }
     }
 
@@ -1720,6 +1689,81 @@ impl AudioEngine {
         eprintln!("[mic] ⚠️ {reason}");
     }
 
+    // ---- 设备事件监听（事件驱动热插拔，替代轮询）----
+
+    /// 启动设备事件监听（幂等）。返回 `true` = 本次真的启动了。
+    ///
+    /// 起不来时只打印原因并返回 `false` —— **不影响播放方向**。
+    pub fn start_device_events(&self) -> bool {
+        let mut slot = match self.device_events.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if slot.is_some() {
+            return false; // 幂等
+        }
+        match DeviceEventListener::spawn() {
+            Ok(l) => {
+                let seq = l.signal().seq();
+                eprintln!(
+                    "[events] ✅ 设备事件监听已注册（序号 {seq}）—— 热插拔走系统回调，不再轮询"
+                );
+                *slot = Some(Arc::new(l));
+                true
+            }
+            Err(e) => {
+                eprintln!(
+                    "[events] ⚠️ 设备事件监听注册失败：{e}\n\
+                     [events]    影响：拔插设备不会自动重连（多设备输出本身不受影响）。\n\
+                     [events]    可用 UI 上的「重试」或重启程序恢复。"
+                );
+                false
+            }
+        }
+    }
+
+    /// 停掉设备事件监听（幂等）。
+    pub fn stop_device_events(&self) {
+        // 先把 Arc 从槽位取出（其他读者只持有短命克隆，不影响 stop）
+        let taken = {
+            let mut slot = match self.device_events.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            slot.take()
+        };
+        if let Some(arc) = taken {
+            // `Arc` 可能还有别的克隆（`maybe_reconnect` 的短命克隆已结束），
+            // try_unwrap 失败就让 Drop 自然回收，不阻塞。
+            match Arc::try_unwrap(arc) {
+                Ok(mut l) => {
+                    l.stop();
+                    eprintln!("[events] 设备事件监听已停止");
+                }
+                Err(_) => eprintln!("[events] 设备事件监听仍有引用，交由 Drop 回收"),
+            }
+        }
+    }
+
+    /// 设备事件信号序号（诊断/验收用）。`None` = 监听未启动。
+    #[must_use]
+    pub fn device_event_seq(&self) -> Option<u64> {
+        let slot = match self.device_events.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        slot.as_ref().map(|l| l.signal().seq())
+    }
+
+    /// 设备事件细分计数 `(added, state_changed, removed, default_changed)`。
+    #[must_use]
+    pub fn device_event_counters(&self) -> Option<(u64, u64, u64, u64)> {
+        let slot = match self.device_events.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        slot.as_ref().map(|l| l.signal().counters())
+    }
 
     /// 从一次枚举结果里按索引挑目标并下发（UI 的「一键启用同播」用）。
     ///
@@ -2147,10 +2191,6 @@ impl AudioEngine {
     /// `fill_ratios()` → `DriftCompensator::observe` → `set_branch_ratio`。
     /// **没有最后一步，PI 就只是"算而无用"**（demo 里的原话）。
     fn monitor_tick(&self) {
-        // 自动重连的决策在这里算，**但实际重连必须放到锁外做**：
-        // `set_targets` 会自己拿锁，在持锁时调用会死锁（std::sync::Mutex 不可重入）。
-        let mut should_reconnect = false;
-
         {
             let mut g = self.lock();
             if let Some(live) = g.live.as_mut() {
@@ -2178,37 +2218,16 @@ impl AudioEngine {
                     }
                 }
 
-                // ---- 热插拔自动重连（2026-11-21 补的坑）----
+                // ---- 热插拔：**事件驱动**，不在 tick 里轮询（2026-11-21 重写）----
                 //
-                // # 之前是什么状态
+                // 曾经的实现是这里每 200ms 检查"有没有失败分支 + 冷却期满"。
+                // 两个问题都实在：
+                //   · 最坏要等 30 秒才恢复（用户插上耳机以为坏了）
+                //   · 稳态每秒白跑 5 次检查（99.99% 的时间什么都没发生）
                 //
-                // 分支失败后（设备拔掉 / 被独占）**只能手动点重试**。
-                // 用户插回耳机后没声音，也不知道要去点一下。
-                //
-                // # 判据
-                //
-                // * 有 failed 分支（不是 Starting —— 那是在正常启动中，别打断）
-                // * 距上次自动重连已过冷却期（避免忙循环）
-                //
-                // 冷却期从"上次尝试"算，不是从"上次失败"算 ——
-                // 否则持续失败时会每 30 秒重连一次但每次都是新失败，
-                // 仍然符合预期（30s 一次不烧 CPU），这里选择从尝试算更简单。
-                let has_failed = live
-                    .branches
-                    .iter()
-                    .any(|b| matches!(*b.state.lock().unwrap_or_else(|p| p.into_inner()), BranchState::Failed { .. }));
-
-                if has_failed {
-                    // 判据抽在 `should_auto_reconnect` 里（可单测）
-                    if should_auto_reconnect(
-                        has_failed,
-                        g.last_auto_reconnect,
-                        AUTO_RECONNECT_COOLDOWN,
-                    ) {
-                        g.last_auto_reconnect = Some(Instant::now());
-                        should_reconnect = true;
-                    }
-                }
+                // 现在由 `device_events::DeviceEventListener` 在系统
+                // `IMMNotificationClient` 回调里投递事件；本函数只在锁外
+                // 比对一次序号（一次原子读）。这里什么都不做。
             }
 
             if let Some(dev) = g.source_device.clone() {
@@ -2226,29 +2245,80 @@ impl AudioEngine {
             }
         }
 
-        // ---- 锁外执行重连（`set_targets` 内部会拿锁）----
-        if should_reconnect {
-            let targets = {
-                let g = self.lock();
-                g.desired.clone()
+        // ---- 锁外：检查设备事件序号 → 按需重连 ----
+        //
+        // 放锁外是因为 `set_targets` 内部会拿 `self.lock()`
+        // （`std::sync::Mutex` 不可重入，持锁调用会死锁）。
+        self.maybe_reconnect_on_device_change();
+    }
+
+    /// 设备变化后尝试重建失败分支（事件驱动，非轮询）。
+    ///
+    /// # 判据
+    ///
+    /// 只有**事件序号变了**才动。号没变 = 系统没报告任何设备变化 = 什么都不做
+    /// （这是 99.99% 的时候）。相比旧的"每 200ms 遍历分支状态 + 判冷却"，
+    /// 这里是一次原子读。
+    ///
+    /// 另外仍然要求"真有失败分支"才重建 —— 插个 U 盘就重建整个音频栈是胡闹。
+    fn maybe_reconnect_on_device_change(&self) {
+        // 拿监听器（可能没起：COM 环境异常时引擎照常工作，只是没有自动重连）
+        let listener = {
+            let slot = match self.device_events.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
             };
-            if !targets.is_empty() {
-                eprintln!("[audio] 检测到失败分支，尝试自动重连…");
-                match self.set_targets(targets) {
-                    Ok(()) => {
-                        // 给渲染线程一点时间完成 Initialize（退避首轮 0ms）
-                        std::thread::sleep(Duration::from_millis(150));
-                        let s = self.status();
-                        eprintln!(
-                            "[audio] 自动重连结果：{}/{} 条就绪（失败 {}）",
-                            s.ready_branches,
-                            s.branches.len(),
-                            s.failed_branches
-                        );
-                    }
-                    Err(e) => eprintln!("[audio] 自动重连失败：{e}"),
-                }
+            slot.clone()
+        };
+        let Some(listener) = listener else {
+            return;
+        };
+
+        let current = listener.signal().seq();
+        let last = {
+            let g = self.lock();
+            g.last_device_event_seq
+        };
+        if current == last {
+            return; // 没有新事件
+        }
+
+        // 先记下已处理到哪：避免重连耗时期间又来事件被重复处理
+        {
+            let mut g = self.lock();
+            g.last_device_event_seq = current;
+        }
+
+        let (targets, has_failed) = {
+            let g = self.lock();
+            let failed = g.live.as_ref().is_some_and(|live| {
+                live.branches.iter().any(|b| {
+                    matches!(
+                        *b.state.lock().unwrap_or_else(|p| p.into_inner()),
+                        BranchState::Failed { .. }
+                    )
+                })
+            });
+            (g.desired.clone(), failed)
+        };
+        if !has_failed || targets.is_empty() {
+            return;
+        }
+
+        eprintln!("[audio] 设备变化事件（seq {last}→{current}），尝试重连失败分支…");
+        match self.set_targets(targets) {
+            Ok(()) => {
+                // 给渲染线程一点时间完成 Initialize（退避首轮 0ms）
+                std::thread::sleep(Duration::from_millis(150));
+                let s = self.status();
+                eprintln!(
+                    "[audio] 重连结果：{}/{} 条就绪（失败 {}）",
+                    s.ready_branches,
+                    s.branches.len(),
+                    s.failed_branches
+                );
             }
+            Err(e) => eprintln!("[audio] 重连失败：{e}"),
         }
     }
 }
@@ -3201,73 +3271,68 @@ mod tests {
         assert!(missing[0].contains("自有虚拟设备"), "实际：{}", missing[0]);
     }
 
-    // ---- 热插拔自动重连的判定（2026-11-21 补的坑）----
+    // ---- 热插拔：由设备事件驱动（2026-11-21 从轮询改写）----
+    //
+    // 这里测"引擎侧怎么读事件信号"；COM 回调本身的判定在
+    // `device_events` 模块的单测里（那部分不需要真实设备也能跑）。
 
-    /// 没有失败分支时**绝不**重连（否则每 200ms 白跑一轮重建）。
-    #[test]
-    fn no_failed_branch_means_no_reconnect() {
-        assert!(!should_auto_reconnect(
-            false,
-            None,
-            Duration::from_secs(30)
-        ));
-        // 即使冷却期已过很久，没失败就不该动
-        assert!(!should_auto_reconnect(
-            false,
-            Some(Instant::now()),
-            Duration::from_secs(30)
-        ));
-    }
-
-    /// 首次失败必须**立刻**重连（`None` = 从未试过），不能等满 30 秒。
+    /// 引擎记录的已处理序号初值必须与信号初值一致。
     ///
-    /// 这条是易错边界：若写成 `Some(t) if elapsed < cooldown => false` 而
-    /// 漏了 `None` 分支，症状是"插上设备后要等 30 秒才恢复"，用户以为坏了。
-    #[test]
-    fn first_failure_reconnects_immediately() {
-        assert!(
-            should_auto_reconnect(true, None, Duration::from_secs(30)),
-            "首次失败应立即尝试重连"
-        );
-    }
-
-    /// 冷却期内不重复重连（防忙循环 —— 设备被 OBS 长期独占时的关键保护）。
-    #[test]
-    fn cooldown_blocks_immediate_retry() {
-        let just_now = Instant::now();
-        assert!(
-            !should_auto_reconnect(true, Some(just_now), Duration::from_secs(30)),
-            "刚试过就不该再试"
-        );
-    }
-
-    /// 冷却期满后恢复重连（否则一次失败就永久放弃）。
-    #[test]
-    fn cooldown_expiry_allows_retry() {
-        // 用一个"很久以前"的时刻模拟冷却期满
-        let long_ago = Instant::now()
-            .checked_sub(Duration::from_secs(60))
-            .expect("60 秒前应可表示");
-        assert!(
-            should_auto_reconnect(true, Some(long_ago), Duration::from_secs(30)),
-            "冷却期满后应允许重试"
-        );
-    }
-
-    /// 冷却时长必须是个正数且不短到失去意义。
+    /// # 这是个很容易写错的细节
     ///
-    /// 防的是"有人把它改成 0"→ 退化成每 tick 重连 → 忙循环。
+    /// 若 `last_device_event_seq` 初值是 `u64::MAX`、或信号初值是 1，
+    /// 启动瞬间就会判定"有新事件" → 白跑一次重建。
+    /// 更糟的是若两边都非零且格式不同，可能永远判定为"无事件"→
+    /// **热插拔恢复永久失效**，而日志里什么都看不出来。
     #[test]
-    fn auto_reconnect_cooldown_is_sane() {
-        assert!(
-            AUTO_RECONNECT_COOLDOWN >= Duration::from_secs(5),
-            "冷却期过短会退化成忙循环，实际 {:?}",
-            AUTO_RECONNECT_COOLDOWN
+    fn initial_event_seq_matches_signal_initial_seq() {
+        let sig = crate::device_events::DeviceEventSignal::default();
+        assert_eq!(sig.seq(), 0, "信号初值必须是 0");
+
+        let engine = AudioEngine::new();
+        let g = engine.lock();
+        assert_eq!(
+            g.last_device_event_seq, 0,
+            "引擎已处理序号初值也必须 0，否则启动即误判"
         );
+    }
+
+    /// 监听没起来时 `device_event_seq()` 返回 `None`（如实反映"没有监听"）。
+    #[test]
+    fn device_event_seq_is_none_without_listener() {
+        let engine = AudioEngine::new();
         assert!(
-            AUTO_RECONNECT_COOLDOWN <= Duration::from_secs(300),
-            "冷却期过长会让热插拔恢复显得不可用，实际 {:?}",
-            AUTO_RECONNECT_COOLDOWN
+            engine.device_event_seq().is_none(),
+            "没启动监听就该返回 None，不能装作有信号"
+        );
+    }
+
+    /// 启动监听幂等：重复调用返回 false，不会起第二条线程。
+    ///
+    /// 无 COM 环境（CI）里可能注册失败，那种情况也必须稳定返回 false
+    /// 而不是 panic —— 本测试同时覆盖两种结果。
+    #[test]
+    fn start_device_events_is_idempotent_or_degrades_gracefully() {
+        let engine = AudioEngine::new();
+        let first = engine.start_device_events();
+        let second = engine.start_device_events();
+        if first {
+            assert!(!second, "第二次应是幂等的 false");
+            assert!(
+                engine.device_event_seq().is_some(),
+                "启动成功后应能读到信号序号"
+            );
+        } else {
+            assert!(!second, "起不来时也应稳定返回 false（不 panic）");
+            assert!(
+                engine.device_event_seq().is_none(),
+                "没起来就不能假装有信号"
+            );
+        }
+        engine.stop_device_events();
+        assert!(
+            engine.device_event_seq().is_none(),
+            "停止后必须回到 None"
         );
     }
 }
