@@ -892,6 +892,30 @@ impl FanoutEngine {
 
                     if got == 0 {
                         src_underruns.fetch_add(1, Ordering::Relaxed);
+                        // ★ 断供时水位必须归零（2026-11-21 第二次修，补漏）
+                        //
+                        // # 为什么第一版修复不够
+                        //
+                        // 第一版把 `fill.store` 从 `write_into` 的 `if written > 0`
+                        // 里移了出来 —— 那只覆盖了**"环满 push 失败"**的情形。
+                        //
+                        // 而**真正断供时走的是这里**：`got == 0` → 不进 `write_into`
+                        // → `fill` 没有任何更新者 → 仍冻结在上次值。
+                        //
+                        // 真机实测（自动化测试台 实验台）：
+                        //   断供期间水位轨迹 99% 99% 99% … 全程冻结在 98.7%
+                        //
+                        // # 后果：污染 PI 抗漂移（不只是 UI）
+                        //
+                        // `monitor_tick` 每 200ms 拿 `fill_ratios()` 喂
+                        // `DriftCompensator::observe`，`error = fill - 0.5`。
+                        // 冻结在 98.7% → 恒定 +0.487 偏差 → PI 持续朝错误方向调
+                        // → **断供越久漂移补偿越偏**。
+                        //
+                        // 断供 = 环里真的没数据 = 水位真的是 0。如实写 0。
+                        for ctr in &state.counters {
+                            ctr.fill.store(0, Ordering::Relaxed);
+                        }
                     } else {
                         src_bytes.fetch_add(got as u64, Ordering::Relaxed);
 
