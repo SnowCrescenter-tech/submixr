@@ -137,12 +137,16 @@ pub fn enter(app: &AppHandle, cfg: &UiAuditConfig) {
     // * PrintWindow：对透明窗口会**缩放失真**
     //   （实测 DOM 明明 mainW=380，截出来内容只占约 60px）
     //
-    // 所以审查模式下把窗口底层涂成不透明深色。
-    // **不改布局、不改任何组件样式**，只给 `html` 加一层背景色 ——
-    // 内容区（App.svelte 的圆角卡片）完全不变。
-    let _ = w.eval(
-        "document.documentElement.style.background='#18181b';".to_string(),
-    );
+    // 所以审查模式下把窗口底层涂成与当前主题匹配的隔离不透明底色（并同步设 data-audit 属性），
+    // 内容区圆角与内部布局完全不变。
+    let fallback_bg = if crate::apps_use_light_theme() {
+        "#f5f5f7"
+    } else {
+        "#18181b"
+    };
+    let _ = w.eval(format!(
+        "(function(){{var d=document.documentElement;d.dataset.audit='true';var t=d.dataset.theme;d.style.background=(t==='light')?'#f5f5f7':((t==='dark')?'#18181b':'{fallback_bg}');}})();"
+    ));
     std::thread::sleep(std::time::Duration::from_millis(120));
 
     // 5. 报告最终几何信息（供截图脚本核对）
@@ -184,7 +188,7 @@ fn probe_dom_metrics(app: &AppHandle) {
         "(function(){\
            var r = document.getElementById('app');\
            var root = r && r.firstElementChild;\
-           var main = document.querySelector('.w-\\\\[380px\\\\]');\
+           var main = document.querySelector('[data-testid=\"main-panel\"]') || document.querySelector('.w-\\\\[380px\\\\]');\
            var o = {\
              dpr: window.devicePixelRatio,\
              innerW: window.innerWidth,\

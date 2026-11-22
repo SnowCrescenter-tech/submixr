@@ -160,6 +160,12 @@ pub struct AppState {
     /// 与 `virt_audio` 分开存：数据面是**独立生命周期**的
     /// （虚拟音频失败时它不可用但不 panic，虚拟音频成功时它要能重启）。
     audio_engine: Arc<audio_engine::AudioEngine>,
+    /// 主输出当前静音标志（由低频控制路径更新，用于驱动系统托盘 Muted 状态）
+    default_out_muted: AtomicBool,
+    /// 系统托盘句柄（setup 初始化后保留）
+    tray_icon: Mutex<Option<tauri::tray::TrayIcon>>,
+    /// 托盘图标状态缓存，仅在 (TrayState, TaskbarTheme) 变化时刷新 set_icon
+    tray_cache: Mutex<Option<(art_tokens::TrayState, art_tokens::TaskbarTheme)>>,
 }
 
 /// M5 DSP 设置（镜像到前端）。
@@ -760,6 +766,7 @@ fn get_audio_engine_status(state: tauri::State<'_, Arc<AppState>>) -> audio_engi
 /// 返回 `Err(原因)` 时 UI 必须原样展示 —— 不可用要有原因。
 #[tauri::command]
 fn set_audio_targets(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     device_indices: Vec<usize>,
 ) -> Result<bool, String> {
@@ -811,6 +818,7 @@ fn set_audio_targets(
         eprintln!("[audio] ⚠️ 勾选已生效，但落盘失败（下次启动不会恢复）：{e}");
     }
     state.audio_engine.set_targets(targets)?;
+    sync_tray_icon(&app);
     Ok(true)
 }
 
@@ -818,7 +826,10 @@ fn set_audio_targets(
 ///
 /// 用户点「重新检测」时调这个。虚拟音频子系统没起来时返回原因而不 panic。
 #[tauri::command]
-fn restart_audio_engine(state: tauri::State<'_, Arc<AppState>>) -> Result<usize, String> {
+fn restart_audio_engine(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<usize, String> {
     let registry = {
         let guard = state.virt_audio.lock();
         match guard {
@@ -827,6 +838,7 @@ fn restart_audio_engine(state: tauri::State<'_, Arc<AppState>>) -> Result<usize,
         }
     };
     let Some(registry) = registry else {
+        sync_tray_icon(&app);
         return Err(
             "虚拟音频子系统未就绪，无法启动数据面。请先在安装程序里勾选\
              「安装虚拟音频支持」，或检查服务端口是否被占用。"
@@ -834,6 +846,7 @@ fn restart_audio_engine(state: tauri::State<'_, Arc<AppState>>) -> Result<usize,
         );
     };
     state.audio_engine.start(&registry)?;
+    sync_tray_icon(&app);
     Ok(state.audio_engine.status().branches.len())
 }
 
@@ -848,8 +861,13 @@ fn restart_audio_engine(state: tauri::State<'_, Arc<AppState>>) -> Result<usize,
 ///
 /// 返回重建后**仍失败**的分支数（0 = 全部恢复）。
 #[tauri::command]
-fn retry_failed_branches(state: tauri::State<'_, Arc<AppState>>) -> Result<usize, String> {
-    state.audio_engine.retry_failed_branches()
+fn retry_failed_branches(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<usize, String> {
+    let res = state.audio_engine.retry_failed_branches();
+    sync_tray_icon(&app);
+    res
 }
 
 /// 分路最终实际响度（端点级 × 引擎级）—— UI 提示用。
@@ -952,8 +970,17 @@ fn get_default_input() -> Option<String> {
 
 /// 设置系统默认输出设备，**返回读回值**。
 #[tauri::command]
-fn set_default_output(endpoint_id: String) -> Result<String, String> {
-    system_audio::set_default_render(&endpoint_id)
+fn set_default_output(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    endpoint_id: String,
+) -> Result<String, String> {
+    let actual = system_audio::set_default_render(&endpoint_id)?;
+    if let Ok(muted) = system_audio::get_endpoint_mute(&actual) {
+        state.default_out_muted.store(muted, Ordering::SeqCst);
+    }
+    sync_tray_icon(&app);
+    Ok(actual)
 }
 
 /// 设置系统默认输入设备，**返回读回值**。
@@ -980,8 +1007,20 @@ fn get_endpoint_volume(endpoint_id: String) -> Result<f32, String> {
 
 /// 设置端点静音，**返回读回值**。
 #[tauri::command]
-fn set_endpoint_mute(endpoint_id: String, mute: bool) -> Result<bool, String> {
-    system_audio::set_endpoint_mute(&endpoint_id, mute)
+fn set_endpoint_mute(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    endpoint_id: String,
+    mute: bool,
+) -> Result<bool, String> {
+    let actual = system_audio::set_endpoint_mute(&endpoint_id, mute)?;
+    if let Some(def_out) = system_audio::get_default_render() {
+        if def_out == endpoint_id {
+            state.default_out_muted.store(actual, Ordering::SeqCst);
+        }
+    }
+    sync_tray_icon(&app);
+    Ok(actual)
 }
 
 /// 读端点静音状态。
@@ -1646,25 +1685,18 @@ fn delete_profile(name: String) -> Result<(), String> {
 /// 托盘图标在**进程启动极早期**就要用，此时工作目录还不确定
 /// （快捷方式启动、开机自启时 cwd 可能是 system32）。
 /// 编译期内嵌彻底消除这个问题，也让发布包不依赖额外资源文件。
-fn make_icon() -> tauri::image::Image<'static> {
-    // 主题判定与资产选择全部走 `art_tokens`，这里不再出现任何路径/颜色字面量。
-    let theme = if system_uses_light_theme() {
-        art_tokens::TaskbarTheme::Light
-    } else {
-        art_tokens::TaskbarTheme::Dark
-    };
-
-    let Some(asset) = art_tokens::TrayAsset::for_theme(theme) else {
-        // 资产表为空 —— 只可能是编译期出错，正常构建不会走到这里。
-        eprintln!("[tray] ⚠️ 资产表为空，退回纯色占位");
+/// 从 `art_tokens` 按运行态与任务栏主题解码托盘图标。
+fn load_tray_icon_for(
+    state: art_tokens::TrayState,
+    theme: art_tokens::TaskbarTheme,
+) -> tauri::image::Image<'static> {
+    let Some(asset) = art_tokens::TrayAsset::for_state_theme(state, theme) else {
+        eprintln!("[tray] 资产表为空，退回纯色占位");
         return solid_placeholder();
     };
 
     match tauri::image::Image::from_bytes(asset.png) {
         Ok(img) => {
-            // 像素指纹：证明**真的解码成功**且内容就是美术资产。
-            // 只打印"加载成功"不足以证明图标换了 —— 若解码出全透明图，
-            // 托盘会显示空白而不是 S 字标。
             let (w, h) = (img.width(), img.height());
             let rgba = img.rgba();
             let non_transparent = rgba.chunks_exact(4).filter(|p| p[3] > 10).count();
@@ -1675,7 +1707,8 @@ fn make_icon() -> tauri::image::Image<'static> {
                 }
             }
             eprintln!(
-                "[tray] 已加载 S 字标图标（主题={:?}，请求尺寸={}px，实际 {}×{}，非透明像素 {}，指纹 {:016X}）",
+                "[tray] 已加载谐波托盘图标（state={:?}，主题={:?}，请求尺寸={}px，实际 {}x{}，非透明像素 {}，指纹 {:016X}）",
+                state,
                 theme,
                 art_tokens::TraySize::preferred().px(),
                 w, h, non_transparent, sum
@@ -1683,38 +1716,98 @@ fn make_icon() -> tauri::image::Image<'static> {
             img
         }
         Err(e) => {
-            // 理论上不该发生（PNG 已随编译期内嵌 + image-png feature 开启）。
-            // 但**绝不能因为图标加载失败导致整个程序起不来**。
-            eprintln!("[tray] ⚠️ 图标解码失败（{e:?}），退回纯色占位");
+            eprintln!("[tray] 图标解码失败（{e:?}），退回纯色占位");
             solid_placeholder()
         }
     }
 }
 
-/// 图标解码失败时的纯色兜底（品牌绿）。
-///
-/// 抽成函数是因为两处失败路径都要用；颜色取自品牌主色 `#34D399`
-/// （`rgb(52 211 153)`），与 UI `.is-on` 一致。
+/// 启动初期构建默认托盘图标（待机态）。
+fn make_icon() -> tauri::image::Image<'static> {
+    let theme = art_tokens::TaskbarTheme::from_system_uses_light(system_uses_light_theme());
+    load_tray_icon_for(art_tokens::TrayState::Idle, theme)
+}
+
+/// 图标解码失败时的纯色兜底（Ocean Blue 品牌主蓝 #007AFF）。
 fn solid_placeholder() -> tauri::image::Image<'static> {
     const S: u32 = 32;
     let mut rgba = vec![0u8; (S * S * 4) as usize];
     for px in rgba.chunks_exact_mut(4) {
-        px[0] = 52;
-        px[1] = 211;
-        px[2] = 153;
+        px[0] = 0;
+        px[1] = 122;
+        px[2] = 255;
         px[3] = 255;
     }
     tauri::image::Image::new_owned(rgba, S, S)
 }
 
-/// 系统是否使用浅色任务栏（真 = 浅色）。
+/// 计算托盘四态运行优先级：Heal > Muted > Active > Idle。
+fn compute_tray_state(state: &Arc<AppState>) -> art_tokens::TrayState {
+    let virt_degraded = state
+        .virt_audio
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|v| v.status()))
+        .is_some_and(|s| {
+            matches!(
+                s,
+                virtual_audio::VirtualAudioStatus::DriverMissing
+                    | virtual_audio::VirtualAudioStatus::AttachFailed { .. }
+                    | virtual_audio::VirtualAudioStatus::ServerFailed { .. }
+            )
+        });
+    let eng = state.audio_engine.status();
+    if virt_degraded || eng.failed_branches > 0 {
+        return art_tokens::TrayState::Heal;
+    }
+    if state.default_out_muted.load(Ordering::SeqCst) {
+        return art_tokens::TrayState::Muted;
+    }
+    if eng.running && eng.ready_branches >= 2 {
+        return art_tokens::TrayState::Active;
+    }
+    art_tokens::TrayState::Idle
+}
+
+/// 仅在非高频节点按需刷新系统托盘图标与提示，带 (TrayState, TaskbarTheme) 去重缓存。
+pub(crate) fn sync_tray_icon(app: &tauri::AppHandle) {
+    let st = app.state::<Arc<AppState>>();
+    let next_state = compute_tray_state(&st);
+    let next_theme = art_tokens::TaskbarTheme::from_system_uses_light(system_uses_light_theme());
+    {
+        let mut cache = st.tray_cache.lock().unwrap();
+        if *cache == Some((next_state, next_theme)) {
+            return;
+        }
+        *cache = Some((next_state, next_theme));
+    }
+
+    let img = load_tray_icon_for(next_state, next_theme);
+    let tip = match next_state {
+        art_tokens::TrayState::Idle => "Submixr - 待机",
+        art_tokens::TrayState::Active => "Submixr - 多路同播中",
+        art_tokens::TrayState::Muted => "Submixr - 已静音",
+        art_tokens::TrayState::Heal => "Submixr - 连接异常恢复中",
+    };
+
+    if let Ok(guard) = st.tray_icon.lock() {
+        if let Some(tray) = guard.as_ref() {
+            let _ = tray.set_icon(Some(img));
+            let _ = tray.set_tooltip(Some(tip));
+            return;
+        }
+    }
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_icon(Some(img));
+        let _ = tray.set_tooltip(Some(tip));
+    }
+}
+
+/// 读取 Windows 个性化注册表 DWORD 键值是否等于 1。
 ///
-/// 读 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme`：
-/// * `1` → 浅色主题 → 任务栏是浅色 → 需要**深墨**图标
-/// * `0` → 深色主题 → 任务栏是深色 → 需要**白色**图标
-///
-/// 任何读取失败都返回 `false`（用白色图标），因为 Windows 11 默认是深色任务栏。
-fn system_uses_light_theme() -> bool {
+/// * `SystemUsesLightTheme`：任务栏浅/深色（供托盘图标选择白/深墨图标）
+/// * `AppsUseLightTheme`：应用界面浅/深色（供前端自动匹配双色主题）
+fn read_personalize_light_flag(value_name: &str, default_light: bool) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
@@ -1722,10 +1815,8 @@ fn system_uses_light_theme() -> bool {
     };
 
     const SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0";
-    const VALUE: &str = "SystemUsesLightTheme\0";
-
     let subkey: Vec<u16> = SUBKEY.encode_utf16().collect();
-    let value: Vec<u16> = VALUE.encode_utf16().collect();
+    let value: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
 
     // SAFETY: 句柄在函数末尾关闭；所有缓冲区栈上分配。
     unsafe {
@@ -1738,7 +1829,7 @@ fn system_uses_light_theme() -> bool {
             &mut hkey,
         ) != ERROR_SUCCESS
         {
-            return false;
+            return default_light;
         }
 
         let mut data: u32 = 0;
@@ -1755,10 +1846,32 @@ fn system_uses_light_theme() -> bool {
         let _ = RegCloseKey(hkey);
 
         if rc != ERROR_SUCCESS {
-            return false;
+            return default_light;
         }
-        // SystemUsesLightTheme == 1 表示**系统**用浅色
         data == 1
+    }
+}
+
+/// 系统是否使用浅色任务栏（真 = 浅色）。
+///
+/// 读 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme`。
+/// 任何读取失败都返回 `false`（用白色图标），因为 Windows 11 默认是深色任务栏。
+fn system_uses_light_theme() -> bool {
+    read_personalize_light_flag("SystemUsesLightTheme", false)
+}
+
+/// Windows 应用默认主题是否为浅色（读 `AppsUseLightTheme`，不可与 `SystemUsesLightTheme` 混用）。
+pub(crate) fn apps_use_light_theme() -> bool {
+    read_personalize_light_flag("AppsUseLightTheme", false)
+}
+
+/// 返回当前 Windows 应用主题（`"light"` 或 `"dark"`）供前端自动主题初始化使用。
+#[tauri::command]
+fn get_system_theme() -> &'static str {
+    if apps_use_light_theme() {
+        "light"
+    } else {
+        "dark"
     }
 }
 
@@ -1914,6 +2027,7 @@ fn main() {
             poll_meter,
             hide_popover,
             toggle_drawer,
+            get_system_theme,
             list_devices,
             list_devices_cached,
             list_apps,
@@ -1987,9 +2101,21 @@ fn main() {
             // P0-A：数据面引擎在这里创建（未启动 = "尚未启动"状态），
             // 真正 start 在 setup 里 `virtual_audio::start()` 之后。
             audio_engine: Arc::new(audio_engine::AudioEngine::new()),
+            default_out_muted: AtomicBool::new(false),
+            tray_icon: Mutex::new(None),
+            tray_cache: Mutex::new(None),
         }))
         .setup(move |app| {
             let handle = app.handle().clone();
+
+            // 采样初始系统默认输出静音态并保留托盘句柄，供四态按需切换使用
+            if let Some(def_out) = system_audio::get_default_render() {
+                if let Ok(muted) = system_audio::get_endpoint_mute(&def_out) {
+                    app.state::<Arc<AppState>>()
+                        .default_out_muted
+                        .store(muted, Ordering::SeqCst);
+                }
+            }
 
             // ---- 托盘菜单 ----
             let show_i = MenuItem::with_id(app, "show", "显示浮窗", true, None::<&str>)?;
@@ -1999,7 +2125,7 @@ fn main() {
             let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &drawer_i, &hidden_i, &sep, &quit_i])?;
 
-            let _tray = TrayIconBuilder::with_id("main")
+            let tray = TrayIconBuilder::with_id("main")
                 .icon(make_icon())
                 .tooltip("Submixr")
                 .menu(&menu)
@@ -2008,10 +2134,12 @@ fn main() {
                     "show" => {
                         // 菜单触发没有 tray rect；用缓存的上次锚定位置（若有）
                         window::show_popover(app);
+                        sync_tray_icon(app);
                     }
                     "drawer" => {
                         window::show_popover(app);
                         window::toggle_drawer(app);
+                        sync_tray_icon(app);
                     }
                     "hide" => window::hide_popover(app),
                     "quit" => app.exit(0),
@@ -2032,6 +2160,7 @@ fn main() {
                                 // 先锚定再显示：避免"先在默认位置闪一下再跳过去"
                                 window::anchor_to_tray(app, &rect);
                                 window::show_popover(app);
+                                sync_tray_icon(app);
                                 // 记录锚定坐标供验收（--verbose 时打印）
                                 if let Some(w) = app.get_webview_window("popover") {
                                     if let Some((x, y, s)) = window::current_position(&w) {
@@ -2050,6 +2179,11 @@ fn main() {
                     }
                 })
                 .build(app)?;
+
+            if let Ok(mut guard) = app.state::<Arc<AppState>>().tray_icon.lock() {
+                *guard = Some(tray);
+            }
+            sync_tray_icon(&handle);
 
             // ---- 浮窗初始设置 ----
             if let Some(w) = app.get_webview_window("popover") {
@@ -2101,6 +2235,7 @@ fn main() {
                 // （冷启动首帧指标直接崩，PRD 红线 200ms）。
                 // 所以这里轮询状态，就绪后才真正 start 数据面。
                 let engine = Arc::clone(&st.audio_engine);
+                let handle_boot = handle.clone();
                 if args_no_audio {
                     eprintln!("[audio] --no-audio-data：数据面已禁用（因素分解用）");
                 } else {
@@ -2139,6 +2274,7 @@ fn main() {
                                         eprintln!(
                                             "[audio] 虚拟音频不可用，数据面不启动（不影响其它功能）"
                                         );
+                                        sync_tray_icon(&handle_boot);
                                         return;
                                     }
                                     // 还在启动 / 尚未写入 → 继续等
@@ -2146,6 +2282,7 @@ fn main() {
                                 }
                                 if Instant::now() >= deadline {
                                     eprintln!("[audio] 等虚拟音频就绪超时（30s），数据面不启动");
+                                    sync_tray_icon(&handle_boot);
                                     return;
                                 }
                                 std::thread::sleep(Duration::from_millis(150));
@@ -2264,6 +2401,7 @@ fn main() {
                         // 起不来只意味着"拔插设备不会自动重连"，
                         // 多设备输出本身照常工作。不能因为监听失败就不出声。
                         engine.start_device_events();
+                        sync_tray_icon(&handle_boot);
                     })
                     .ok();
                 }
