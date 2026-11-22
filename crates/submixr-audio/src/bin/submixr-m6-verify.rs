@@ -248,6 +248,7 @@ fn main() -> std::process::ExitCode {
         denoise_mix: mix,
         eq_enabled: true,
         cable_number: 1,
+        ..MicChainConfig::default()
     };
 
     // 起一个简单的 EQ（+12dB @1kHz，便于在回读端看到明显差异）

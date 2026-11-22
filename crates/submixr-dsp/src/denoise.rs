@@ -78,12 +78,20 @@ pub struct NoiseSuppressor {
     frames_processed: u64,
     /// 最近一帧的 VAD（语音活动概率，0.0..=1.0）。
     last_vad: f32,
+    /// 额外 VAD 语音门控阈值（0.0 = 关闭，0.0..=0.95）。
+    vad_threshold: f32,
+    /// 未达到 VAD 阈值时的最大衰减（dB，0.0..=40.0）。
+    max_attenuation_db: f32,
+    /// 平滑门控增益系数（防止开合帧瞬变咔哒声）。
+    gate_gain: f32,
 }
 
 impl std::fmt::Debug for NoiseSuppressor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NoiseSuppressor")
             .field("mix_percent", &self.mix_percent)
+            .field("vad_threshold", &self.vad_threshold)
+            .field("max_attenuation_db", &self.max_attenuation_db)
             .field("frames_processed", &self.frames_processed)
             .field("warmed_up", &self.warmed_up)
             .finish()
@@ -109,6 +117,9 @@ impl NoiseSuppressor {
             warmed_up: false,
             frames_processed: 0,
             last_vad: 0.0,
+            vad_threshold: 0.0,
+            max_attenuation_db: 24.0,
+            gate_gain: 1.0,
         }
     }
 
@@ -142,6 +153,37 @@ impl NoiseSuppressor {
         self.last_vad
     }
 
+    /// 获取 VAD 门控阈值（0.0 表示未启用额外门控）。
+    pub fn vad_threshold(&self) -> f32 {
+        self.vad_threshold
+    }
+
+    /// 设置 VAD 语音门控阈值（钳位到 `0.0..=0.95`；设为 `0.0` 关闭门控）。
+    pub fn set_vad_threshold(&mut self, threshold: f32) {
+        self.vad_threshold = if threshold.is_nan() {
+            0.0
+        } else {
+            threshold.clamp(0.0, 0.95)
+        };
+        if self.vad_threshold <= 0.0 {
+            self.gate_gain = 1.0;
+        }
+    }
+
+    /// 获取门控静音最大衰减（dB，0.0..=40.0）。
+    pub fn max_attenuation_db(&self) -> f32 {
+        self.max_attenuation_db
+    }
+
+    /// 设置门控未触发时的最大衰减上限（dB，钳位到 `0.0..=40.0`）。
+    pub fn set_max_attenuation_db(&mut self, db: f32) {
+        self.max_attenuation_db = if db.is_nan() {
+            24.0
+        } else {
+            db.clamp(0.0, 40.0)
+        };
+    }
+
     /// 重置降噪器状态（切换设备/重新开流时调用）。
     ///
     /// `nnnoiseless` 未暴露状态重置接口，这里重建 `DenoiseState`。
@@ -153,6 +195,7 @@ impl NoiseSuppressor {
         self.dry = [0; DENOISE_FRAME_SIZE];
         self.warmed_up = false;
         self.last_vad = 0.0;
+        self.gate_gain = 1.0;
     }
 
     /// 处理一帧（480 samples，i16，原地修改）。
@@ -197,11 +240,27 @@ impl NoiseSuppressor {
         // 干湿混合
         let wet = self.mix_percent as f32 / 100.0;
         let dry_gain = 1.0 - wet;
+
+        // 可选 VAD 门控平滑包络（threshold == 0 时保持 1.0，完全兼容原有干湿输出）
+        let gate = if self.vad_threshold > 0.0 {
+            let target = if self.last_vad >= self.vad_threshold {
+                1.0
+            } else {
+                10_f32.powf(-self.max_attenuation_db / 20.0)
+            };
+            let alpha = if target > self.gate_gain { 0.55 } else { 0.15 };
+            self.gate_gain += (target - self.gate_gain) * alpha;
+            self.gate_gain
+        } else {
+            self.gate_gain = 1.0;
+            1.0
+        };
+
         for (out, (d, w)) in frame
             .iter_mut()
             .zip(self.dry.iter().zip(self.output_f32.iter()))
         {
-            let mixed = *d as f32 * dry_gain + *w * wet;
+            let mixed = (*d as f32 * dry_gain + *w * wet) * gate;
             *out = to_i16_saturating(mixed);
         }
 
@@ -440,5 +499,40 @@ mod tests {
         assert_eq!(to_i16_saturating(-1e9), -32_768, "超下界应饱和");
         assert_eq!(to_i16_saturating(f32::NAN), 0, "NaN 应归零");
         assert_eq!(to_i16_saturating(f32::INFINITY), 32_767);
+    }
+
+    #[test]
+    fn vad_gate_clamps_and_attenuates_low_vad_frames() {
+        let mut ns = NoiseSuppressor::new(0);
+        assert_eq!(ns.vad_threshold(), 0.0);
+        assert_eq!(ns.max_attenuation_db(), 24.0);
+
+        ns.set_vad_threshold(2.0);
+        assert!((ns.vad_threshold() - 0.95).abs() < 1e-6);
+        ns.set_max_attenuation_db(60.0);
+        assert!((ns.max_attenuation_db() - 40.0).abs() < 1e-6);
+
+        // 对跨帧连续的随机低底噪/静音（无 10ms 周期谐波），RNNoise VAD 概率极低；开启高门限后门控应平滑衰减
+        ns.set_vad_threshold(0.85);
+        ns.set_max_attenuation_db(24.0);
+
+        let mut rng: u32 = 0x1234_5678;
+        let mut frame = vec![0i16; DENOISE_FRAME_SIZE];
+        let mut last_in_energy = 0.0f64;
+        for _ in 0..40 {
+            for s in &mut frame {
+                rng = rng.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let n = ((rng >> 8) as f32 / 16_777_216.0) * 2.0 - 1.0;
+                *s = (n * 180.0) as i16;
+            }
+            last_in_energy = frame.iter().map(|v| (*v as f64).powi(2)).sum();
+            ns.process(&mut frame).unwrap();
+        }
+        let gated_energy: f64 = frame.iter().map(|v| (*v as f64).powi(2)).sum();
+        assert!(
+            ns.last_vad() < 0.85 && gated_energy < last_in_energy * 0.2,
+            "高 VAD 门限开启后低人声概率噪声帧应平滑衰减：vad={}, in={last_in_energy:.0}, out={gated_energy:.0}",
+            ns.last_vad()
+        );
     }
 }

@@ -259,6 +259,7 @@ fn main() -> std::process::ExitCode {
         denoise_mix: mix,
         eq_enabled: eq.is_some(),
         cable_number: cable,
+        ..MicChainConfig::default()
     };
 
     let device_for_thread = device.clone();

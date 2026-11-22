@@ -109,10 +109,27 @@ pub struct MicChainConfig {
     pub endpoint_id: String,
     /// 降噪混度（0 = 关闭）。
     pub denoise_mix: u8,
+    /// VAD 语音门控阈值（0.0 = 关闭，0.0..=0.95）。
+    pub vad_threshold: f32,
+    /// VAD 门控静音最大衰减（dB，0.0..=40.0）。
+    pub max_attenuation_db: f32,
     /// 是否启用 EQ。
     pub eq_enabled: bool,
     /// 虚拟线缆设备号（对应 `Device::new(number, ...)`）。
     pub cable_number: usize,
+}
+
+impl Default for MicChainConfig {
+    fn default() -> Self {
+        Self {
+            endpoint_id: String::new(),
+            denoise_mix: 100,
+            vad_threshold: 0.0,
+            max_attenuation_db: 24.0,
+            eq_enabled: false,
+            cable_number: 1,
+        }
+    }
 }
 
 /// 运行麦克风链路（**阻塞**，直到 `stop` 置位）。
@@ -201,7 +218,10 @@ unsafe fn capture_loop(
         //
         // 降噪器只在开启时创建（零开销关闭）。
         let mut denoiser = if config.denoise_mix > 0 {
-            Some(NoiseSuppressor::new(config.denoise_mix))
+            let mut ns = NoiseSuppressor::new(config.denoise_mix);
+            ns.set_vad_threshold(config.vad_threshold);
+            ns.set_max_attenuation_db(config.max_attenuation_db);
+            Some(ns)
         } else {
             None
         };
@@ -316,12 +336,37 @@ unsafe fn capture_loop(
 
                     // 攒够一帧就处理
                     if mono_acc.len() >= DENOISE_FRAME_SIZE {
-                        // f32(-1..1) → i16 量级（nnnoiseless 与 Docker 链路的约定）
+                        // 先处理暂停态探活：未激活期间彻底跳过 DSP（杜绝白烧 CPU 与旧版双重处理缺陷）
+                        if paused {
+                            let probe = match virtual_device.lock() {
+                                Ok(mut dev) => dev.write_capture_data(&[]),
+                                Err(p) => p.into_inner().write_capture_data(&[]),
+                            };
+                            match probe {
+                                CaptureWriteResult::Inactive => {
+                                    stats.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                                    stats.skipped_dsp_frames.fetch_add(1, Ordering::Relaxed);
+                                    mono_acc.drain(..DENOISE_FRAME_SIZE);
+                                    continue;
+                                }
+                                CaptureWriteResult::Written(_) | CaptureWriteResult::Overflow { .. } => {
+                                    paused = false;
+                                    stats.paused.store(false, Ordering::Relaxed);
+                                    stats.inactive_streak.store(0, Ordering::Relaxed);
+                                    if let Some(ns) = denoiser.as_mut() {
+                                        // 暂停期间模型历史已过时，恢复瞬间重置以防边界杂音
+                                        ns.reset();
+                                    }
+                                }
+                            }
+                        }
+
+                        // f32(-1..1) → i16 量级（nnnoiseless 的契约）
                         for (i, v) in mono_acc[..DENOISE_FRAME_SIZE].iter().enumerate() {
                             frame_i16[i] = (v.clamp(-1.0, 1.0) * 32_767.0) as i16;
                         }
 
-                        // ---- 降噪（仅开启时）----
+                        // ---- 降噪（每帧严格只执行一次）----
                         if let Some(ns) = denoiser.as_mut() {
                             if ns.process(&mut frame_i16).is_ok() {
                                 stats.denoise_frames.fetch_add(1, Ordering::Relaxed);
@@ -331,7 +376,7 @@ unsafe fn capture_loop(
                             }
                         }
 
-                        // ---- EQ（仅启用时）----
+                        // ---- EQ（仅启用时执行一次）----
                         if let Some(e) = eq.as_mut() {
                             e.process_i16(&mut frame_i16);
                         }
@@ -341,9 +386,7 @@ unsafe fn capture_loop(
                         stereo_out.reserve(DENOISE_FRAME_SIZE * 4);
                         for &s in &frame_i16 {
                             let le = s.to_le_bytes();
-                            // 左声道
                             stereo_out.extend_from_slice(&le);
-                            // 右声道
                             stereo_out.extend_from_slice(&le);
                         }
 
@@ -353,10 +396,6 @@ unsafe fn capture_loop(
                         };
 
                         // ---- 按写入结果区分「未打开」与「溢出」----
-                        //
-                        // 两者的产品语义完全不同：
-                        // * Inactive  → 用户没在用虚拟麦克风 → 可以暂停 DSP 省 CPU
-                        // * Overflow  → 主机在读但读得慢 → 真问题，累计告警
                         match result {
                             CaptureWriteResult::Written(n) => {
                                 stats.written_bytes.fetch_add(n as u64, Ordering::Relaxed);
@@ -367,10 +406,6 @@ unsafe fn capture_loop(
                                 let streak =
                                     stats.inactive_streak.fetch_add(1, Ordering::Relaxed) + 1;
 
-                                // 连续 N 帧未激活 → 暂停降噪，避免白烧 CPU。
-                                //
-                                // 降噪实测 52µs/帧 × 100 帧/秒 ≈ 0.5% 单核。
-                                // 用户没在用的时候这笔开销毫无意义。
                                 if streak >= INACTIVE_PAUSE_FRAMES && !paused {
                                     paused = true;
                                     stats.paused.store(true, Ordering::Relaxed);
@@ -380,37 +415,6 @@ unsafe fn capture_loop(
                                 stats.written_bytes.fetch_add(written as u64, Ordering::Relaxed);
                                 stats.overflow_frames.fetch_add(1, Ordering::Relaxed);
                                 stats.inactive_streak.store(0, Ordering::Relaxed);
-
-                                // 溢出说明主机在读只是慢 —— 恢复处理
-                                if paused {
-                                    paused = false;
-                                    stats.paused.store(false, Ordering::Relaxed);
-                                }
-                            }
-                        }
-
-                        // 未激活时跳过 DSP（省 CPU）；
-                        // 但**降噪器状态需要保持连续**，所以重新激活时要 reset。
-                        if paused {
-                            stats.skipped_dsp_frames.fetch_add(1, Ordering::Relaxed);
-                            if let Some(ns) = denoiser.as_mut() {
-                                // 暂停期间模型状态已过时，恢复时重置避免伪影
-                                ns.reset();
-                            }
-                        } else {
-                            // ---- 降噪（仅开启时）----
-                            if let Some(ns) = denoiser.as_mut() {
-                                if ns.process(&mut frame_i16).is_ok() {
-                                    stats.denoise_frames.fetch_add(1, Ordering::Relaxed);
-                                    stats
-                                        .last_vad_bits
-                                        .store(ns.last_vad().to_bits() as u64, Ordering::Relaxed);
-                                }
-                            }
-
-                            // ---- EQ（仅启用时）----
-                            if let Some(e) = eq.as_mut() {
-                                e.process_i16(&mut frame_i16);
                             }
                         }
 
@@ -534,11 +538,15 @@ mod tests {
         let c = MicChainConfig {
             endpoint_id: "test".into(),
             denoise_mix: 80,
+            vad_threshold: 0.45,
+            max_attenuation_db: 28.0,
             eq_enabled: true,
             cable_number: 1,
         };
         let c2 = c.clone();
         assert_eq!(c2.denoise_mix, 80);
+        assert!((c2.vad_threshold - 0.45).abs() < 1e-6);
+        assert!((c2.max_attenuation_db - 28.0).abs() < 1e-6);
         assert!(c2.eq_enabled);
     }
 }
