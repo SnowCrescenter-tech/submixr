@@ -1,34 +1,17 @@
 <script lang="ts">
   /**
-   * DSP 面板（M5：AI 降噪 + 动态均衡器）。
+   * DSP 面板（AI 降噪 + 10 段均衡器 + EqualizerAPO 导入）。
    *
-   * ★ M10 改造：Apple 设计语言
-   *   - 开关从 13×13 原生 checkbox 改为 .swx iOS switch（审查 P1-2）
-   *   - 所有色值走 token 层，无硬编码
-   *   - **删除重复的「DSP」小标题**（审查 P2-1：外层 RouteDrawer 已有同名 h3）
-   *   - 频率刻度、参数说明的对比度提到 WCAG AA（审查 P1-3）
-   *
-   * # 两条 M3 血泪铁律，本组件严格遵循
-   *
-   * **铁律 10：禁止在 `$effect` 里写它自己依赖的 `$state`**
-   * M3 实测：这样会形成「effect → 写 state → 重跑 effect」的反馈循环，
-   * 把主进程吃到 102.9% 单核，且**零报错**（只是风扇狂转）。
-   *
-   * 本组件的做法：
-   * - `$effect` 里只调 `load()`，而 `load()` 写的是 `settings`
-   * - `$effect` **不读** `settings`（只读 `open`）→ 无循环
-   * - 拖滑块走 `applyBandGain()`，它不碰任何 `$state`
-   *
-   * **铁律 11：高频视觉不要每帧写 `$state`**
-   * 滑块拖动可能 60Hz 触发。若每次都写 `$state`，Svelte 会重跑响应式图。
-   * 本组件的做法：拖动中只调 IPC（后端改内存里的一个 f32），
-   * `$state` 只在**松手后**（`onchange`）同步一次。
+   * 遵循 M3 性能铁律：
+   * - 铁律 10：`$effect` 仅监听 `open` 边沿，严禁在 `$effect` 内写入自身读取的 `$state`。
+   * - 铁律 11：滑块拖动期间仅发 IPC 并通过非响应式 DOM 引用刷新显示读数，松手 `onchange` 后再同步 `$state`。
    */
+  import { tick } from "svelte";
   import { api } from "../lib/api";
   import type { DspSettings, MicChainStatus } from "../lib/api";
+  import UiIcon from "./icons/UiIcon.svelte";
 
   interface Props {
-    /** 抽屉是否展开（展开时才加载设置） */
     open: boolean;
   }
 
@@ -37,36 +20,34 @@
   let settings = $state<DspSettings | null>(null);
   let warnings = $state<string[]>([]);
   let loading = $state(false);
-
-  /**
-   * 麦克风链路状态（2026-11-21 补）。
-   *
-   * # 为什么要显示
-   *
-   * 降噪原本是"假开关"：`set_denoise` 只改字段、没有消费者，用户打开开关
-   * 声音毫无变化。接线后需要让用户能**确认它真的在处理** ——
-   * 判据是 `denoise_frames` 持续增长，不是"开关在开的位置"。
-   *
-   * 没有物理麦时显示 `reason`（本机就是这种情况），而不是静默无反应。
-   */
   let micStatus = $state<MicChainStatus | null>(null);
 
-  async function loadMicStatus() {
-    try {
-      micStatus = await api.getMicChainStatus();
-    } catch {
-      /* 读不到就不显示，不阻断面板 */
-    }
-  }
+  // 替换原生浏览器输入弹窗的内联 EqualizerAPO 配置导入表单状态
+  let eqapoFormOpen = $state(false);
+  let eqapoDraft = $state("");
+  let eqapoApplying = $state(false);
+  let eqapoTextareaEl: HTMLTextAreaElement | undefined = $state();
 
-  // 预置曲线（PRD §5.5：Flat / 流行 / 古典 / 自定义）
-  // ★ M10：界面语言统一为中文（审查 P2-5）
+  // 非响应式 DOM 引用：滑块拖动实时显示数字（遵守铁律 11）
+  // svelte-ignore non_reactive_update
+  let mixValueEl: HTMLSpanElement | undefined;
+  // svelte-ignore non_reactive_update
+  const bandValueEls: Array<HTMLSpanElement | undefined> = [];
+
   const PRESETS: Record<string, number[]> = {
     平直: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     流行: [1.5, 2.5, 2, 1, 0, -0.5, 0.5, 1.5, 2, 1.5],
     古典: [2, 2.5, 1.5, 0.5, -0.5, -1, -0.5, 1, 2, 2.5],
     人声: [-2, -1, 0.5, 2, 3, 3, 2.5, 1, 0, -1],
   };
+
+  async function loadMicStatus() {
+    try {
+      micStatus = await api.getMicChainStatus();
+    } catch {
+      /* 读不到不阻断主界面 */
+    }
+  }
 
   async function load() {
     loading = true;
@@ -79,15 +60,12 @@
     }
   }
 
-  // 只在 open 由 false→true 的边沿加载一次。
-  //
-  // 不用 `$effect` 直接依赖 settings（会死循环，见文件头铁律 10）。
   let lastOpen = false;
   $effect(() => {
     if (open && !lastOpen) {
       lastOpen = true;
-      load();
-      loadMicStatus();
+      void load();
+      void loadMicStatus();
     } else if (!open && lastOpen) {
       lastOpen = false;
     }
@@ -96,17 +74,17 @@
   async function toggleDenoise(enabled: boolean) {
     if (!settings) return;
     settings = await api.setDenoise(enabled, settings.denoise_mix);
+    void loadMicStatus();
   }
 
-  /** 混度滑块：拖动中只发 IPC，不写 $state（铁律 11）。 */
   function onMixInput(e: Event) {
-    const v = Number((e.target as HTMLInputElement).value);
+    const v = Number((e.currentTarget as HTMLInputElement).value);
+    if (mixValueEl) mixValueEl.textContent = `${v}%`;
     void api.setDenoise(settings?.denoise_enabled ?? false, v);
   }
 
-  /** 松手后同步一次 $state。 */
   async function onMixChange(e: Event) {
-    const v = Number((e.target as HTMLInputElement).value);
+    const v = Number((e.currentTarget as HTMLInputElement).value);
     settings = await api.setDenoise(settings?.denoise_enabled ?? false, v);
   }
 
@@ -116,12 +94,14 @@
   }
 
   function onBandInput(index: number, e: Event) {
-    const v = Number((e.target as HTMLInputElement).value);
+    const v = Number((e.currentTarget as HTMLInputElement).value);
+    const lbl = bandValueEls[index];
+    if (lbl) lbl.textContent = `${v > 0 ? "+" : ""}${v.toFixed(0)}`;
     void api.setEqBand(index, v);
   }
 
   async function onBandChange(index: number, e: Event) {
-    const v = Number((e.target as HTMLInputElement).value);
+    const v = Number((e.currentTarget as HTMLInputElement).value);
     settings = await api.setEqBand(index, v);
   }
 
@@ -131,18 +111,35 @@
     settings = await api.setEqBands(gains);
   }
 
-  async function loadEqapo() {
-    const text = prompt("粘贴 EqualizerAPO 配置内容：");
-    if (!text) return;
+  async function openEqapoForm() {
+    eqapoFormOpen = true;
+    await tick();
+    eqapoTextareaEl?.focus();
+  }
+
+  async function submitEqapo() {
+    const text = eqapoDraft.trim();
+    if (!text || eqapoApplying) return;
+    eqapoApplying = true;
     try {
       warnings = await api.loadEqapoConfig(text);
       await load();
+      eqapoFormOpen = false;
+      eqapoDraft = "";
     } catch (e) {
       warnings = [String(e)];
+    } finally {
+      eqapoApplying = false;
     }
   }
 
-  /** 增益 → 滑块填充色的视觉映射（负值蓝、正值橙，取自 token 语义）。 */
+  function isPresetActive(name: string): boolean {
+    if (!settings) return false;
+    const target = PRESETS[name];
+    if (!target || target.length !== settings.band_gains.length) return false;
+    return target.every((v, idx) => Math.abs(v - settings!.band_gains[idx]) < 0.05);
+  }
+
   function barColor(db: number): string {
     return db >= 0 ? "var(--color-warning)" : "var(--color-accent)";
   }
@@ -151,34 +148,31 @@
     return `${Math.min(Math.abs(db) / 24, 1) * 100}%`;
   }
 
-  /** 频率格式化：≥1000 显示 k */
   function fmtFreq(hz: number): string {
     return hz >= 1000 ? `${hz / 1000}k` : `${hz}`;
   }
 </script>
 
-<!--
-  ★ 注意：这里**没有**「DSP」h3 标题。
-  外层 RouteDrawer 已经有 <h3>DSP</h3>，审查报告 P2-1 指出重复了两个「DSP」。
-  删掉的是本组件内的那一个。
--->
-<section class="flex flex-col gap-2.5 text-xs">
+<!-- 本组件内不放重复的 h3「DSP」标题，标题由外层 RouteDrawer 统一承载 -->
+<section class="flex flex-col gap-2 text-xs">
   {#if loading}
-    <p class="px-0.5 py-2 text-[var(--text-xs)]" style:color="var(--text-tertiary)">
-      加载中…
+    <p class="px-0.5 py-2 text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
+      正在读取 DSP 参数…
     </p>
   {:else if !settings}
-    <p class="px-0.5 py-2 text-[var(--text-xs)]" style:color="var(--text-quaternary)">
-      未连接后端
+    <p class="px-0.5 py-2 text-[length:var(--text-xs)]" style:color="var(--text-quaternary)">
+      未连接到 DSP 后端
     </p>
   {:else}
-    <!-- ---------------- 降噪 ---------------- -->
+    <!-- AI 降噪卡片 -->
     <div class="dsp-card">
       <div class="flex items-center justify-between gap-2">
-        <div class="min-w-0">
+        <div class="flex min-w-0 items-center gap-1.5">
           <span class="dsp-card-title">AI 降噪</span>
           {#if settings.denoise_enabled}
-            <span class="chip chip-success ml-1.5">已开启</span>
+            <span class="chip chip-success">已开启</span>
+          {:else}
+            <span class="chip chip-neutral">旁路</span>
           {/if}
         </div>
         <button
@@ -192,7 +186,7 @@
       </div>
 
       <div class="mt-2 flex items-center gap-2">
-        <span class="dsp-label w-9">混度</span>
+        <span class="dsp-label w-8 shrink-0">混度</span>
         <input
           type="range"
           min="0"
@@ -204,47 +198,40 @@
           class="rng min-w-0 flex-1"
           aria-label="降噪混度"
         />
-        <span class="dsp-value w-9">{settings.denoise_mix}%</span>
+        <span bind:this={mixValueEl} class="dsp-value tnum w-9 shrink-0">
+          {settings.denoise_mix}%
+        </span>
       </div>
+
       <p class="dsp-hint">
-        0% 为原声，100% 为全降噪。仅开启时实例化模型，关闭零开销。
+        0% 为原声，100% 为全降噪。关闭时零开销旁路。
       </p>
 
-      <!--
-        ★ 真实运行状态（2026-11-21 补）
-
-        # 为什么必须显示这个
-
-        降噪原本是"假开关"：`set_denoise` 只改字段、没有任何线程消费它。
-        接线之后仍然要让用户能**确认它真的在处理** —— 判据是
-        `denoise_frames` 在增长，不是"开关显示在开的位置"。
-
-        没有物理麦时显示原因（本机就是这种情况，73 个端点无物理麦），
-        而不是让用户对着一个开着的开关怀疑自己听不出来。
-      -->
       {#if settings.denoise_enabled && micStatus}
-        <p class="dsp-hint mt-1">
+        <div class="mt-1.5 rounded-md px-2 py-1 text-[length:var(--text-2xs)] leading-snug"
+             style:background="var(--surface-inset)">
           {#if micStatus.running}
-            <span style:color="var(--color-success)">
-              正在处理 · 麦克风 {micStatus.endpoint_id ? "已连接" : ""} ·
-              已处理 {micStatus.denoise_frames} 帧
+            <span class="tnum" style:color="var(--color-success-text)">
+              链路运行中 · 已处理 {micStatus.denoise_frames} 帧
             </span>
           {:else}
-            <span style:color="var(--color-warning)">
+            <span style:color="var(--color-warning-text)">
               降噪未生效：{micStatus.reason ?? "麦克风链路未启动"}
             </span>
           {/if}
-        </p>
+        </div>
       {/if}
     </div>
 
-    <!-- ---------------- 均衡器 ---------------- -->
+    <!-- 10 段动态均衡器卡片 -->
     <div class="dsp-card">
       <div class="flex items-center justify-between gap-2">
-        <div class="min-w-0">
-          <span class="dsp-card-title">均衡器</span>
+        <div class="flex min-w-0 items-center gap-1.5">
+          <span class="dsp-card-title">10 段均衡器</span>
           {#if settings.eq_enabled}
-            <span class="chip chip-success ml-1.5">已开启</span>
+            <span class="chip chip-success">已开启</span>
+          {:else}
+            <span class="chip chip-neutral">旁路</span>
           {/if}
         </div>
         <button
@@ -265,26 +252,30 @@
             onclick={() => applyPreset(name)}
             disabled={!settings.eq_enabled}
             class="preset-chip"
+            class:preset-chip-active={settings.eq_enabled && isPresetActive(name)}
           >
             {name}
           </button>
         {/each}
       </div>
 
-      <!-- 10 段滑块 -->
+      <!-- 10 段增益柱状显示与微调推子 -->
       <div class="mt-2.5 flex items-end justify-between gap-1">
         {#each settings.band_gains as gain, i}
-          <div class="flex flex-1 flex-col items-center gap-1">
-            <!-- 增益条（纯视觉，不用 canvas） -->
+          <div class="flex min-w-0 flex-1 flex-col items-center gap-1">
+            <span
+              bind:this={bandValueEls[i]}
+              class="dsp-db tnum"
+            >
+              {gain > 0 ? "+" : ""}{Math.round(gain)}
+            </span>
             <div class="eq-bar-track">
-              <!-- 零线 -->
               <div class="eq-zero-line"></div>
-              <!-- 增益填充 -->
               <div
                 class="eq-bar-fill"
                 style:background={barColor(gain)}
-                style:width="45%"
-                style:top={gain >= 0 ? "50%" : `calc(50% - ${barWidth(gain)} / 2)`}
+                style:width="48%"
+                style:top={gain >= 0 ? `calc(50% - ${barWidth(gain)} / 2)` : "50%"}
                 style:height={`calc(${barWidth(gain)} / 2)`}
               ></div>
             </div>
@@ -300,51 +291,115 @@
               class="rng rng-compact w-full"
               aria-label="{fmtFreq(settings!.band_freqs[i])} Hz 增益"
             />
-            <span class="dsp-freq">{fmtFreq(settings.band_freqs[i])}</span>
+            <span class="dsp-freq tnum">{fmtFreq(settings.band_freqs[i])}</span>
           </div>
         {/each}
       </div>
 
-      <div class="mt-2 flex items-center justify-between gap-2">
-        <span class="dsp-label">预放大</span>
-        <span class="dsp-value">{settings.preamp_db.toFixed(1)} dB</span>
+      <div class="mt-2 flex items-center justify-between gap-2 border-t pt-2"
+           style:border-color="var(--border-subtle)">
+        <span class="dsp-label">预放大（Preamp）</span>
+        <span class="dsp-value tnum">{settings.preamp_db.toFixed(1)} dB</span>
       </div>
 
-      <button type="button" onclick={loadEqapo} class="btn btn-secondary btn-sm mt-2 w-full">
-        载入 EqualizerAPO 配置
-      </button>
+      <!-- EqualizerAPO 内联导入（替代原生 prompt） -->
+      {#if !eqapoFormOpen}
+        <button
+          type="button"
+          onclick={openEqapoForm}
+          class="btn btn-secondary btn-sm mt-2 w-full"
+          data-testid="eqapo-trigger"
+        >
+          <UiIcon name="code" size={12} />
+          <span>载入 EqualizerAPO 配置</span>
+        </button>
+      {:else}
+        <div class="eqapo-box mt-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[length:var(--text-2xs)] font-semibold" style:color="var(--text-secondary)">
+              粘贴 EqualizerAPO 参数文本
+            </span>
+            <button
+              type="button"
+              class="btn btn-ghost btn-icon h-5 w-5"
+              onclick={() => {
+                eqapoFormOpen = false;
+                eqapoDraft = "";
+              }}
+              aria-label="取消导入"
+            >
+              <UiIcon name="close" size={11} />
+            </button>
+          </div>
+          <textarea
+            bind:this={eqapoTextareaEl}
+            bind:value={eqapoDraft}
+            rows="3"
+            class="inpx mt-1.5 font-mono text-[10px]"
+            placeholder="例如：Preamp: -2.0 dB&#10;Filter 1: ON PK Fc 100 Hz Gain 3.0 dB Q 1.41"
+            onkeydown={(e) => {
+              if (e.key === "Escape") {
+                eqapoFormOpen = false;
+                eqapoDraft = "";
+              }
+            }}
+          ></textarea>
+          <div class="mt-1.5 flex justify-end gap-1.5">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              onclick={() => {
+                eqapoFormOpen = false;
+                eqapoDraft = "";
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              disabled={!eqapoDraft.trim() || eqapoApplying}
+              onclick={submitEqapo}
+            >
+              {eqapoApplying ? "解析中…" : "应用配置"}
+            </button>
+          </div>
+        </div>
+      {/if}
 
-      <!-- 非阻塞警告（PRD §4.3：不支持的指令不中断加载） -->
       {#if warnings.length > 0}
-        <ul class="mt-2 space-y-0.5 rounded-md p-1.5 notice-warn border">
+        <ul class="mt-2 space-y-1 rounded-lg border p-2 notice-warn">
           {#each warnings as w}
-            <li class="text-[var(--text-2xs)] leading-snug notice-warn-text">⚠ {w}</li>
+            <li class="flex items-start gap-1.5 text-[length:var(--text-2xs)] leading-snug notice-warn-text">
+              <UiIcon name="warning" size={11} class="mt-0.5 shrink-0" />
+              <span>{w}</span>
+            </li>
           {/each}
         </ul>
       {/if}
 
-      <p class="dsp-hint">系数变更走 20ms 交叉淡化，不爆音。</p>
+      <p class="dsp-hint">滤波器系数变更采用 20ms 交叉淡化，切换无爆音。</p>
     </div>
   {/if}
 </section>
 
 <style>
-  /* 卡片：Apple 式的"低对比容器 + 明确边界" */
   .dsp-card {
-    padding: 10px;
+    padding: 9px 10px;
     border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
+    border-top-color: var(--border-highlight);
+    border-radius: var(--radius-card);
     background: var(--surface-card);
+    box-shadow: var(--shadow-card);
   }
 
   .dsp-card-title {
     font-size: var(--text-sm);
-    font-weight: 590;
-    letter-spacing: var(--tracking-normal);
+    font-weight: 600;
+    letter-spacing: var(--tracking-heading);
     color: var(--text-primary);
   }
 
-  /* 辅助文字 —— 全部 ≥ AA。原来这里是 text-zinc-500（2.07:1，审查 P1-3） */
   .dsp-label {
     font-size: var(--text-xs);
     color: var(--text-tertiary);
@@ -352,7 +407,7 @@
 
   .dsp-value {
     font-size: var(--text-xs);
-    font-variant-numeric: tabular-nums;
+    font-weight: 550;
     text-align: right;
     color: var(--text-secondary);
   }
@@ -360,29 +415,36 @@
   .dsp-hint {
     margin-top: 6px;
     font-size: var(--text-2xs);
-    line-height: 1.45;
+    line-height: var(--leading-normal);
     color: var(--text-quaternary);
   }
 
   .dsp-freq {
     font-size: 8.5px;
-    font-variant-numeric: tabular-nums;
     color: var(--text-quaternary);
   }
 
-  /* 预置胶囊 */
+  .dsp-db {
+    font-size: 8.5px;
+    line-height: 1;
+    color: var(--text-tertiary);
+  }
+
   .preset-chip {
-    padding: 2px 7px;
+    padding: 2px 8px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-pill);
     background: transparent;
     color: var(--text-tertiary);
     font-family: var(--font-sans);
     font-size: var(--text-2xs);
+    font-weight: 500;
     cursor: pointer;
-    transition: background-color var(--dur-fast) var(--ease-apple),
+    transition:
+      background-color var(--dur-fast) var(--ease-apple),
       color var(--dur-fast) var(--ease-apple),
-      border-color var(--dur-fast) var(--ease-apple);
+      border-color var(--dur-fast) var(--ease-apple),
+      transform var(--dur-instant) ease-out;
   }
   .preset-chip:hover:not(:disabled) {
     background: var(--surface-inset-hover);
@@ -390,33 +452,36 @@
     border-color: var(--border-default);
   }
   .preset-chip:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+  .preset-chip-active {
     background: var(--color-accent-soft);
     border-color: var(--color-accent);
     color: var(--color-accent-hover);
+    font-weight: 600;
   }
   .preset-chip:disabled {
     opacity: 0.38;
     cursor: not-allowed;
   }
 
-  /* EQ 增益条轨道 */
   .eq-bar-track {
     position: relative;
-    height: 46px;
+    height: 44px;
     width: 100%;
     overflow: hidden;
-    border-radius: 3px;
-    background: rgb(0 0 0 / 0.32);
+    border-radius: 3.5px;
+    background: var(--eq-track-bg);
   }
 
   .eq-zero-line {
     position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 50%;
-    width: 1px;
-    transform: translateX(-50%);
-    background: rgb(255 255 255 / 0.16);
+    left: 0;
+    right: 0;
+    top: 50%;
+    height: 1px;
+    transform: translateY(-50%);
+    background: var(--eq-zero-line);
   }
 
   .eq-bar-fill {
@@ -425,5 +490,12 @@
     transform: translateX(-50%);
     border-radius: 2px;
     transition: height 75ms linear, top 75ms linear;
+  }
+
+  .eqapo-box {
+    padding: 8px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    background: var(--surface-inset);
   }
 </style>

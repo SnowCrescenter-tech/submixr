@@ -1,38 +1,12 @@
 """
-Submixr 界面截图工具（CDP 方式）。
+Submixr 自动化界面截图与 DOM 无回归断言工具（CDP 方式）。
 
-# 为什么用浏览器而不是截 Tauri 窗口
+覆盖 13 组全量状态矩阵输出至 `out/ui-browser/`：
+- 深色主题 5 组：dark-main, dark-drawer, dark-profiles, dark-empty, dark-onboarding
+- 浅色主题 5 组：light-main, light-drawer, light-profiles, light-empty, light-onboarding
+- 无障碍模拟 3 组：a11y-reduced-motion, a11y-reduced-transparency, a11y-high-contrast
 
-Submixr 的界面是 WebView2 渲染的纯 Web（Svelte + Tailwind），而 Tauri 窗口截图有四个坑：
-
-1. `PrintWindow(PW_RENDERFULLCONTENT)` 在 `transparent:true` 的窗口上**返回全黑**
-2. 屏幕抓取会被其他窗口遮挡（终端、IDE 一直在前台）
-3. `SetForegroundWindow` 受系统限制，`alwaysOnTop` 也压不过某些窗口
-4. DPI 缩放（本机 125%）下窗口逻辑尺寸与物理尺寸不一致，裁剪容易错位
-
-改走浏览器 + CDP 后：
-- 截图来自 **DOM 渲染结果**，与任何窗口无关
-- 可精确指定视口尺寸与 `deviceScaleFactor`（2x 出高清图）
-- 可切换多个状态（主界面 / 抽屉 / 配方 / 空状态）
-- Vite HMR 下改样式即时生效
-
-# 前提
-
-1. `cd apps/desktop && npm run dev`（Vite 在 1420）
-2. 前端 `lib/api.ts` 在没有 Tauri 注入时会自动切到 `mock-ipc.ts`
-
-# 用法
-
-```powershell
-# 全套
-python scripts/ui-audit/shot_web.py
-
-# 只截主界面，2x 高清
-python scripts/ui-audit/shot_web.py --states main --scale 2
-
-# 高一点，看完整内容
-python scripts/ui-audit/shot_web.py --width 380 --height 700
-```
+每次截图前均执行 CDP 注入式 DOM 边界与零回归断言，任何一项失败立刻返回非零退出码。
 """
 
 from __future__ import annotations
@@ -55,11 +29,6 @@ except ImportError:
     print("需要 websocket-client：python -m pip install websocket-client", file=sys.stderr)
     sys.exit(2)
 
-
-# ---------------------------------------------------------------------------
-# 常量
-# ---------------------------------------------------------------------------
-
 EDGE_CANDIDATES = [
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -67,20 +36,31 @@ EDGE_CANDIDATES = [
 
 CDP_PORT = 9223
 
+ALL_CASES = [
+    "dark-main",
+    "dark-drawer",
+    "dark-profiles",
+    "dark-empty",
+    "dark-onboarding",
+    "light-main",
+    "light-drawer",
+    "light-profiles",
+    "light-empty",
+    "light-onboarding",
+    "a11y-reduced-motion",
+    "a11y-reduced-transparency",
+    "a11y-high-contrast",
+]
 
-# ---------------------------------------------------------------------------
-# 工具
-# ---------------------------------------------------------------------------
 
 def find_edge() -> str:
     for p in EDGE_CANDIDATES:
         if os.path.isfile(p):
             return p
-    raise SystemExit("找不到 msedge.exe，请修改 EDGE_CANDIDATES")
+    raise SystemExit("找不到 msedge.exe，请检查安装路径")
 
 
 def wait_cdp(port: int, timeout_s: float = 15.0) -> dict:
-    """轮询等 CDP 就绪（不固定 sleep，更可靠）。"""
     deadline = time.time() + timeout_s
     last_err: Exception | None = None
     while time.time() < deadline:
@@ -94,14 +74,13 @@ def wait_cdp(port: int, timeout_s: float = 15.0) -> dict:
 
 
 def find_page_tab(port: int, needles: tuple[str, ...] = ("localhost", "127.0.0.1")) -> dict:
-    """找到 Vite 页面的 tab（不是扩展页、不是 edge:// 页面）。"""
     deadline = time.time() + 15
+    tabs: list[dict] = []
     while time.time() < deadline:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=2) as r:
             tabs = json.load(r)
         page = next(
-            (t for t in tabs
-             if t.get("type") == "page" and any(n in t.get("url", "") for n in needles)),
+            (t for t in tabs if t.get("type") == "page" and any(n in t.get("url", "") for n in needles)),
             None,
         )
         if page:
@@ -112,7 +91,7 @@ def find_page_tab(port: int, needles: tuple[str, ...] = ("localhost", "127.0.0.1
 
 
 class Cdp:
-    """极简 CDP 客户端（只用到截图和 evaluate 两个能力）。"""
+    """轻量 CDP WebSocket 会话。"""
 
     def __init__(self, ws_url: str):
         self.ws = websocket.create_connection(ws_url, timeout=40)
@@ -126,15 +105,36 @@ class Cdp:
             msg = json.loads(self.ws.recv())
             if msg.get("id") == mid:
                 return msg.get("result", {})
-            # 忽略事件通知（我们没订阅，但保险）
 
     def eval_js(self, expr: str):
-        r = self.send("Runtime.evaluate", {
-            "expression": expr,
-            "returnByValue": True,
-            "awaitPromise": True,
-        })
+        r = self.send(
+            "Runtime.evaluate",
+            {
+                "expression": expr,
+                "returnByValue": True,
+                "awaitPromise": True,
+            },
+        )
+        if "exceptionDetails" in r:
+            raise RuntimeError(f"JS eval 异常: {r['exceptionDetails']}")
         return r.get("result", {}).get("value")
+
+    def set_viewport(self, width: int, height: int, scale: int) -> None:
+        self.send(
+            "Emulation.setDeviceMetricsOverride",
+            {
+                "width": width,
+                "height": height,
+                "deviceScaleFactor": scale,
+                "mobile": False,
+            },
+        )
+
+    def set_media(self, color_scheme: str = "dark", features: list[dict[str, str]] | None = None) -> None:
+        all_features = [{"name": "prefers-color-scheme", "value": color_scheme}]
+        if features:
+            all_features.extend(features)
+        self.send("Emulation.setEmulatedMedia", {"features": all_features})
 
     def shot(self, path: Path) -> int:
         r = self.send("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False})
@@ -142,85 +142,209 @@ class Cdp:
         path.write_bytes(data)
         return len(data)
 
-    def close(self):
+    def close(self) -> None:
         try:
             self.ws.close()
         except Exception:  # noqa: BLE001
             pass
 
 
-# ---------------------------------------------------------------------------
-# 各状态的动作（JS 片段）
-# ---------------------------------------------------------------------------
-
-JS_CLICK_BY_TEXT = """
+JS_ASSERT_TEMPLATE = """
 (() => {
-  const target = %s;
-  const btns = [...document.querySelectorAll('button')];
-  const b = btns.find(x => (x.textContent || '').trim() === target);
-  if (!b) return 'notfound:' + target;
-  b.click();
-  return 'clicked:' + target;
+  const mode = %s;
+  const expectDrawer = %s;
+  const expectReducedTransparency = %s;
+  const expectReducedMotion = %s;
+  const errors = [];
+
+  // 1. 防 100vw 塌缩断言
+  if (document.documentElement.clientWidth !== window.innerWidth) {
+    errors.push(`clientWidth(${document.documentElement.clientWidth}) !== innerWidth(${window.innerWidth})`);
+  }
+  const shell = document.querySelector('.app-shell');
+  if (!shell) {
+    errors.push('缺少 .app-shell 根容器');
+  } else {
+    const sw = shell.getBoundingClientRect().width;
+    const minShell = expectDrawer ? 718 : 378;
+    if (sw < minShell) {
+      errors.push(`.app-shell 宽度过窄: ${sw} < ${minShell}`);
+    }
+  }
+  const mainPanel = document.querySelector('[data-testid="main-panel"]');
+  if (!mainPanel) {
+    errors.push('缺少 [data-testid="main-panel"]');
+  } else if (mainPanel.getBoundingClientRect().width < 378) {
+    errors.push(`main-panel 宽度过窄: ${mainPanel.getBoundingClientRect().width}`);
+  }
+
+  // 2. 防水平溢出截断断言
+  if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) {
+    errors.push(`页面水平溢出: scrollWidth=${document.documentElement.scrollWidth} > clientWidth=${document.documentElement.clientWidth}`);
+  }
+  if (mainPanel && mainPanel.scrollWidth > mainPanel.clientWidth + 1) {
+    errors.push(`main-panel 水平溢出: ${mainPanel.scrollWidth} > ${mainPanel.clientWidth}`);
+  }
+  if (expectDrawer) {
+    const drawer = document.querySelector('[data-testid="route-drawer"]');
+    if (!drawer || drawer.getBoundingClientRect().width < 338) {
+      errors.push(`抽屉未正确展开: ${drawer ? drawer.getBoundingClientRect().width : 'missing'}`);
+    }
+  }
+
+  // 3. 零 Emoji / 文本符号字符残留断言
+  const text = document.body.innerText || '';
+  const emojiRegex = /[\\u{1F300}-\\u{1FAFF}\\u26A0\\u26A1\\u2713\\u2715\\u2295\\u27F3\\u24D8\\u2705\\u274C]/gu;
+  const badChars = text.match(emojiRegex);
+  if (badChars && badChars.length > 0) {
+    errors.push(`发现残留 Emoji/符号字符: ${[...new Set(badChars)].join(',')}`);
+  }
+
+  // 4. 单层玻璃 / 减弱透明度断言
+  const visibleBlurEls = [];
+  for (const el of document.querySelectorAll('*')) {
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    const bf = st.backdropFilter || st.webkitBackdropFilter || 'none';
+    if (bf && bf !== 'none') {
+      visibleBlurEls.push(el.className || el.tagName);
+    }
+  }
+  if (expectReducedTransparency) {
+    if (visibleBlurEls.length !== 0) {
+      errors.push(`reduced-transparency 模式下仍存在 backdropFilter: ${visibleBlurEls.join(', ')}`);
+    }
+    if (shell) {
+      const bg = getComputedStyle(shell).backgroundColor;
+      const m = bg.match(/rgba?\\([^)]+,\\s*([0-9.]+)\\)/);
+      const alpha = m ? parseFloat(m[1]) : 1.0;
+      if (alpha < 0.99) {
+        errors.push(`reduced-transparency 模式下 .app-shell 背景不够实底: alpha=${alpha} (${bg})`);
+      }
+    }
+  } else {
+    if (visibleBlurEls.length !== 1) {
+      errors.push(`可见 backdropFilter 元素数应严格等于 1（仅 .app-shell），实际=${visibleBlurEls.length} (${visibleBlurEls.join(', ')})`);
+    }
+  }
+
+  // 5. 数值区 tabular-nums 断言
+  for (const el of document.querySelectorAll('.tnum')) {
+    const st = getComputedStyle(el);
+    if (!st.fontVariantNumeric.includes('tabular-nums')) {
+      errors.push(`.tnum 节点未应用 tabular-nums: ${el.textContent}`);
+      break;
+    }
+  }
+
+  // 6. reduced-motion 降级验证
+  if (expectReducedMotion) {
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      errors.push('prefers-reduced-motion: reduce 媒体查询未生效');
+    }
+    if (shell && getComputedStyle(shell).transform !== 'none') {
+      errors.push(`reduced-motion 下 .app-shell transform 应为 none，实际=${getComputedStyle(shell).transform}`);
+    }
+  }
+
+  return { mode, ok: errors.length === 0, errors };
 })()
 """
 
-JS_CLICK_CONTAINS = """
-(() => {
-  const target = %s;
-  const btns = [...document.querySelectorAll('button')];
-  const b = btns.find(x => (x.textContent || '').trim().includes(target));
-  if (!b) return 'notfound:' + target;
-  b.click();
-  return 'clicked:' + target;
-})()
-"""
+
+def reset_to_baseline(cdp: Cdp, width: int, height: int, scale: int) -> None:
+    """重置窗口状态到干净的主界面基线。"""
+    was_special = cdp.eval_js(
+        """
+        (async () => {
+          let special = false;
+          document.documentElement.removeAttribute('data-reduced-transparency');
+          document.documentElement.dataset.audit = 'true';
+          if (typeof window.__mockAppsOverride === 'function') window.__mockAppsOverride(null);
+          if (typeof window.__mockOnboardingOverride === 'function') window.__mockOnboardingOverride(true);
+          if (typeof window.__setTheme === 'function') await window.__setTheme('auto');
+          const obClose = document.querySelector('[data-testid="onboarding-close"]');
+          if (obClose) { obClose.click(); special = true; }
+          if (document.querySelector('[data-testid="empty-state"]')) special = true;
+          if (!document.querySelector('[data-testid="app-card"]')) special = true;
+          const menu = document.querySelector('[data-testid="profile-menu"]');
+          if (menu) {
+            const trigger = document.querySelector('[data-testid="profile-trigger"]');
+            if (trigger) trigger.click();
+          }
+          const drawer = document.querySelector('[data-testid="route-drawer"]');
+          if (drawer && drawer.getBoundingClientRect().width > 100) {
+            const toggle = document.querySelector('[data-testid="drawer-toggle"]');
+            if (toggle) toggle.click();
+          }
+          return special;
+        })()
+        """
+    )
+    cdp.set_viewport(width, height, scale)
+    if was_special:
+        trigger_reload_cycle(cdp)
+    else:
+        time.sleep(0.5)
 
 
-def jstr(s: str) -> str:
-    """把 Python 字符串转成 JS 字符串字面量。"""
-    return json.dumps(s, ensure_ascii=False)
+def trigger_reload_cycle(cdp: Cdp) -> None:
+    """触发主界面重新加载应用/引导状态（利用 mock 钩子后主动点刷新或等待 1.1s 轮询）。"""
+    cdp.eval_js(
+        """
+        (() => {
+          // 如果页面有刷新按钮就触发一次即时刷新；另由 1s gatedInterval 自动收敛
+          const btns = [...document.querySelectorAll('button')];
+          const ref = btns.find(b => (b.textContent || '').includes('重新检测') || (b.textContent || '').includes('刷新'));
+          if (ref) ref.click();
+        })()
+        """
+    )
+    time.sleep(1.15)
 
-
-# ---------------------------------------------------------------------------
-# 主流程
-# ---------------------------------------------------------------------------
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Submixr 界面截图（CDP 方式）")
-    ap.add_argument("--states", nargs="+",
-                    default=["main", "drawer", "profiles", "empty"],
-                    help="要截的状态：main / drawer / profiles / empty")
-    ap.add_argument("--width", type=int, default=380, help="视口宽（逻辑像素）")
-    ap.add_argument("--height", type=int, default=620, help="视口高（逻辑像素）")
-    ap.add_argument("--scale", type=int, default=2, help="设备像素比，2=高清")
-    ap.add_argument("--url", default="http://localhost:1420/", help="Vite dev server")
-    ap.add_argument("--out", default="out/ui-browser", help="输出目录（相对仓库根）")
-    ap.add_argument("--settle", type=int, default=1500, help="每步稳定等待（毫秒）")
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+    ap = argparse.ArgumentParser(description="Submixr 13 组双主题与无障碍 CDP 截图及 DOM 断言工具")
+    ap.add_argument("--cases", nargs="+", default=ALL_CASES, help="要运行的状态用例名称")
+    ap.add_argument("--width", type=int, default=380, help="主浮窗逻辑宽度")
+    ap.add_argument("--height", type=int, default=620, help="视口逻辑高度")
+    ap.add_argument("--scale", type=int, default=2, help="设备像素比")
+    ap.add_argument("--url", default="http://localhost:1420/", help="Vite dev server URL")
+    ap.add_argument("--out", default="out/ui-browser", help="截图输出目录")
     args = ap.parse_args()
 
     repo = Path(__file__).resolve().parents[2]
-    out_dir = (repo / args.out)
+    out_dir = repo / args.out
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # ---- 1. 检查 dev server ----
     try:
         with urllib.request.urlopen(args.url, timeout=5) as r:
-            print(f"OK  dev server 可达（HTTP {r.status}）")
+            print(f"OK  dev server 可达 (HTTP {r.status})")
     except Exception as e:  # noqa: BLE001
-        print(f"!!  dev server 不可达：{args.url}\n    {e}\n"
-              f"    请先运行：cd apps/desktop; npm run dev", file=sys.stderr)
+        print(f"FAIL  dev server 不可达：{args.url} ({e})", file=sys.stderr)
         return 1
 
     edge = find_edge()
-    print(f"OK  Edge: {edge}")
-
     prof = tempfile.mkdtemp(prefix="submixr-shot-")
     proc = subprocess.Popen(
         [
             edge,
-            "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-            "--disable-extensions", "--disable-sync", "--no-default-browser-check",
-            "--disable-background-networking", "--disable-component-update",
+            "--headless=new",
+            "--disable-gpu",
+            "--hide-scrollbars",
+            "--no-first-run",
+            "--disable-extensions",
+            "--disable-sync",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-component-update",
             f"--remote-debugging-port={CDP_PORT}",
             f"--user-data-dir={prof}",
             f"--window-size={args.width},{args.height}",
@@ -230,83 +354,98 @@ def main() -> int:
         stderr=subprocess.DEVNULL,
     )
 
+    failures: list[str] = []
     cdp: Cdp | None = None
     try:
         ver = wait_cdp(CDP_PORT)
-        print(f"OK  CDP 就绪（{ver.get('Browser')}）")
-
+        print(f"OK  CDP 就绪 ({ver.get('Browser')})")
         tab = find_page_tab(CDP_PORT)
-        print(f"OK  页面：{tab.get('url')}")
-
         cdp = Cdp(tab["webSocketDebuggerUrl"])
         cdp.send("Page.enable")
         cdp.send("Runtime.enable")
-        cdp.send("Emulation.setDeviceMetricsOverride", {
-            "width": args.width, "height": args.height,
-            "deviceScaleFactor": args.scale, "mobile": False,
-        })
-        time.sleep(args.settle / 1000.0)
+        cdp.set_viewport(args.width, args.height, args.scale)
+        cdp.set_media("dark")
+        time.sleep(1.3)
 
-        # ---- 2. 逐状态截图 ----
-        for state in args.states:
-            print(f"\n>>> 截图状态：{state}")
+        for case in args.cases:
+            print(f"\n>>> 用例: {case}")
+            reset_to_baseline(cdp, args.width, args.height, args.scale)
 
-            if state == "main":
-                # 主界面：**不要点任何按钮**。
-                #
-                # 踩过的坑：早期版本无条件点 `<<`，触发 `toggleDrawer` →
-                # Rust 侧改窗口宽度 + 前端切布局，在浏览器里没有 Tauri 窗口，
-                # 结果整页变成白屏，截图全白（5 KB）。
-                #
-                # 正确做法：先检查抽屉是否真的展开，只在展开时收起。
-                expanded = cdp.eval_js("""
-                (() => {
-                  const d = document.querySelector('.drawer');
-                  if (!d) return 'no-drawer';
-                  const w = d.getBoundingClientRect().width;
-                  return w > 100 ? 'expanded' : 'collapsed';
-                })()
-                """)
-                print(f"    抽屉状态：{expanded}")
-                if expanded == "expanded":
-                    cdp.eval_js(JS_CLICK_BY_TEXT % jstr("<<"))
-                    time.sleep(0.8)
+            is_light = case.startswith("light-")
+            color_scheme = "light" if is_light else "dark"
+            extra_features: list[dict[str, str]] = []
+            expect_drawer = case.endswith("-drawer")
+            expect_rt = case == "a11y-reduced-transparency"
+            expect_rm = case == "a11y-reduced-motion"
 
-            elif state == "drawer":
-                r = cdp.eval_js(JS_CLICK_BY_TEXT % jstr(">>"))
-                print(f"    抽屉触发：{r}")
-                time.sleep(1.2)
+            if case == "a11y-reduced-motion":
+                extra_features.append({"name": "prefers-reduced-motion", "value": "reduce"})
+            elif case == "a11y-reduced-transparency":
+                extra_features.append({"name": "prefers-reduced-transparency", "value": "reduce"})
+                cdp.eval_js("document.documentElement.dataset.reducedTransparency = 'true';")
+            elif case == "a11y-high-contrast":
+                extra_features.append({"name": "prefers-contrast", "value": "more"})
 
-            elif state == "profiles":
-                r = cdp.eval_js(JS_CLICK_CONTAINS % jstr("配方"))
-                print(f"    配方触发：{r}")
-                time.sleep(1.0)
+            cdp.set_media(color_scheme, extra_features)
+            cdp.eval_js(
+                f"""
+                (async () => {{
+                  document.documentElement.dataset.audit = 'true';
+                  if (typeof window.__setTheme === 'function') {{
+                    await window.__setTheme({json.dumps('light' if is_light else 'dark')});
+                  }}
+                  document.documentElement.style.background = {json.dumps('#F5F5F7' if is_light else '#18181B')};
+                }})()
+                """
+            )
+            time.sleep(0.45)
 
-            elif state == "empty":
-                r = cdp.eval_js("""
-                (() => {
-                  // mock 层导出 __mockAppsOverride 时才能清空
-                  if (typeof window.__mockAppsOverride === 'function') {
-                    window.__mockAppsOverride([]);
-                    return 'cleared';
-                  }
-                  return 'no-hook';
-                })()
-                """)
-                print(f"    空状态：{r}")
-                time.sleep(1.0)
+            if case.endswith("-drawer"):
+                cdp.set_viewport(720, args.height, args.scale)
+                cdp.eval_js("document.querySelector('[data-testid=\"drawer-toggle\"]')?.click()")
+                time.sleep(0.65)
+            elif case.endswith("-profiles"):
+                cdp.eval_js("document.querySelector('[data-testid=\"profile-trigger\"]')?.click()")
+                time.sleep(0.35)
+                # 点击应用第一个内置配方展示逐项读回反馈结果
+                cdp.eval_js(
+                    """
+                    (() => {
+                      const item = document.querySelector('[data-testid="profile-item"]');
+                      if (item) item.click();
+                    })()
+                    """
+                )
+                time.sleep(0.45)
+            elif case.endswith("-empty"):
+                cdp.eval_js("if (typeof window.__mockAppsOverride === 'function') window.__mockAppsOverride([]);")
+                trigger_reload_cycle(cdp)
+            elif case.endswith("-onboarding"):
+                cdp.eval_js("if (typeof window.__mockOnboardingOverride === 'function') window.__mockOnboardingOverride(false);")
+                cdp.eval_js("document.querySelector('[data-testid=\"onboarding-trigger\"]')?.click()")
+                time.sleep(0.55)
+            elif case.startswith("a11y-"):
+                trigger_reload_cycle(cdp)
 
-            path = out_dir / f"{state}.png"
-            n = cdp.shot(path)
-            print(f"    SAVED {path.name}  {n / 1024:.1f} KB")
+            check = cdp.eval_js(
+                JS_ASSERT_TEMPLATE
+                % (
+                    json.dumps(case),
+                    json.dumps(expect_drawer),
+                    json.dumps(expect_rt),
+                    json.dumps(expect_rm),
+                )
+            )
+            if not check or not check.get("ok"):
+                errs = check.get("errors") if isinstance(check, dict) else ["断言返回空"]
+                print(f"    FAIL 断言失败: {errs}")
+                failures.append(f"{case}: {errs}")
+            else:
+                print("    PASS DOM 断言全部通过")
 
-            # 复原（避免影响下一张）
-            if state == "drawer":
-                cdp.eval_js(JS_CLICK_BY_TEXT % jstr("<<"))
-                time.sleep(0.6)
-            elif state == "profiles":
-                cdp.eval_js("document.body.click()")
-                time.sleep(0.4)
+            shot_path = out_dir / f"{case}.png"
+            nbytes = cdp.shot(shot_path)
+            print(f"    SAVED {shot_path.name} ({nbytes / 1024:.1f} KB)")
 
     finally:
         if cdp:
@@ -317,16 +456,14 @@ def main() -> int:
         except subprocess.TimeoutExpired:
             proc.kill()
         shutil.rmtree(prof, ignore_errors=True)
-        print("\nOK  已关闭 Edge 并清理临时目录")
 
-    # ---- 3. 列出产物 ----
-    pngs = sorted(out_dir.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if pngs:
-        print("\n产物：")
-        for p in pngs[:10]:
-            print(f"  {p.name:<22} {p.stat().st_size / 1024:7.1f} KB")
-    print(f"\n全部完成。图片在：{out_dir}")
-
+    print("\n" + "=" * 74)
+    print(f"执行用例总数: {len(args.cases)} | 失败: {len(failures)}")
+    if failures:
+        for f in failures:
+            print(f"  - {f}")
+        return 1
+    print(f"全部 {len(args.cases)} 组截图及 DOM 断言均通过。产物目录：{out_dir}")
     return 0
 
 

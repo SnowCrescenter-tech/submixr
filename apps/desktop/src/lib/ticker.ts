@@ -30,6 +30,7 @@ export type TickHandler = (nowMs: number) => void;
 
 interface AnimBridge {
   __run?: boolean;
+  __visible?: boolean;
   __tickHandlers?: TickHandler[];
   __tickRef?: (now: number) => void;
   __frames?: number;

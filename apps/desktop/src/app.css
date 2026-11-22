@@ -3,13 +3,11 @@
 @import "./styles/controls.css";
 
 /*
- * 全局基础样式。
+ * 全局基础样式与排版规则。
  *
  * 窗口是 DWM 透明的（decorations: false + transparent: true），
- * 因此 body 必须透明，圆角/背景由 App.svelte 的根 div 提供。
- *
- * ★ M10：所有色值来自 styles/tokens.css（设计令牌层）。
- *   本文件与各组件里**不允许**出现品牌色硬编码。
+ * 因此 html/body 保持透明（审查模式下注入纯色隔离背景），圆角与主体材质由 .app-shell 承担。
+ * 全部色值统一来自 styles/tokens.css。
  */
 
 html,
@@ -19,83 +17,135 @@ body {
   height: 100%;
   background: transparent;
   overflow: hidden;
-  /* 托盘浮窗不应有文本选中/右键菜单 */
   user-select: none;
   -webkit-user-select: none;
-  /* 禁用平滑滚动惯性，浮窗要跟手 */
   overscroll-behavior: none;
 
   font-family: var(--font-sans);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  font-optical-sizing: auto;
   color: var(--text-primary);
-  /* Apple 原则 §15：正文字距接近 0 */
   letter-spacing: var(--tracking-normal);
+  line-height: var(--leading-normal);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
+:root[data-audit="true"] {
+  background: var(--surface-audit-backdrop);
+}
+
 #app {
   height: 100vh;
-  /*
-   * 显式给宽度（M9 修的真实渲染 bug，勿删）。
-   *
-   * 原来这里只有 height，根组件靠 `w-screen`(100vw) 撑开 ——
-   * 在透明窗口 + 125% 缩放下 `vw` 算出错误值，
-   * 导致内容被压成窄窄一条、右侧大片空白。
-   *
-   * 现在根组件改用 `w-full`（相对父级），所以这里必须给 `100%`。
-   */
+  /* 严禁使用 100vw / w-screen，保持 100% 宽度防止 125% DPI 缩放下透明窗口宽度塌缩 */
   width: 100%;
 }
 
-/* 细滚动条（默认 Windows 滚动条在深色浮窗里太突兀） */
+/* 细滚动条 */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgb(255 255 255 / 0.14);
+  background: var(--scrollbar-thumb);
   border-radius: var(--radius-pill);
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgb(255 255 255 / 0.24);
+  background: var(--scrollbar-thumb-hover);
 }
 
-/* 原生 range 的兜底复位（外观由 .rng 提供；未加 class 的旧滑块仍可接受） */
+/* 原生 range 复位 */
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
 }
 
-/* 「已开启」状态（旧版语义类，保留以兼容既有 button）
- * 新的开关统一用 .swx 控件（styles/controls.css） */
+/* 状态兼容语义类 */
 .is-on {
-  color: var(--color-success);
+  color: var(--color-success-text);
   background-color: var(--color-success-soft);
 }
 
-/* 引导进度点：已到达 */
 .is-done {
   background-color: var(--color-accent);
 }
 
-/* 提示条配色（RouteDrawer / AppCard 共用）
- *
- * 不能用 `class:border-amber-500/25={...}` —— Svelte 会把 / 解析成除法运算，
- * 所以统一用语义类名，颜色写在这里，值全部取自 token 层。 */
+/* 结构化提示条配色（全部走 token 层） */
 .notice-warn {
-  border-color: rgb(255 159 10 / 0.3);
+  border-color: var(--border-warn);
   background-color: var(--color-warning-soft);
 }
 .notice-ok {
-  border-color: rgb(52 199 89 / 0.3);
+  border-color: var(--border-success);
   background-color: var(--color-success-soft);
 }
+.notice-info {
+  border-color: var(--border-info);
+  background-color: var(--color-info-soft);
+}
+.notice-danger {
+  border-color: var(--border-danger);
+  background-color: var(--color-danger-soft);
+}
 .notice-warn-text {
-  color: var(--color-warning);
+  color: var(--color-warning-text);
 }
 .notice-ok-text {
-  color: var(--color-success);
+  color: var(--color-success-text);
+}
+.notice-info-text {
+  color: var(--color-info-text);
+}
+.notice-danger-text {
+  color: var(--color-danger-text);
+}
+
+/* 数值区强制等宽防抖 */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 滚动边缘渐隐（Apple §12：用柔隐渐变替代生硬 1px 分割线） */
+.scroll-fade-bottom {
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
+}
+
+/* 无障碍：减弱动态效果 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+
+  .app-shell,
+  .drawer,
+  .profile-menu,
+  .app-card {
+    transition-property: opacity, background-color, color, border-color !important;
+    transition-duration: 150ms !important;
+    transition-timing-function: ease !important;
+    transform: none !important;
+  }
+}
+
+/* 无障碍：减弱透明效果（媒体查询 + 属性双驱动） */
+@media (prefers-reduced-transparency: reduce) {
+  .app-shell {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-image: none !important;
+  }
+}
+
+:root[data-reduced-transparency="true"] .app-shell {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background-image: none !important;
 }

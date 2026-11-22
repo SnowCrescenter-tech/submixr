@@ -99,6 +99,8 @@ export const api = {
 
   hidePopover: () => invoke<void>("hide_popover"),
   toggleDrawer: () => invoke<boolean>("toggle_drawer"),
+  /** 读取操作系统应用主题（AppsUseLightTheme）："light" | "dark" */
+  getSystemTheme: () => invoke<"light" | "dark">("get_system_theme"),
 
   /** 刷新设备缓存（**会做一次 WASAPI 枚举**，只在抽屉打开/点刷新时调） */
   listDevices: () => invoke<DeviceOption[]>("list_devices"),

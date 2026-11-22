@@ -33,7 +33,7 @@ import type {
   RouteResult,
   RouteSupport,
   SystemAudioSupport,
-} from "./lib/api";
+} from "./api";
 
 // ---------------------------------------------------------------------------
 // Mock 数据（结构与 Rust DTO 一一对应）
@@ -143,12 +143,34 @@ const MOCK_ROUTE_SUPPORT: RouteSupport = {
 const MOCK_SYS_AUDIO: SystemAudioSupport = { available: true, reason: null };
 
 const MOCK_PROFILES: ProfileSummary[] = [
-  { name: "默认（推荐）", is_builtin: true, description: "2 条虚拟线缆，均衡器关闭" },
-  { name: "音乐优先", is_builtin: true, description: "高解析，关降噪" },
-  { name: "语音会议", is_builtin: true, description: "开降噪，压背景音" },
-  { name: "直播分轨", is_builtin: true, description: "3 路独立输出" },
-  { name: "我的配置", is_builtin: false, description: "用户保存" },
+  { name: "默认（推荐）", is_builtin: true, description: "2 条虚拟线缆，均衡器关闭", rule_count: 0, branch_count: 2, denoise_mix: 0 },
+  { name: "音乐优先", is_builtin: true, description: "高解析，关降噪", rule_count: 1, branch_count: 2, denoise_mix: 0 },
+  { name: "语音会议", is_builtin: true, description: "开降噪，压背景音", rule_count: 2, branch_count: 1, denoise_mix: 85 },
+  { name: "直播分轨", is_builtin: true, description: "3 路独立输出", rule_count: 3, branch_count: 3, denoise_mix: 60 },
+  { name: "我的配置", is_builtin: false, description: "用户保存", rule_count: 1, branch_count: 2, denoise_mix: 50 },
 ];
+
+// ---------------------------------------------------------------------------
+// Mock 状态覆盖钩子（供自动化 UI 审查脚本按场景切换空态 / 引导态 / 自定义应用）
+// ---------------------------------------------------------------------------
+
+interface MockWindowHooks {
+  __mockCalls?: Array<{ cmd: string; args: unknown }>;
+  __mockAppsOverride?: (apps: AppRow[] | null) => void;
+  __mockOnboardingOverride?: (completed: boolean) => void;
+}
+
+let appsOverride: AppRow[] | null = null;
+let onboardingDoneOverride = true;
+
+const winHooks = window as unknown as MockWindowHooks;
+winHooks.__mockAppsOverride = (apps: AppRow[] | null) => {
+  appsOverride = apps;
+};
+winHooks.__mockOnboardingOverride = (completed: boolean) => {
+  onboardingDoneOverride = completed;
+  MOCK_PERF.onboarding_done = completed;
+};
 
 // ---------------------------------------------------------------------------
 // Mock invoke
@@ -216,12 +238,20 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return as(buf);
     }
 
-    // ---- 窗口 ----
+    // ---- 窗口与主题 ----
     case "hide_popover":
       return as(undefined);
     case "toggle_drawer":
       MOCK_PERF.drawer_expanded = !MOCK_PERF.drawer_expanded;
       return as(MOCK_PERF.drawer_expanded);
+    case "get_system_theme":
+      return as(
+        typeof window !== "undefined" &&
+          window.matchMedia &&
+          window.matchMedia("(prefers-color-scheme: light)").matches
+          ? "light"
+          : "dark",
+      );
 
     // ---- 设备 ----
     case "list_output_endpoints":
@@ -268,7 +298,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
 
     // ---- 应用 ----
     case "list_apps":
-      return as(mockApps());
+      return as(appsOverride !== null ? appsOverride : mockApps());
     case "set_session_volume":
     case "set_session_mute":
     case "set_branch_ratio":
@@ -322,11 +352,13 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
 
     // ---- 引导 ----
     case "onboarding_completed":
-      return as(true); // 截图时跳过引导，直接看主界面
+      return as(onboardingDoneOverride);
     case "onboarding_begin":
     case "onboarding_step":
       return as(undefined);
     case "onboarding_finish":
+      onboardingDoneOverride = true;
+      MOCK_PERF.onboarding_done = true;
       return as(8.04);
     case "enable_multi_out":
       return as([]);
@@ -335,7 +367,9 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "list_profiles":
       return as([...MOCK_PROFILES]);
     case "apply_profile":
-      return as(`已应用配方「${args?.name}」`);
+      return as(
+        `已应用配方「${args?.name}」\n- 降噪：关闭（读回 false）\n- 均衡器：平直（读回 10 段 0.0 dB）\n- 分路目标：2 台设备在线`,
+      );
     case "save_profile":
     case "delete_profile":
       return as(undefined);
@@ -380,12 +414,12 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         branches: [
           {
             index: 0,
-            label: "扬声器 (Realtek High Definition Audio)",
-            endpoint_id: "{0.0.0.00000000}.{mock-branch-0}",
+            label: "U34G2G4R3 (NVIDIA High Definition Audio)",
+            endpoint_id: "{0.0.0.00000000}.{ccc}",
             state: "running",
             error: null,
             attempts: 1,
-            is_default_derived: true,
+            is_default_derived: false,
             format: "48000Hz/2ch/Float32(32bit)",
             fill_ratio: 0.5,
             underflows: 0,
@@ -393,15 +427,15 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
             written_bytes: 3840000,
             consumed_bytes: 3839616,
             gain: 1.0,
-            delay_ms: 0,
+            delay_ms: 12,
             capacity_bytes: 24000,
             buffer_latency_ms: 125.0,
             running: true,
           },
           {
             index: 1,
-            label: "CABLE Input (VB-Audio Virtual Cable)",
-            endpoint_id: "{0.0.0.00000000}.{mock-branch-1}",
+            label: "耳机 (Realtek High Definition Audio)",
+            endpoint_id: "{0.0.0.00000000}.{ddd}",
             state: "failed",
             error: "该设备被其它程序独占（AUDCLNT_E_DEVICE_IN_USE 0x8889000A）。关掉占用它的程序后点「重试」。",
             attempts: 4,
@@ -413,7 +447,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
             written_bytes: 0,
             consumed_bytes: 0,
             gain: 0.6,
-            delay_ms: 12,
+            delay_ms: -8,
             capacity_bytes: 24000,
             buffer_latency_ms: 0.0,
             running: false,

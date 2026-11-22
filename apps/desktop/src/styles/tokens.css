@@ -1,128 +1,138 @@
 /* =============================================================================
- * Submixr — 设计令牌层（Design Tokens）
+ * Submixr — 设计令牌层（Design Tokens · 双色自适应体系）
  * =============================================================================
  *
- * 这是整个界面的**唯一色彩/形状/动效来源**。
- * 修改品牌风格只需要改这一个文件，不要在任何组件里散落硬编码色值。
+ * 这是整个界面的唯一色彩、圆角、排版、材质与动效令牌源。
+ * 所有业务组件与基础样式严禁散落硬编码色值（含 rgb(255 255 255 / ...)）。
  *
- * 设计语言来源：`submixr_apple_svg.html`（Apple iOS 风格品牌资产库 v1.0）
- *   - Ocean Blue #007AFF 品牌主色 / 选中态
- *   - Active Mint #34C759 运行态 / 成功
- *   - Squircle 连续曲率超椭圆
- *   - 液态玻璃（saturate(180%) blur(24px)）
- *
- * 为什么从翡翠绿 #34D399 改为 Ocean Blue #007AFF：
- *   用户明确要求「学习这种高端、简约、优雅的艺术风格」，设计稿是权威源。
- *   #34C759 仍作为「运行中/成功」语义色保留（设计稿的 Active Mint 就是这个角色），
- *   所以绿色没有丢失，只是从「品牌主色」降级为「状态色」——这是 Apple 的做法：
- *   品牌主色负责「可交互/选中」，绿色负责「一切正常」。
+ * 设计语言权威源：docs/brand/submixr_apple_svg.html（谐波分流 Squircle v2.0）
+ *   - Ocean Blue #007AFF 品牌主色 / 描边 / 轨道
+ *   - Accent Fill #0066D6 按钮白字压底（WCAG AA 5.42:1，与 --color-accent 强制分离）
+ *   - Active Mint #34C759 运行态 / 同步输出正常
+ *   - 单层液态玻璃（仅 .app-shell 使用 saturate(180%) blur(24px)）
+ *   - 双色自适应：默认深色基线（:root）+ 浅色瓷白玻璃覆写（:root[data-theme="light"]）
  * ========================================================================== */
 
 :root {
+  color-scheme: dark;
+
   /* ---------------------------------------------------------------------
-   * 1. 品牌色 — 语义分层
+   * 1. 品牌与语义色（深色主题默认基线）
    * ------------------------------------------------------------------ */
 
-  /* 主色：可交互元素、选中态、焦点环、文字强调 */
+  /* 品牌主色：矢量描边、轨道、大图形（小字文本在浅色模式下改走 --color-accent-hover） */
   --color-accent: #007aff;
+  /* 悬浮高亮 / 深色小字强调；浅色模式覆写为 #0066D6 以达标 WCAG AA */
   --color-accent-hover: #0a84ff;
   --color-accent-pressed: #0066d6;
 
-  /* 主色**填充**（按钮实底）。
-   *
-   * 为什么填充色要比 --color-accent 深一档：
-   *   白字压在 #007AFF 上实测只有 **4.02:1**，达不到 WCAG AA 正文 4.5:1。
-   *   而 #007AFF 作**文字色**压在深色卡片上是 4.45:1（够大字/图形），
-   *   作**轨道/描边**也不需要白字压它。
-   *   所以拆成两个令牌：accent 用于文字与描边，accent-fill 用于白字底色。
-   *   实测 #0066D6 + 白字 = 5.42:1 ✓
-   */
+  /* 实底主按钮专用填充色（白字压底 5.42:1，强制与 --color-accent 分离） */
   --color-accent-fill: #0066d6;
-  --color-accent-fill-hover: #0060cc;
-  --color-accent-fill-pressed: #0057bf;
+  --color-accent-fill-hover: #005ec4;
+  --color-accent-fill-pressed: #0052ad;
 
-  /* 危险色同理：白字压 #FF3B30 只有 3.55:1 */
-  --color-danger-fill: #d62f26;
-  --color-danger-fill-hover: #c92a22;
-  /* 主色的半透明填充（用于选中背景、胶囊底色） */
   --color-accent-soft: rgb(0 122 255 / 0.16);
   --color-accent-softer: rgb(0 122 255 / 0.09);
-  /* 主色渐变端点（图标/强调块用） */
+
+  /* 品牌三段渐变（Sky Flow -> Ocean Blue -> Harmonic Indigo） */
   --color-accent-grad-from: #40b0ff;
+  --color-accent-grad-mid: #007aff;
   --color-accent-grad-to: #3e44e0;
 
-  /* 成功 / 运行中 —— 对应设计稿 Active Mint */
+  /* 成功 / 活跃运行（Active Mint） */
   --color-success: #34c759;
+  --color-success-text: #34c759;
   --color-success-soft: rgb(52 199 89 / 0.15);
 
-  /* 警示 / 注意 */
+  /* 警告 / 自愈恢复 */
   --color-warning: #ff9f0a;
+  --color-warning-text: #ff9f0a;
   --color-warning-soft: rgb(255 159 10 / 0.13);
 
   /* 危险 / 错误 / 静音 */
   --color-danger: #ff3b30;
-  --color-danger-soft: rgb(255 59 48 / 0.13);
+  --color-danger-fill: #d62f26;
+  --color-danger-fill-hover: #c52a22;
+  --color-danger-text: #ff453a;
+  --color-danger-soft: rgb(255 59 48 / 0.14);
 
-  /* 信息（次要强调，如麦克风链路） */
+  /* 信息青 / 辅助靛蓝 */
   --color-info: #5ac8fa;
+  --color-info-text: #5ac8fa;
   --color-info-soft: rgb(90 200 250 / 0.14);
-
-  /* 辅助色（设计稿 Harmonic Indigo，用于次级分区标识） */
-  --color-indigo: #5856d6;
+  --color-indigo: #5e5ce6;
+  --color-indigo-soft: rgb(94 92 230 / 0.16);
 
   /* ---------------------------------------------------------------------
-   * 2. 表面层级（深色）—— 四级灰阶，干净不脏
+   * 2. 表面层级（深色基线）—— 通过不透明度阶梯分层，内部卡片不叠 blur
    * ------------------------------------------------------------------ */
 
-  /* 窗口底（半透明，背后是 DWM 透明层） */
-  --surface-window: rgb(11 11 13 / 0.86);
-  /* 卡片 */
-  --surface-card: rgb(22 22 25 / 0.72);
-  /* 卡片内嵌控件（下拉、滑块槽、输入框） */
-  --surface-inset: rgb(255 255 255 / 0.055);
-  --surface-inset-hover: rgb(255 255 255 / 0.09);
-  /* 浮起层（菜单、提示条） */
-  --surface-float: rgb(24 24 28 / 0.97);
+  --surface-window: rgb(11 11 13 / 0.88);
+  --surface-drawer: rgb(14 14 17 / 0.56);
+  --surface-card: rgb(22 22 25 / 0.74);
+  --surface-card-hover: rgb(30 30 35 / 0.88);
+  --surface-inset: rgb(255 255 255 / 0.06);
+  --surface-inset-hover: rgb(255 255 255 / 0.1);
+  --surface-float: rgb(26 26 30 / 0.99);
+  --surface-chip-neutral: rgb(255 255 255 / 0.08);
+  --surface-audit-backdrop: #18181b;
 
-  /* 描边（三级） */
+  /* 窗口左上角极轻氛围光 */
+  --window-ambient-glow: rgb(0 122 255 / 0.07);
+
+  /* 控件专属语义表面 */
+  --control-track: rgb(255 255 255 / 0.16);
+  --control-track-hover: rgb(255 255 255 / 0.24);
+  --control-range-track: rgb(255 255 255 / 0.13);
+  --control-checkbox-bg: rgb(255 255 255 / 0.04);
+  --control-checkbox-hover-border: rgb(255 255 255 / 0.32);
+  --control-thumb: #ffffff;
+  --scrollbar-thumb: rgb(255 255 255 / 0.16);
+  --scrollbar-thumb-hover: rgb(255 255 255 / 0.28);
+
+  /* 电平条、EQ 与引导进度表面 */
+  --meter-track-bg: rgb(255 255 255 / 0.1);
+  --meter-peak-color: rgb(255 255 255 / 0.78);
+  --eq-track-bg: rgb(0 0 0 / 0.34);
+  --eq-zero-line: rgb(255 255 255 / 0.16);
+  --step-seg-bg: rgb(255 255 255 / 0.14);
+  --step-seg-done-bg: rgb(0 122 255 / 0.45);
+
+  /* ---------------------------------------------------------------------
+   * 3. 边框层级（含顶部 1px 受光玻璃亮边）
+   * ------------------------------------------------------------------ */
+
   --border-subtle: rgb(255 255 255 / 0.07);
   --border-default: rgb(255 255 255 / 0.11);
   --border-strong: rgb(255 255 255 / 0.18);
+  --border-highlight: rgb(255 255 255 / 0.14);
+  --border-warn: rgb(255 159 10 / 0.32);
+  --border-info: rgb(90 200 250 / 0.32);
+  --border-success: rgb(52 199 89 / 0.32);
+  --border-danger: rgb(255 59 48 / 0.35);
 
   /* ---------------------------------------------------------------------
-   * 3. 文字层级 —— 全部按 WCAG AA 实测校准（背景 #161619）
-   *
-   * 审查报告 P1-3 实测原值：#2A2A2D = 1.24:1、#52525C = 2.32:1、
-   * #4B4B54 = 2.07:1，全部不可用。下面是对应的替换值。
+   * 4. 文字层级（WCAG AA 校准）
    * ------------------------------------------------------------------ */
 
-  /* 主文字 — #F5F5F7 on #161619 ≈ 15.8:1 */
   --text-primary: #f5f5f7;
-  /* 次要正文 — #C7C7CC ≈ 10.4:1（远超 AA 4.5） */
   --text-secondary: #c7c7cc;
-  /* 辅助说明 — #A1A1AA ≈ 7.0:1（审查报告建议值，AA 正文达标） */
   --text-tertiary: #a1a1aa;
-  /* 最弱层级（仅用于装饰性/超大字号）— #8E8E98 ≈ 5.2:1 */
   --text-quaternary: #8e8e98;
-  /* 禁用态（不承载信息） */
   --text-disabled: #6b6b74;
+  --text-on-accent: #ffffff;
 
   /* ---------------------------------------------------------------------
-   * 4. 圆角（Apple 连续曲率）
+   * 5. 圆角、间距与光学排版阶梯
    * ------------------------------------------------------------------ */
 
   --radius-xs: 5px;
-  --radius-sm: 7px;
+  --radius-sm: 8px;
   --radius-md: 10px;
   --radius-card: 12px;
   --radius-lg: 16px;
   --radius-pill: 999px;
-  /* 窗口与浮层 */
-  --radius-window: 12px;
-
-  /* ---------------------------------------------------------------------
-   * 5. 间距节奏（4px 基准栅格）
-   * ------------------------------------------------------------------ */
+  --radius-window: 13px;
 
   --space-1: 4px;
   --space-2: 6px;
@@ -131,33 +141,13 @@
   --space-5: 16px;
   --space-6: 20px;
 
-  /* ---------------------------------------------------------------------
-   * 6. 材质 / 模糊
-   *
-   * Apple 原则 §12：毛玻璃只用一层，不要叠加两层半透明。
-   * 所以窗口只有一层 backdrop-filter，内部卡片用不透明度区分层次，
-   * 不再对卡片再套一层 blur。
-   * ------------------------------------------------------------------ */
-
-  --blur-glass: 24px;
-  --saturate-glass: 180%;
-  /* 兼容既有变量名 */
-  --blur-window: var(--blur-glass);
-
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.28), 0 6px 16px -6px rgb(0 0 0 / 0.42);
-  --shadow-float: 0 4px 10px rgb(0 0 0 / 0.34), 0 16px 36px -12px rgb(0 0 0 / 0.55);
-  --shadow-accent-glow: 0 0 0 1px rgb(0 122 255 / 0.35), 0 4px 14px -4px rgb(0 122 255 / 0.4);
-
-  /* ---------------------------------------------------------------------
-   * 7. 字体
-   * ------------------------------------------------------------------ */
-
+  /* 字体栈 */
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
     "Inter", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
   --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     monospace;
 
-  /* 字号阶梯（托盘浮窗是小字号密集界面，比常规 web 小一档） */
+  /* 字号阶梯（密集桌面工具浮窗尺度） */
   --text-2xs: 9.5px;
   --text-xs: 10.5px;
   --text-sm: 11.5px;
@@ -165,22 +155,38 @@
   --text-md: 15px;
   --text-lg: 18px;
 
-  /* 字距 —— Apple 原则 §15：大字号负字距，正文接近 0 */
+  /* 字距（Apple §15：大字号收紧，正文近 0，微标签略放宽） */
   --tracking-tight: -0.02em;
-  --tracking-normal: -0.006em;
+  --tracking-heading: -0.012em;
+  --tracking-normal: 0em;
+  --tracking-wide: 0.01em;
 
-  /* 行高 —— 与字号反向：小字行高倍数大，大字倍数小 */
-  --leading-tight: 1.25;
+  /* 行高（与字号反向） */
+  --leading-tight: 1.22;
+  --leading-heading: 1.35;
   --leading-normal: 1.45;
-  --leading-relaxed: 1.6;
+  --leading-relaxed: 1.58;
 
   /* ---------------------------------------------------------------------
-   * 8. 动效
-   *
-   * Apple 原则 §4：弹簧动画 response 0.3–0.4s，默认 damping 1.0（无回弹）。
-   * CSS 无法表达真弹簧，用标准减速曲线逼近：
-   *   cubic-bezier(0.22, 1, 0.36, 1) —— 设计稿指定值
-   * 原则 §1：交互必须即时响应，所以 hover/active 用 120ms 短时程。
+   * 6. 材质、投影与焦点环
+   * ------------------------------------------------------------------ */
+
+  --blur-glass: 24px;
+  --saturate-glass: 180%;
+  --blur-window: var(--blur-glass);
+
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.28), 0 6px 16px -6px rgb(0 0 0 / 0.42);
+  --shadow-float: 0 6px 14px rgb(0 0 0 / 0.36), 0 18px 40px -12px rgb(0 0 0 / 0.58);
+  --shadow-thumb: 0 1px 3px rgb(0 0 0 / 0.45), 0 0 0 0.5px rgb(0 0 0 / 0.14);
+  --shadow-thumb-active: 0 1px 4px rgb(0 0 0 / 0.52), 0 0 0 4px var(--color-accent-softer);
+  --shadow-switch-thumb: 0 1px 2px rgb(0 0 0 / 0.35), 0 0 0 0.5px rgb(0 0 0 / 0.08);
+  --shadow-accent-glow: 0 0 0 1px rgb(0 122 255 / 0.35), 0 4px 14px -4px rgb(0 122 255 / 0.4);
+
+  --focus-ring: 0 0 0 2px var(--surface-window), 0 0 0 4px rgb(0 122 255 / 0.65);
+  --focus-ring-soft: 0 0 0 3px rgb(0 122 255 / 0.38);
+
+  /* ---------------------------------------------------------------------
+   * 7. 动效尺度（临界阻尼无过冲，响应迅速）
    * ------------------------------------------------------------------ */
 
   --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
@@ -188,14 +194,168 @@
 
   --dur-instant: 90ms;
   --dur-fast: 150ms;
-  --dur-normal: 240ms;
+  --dur-normal: 220ms;
+  --dur-theme: 350ms;
   --dur-slow: 360ms;
 
-  /* 兼容既有变量名（旧代码引用） */
+  /* 兼容既有变量名 */
   --duration-fast: var(--dur-fast);
   --duration-normal: var(--dur-normal);
   --ease-out-expo: var(--ease-apple);
+}
 
-  /* 焦点环 */
-  --focus-ring: 0 0 0 2px var(--surface-window), 0 0 0 4px rgb(0 122 255 / 0.65);
+/* =============================================================================
+ * 浅色瓷白玻璃主题覆写（:root[data-theme="light"]）
+ *
+ * 工程防线：
+ *   Windows 透明窗口无原生 Acrylic/Mica 模糊层，浅色窗底强制维持 >= 0.95
+ *   高不透明度，阻断深色桌面/IDE 透色发灰，确保文字对比度稳定达标 WCAG AA。
+ * ========================================================================== */
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* 浅色小字与图标强调必须用 #0066D6（5.42:1），避免 #007AFF 压浅底对比度不足 */
+  --color-accent-hover: #0066d6;
+  --color-accent-pressed: #0052b3;
+
+  --color-accent-soft: rgb(0 122 255 / 0.12);
+  --color-accent-softer: rgb(0 122 255 / 0.08);
+
+  --color-success-text: #1f7a36;
+  --color-success-soft: rgb(52 199 89 / 0.15);
+
+  --color-warning-text: #9e5c00;
+  --color-warning-soft: rgb(255 159 10 / 0.15);
+
+  --color-danger-text: #c82820;
+  --color-danger-soft: rgb(255 59 48 / 0.12);
+
+  --color-info: #007aff;
+  --color-info-text: #0066d6;
+  --color-info-soft: rgb(0 122 255 / 0.11);
+  --color-indigo: #5856d6;
+  --color-indigo-soft: rgb(88 86 214 / 0.12);
+
+  /* 高不透明瓷白玻璃表面（>= 0.95） */
+  --surface-window: rgb(245 245 247 / 0.95);
+  --surface-drawer: rgb(234 236 239 / 0.82);
+  --surface-card: rgb(255 255 255 / 0.9);
+  --surface-card-hover: rgb(255 255 255 / 0.98);
+  --surface-inset: rgb(0 0 0 / 0.045);
+  --surface-inset-hover: rgb(0 0 0 / 0.08);
+  --surface-float: rgb(255 255 255 / 0.995);
+  --surface-chip-neutral: rgb(0 0 0 / 0.06);
+  --surface-audit-backdrop: #f5f5f7;
+
+  --window-ambient-glow: rgb(0 122 255 / 0.05);
+
+  --control-track: rgb(0 0 0 / 0.14);
+  --control-track-hover: rgb(0 0 0 / 0.22);
+  --control-range-track: rgb(0 0 0 / 0.12);
+  --control-checkbox-bg: rgb(255 255 255 / 0.9);
+  --control-checkbox-hover-border: rgb(0 0 0 / 0.34);
+  --scrollbar-thumb: rgb(0 0 0 / 0.18);
+  --scrollbar-thumb-hover: rgb(0 0 0 / 0.32);
+
+  --meter-track-bg: rgb(0 0 0 / 0.09);
+  --meter-peak-color: rgb(29 29 31 / 0.65);
+  --eq-track-bg: rgb(0 0 0 / 0.08);
+  --eq-zero-line: rgb(0 0 0 / 0.18);
+  --step-seg-bg: rgb(0 0 0 / 0.12);
+  --step-seg-done-bg: rgb(0 102 214 / 0.45);
+
+  --border-subtle: rgb(0 0 0 / 0.07);
+  --border-default: rgb(0 0 0 / 0.11);
+  --border-strong: rgb(0 0 0 / 0.2);
+  --border-highlight: rgb(255 255 255 / 0.85);
+  --border-warn: rgb(178 107 0 / 0.32);
+  --border-info: rgb(0 102 214 / 0.28);
+  --border-success: rgb(31 122 54 / 0.28);
+  --border-danger: rgb(200 40 32 / 0.32);
+
+  --text-primary: #1d1d1f;
+  --text-secondary: #48484c;
+  --text-tertiary: #5e5e63;
+  --text-quaternary: #68686e;
+  --text-disabled: #8e8e93;
+
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.05), 0 4px 12px -4px rgb(0 0 0 / 0.08);
+  --shadow-float: 0 4px 14px rgb(0 0 0 / 0.1), 0 18px 36px -12px rgb(0 0 0 / 0.16);
+  --shadow-thumb: 0 1px 3px rgb(0 0 0 / 0.26), 0 0 0 0.5px rgb(0 0 0 / 0.14);
+  --shadow-thumb-active: 0 1px 4px rgb(0 0 0 / 0.3), 0 0 0 4px var(--color-accent-softer);
+  --shadow-switch-thumb: 0 1px 3px rgb(0 0 0 / 0.24), 0 0 0 0.5px rgb(0 0 0 / 0.08);
+  --shadow-accent-glow: 0 0 0 1px rgb(0 102 214 / 0.28), 0 4px 12px -4px rgb(0 102 214 / 0.26);
+}
+
+/* =============================================================================
+ * 无障碍响应：减弱透明效果（系统媒体查询 + 属性双驱动）
+ * ========================================================================== */
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --surface-window: #111114;
+    --surface-drawer: #16161a;
+    --surface-card: #1c1c21;
+    --surface-card-hover: #24242a;
+    --surface-float: #202026;
+  }
+
+  :root[data-theme="light"] {
+    --surface-window: #f5f5f7;
+    --surface-drawer: #eceef2;
+    --surface-card: #ffffff;
+    --surface-card-hover: #ffffff;
+    --surface-float: #ffffff;
+  }
+}
+
+:root[data-reduced-transparency="true"] {
+  --surface-window: #111114;
+  --surface-drawer: #16161a;
+  --surface-card: #1c1c21;
+  --surface-card-hover: #24242a;
+  --surface-float: #202026;
+}
+
+:root[data-theme="light"][data-reduced-transparency="true"] {
+  --surface-window: #f5f5f7;
+  --surface-drawer: #eceef2;
+  --surface-card: #ffffff;
+  --surface-card-hover: #ffffff;
+  --surface-float: #ffffff;
+}
+
+/* =============================================================================
+ * 无障碍响应：增强对比度
+ * ========================================================================== */
+
+@media (prefers-contrast: more) {
+  :root {
+    --surface-window: #0d0d10;
+    --surface-drawer: #141418;
+    --surface-card: #18181d;
+    --surface-card-hover: #202026;
+    --surface-float: #1c1c22;
+    --border-subtle: rgb(255 255 255 / 0.28);
+    --border-default: rgb(255 255 255 / 0.38);
+    --border-strong: rgb(255 255 255 / 0.56);
+    --text-secondary: #f5f5f7;
+    --text-tertiary: #e5e5ea;
+    --text-quaternary: #c7c7cc;
+  }
+
+  :root[data-theme="light"] {
+    --surface-window: #f5f5f7;
+    --surface-drawer: #ebedf0;
+    --surface-card: #ffffff;
+    --surface-card-hover: #ffffff;
+    --surface-float: #ffffff;
+    --border-subtle: rgb(0 0 0 / 0.28);
+    --border-default: rgb(0 0 0 / 0.38);
+    --border-strong: rgb(0 0 0 / 0.58);
+    --text-secondary: #1d1d1f;
+    --text-tertiary: #2c2c2e;
+    --text-quaternary: #3a3a3c;
+  }
 }

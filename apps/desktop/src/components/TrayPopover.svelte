@@ -1,35 +1,34 @@
 <script lang="ts">
   /**
-   * 托盘浮窗（PRD §5.3）：380px 定宽。
+   * 托盘主浮窗（380px 定宽）。
    *
-   * 结构：
-   * - 顶部主设备区：默认输出下拉 + 主音量 + 静音 + 3px 电平条
-   *                  + 默认麦克风 + 闭麦 + AI 降噪开关 + 输入电平
-   * - 中部应用列表（每个卡片自带「输出到」下拉）
-   * - 底部工具栏：配方切换 + 路由抽屉按钮 + 设置
+   * 布局节奏（Apple Wayfinding & Grouping）：
+   * - 顶部控制甲板：极简品牌标识 + 主题切换 + 引导触发；系统输出 & 麦克风紧凑控制分组
+   * - 中部应用流：柔隐边缘滚动列表 + 谐波空状态引导
+   * - 底部工具栏：单层高不透明配方菜单（含内联保存与双步删除确认）+ 遥测 + 抽屉开关
    *
-   * ⚠ 性能：一切动画挂在 lib/ticker.ts 的受控循环上。
-   *   本组件不自己调 requestAnimationFrame。
-   *
-   * ⚠ M8 接线原则：**每个控件都必须真的连到后端**。
-   *   早期版本里主音量/静音/设备下拉只改本地变量（拖了不生效），
-   *   这是最差的体验 —— 用户以为在控制，其实什么都没发生。
-   *
-   * ★ 所有状态都从后端读回，不自己猜：
-   *   - `setXxx` 返回值是**读回值**（后端设置后立即读回比对）
-   *   - 每秒 reload 时同步系统当前默认设备和音量
-   *     → 用户去 Windows 设置改了，Submixr 会跟上（双向同步）
+   * 严守性能与零回归契约：
+   * - 全部轮询走 `gatedInterval`，`poll_meter` 严格维持 20Hz (`POLL_MS = 50`)
+   * - 电平条自行 `onTick` 直写 DOM，不在本组件引入高频 `$state`
+   * - 主音量拖动维持 80ms 防抖且以读回值为唯一真相
    */
+  import { tick } from "svelte";
   import { api } from "../lib/api";
   import type { AppRow, EndpointItem, ProfileSummary, SystemAudioSupport } from "../lib/api";
   import { gatedInterval } from "../lib/ticker";
   import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
+  import { subscribeTheme, toggleTheme, type ResolvedTheme } from "../lib/theme";
   import AppCard from "./AppCard.svelte";
   import MeterBar from "./MeterBar.svelte";
   import Onboarding from "./Onboarding.svelte";
+  import BrandMark from "./icons/BrandMark.svelte";
+  import DeviceIcon from "./icons/DeviceIcon.svelte";
+  import { inferDeviceKind } from "./icons/deviceKind";
+  import HarmonicGlyph from "./icons/HarmonicGlyph.svelte";
+  import StatusBadgeIcon from "./icons/StatusBadgeIcon.svelte";
+  import UiIcon from "./icons/UiIcon.svelte";
 
   interface Props {
-    /** 抽屉是否展开（决定浮窗宽度 380/720） */
     drawerOpen: boolean;
     onToggleDrawer?: () => void;
   }
@@ -38,55 +37,102 @@
 
   let apps = $state<AppRow[]>([]);
   let showOnboarding = $state(false);
+  let manualOnboarding = $state(false);
   let loadError = $state<string | null>(null);
   let perf = $state<string>("");
+  let theme = $state<ResolvedTheme>("dark");
 
-  // ---- M8：系统音频控制面状态 ----
-  /** 全部输出端点（含虚拟线缆和物理设备） */
+  // 系统音频控制面状态
   let outputs = $state<EndpointItem[]>([]);
-  /** 全部输入端点（麦克风） */
   let inputs = $state<EndpointItem[]>([]);
-  /** 当前**系统**默认输出设备 ID */
   let defOutId = $state<string | null>(null);
-  /** 当前**系统**默认输入设备 ID */
   let defInId = $state<string | null>(null);
-  /** 默认输出端点的主音量（0..1），从后端读回 */
   let outVolume = $state(1);
-  /** 默认输出端点是否静音 */
   let outMuted = $state(false);
-  /** 默认输入端点是否静音（闭麦） */
   let inMuted = $state(false);
-  /** `IPolicyConfig` 能力（不可用时说明原因） */
   let sysAudio = $state<SystemAudioSupport | null>(null);
-  /** 操作失败的提示（不能静默吞掉） */
   let actionError = $state<string | null>(null);
-  /** 正在执行的操作（防重复点击） */
   let busy = $state(false);
-  /** 降噪是否开启 */
   let denoiseOn = $state(false);
+  let redetecting = $state(false);
 
-  // ---- M9：配方状态 ----
-  /** 配方菜单是否展开 */
+  // 配方状态（含内联新建与双步删除确认，彻底清除原生 prompt / confirm）
   let profileMenuOpen = $state(false);
-  /** 全部配方（内置 + 用户保存） */
   let profiles = $state<ProfileSummary[]>([]);
-  /** 当前激活的配方名（仅 UI 记忆，不持久化） */
   let activeProfile = $state<string | null>(null);
-  /** 应用/保存操作进行中 */
   let profileBusy = $state(false);
-  /** 应用配方后后端返回的**逐项读回结果** */
   let profileResult = $state<string | null>(null);
+  let savingFormOpen = $state(false);
+  let savingDraftName = $state("");
+  let pendingDeleteName = $state<string | null>(null);
+  let saveInputEl: HTMLInputElement | undefined = $state();
+  let profileMenuWrapEl: HTMLElement | undefined = $state();
 
-  /** 展开/收起配方菜单（首次展开时拉列表）。 */
+  $effect(() => {
+    const off = subscribeTheme((t) => {
+      theme = t;
+    });
+    return off;
+  });
+
+  // 外部点击或 Escape 收起配方浮层
+  $effect(() => {
+    if (!profileMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        profileMenuOpen = false;
+        savingFormOpen = false;
+        pendingDeleteName = null;
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (profileMenuWrapEl && target && !profileMenuWrapEl.contains(target)) {
+        profileMenuOpen = false;
+        savingFormOpen = false;
+        pendingDeleteName = null;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPointerDown);
+    };
+  });
+
+  const currentOutLabel = $derived(
+    outputs.find((o) => o.endpoint_id === defOutId)?.friendly_name ?? "",
+  );
+  const currentInLabel = $derived(
+    inputs.find((i) => i.endpoint_id === defInId)?.friendly_name ?? "",
+  );
+
+  /** 顶部实时总运行态（零额外 IPC 开销，基于已有读回状态派生） */
+  const hubStatus = $derived.by((): "idle" | "active" | "muted" | "heal" => {
+    if (outMuted) return "muted";
+    if (apps.some((a) => a.degraded)) return "heal";
+    if (apps.some((a) => a.multi_out || a.branch_gains.length > 0)) return "active";
+    return "idle";
+  });
+
+  const hubStatusLabel = $derived.by(() => {
+    if (hubStatus === "muted") return "已静音";
+    if (hubStatus === "heal") return "恢复中";
+    if (hubStatus === "active") return "多路同播";
+    return "待机";
+  });
+
   async function toggleProfileMenu() {
     profileMenuOpen = !profileMenuOpen;
     if (profileMenuOpen) {
       profileResult = null;
+      savingFormOpen = false;
+      pendingDeleteName = null;
       await reloadProfiles();
     }
   }
 
-  /** 拉配方列表。 */
   async function reloadProfiles() {
     try {
       profiles = await api.listProfiles();
@@ -95,23 +141,19 @@
     }
   }
 
-  /**
-   * 应用配方。
-   *
-   * 后端返回的是**逐项读回结果**，直接展示 ——
-   * 用户能看到「降噪 100% ✅（读回 100）」这种实证，
-   * 而不是一个笼统的"已应用"。
-   */
   async function applyProfile(name: string) {
     profileBusy = true;
     profileResult = null;
+    pendingDeleteName = null;
     try {
       const detail = await api.applyProfile(name);
       profileResult = detail;
       activeProfile = name;
-      // 应用后立刻拉一次当前状态，让顶部控件跟着变
       await reload();
-      await api.getDspSettings().then((d) => (denoiseOn = d.denoise_enabled)).catch(() => {});
+      await api
+        .getDspSettings()
+        .then((d) => (denoiseOn = d.denoise_enabled))
+        .catch(() => {});
     } catch (e) {
       profileResult = `应用失败：${e}`;
     } finally {
@@ -119,14 +161,23 @@
     }
   }
 
-  /** 保存当前状态为新配方。 */
-  async function saveCurrentAsProfile() {
-    const name = prompt("配方名称：");
-    if (!name || !name.trim()) return;
+  async function openSaveProfileForm() {
+    savingFormOpen = true;
+    pendingDeleteName = null;
+    await tick();
+    saveInputEl?.focus();
+  }
+
+  async function submitSaveProfile() {
+    const name = savingDraftName.trim();
+    if (!name || profileBusy) return;
     profileBusy = true;
     try {
-      const path = await api.saveProfile(name.trim());
+      const path = await api.saveProfile(name);
       profileResult = `已保存到 ${path}`;
+      activeProfile = name;
+      savingDraftName = "";
+      savingFormOpen = false;
       await reloadProfiles();
     } catch (e) {
       profileResult = `保存失败：${e}`;
@@ -135,10 +186,9 @@
     }
   }
 
-  /** 删除用户配方。 */
-  async function removeProfile(name: string) {
-    if (!confirm(`删除配方「${name}」？`)) return;
+  async function confirmRemoveProfile(name: string) {
     profileBusy = true;
+    pendingDeleteName = null;
     try {
       await api.deleteProfile(name);
       if (activeProfile === name) activeProfile = null;
@@ -151,12 +201,6 @@
     }
   }
 
-  /**
-   * 同步系统当前默认设备与音量。
-   *
-   * ★ 这是「双向同步」的关键：用户在 Windows 设置里改了默认设备，
-   *   Submixr 的下拉框要在 1 秒内跟上，否则用户会看到不一致的状态。
-   */
   async function syncSystemState() {
     try {
       const [dOut, dIn] = await Promise.all([api.getDefaultOutput(), api.getDefaultInput()]);
@@ -164,7 +208,6 @@
       defInId = dIn;
 
       if (dOut) {
-        // 拖动中不覆盖音量，否则滑块会被同步值抢回去（手感问题）
         const [v, m] = await Promise.all([
           api.getEndpointVolume(dOut).catch(() => null),
           api.getEndpointMute(dOut).catch(() => null),
@@ -176,36 +219,23 @@
         inMuted = await api.getEndpointMute(dIn).catch(() => false);
       }
     } catch {
-      /* 同步失败不打断 UI */
+      /* 同步失败不打断界面 */
     }
   }
 
-  // ---- 数据加载（**不是**每帧！）----
   async function reload() {
     try {
-      // ⚠ 只用零 WASAPI 开销的接口：list_apps 读会话快照（Rust 侧 2s 枚举一次）
       const a = await api.listApps();
       apps = a;
       loadError = null;
       await syncSystemState();
 
-      // 引导状态跟随后端真相（双向同步）
-      //
-      // # 为什么放在 reload 里而不是只在挂载时拉一次
-      //
-      // 挂载时拉一次是**单向**的（M9 修的真实 bug）：
-      // `if (!done) showOnboarding = true;` 一旦置 true 就再无代码改回。
-      // 后果：引导完成后覆盖层不消失，`--ui-audit` 永远截到引导页。
-      //
-      // 放进每秒的 reload 后，无论 Rust 侧何时把状态改成 completed
-      // （用户点完成 / 审查模式主动跳过），1 秒内都会收敛到正确值。
-      //
-      // 成本：一次布尔 IPC/秒。相比每秒已有的 list_apps + 音量读回，
-      // 可忽略。
       api
         .onboardingCompleted()
         .then((done) => {
-          showOnboarding = !done;
+          if (!manualOnboarding) {
+            showOnboarding = !done;
+          }
         })
         .catch(() => {});
     } catch (e) {
@@ -213,7 +243,6 @@
     }
   }
 
-  /** 重新枚举设备（只在打开面板/点刷新时调，会做 WASAPI 枚举） */
   async function refreshEndpoints() {
     try {
       const [o, i] = await Promise.all([api.listOutputEndpoints(), api.listInputEndpoints()]);
@@ -224,23 +253,6 @@
     }
   }
 
-  // ---- M11：重新检测应用（真枚举，不是读快照）----
-  /** 正在检测（防重复点击） */
-  let redetecting = $state(false);
-
-  /**
-   * 主动让 Rust 侧**重新枚举音频会话**，再拉快照。
-   *
-   * # 为什么不能只调 `reload()`
-   *
-   * `reload()` 走的是 `list_apps` —— 它读的是**已有的会话快照**
-   * （Rust 侧每 2 秒自己枚举一次，零 WASAPI 开销）。
-   * 所以「重新检测应用」按钮旧实现只是**把同一份旧快照又读了一遍**，
-   * 用户点了之后立刻新开的播放器仍然不出现 —— 这就是"点了没反应"。
-   *
-   * `refresh_sessions` 才是真的触发一次全量枚举（实测约 6.6ms），
-   * 然后返回活跃会话数。这才是"重新检测"该做的事。
-   */
   async function redetectApps() {
     if (redetecting) return;
     redetecting = true;
@@ -258,16 +270,12 @@
     }
   }
 
-  // ---- M8：各操作 ----
-
-  /** 切换系统默认输出设备 */
   async function onSelectOutput(e: Event) {
     const id = (e.currentTarget as HTMLSelectElement).value;
     if (!id || id === defOutId) return;
     busy = true;
     actionError = null;
     try {
-      // 后端返回**读回值**：用它更新 UI，而不是假设成功
       defOutId = await api.setDefaultOutput(id);
       await syncSystemState();
     } catch (err) {
@@ -277,7 +285,6 @@
     }
   }
 
-  /** 切换系统默认输入设备 */
   async function onSelectInput(e: Event) {
     const id = (e.currentTarget as HTMLSelectElement).value;
     if (!id || id === defInId) return;
@@ -293,16 +300,12 @@
     }
   }
 
-  // ---- 主音量：防抖 ----
-  //
-  // ⚠ 拖动中每帧调用会以 60Hz 穿越 COM 边界（实测会把 UI 线程拖慢）。
-  //   用 80ms 防抖：拖动时只在停顿后发一次，松手（change）立即发最后值。
   let isDragging = false;
   let volTimer: ReturnType<typeof setTimeout> | null = null;
 
   function onVolumeInput(e: Event) {
     const v = Number((e.currentTarget as HTMLInputElement).value) / 100;
-    outVolume = v; // 本地立即反馈，保证滑块跟手
+    outVolume = v;
     isDragging = true;
     if (volTimer) clearTimeout(volTimer);
     volTimer = setTimeout(() => void commitVolume(v), 80);
@@ -317,13 +320,12 @@
   async function commitVolume(v: number) {
     if (!defOutId) return;
     try {
-      outVolume = await api.setEndpointVolume(defOutId, v); // 用读回值校正
+      outVolume = await api.setEndpointVolume(defOutId, v);
     } catch (err) {
       actionError = `设置音量失败：${err}`;
     }
   }
 
-  /** 静音/取消静音默认输出 */
   async function toggleMute() {
     if (!defOutId) return;
     try {
@@ -333,7 +335,6 @@
     }
   }
 
-  /** 闭麦/取消闭麦默认输入 */
   async function toggleMicMute() {
     if (!defInId) return;
     try {
@@ -343,7 +344,6 @@
     }
   }
 
-  /** AI 降噪开关（走 M5 已有的 DSP 设置） */
   async function toggleDenoise() {
     try {
       const cur = await api.getDspSettings();
@@ -353,62 +353,33 @@
     }
   }
 
+  // 主状态 1s 受控轮询 + 首屏挂载加载
   $effect(() => {
-    reload();
+    void reload();
     void refreshEndpoints();
     api.probeSystemAudio().then((s) => (sysAudio = s)).catch(() => {});
     api.getDspSettings().then((d) => (denoiseOn = d.denoise_enabled)).catch(() => {});
-    // 首次配置是否需要引导
-    //
-    // ★ 必须**双向**同步这个状态（M9 修的真实 bug）
-    //
-    // 原来是单向的：`if (!done) showOnboarding = true;`
-    // 一旦置为 true 就再没有代码把它改回 false。
-    //
-    // 后果：
-    // 1. 引导完成后覆盖层不会消失（用户要重开程序才看到主界面）
-    // 2. `--ui-audit` 截到的永远是引导页，审查 agent 看不到真实主界面
-    //
-    // 改为每次都按后端真实值同步，两个方向都对。
     api.onboardingCompleted().then((done) => {
       showOnboarding = !done;
     });
-    // ⚠ 必须用「可见性门控」的定时器：窗口隐藏时完全停表。
-    //   裸 setInterval 在隐藏窗口里照样跑（实测常驻 CPU 0.078% → 10.3%）。
     const stop = gatedInterval(reload, 1000);
     return stop;
   });
 
-  // ---- 电平帧：由 `telemetry.ts` 模块级轮询写入普通对象 ----
-  //
-  // ★ 这里**故意没有任何峰值状态**。
-  //
-  // 原实现是 `let outPeak = $state(0)` + 每帧 `outPeak = f.outputPeak`：
-  // 60Hz 写 `$state` 会让 Svelte 重算 `$derived` 并对整棵组件树做 DOM diff
-  // —— `MeterBar.svelte` 文件头记录的实测后果是 **104% 单核**。
-  // 只是因为峰值恒为 0 时 diff 无变化，这个 bug 一直被掩盖。
-  //
-  // 现在：数据进 `meterStore`（普通对象），`MeterBar` 自己 `onTick` 读并发
-  // 直写 `element.style`。**两者都不经过响应式系统**。
-  //
-  // 轮询本身也搬进了 `telemetry.ts`（`ingestMeterFrame`），
-  // 避免「多个消费者各自轮询」把 IPC 打爆。
+  // 20Hz 二进制电平采样（POLL_MS = 50 锁死契约，不可升至 60Hz）
   $effect(() => {
-    // 受可见性门控：窗口隐藏时完全停表（铁律：隐藏态 CPU 红线）
     const stop = gatedInterval(() => {
-      api.pollMeter().then(ingestMeterFrame).catch(() => {
-        /* 轮询失败不影响 UI */
-      });
+      api.pollMeter().then(ingestMeterFrame).catch(() => {});
     }, POLL_MS);
     return stop;
   });
 
-  // 性能自证（每 5s 刷一次显示）
+  // 5s 轻量遥测状态自证
   $effect(() => {
     const stop = gatedInterval(async () => {
       try {
         const p = await api.getPerf();
-        perf = `fps ${(window as any).__fps ?? 0} · 帧 ${p.telemetry.frames_sent}`;
+        perf = `${(window as unknown as { __fps?: number }).__fps ?? 0} fps · ${p.telemetry.frames_sent}`;
       } catch {
         /* ignore */
       }
@@ -417,6 +388,7 @@
   });
 
   async function onOnboardingDone(ms: number) {
+    manualOnboarding = false;
     showOnboarding = false;
     await reload();
     console.info(`[onboarding] 耗时 ${ms}ms`);
@@ -426,182 +398,266 @@
 </script>
 
 <div class="flex h-full w-full overflow-hidden">
-  <!-- ===================== 主区 380px ===================== -->
-  <div class="flex w-[380px] shrink-0 flex-col">
+  <!-- 主浮窗固定 380px 栏 -->
+  <div class="flex w-[380px] shrink-0 flex-col" data-testid="main-panel">
     {#if showOnboarding}
-      <Onboarding onDone={onOnboardingDone} />
+      <Onboarding
+        onDone={onOnboardingDone}
+        onCancel={() => {
+          manualOnboarding = false;
+          showOnboarding = false;
+          void reload();
+        }}
+      />
     {:else}
-      <!-- 顶部主设备区 -->
-      <header class="popover-header px-3 pt-2.5 pb-2">
-        <!-- 控制面不可用提示（必须说清原因，不能静默灰显） -->
+      <!-- 顶部控制甲板：极简品牌身份行 + 系统输出/麦克风控制 -->
+      <header class="popover-header px-3 pt-2 pb-1.5">
+        <!-- 品牌识别行（Wayfinding） -->
+        <div class="mb-1.5 flex items-center justify-between gap-2">
+          <div class="flex min-w-0 items-center gap-2">
+            <BrandMark size={18} />
+            <span class="brand-name">Submixr</span>
+            <span
+              class="chip"
+              class:chip-success={hubStatus === "active"}
+              class:chip-danger={hubStatus === "muted"}
+              class:chip-warning={hubStatus === "heal"}
+              class:chip-neutral={hubStatus === "idle"}
+            >
+              <StatusBadgeIcon status={hubStatus} size={11} />
+              <span>{hubStatusLabel}</span>
+            </span>
+          </div>
+
+          <div class="flex items-center gap-1">
+            <button
+              type="button"
+              class="btn btn-ghost btn-icon"
+              data-testid="theme-toggle"
+              onclick={() => toggleTheme()}
+              title={theme === "dark" ? "切换为浅色主题" : "切换为深色主题"}
+              aria-label="切换浅色或深色主题"
+            >
+              <UiIcon name={theme === "dark" ? "sun" : "moon"} size={14} />
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-icon"
+              data-testid="onboarding-trigger"
+              onclick={() => {
+                manualOnboarding = true;
+                showOnboarding = true;
+              }}
+              title="重新进入快速配置引导"
+              aria-label="重新进入引导"
+            >
+              <UiIcon name="help" size={14} />
+            </button>
+          </div>
+        </div>
+
+        <!-- 系统控制面不可用提示 -->
         {#if sysAudio && !sysAudio.available}
-          <div class="mb-1.5 rounded-md border px-2 py-1 notice-warn">
-            <p class="text-[var(--text-2xs)] leading-snug notice-warn-text">
-              默认设备切换不可用：{sysAudio.reason ?? "系统接口未响应"}<br />
-              应用音量、分路增益、EQ 不受影响。
+          <div class="mb-1.5 rounded-lg border px-2.5 py-1.5 notice-warn">
+            <p class="text-[length:var(--text-2xs)] leading-snug notice-warn-text">
+              默认设备切换不可用：{sysAudio.reason ?? "系统接口未响应"}；应用音量、分路增益与 EQ 不受影响。
             </p>
           </div>
         {/if}
 
-        <!-- 操作错误提示（不静默吞掉） -->
+        <!-- 操作错误信息（不静默吞掉） -->
         {#if actionError}
-          <div class="mb-1.5 flex items-start gap-1 rounded-md border px-2 py-1"
-               style:border-color="rgb(255 59 48 / 0.3)"
-               style:background="var(--color-danger-soft)">
-            <p class="flex-1 text-[var(--text-2xs)] leading-snug" style:color="var(--color-danger)">
+          <div class="mb-1.5 flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 notice-danger">
+            <UiIcon name="warning" size={12} class="mt-0.5 shrink-0 notice-danger-text" />
+            <p class="flex-1 text-[length:var(--text-2xs)] leading-snug notice-danger-text">
               {actionError}
             </p>
             <button
-              class="btn btn-ghost btn-sm shrink-0 p-0"
+              type="button"
+              class="btn btn-ghost btn-icon h-4 w-4 shrink-0"
               onclick={() => (actionError = null)}
-              aria-label="关闭错误提示">✕</button>
+              aria-label="关闭错误提示"
+            >
+              <UiIcon name="close" size={11} />
+            </button>
           </div>
         {/if}
 
-        <!-- ★ 默认输出设备（真的改 Windows 系统默认） -->
-        <div class="flex items-center gap-1.5">
-          <select
-            class="selx"
-            aria-label="系统默认输出设备"
-            value={defOutId ?? ""}
-            disabled={busy || (sysAudio !== null && !sysAudio.available)}
-            onchange={onSelectOutput}
-          >
-            {#if !defOutId}
-              <option value="">（无输出设备）</option>
-            {/if}
-            {#each outputs as o (o.endpoint_id)}
-              <option value={o.endpoint_id}>{o.friendly_name}</option>
-            {/each}
-          </select>
+        <!-- 系统默认输出分组卡片 -->
+        <div class="deck-group">
+          <div class="flex items-center gap-1.5">
+            <DeviceIcon
+              kind={inferDeviceKind(currentOutLabel)}
+              size={15}
+              class="text-[var(--color-accent-hover)]"
+            />
+            <select
+              class="selx"
+              aria-label="系统默认输出设备"
+              value={defOutId ?? ""}
+              disabled={busy || (sysAudio !== null && !sysAudio.available)}
+              onchange={onSelectOutput}
+            >
+              {#if !defOutId}
+                <option value="">（无输出设备）</option>
+              {/if}
+              {#each outputs as o (o.endpoint_id)}
+                <option value={o.endpoint_id}>{o.friendly_name}</option>
+              {/each}
+            </select>
 
-          <button
-            class="btn btn-ghost btn-sm"
-            class:mute-on={outMuted}
-            onclick={toggleMute}
-            disabled={!defOutId}
-            title={outMuted ? "取消静音" : "静音"}
-            aria-label={outMuted ? "取消静音" : "静音"}
-          >
-            {outMuted ? "🔇" : "🔊"}
-          </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-icon shrink-0"
+              class:mute-on={outMuted}
+              onclick={toggleMute}
+              disabled={!defOutId}
+              title={outMuted ? "取消静音" : "全局静音"}
+              aria-label={outMuted ? "取消静音" : "静音"}
+            >
+              <UiIcon name={outMuted ? "volume-off" : "volume-on"} size={14} />
+            </button>
+          </div>
+
+          <div class="mt-1.5 flex items-center gap-2">
+            <input
+              type="range"
+              class="rng min-w-0 flex-1"
+              min="0"
+              max="100"
+              value={volPct}
+              disabled={!defOutId || outMuted}
+              oninput={onVolumeInput}
+              onchange={onVolumeCommit}
+              aria-label="系统主音量"
+            />
+            <span class="tnum w-8 shrink-0 text-right text-[length:var(--text-xs)] font-medium"
+                  style:color="var(--text-secondary)">
+              {volPct}%
+            </span>
+          </div>
+
+          <div class="mt-1.5">
+            <MeterBar source="output" height={3} tone="output" />
+          </div>
         </div>
 
-        <!-- ★ 主音量（端点级，真的生效） -->
-        <div class="mt-1.5 flex items-center gap-2">
-          <input
-            type="range"
-            class="rng min-w-0 flex-1"
-            min="0"
-            max="100"
-            value={volPct}
-            disabled={!defOutId || outMuted}
-            oninput={onVolumeInput}
-            onchange={onVolumeCommit}
-            aria-label="系统主音量"
-          />
-          <span class="text-[var(--text-2xs)] tabular-nums w-8 text-right"
-                style:color="var(--text-tertiary)">{volPct}%</span>
-        </div>
+        <!-- 系统默认麦克风 + AI 降噪分组卡片 -->
+        <div class="deck-group mt-1.5">
+          <div class="flex items-center gap-1.5">
+            <DeviceIcon
+              kind={inferDeviceKind(currentInLabel)}
+              size={15}
+              class="text-[var(--color-success-text)]"
+            />
+            <select
+              class="selx"
+              aria-label="系统默认麦克风"
+              value={defInId ?? ""}
+              disabled={busy || (sysAudio !== null && !sysAudio.available)}
+              onchange={onSelectInput}
+            >
+              {#if !defInId}
+                <option value="">（无输入设备）</option>
+              {/if}
+              {#each inputs as i (i.endpoint_id)}
+                <option value={i.endpoint_id}>{i.friendly_name}</option>
+              {/each}
+            </select>
 
-        <!-- 3px 输出电平条 -->
-        <div class="mt-1.5">
-          <MeterBar source="output" height={3} tone="output" />
-        </div>
+            <button
+              type="button"
+              class="btn btn-ghost btn-icon shrink-0"
+              class:mute-on={inMuted}
+              onclick={toggleMicMute}
+              disabled={!defInId}
+              title={inMuted ? "取消闭麦" : "闭麦"}
+              aria-label={inMuted ? "取消闭麦" : "闭麦"}
+            >
+              <UiIcon name={inMuted ? "mic-off" : "mic-on"} size={14} />
+            </button>
 
-        <!-- 麦克风区 -->
-        <div class="mt-2 flex items-center gap-1.5">
-          <select
-            class="selx"
-            aria-label="系统默认麦克风"
-            value={defInId ?? ""}
-            disabled={busy || (sysAudio !== null && !sysAudio.available)}
-            onchange={onSelectInput}
-          >
-            {#if !defInId}
-              <option value="">（无输入设备）</option>
-            {/if}
-            {#each inputs as i (i.endpoint_id)}
-              <option value={i.endpoint_id}>{i.friendly_name}</option>
-            {/each}
-          </select>
+            <div class="flex shrink-0 items-center gap-1.5 pl-0.5" title="AI 降噪（虚拟麦克风链路）">
+              <span class="text-[length:var(--text-2xs)] font-medium" style:color="var(--text-tertiary)">
+                降噪
+              </span>
+              <button
+                type="button"
+                class="swx"
+                role="switch"
+                aria-checked={denoiseOn}
+                aria-label="AI 降噪"
+                onclick={toggleDenoise}
+              ></button>
+            </div>
+          </div>
 
-          <button
-            class="btn btn-ghost btn-sm"
-            class:mute-on={inMuted}
-            onclick={toggleMicMute}
-            disabled={!defInId}
-            title={inMuted ? "取消闭麦" : "闭麦"}
-            aria-label={inMuted ? "取消闭麦" : "闭麦"}
-          >
-            {inMuted ? "🎤✕" : "🎤"}
-          </button>
-
-          <!-- ★ 降噪开关：从文字按钮改为 iOS switch（审查 P1-2 的直接修法） -->
-          <button
-            class="swx"
-            role="switch"
-            aria-checked={denoiseOn}
-            aria-label="AI 降噪"
-            onclick={toggleDenoise}
-            title="AI 降噪（用到虚拟麦克风链路）"
-          ></button>
-        </div>
-
-        <div class="mt-1.5">
-          <MeterBar source="mic" height={3} tone="mic" />
+          <div class="mt-1.5">
+            <MeterBar source="mic" height={3} tone="mic" />
+          </div>
         </div>
       </header>
 
-      <!-- 中部应用列表 -->
-      <main class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <!-- 中部应用会话流（带柔隐边缘遮罩） -->
+      <main class="scroll-fade-bottom min-h-0 flex-1 overflow-y-auto px-3 pt-2 pb-3">
         {#if loadError}
-          <p class="rounded-md border px-2 py-1.5 text-[var(--text-2xs)] notice-warn notice-warn-text">
+          <p class="rounded-lg border px-2.5 py-2 text-[length:var(--text-2xs)] notice-warn notice-warn-text">
             {loadError}
           </p>
         {:else if apps.length === 0}
-          <!--
-            ★ 审查 P2-2 / P2-3：
-            原空状态只有一行 2.32:1 的灰字，既看不清也没有任何可做的动作。
-            现在给：图标 + 主文案（AA 达标）+ 说明 + 两个引导动作。
-          -->
-          <div class="empty-state">
+          <div class="empty-state card" data-testid="empty-state">
             <div class="empty-state-glyph">
-              <svg viewBox="0 0 48 48" width="34" height="34" fill="none" aria-hidden="true">
-                <rect x="5" y="8" width="17" height="32" rx="5"
-                      stroke="currentColor" stroke-width="1.8" stroke-opacity="0.45"/>
-                <path d="M11 20h5M11 26h5M11 32h5" stroke="currentColor"
-                      stroke-width="1.8" stroke-linecap="round" stroke-opacity="0.28"/>
-                <path d="M27 20h16M27 28h16M27 36h16" stroke="currentColor"
-                      stroke-width="1.8" stroke-linecap="round" stroke-opacity="0.22"/>
-                <circle cx="34" cy="20" r="3.2" fill="currentColor"/>
-                <circle cx="30" cy="28" r="3.2" fill="currentColor" fill-opacity="0.55"/>
-                <circle cx="37" cy="36" r="3.2" fill="currentColor" fill-opacity="0.3"/>
-              </svg>
+              <HarmonicGlyph size={32} />
             </div>
             <p class="empty-state-title">还没有应用在发声</p>
             <p class="empty-state-body">
-              打开任意播放器或网页视频，它一出声就会自动出现在这里。
+              打开音乐播放器、游戏或网页视频，音频流会在数秒内自动出现在此处。
             </p>
 
-            {#if outputs.length >= 2}
+            <div class="mt-2.5 flex w-full flex-col gap-1.5">
+              {#if outputs.length >= 2}
+                <button
+                  type="button"
+                  class="btn btn-primary w-full"
+                  onclick={onToggleDrawer}
+                  title="选择需要同时同步出声的多台设备"
+                >
+                  <UiIcon name="multi-split" size={14} />
+                  <span>开启多设备同播</span>
+                </button>
+              {/if}
               <button
-                class="btn btn-primary btn-sm mt-2.5 w-full"
-                onclick={onToggleDrawer}
-                title="选择要把声音同时送到哪几台设备"
+                type="button"
+                class="btn btn-secondary w-full"
+                onclick={redetectApps}
+                disabled={redetecting}
               >
-                ⊕ 让两个都出声
+                <UiIcon name="refresh" size={13} />
+                <span>{redetecting ? "检测中…" : "重新检测应用"}</span>
               </button>
-            {/if}
-            <button class="btn btn-secondary btn-sm mt-1 w-full" onclick={redetectApps}>
-              {redetecting ? "检测中…" : "重新检测应用"}
-            </button>
+            </div>
           </div>
         {:else}
-          <div class="space-y-1">
+          <div class="mb-1.5 flex items-center justify-between px-0.5">
+            <span class="text-[length:var(--text-2xs)] font-semibold uppercase tracking-wider"
+                  style:color="var(--text-tertiary)">
+              活跃应用（<span class="tnum">{apps.length}</span>）
+            </span>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm py-0.5 px-1.5"
+              onclick={redetectApps}
+              disabled={redetecting}
+              title="主动刷新活跃音频会话"
+            >
+              <UiIcon name="refresh" size={11} />
+              <span>{redetecting ? "检测中" : "刷新"}</span>
+            </button>
+          </div>
+          <div class="space-y-2">
             {#each apps as row (row.hash)}
               <AppCard
-                row={row}
+                {row}
                 {outputs}
                 defaultOutputId={defOutId}
                 onChanged={reload}
@@ -613,116 +669,182 @@
       </main>
 
       <!-- 底部工具栏 -->
-      <footer class="relative flex items-center gap-1 border-t px-2.5 py-1.5"
-              style:border-color="var(--border-subtle)">
+      <footer class="footer-bar relative flex items-center gap-1.5 px-3 py-1.5"
+              bind:this={profileMenuWrapEl}>
         <button
-          class="btn btn-ghost btn-sm"
+          type="button"
+          class="btn btn-secondary btn-sm max-w-[138px]"
           class:is-on={profileMenuOpen}
+          data-testid="profile-trigger"
           onclick={toggleProfileMenu}
-          title="快速切换配方"
+          title="快速切换或保存音频配方"
+          aria-expanded={profileMenuOpen}
         >
-          配方{activeProfile ? ` · ${activeProfile}` : ""}
+          <UiIcon name="layers" size={12} />
+          <span class="truncate">配方{activeProfile ? ` · ${activeProfile}` : ""}</span>
         </button>
 
-        <!-- 性能自证：默认极淡，但对比度仍 ≥3:1（不承载关键信息） -->
-        <span class="min-w-0 flex-1 truncate text-center text-[var(--text-2xs)] tabular-nums"
+        <span class="tnum min-w-0 flex-1 truncate text-center text-[length:var(--text-2xs)]"
               style:color="var(--text-quaternary)">
           {perf}
         </span>
 
         <button
-          class="btn btn-ghost btn-sm"
-          onclick={() => (showOnboarding = true)}
-          title="重新走一遍引导"
-          aria-label="重新走一遍引导"
-        >
-          ?
-        </button>
-
-        <button
-          class="btn btn-secondary btn-sm"
+          type="button"
+          class="btn btn-secondary btn-sm shrink-0"
+          data-testid="drawer-toggle"
           onclick={onToggleDrawer}
-          title={drawerOpen ? "收起路由抽屉" : "展开路由抽屉"}
+          title={drawerOpen ? "收起路由与 DSP 抽屉" : "展开路由与 DSP 抽屉"}
           aria-expanded={drawerOpen}
         >
-          {drawerOpen ? "<<" : ">>"}
+          <span>{drawerOpen ? "收起" : "路由与 DSP"}</span>
+          <UiIcon name={drawerOpen ? "chevron-left" : "chevron-right"} size={12} />
         </button>
 
-        <!--
-          配方菜单（M9）：向上弹出
-
-          # 为什么不改动窗口高度
-
-          浮窗高度是固定的 420（tauri.conf.json）。菜单用 absolute 定位 +
-          向上展开 + max-h 滚动，不改变布局，也就不影响 --ui-audit 的截图。
-
-          # 为什么点一下要真的有事发生
-
-          这是 M8 遗留的最后一个摆设按钮。现在点了会：
-          列出配方 → 点击应用 → **显示后端逐项读回的文本**
-        -->
+        <!-- 单层高不透明配方菜单（已清除第二层 backdrop-filter，锚定左下角弹出） -->
         {#if profileMenuOpen}
-          <div class="profile-menu absolute bottom-full left-2 z-20 mb-1 w-[300px]">
-            <div class="mb-1 flex items-center justify-between px-1">
-              <span class="text-[var(--text-2xs)] font-semibold"
-                    style:color="var(--text-tertiary)">切换配方</span>
+          <div class="profile-menu absolute bottom-full left-3 z-20 mb-1.5 w-[316px]"
+               data-testid="profile-menu">
+            <div class="mb-1.5 flex shrink-0 items-center justify-between px-1">
+              <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-secondary)">
+                场景配方
+              </span>
               <button
-                class="btn btn-ghost btn-sm p-0"
+                type="button"
+                class="btn btn-ghost btn-icon h-5 w-5"
                 onclick={() => (profileMenuOpen = false)}
-                aria-label="关闭配方菜单">✕</button>
+                aria-label="关闭配方菜单"
+              >
+                <UiIcon name="close" size={11} />
+              </button>
             </div>
 
             {#if profileBusy}
-              <p class="px-1 py-2 text-center text-[var(--text-2xs)]"
-                 style:color="var(--text-quaternary)">处理中…</p>
+              <p class="px-1 py-2 text-center text-[length:var(--text-2xs)]" style:color="var(--text-quaternary)">
+                正在应用配置…
+              </p>
             {:else if profiles.length === 0}
-              <p class="px-1 py-2 text-center text-[var(--text-2xs)]"
-                 style:color="var(--text-quaternary)">没有可用配方</p>
+              <p class="px-1 py-2 text-center text-[length:var(--text-2xs)]" style:color="var(--text-quaternary)">
+                没有可用配方
+              </p>
             {:else}
-              <div class="max-h-[220px] overflow-y-auto">
-                {#each profiles as p}
-                  <div class="group flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-[var(--surface-inset)]">
+              <div class="min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-0.5">
+                {#each profiles as p (p.name)}
+                  <div class="profile-item group flex items-center gap-1.5 rounded-lg px-2 py-1.5"
+                       class:profile-item-active={activeProfile === p.name}>
                     <button
+                      type="button"
                       class="min-w-0 flex-1 text-left"
+                      data-testid="profile-item"
                       onclick={() => applyProfile(p.name)}
                       title={p.description}
                     >
-                      <span
-                        class="block truncate text-[var(--text-2xs)]"
-                        style:color={activeProfile === p.name ? "var(--color-accent-hover)" : "var(--text-primary)"}
-                      >
-                        {p.name}{activeProfile === p.name ? " ✓" : ""}
-                      </span>
-                      <span class="block truncate text-[8.5px]" style:color="var(--text-tertiary)">
+                      <div class="flex items-center gap-1.5">
+                        <span
+                          class="truncate text-[length:var(--text-xs)] font-medium"
+                          style:color={activeProfile === p.name ? "var(--color-accent-hover)" : "var(--text-primary)"}
+                        >
+                          {p.name}
+                        </span>
+                        {#if activeProfile === p.name}
+                          <UiIcon name="check" size={12} class="shrink-0 text-[var(--color-accent-hover)]" />
+                        {/if}
+                      </div>
+                      <span class="block truncate text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
                         {p.description}
                       </span>
                     </button>
+
+                    <!-- 自定义配方双步内联确认删除（内建配方禁止删除） -->
                     {#if !p.is_builtin}
-                      <button
-                        class="shrink-0 text-[var(--text-2xs)] opacity-0 group-hover:opacity-100"
-                        style:color="var(--text-quaternary)"
-                        onclick={() => removeProfile(p.name)}
-                        title="删除此配方"
-                      >✕</button>
+                      {#if pendingDeleteName === p.name}
+                        <div class="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            class="btn btn-danger btn-sm py-0.5 px-1.5"
+                            onclick={() => confirmRemoveProfile(p.name)}
+                          >
+                            确认
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-ghost btn-sm py-0.5 px-1.5"
+                            onclick={() => (pendingDeleteName = null)}
+                          >
+                            取消
+                          </button>
+                        </div>
+                      {:else}
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-icon h-6 w-6 shrink-0 opacity-65 hover:opacity-100"
+                          onclick={() => (pendingDeleteName = p.name)}
+                          title="删除此自定义配方"
+                          aria-label="删除配方 {p.name}"
+                        >
+                          <UiIcon name="trash" size={12} />
+                        </button>
+                      {/if}
                     {/if}
                   </div>
                 {/each}
               </div>
             {/if}
 
-            <div class="mt-1 border-t pt-1" style:border-color="var(--border-subtle)">
-              <button
-                class="btn btn-ghost btn-sm w-full justify-start"
-                onclick={saveCurrentAsProfile}
-              >
-                ＋ 保存当前状态为配方…
-              </button>
+            <!-- 原地内联保存配方表单（替代原生 prompt） -->
+            <div class="mt-1.5 shrink-0 border-t pt-1.5" style:border-color="var(--border-subtle)">
+              {#if !savingFormOpen}
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm w-full justify-start"
+                  onclick={openSaveProfileForm}
+                  data-testid="profile-save-trigger"
+                >
+                  <UiIcon name="plus" size={12} />
+                  <span>保存当前状态为新配方…</span>
+                </button>
+              {:else}
+                <div class="flex items-center gap-1.5 px-0.5">
+                  <input
+                    bind:this={saveInputEl}
+                    bind:value={savingDraftName}
+                    type="text"
+                    class="inpx min-w-0 flex-1 py-1"
+                    placeholder="输入配方名称"
+                    onkeydown={(e) => {
+                      if (e.key === "Enter") void submitSaveProfile();
+                      else if (e.key === "Escape") {
+                        savingFormOpen = false;
+                        savingDraftName = "";
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm shrink-0"
+                    disabled={!savingDraftName.trim() || profileBusy}
+                    onclick={submitSaveProfile}
+                  >
+                    保存
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm shrink-0"
+                    onclick={() => {
+                      savingFormOpen = false;
+                      savingDraftName = "";
+                    }}
+                  >
+                    取消
+                  </button>
+                </div>
+              {/if}
             </div>
 
-            <!-- 应用结果：朴实的多行文本，逐项读回结果直接给用户看 -->
+            <!-- 应用结果：逐项读回多行文本完整展示 -->
             {#if profileResult}
               <pre
-                class="mt-1 max-h-[140px] overflow-y-auto whitespace-pre-wrap rounded-md p-1.5 text-[8.5px] leading-snug"
+                class="tnum mt-1.5 max-h-[78px] shrink-0 overflow-y-auto whitespace-pre-wrap rounded-lg p-2 text-[length:var(--text-2xs)] leading-snug"
                 style:background="var(--surface-inset)"
                 style:color="var(--text-secondary)"
               >{profileResult}</pre>
@@ -735,61 +857,100 @@
 </div>
 
 <style>
-  /* 顶部主设备区：与下方应用列表之间用一条极细分隔线分段 */
   .popover-header {
     border-bottom: 1px solid var(--border-subtle);
   }
 
-  /* ── 空状态（审查 P2-2 / P2-3）─────────────────────────────
-   * 原来只有一行 2.32:1 的灰字，既看不见也没有出路。
-   * 现在是：品类图标 + 主文案 + 说明 + 主/次两个动作。 */
+  .brand-name {
+    font-size: var(--text-base);
+    font-weight: 660;
+    letter-spacing: var(--tracking-tight);
+    color: var(--text-primary);
+  }
+
+  .deck-group {
+    padding: 5.5px 8px;
+    border: 1px solid var(--border-subtle);
+    border-top-color: var(--border-highlight);
+    border-radius: var(--radius-card);
+    background: var(--surface-card);
+    box-shadow: var(--shadow-card);
+  }
+
   .empty-state {
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 22px 14px 18px;
+    padding: 16px 14px 13px;
     text-align: center;
   }
 
   .empty-state-glyph {
-    color: var(--color-accent);
-    opacity: 0.85;
-    margin-bottom: 9px;
+    color: var(--color-accent-hover);
+    margin-bottom: 7px;
   }
 
   .empty-state-title {
-    font-size: var(--text-sm);
-    font-weight: 560;
+    font-size: var(--text-md);
+    font-weight: 620;
     letter-spacing: var(--tracking-tight);
-    color: var(--text-secondary);
+    color: var(--text-primary);
   }
 
   .empty-state-body {
-    margin-top: 4px;
-    font-size: var(--text-2xs);
-    line-height: 1.5;
+    margin-top: 5px;
+    font-size: var(--text-xs);
+    line-height: var(--leading-normal);
     color: var(--text-tertiary);
     max-width: 30ch;
   }
 
-  /* ── 配方浮层 ───────────────────────────────────────── */
+  .footer-bar {
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  /* 单层高不透明浮起菜单（遵循 Apple §12：不叠加第二层 backdrop-filter，锚定左下角入场） */
+  @keyframes menuPopIn {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
   .profile-menu {
-    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 52px);
+    padding: 8px;
     border: 1px solid var(--border-default);
+    border-top-color: var(--border-highlight);
     border-radius: var(--radius-card);
     background: var(--surface-float);
     box-shadow: var(--shadow-float);
-    /* Apple §12：浮层是唯一的第二层毛玻璃，且与窗口的 blur 错开用量 */
-    backdrop-filter: saturate(180%) blur(18px);
-    -webkit-backdrop-filter: saturate(180%) blur(18px);
+    transform-origin: bottom left;
+    animation: menuPopIn var(--dur-normal) var(--ease-apple) both;
   }
 
-  /* 麦克风静音 / 输出静音：静音态用危险色，明确"这是个异常状态" */
+  .profile-item {
+    transition: background-color var(--dur-fast) var(--ease-apple);
+  }
+  .profile-item:hover {
+    background: var(--surface-inset);
+  }
+  .profile-item-active {
+    background: var(--color-accent-softer);
+  }
+
   .mute-on {
-    color: var(--color-danger);
+    color: var(--color-danger-text);
+    background: var(--color-danger-soft);
   }
   .mute-on:hover:not(:disabled) {
-    color: var(--color-danger);
+    color: var(--color-danger-text);
     background: var(--color-danger-soft);
   }
 </style>

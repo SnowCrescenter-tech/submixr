@@ -8,17 +8,21 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
     "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0"
   },
   "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
     "@sveltejs/vite-plugin-svelte": "^5.0.3",
     "@tailwindcss/vite": "^4.1.14",
     "@tauri-apps/cli": "^2.9.0",
     "svelte": "^5.39.0",
+    "svelte-check": "^4.7.8",
     "tailwindcss": "^4.1.14",
+    "typescript": "^5.9.3",
     "vite": "^6.3.6"
   }
 }
