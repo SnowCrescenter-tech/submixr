@@ -1,133 +1,387 @@
 /**
- * 浏览器调试入口（不经过 Tauri 窗口）。
+ * 浏览器调试与无头截图审查专用 Mock IPC 层（仅在无 Tauri 宿主时启用）。
  *
- * # 为什么需要这个
- *
- * Submixr 的界面是 **WebView2 渲染的纯 Web 前端**（Svelte + Tailwind），
- * 但截图很麻烦：
- * - 托盘浮窗默认隐藏
- * - `PrintWindow` 对透明窗口返回黑图
- * - 用屏幕抓取会被其他窗口遮挡
- * - 窗口 `alwaysOnTop` 但 `SetForegroundWindow` 受系统限制
- *
- * 而界面本身**不依赖 Tauri 才能渲染** —— 它只需要 IPC 返回数据。
- * 所以在浏览器里挂一个 **mock IPC 层**，就能：
- * 1. 用 `localhost` 直接看界面
- * 2. 用无头浏览器截图（不受任何窗口遮挡）
- * 3. 快速迭代样式（Vite HMR）
- *
- * # 与真实 IPC 的关系
- *
- * mock 的**数据结构与 `lib/api.ts` 的类型完全一致**（镜像 Rust 的 serde DTO）。
- * 一旦 Rust 侧的 DTO 变了，这里要同步改 —— 否则会掩盖真实问题。
- *
- * **这不改变任何产品代码**：只在 `?mock` 查询参数或独立入口下生效。
+ * 严格遵循与 Rust `#[tauri::command]` 一致的 DTO 结构：
+ * - 物理设备均已过滤 Submixr 自有虚拟设备
+ * - 4 台物理输出设备（A 系统默认 / B / C / D）演示每应用独立多设备路由与热插拔流转
+ * - 全部内部状态实时联动，供交互测试与 Playwright/CDP 视觉回归截图验证
  */
 
 import type {
   AppRow,
+  AppSettings,
+  AppTargetStatus,
   DspSettings,
   EndpointItem,
+  MatrixStatus,
   PerfReport,
+  PhysicalDevice,
   ProfileSummary,
   RouteResult,
   RouteSupport,
   SystemAudioSupport,
 } from "./api";
 
-// ---------------------------------------------------------------------------
-// Mock 数据（结构与 Rust DTO 一一对应）
-// ---------------------------------------------------------------------------
+function svgIconDataUrl(bgHex: string, fgHex: string, glyphPath: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="${bgHex}"/><path d="${glyphPath}" fill="none" stroke="${fgHex}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
 
-/** 构造一个带真实感的应用列表，覆盖各种状态 */
-function mockApps(): AppRow[] {
+const ICON_SPOTIFY = svgIconDataUrl(
+  "#1DB954",
+  "#FFFFFF",
+  "M8 12.5c5.2-1.4 11.4-1 16 1.5M9.5 16.8c4.2-1 9.2-.7 12.8 1.2M11 20.8c3.2-.7 6.8-.5 9.5.9",
+);
+const ICON_DISCORD = svgIconDataUrl(
+  "#5865F2",
+  "#FFFFFF",
+  "M10 11c2.2-1 9.8-1 12 0l1.6 8.2c-2.3 1.7-4.8 2.1-4.8 2.1l-.9-1.8M22 19.2c-1.8.8-10.2.8-12 0l-1.6-8.2c1.1-.5 2.4-.9 3.6-1M13 15.2h.1M19 15.2h.1",
+);
+const ICON_CHROME = svgIconDataUrl(
+  "#2563EB",
+  "#FFFFFF",
+  "M16 16m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M16 12h8.5M12.5 14l-4.2-7.4M16 20l-4.2 7.4",
+);
+const ICON_CLOUDMUSIC = svgIconDataUrl(
+  "#D92D20",
+  "#FFFFFF",
+  "M14 21V9.5l9-2V19M14 21a2.8 2.8 0 1 1-5.6 0a2.8 2.8 0 0 1 5.6 0M23 19a2.8 2.8 0 1 1-5.6 0a2.8 2.8 0 0 1 5.6 0",
+);
+
+const PHYS_A_ID = "{0.0.0.00000000}.{phys-a-desk}";
+const PHYS_B_ID = "{0.0.0.00000000}.{phys-b-headset}";
+const PHYS_C_ID = "{0.0.0.00000000}.{phys-c-tws}";
+const PHYS_D_ID = "{0.0.0.00000000}.{phys-d-hdmi}";
+
+const PHYS_DEVICES: Array<PhysicalDevice & { online: boolean }> = [
+  {
+    endpoint_id: PHYS_A_ID,
+    friendly_name: "桌面有源音箱 A (Realtek High Definition Audio)",
+    format: "48000 Hz / 2ch / Float32",
+    container_id: "{11111111-1111-1111-1111-111111111111}",
+    is_default: true,
+    online: true,
+  },
+  {
+    endpoint_id: PHYS_B_ID,
+    friendly_name: "有线头戴耳机 B (USB-C DAC Audio)",
+    format: "48000 Hz / 2ch / Float32",
+    container_id: "{22222222-2222-2222-2222-222222222222}",
+    is_default: false,
+    online: true,
+  },
+  {
+    endpoint_id: PHYS_C_ID,
+    friendly_name: "无线蓝牙耳机 C (WH-1000XM5 Stereo)",
+    format: "48000 Hz / 2ch / Float32",
+    container_id: "{33333333-3333-3333-3333-333333333333}",
+    is_default: false,
+    online: true,
+  },
+  {
+    endpoint_id: PHYS_D_ID,
+    friendly_name: "显示器 HDMI 音频 D (NVIDIA Output)",
+    format: "48000 Hz / 2ch / Float32",
+    container_id: "{44444444-4444-4444-4444-444444444444}",
+    is_default: false,
+    online: true,
+  },
+];
+
+let defaultOutId = PHYS_A_ID;
+let defaultInId = "{0.0.1.00000000}.{mic-usb}";
+
+const endpointVols = new Map<string, number>([
+  [PHYS_A_ID, 0.78],
+  [PHYS_B_ID, 0.85],
+  [PHYS_C_ID, 0.72],
+  [PHYS_D_ID, 0.65],
+  ["{0.0.1.00000000}.{mic-usb}", 0.9],
+  ["{0.0.1.00000000}.{mic-array}", 0.75],
+]);
+const endpointMutes = new Map<string, boolean>();
+
+function mockInputs(): PhysicalDevice[] {
+  return [
+    {
+      endpoint_id: "{0.0.1.00000000}.{mic-usb}",
+      friendly_name: "电容麦 (Shure MV7 USB Audio)",
+      format: "48000 Hz / 1ch / Float32",
+      container_id: "{55555555-5555-5555-5555-555555555555}",
+      is_default: defaultInId === "{0.0.1.00000000}.{mic-usb}",
+    },
+    {
+      endpoint_id: "{0.0.1.00000000}.{mic-array}",
+      friendly_name: "阵列麦克风 (Realtek High Definition Audio)",
+      format: "48000 Hz / 2ch / Float32",
+      container_id: "{66666666-6666-6666-6666-666666666666}",
+      is_default: defaultInId === "{0.0.1.00000000}.{mic-array}",
+    },
+  ];
+}
+
+interface InternalApp {
+  hash: number;
+  exe_name: string;
+  display_name: string;
+  exe_path: string | null;
+  icon_data_url: string;
+  session_count: number;
+  pid: number;
+  active: boolean;
+  session_volume: number;
+  session_muted: boolean;
+  assigned_cable: number | null;
+  desired: Array<{ endpoint_id: string; label: string; gain: number; delay_ms: number; forceOffline?: boolean }>;
+}
+
+function buildInitialApps(): InternalApp[] {
   return [
     {
       hash: 0xd7a97698,
       exe_name: "Spotify.exe",
-      exe_readable: true,
+      display_name: "Spotify",
+      exe_path: "C:\\Program Files\\Spotify\\Spotify.exe",
+      icon_data_url: ICON_SPOTIFY,
       session_count: 1,
       pid: 12345,
-      routed_endpoint_id: null,
       active: true,
       session_volume: 0.78,
       session_muted: false,
-      multi_out: true,
-      active_labels: ["扬声器 (Submixr Virtual Audio 01)", "U34G2G4R3 (NVIDIA)"],
-      degraded: false,
-      notice: null,
-      branch_gains: [
-        { index: 0, label: "扬声器 (Submixr Virtual Audio 01)", ratio: 1.0, effective: 0.78, delay_ms: 0 },
-        { index: 1, label: "U34G2G4R3 (NVIDIA)", ratio: 0.6, effective: 0.468, delay_ms: 12 },
+      assigned_cable: 0,
+      desired: [
+        { endpoint_id: PHYS_A_ID, label: "桌面有源音箱 A (Realtek High Definition Audio)", gain: 1.0, delay_ms: 0 },
+        { endpoint_id: PHYS_B_ID, label: "有线头戴耳机 B (USB-C DAC Audio)", gain: 0.72, delay_ms: 0 },
       ],
     },
     {
       hash: 0x84eb0b2d,
       exe_name: "Discord.exe",
-      exe_readable: true,
+      display_name: "Discord",
+      exe_path: "C:\\Users\\Demo\\AppData\\Local\\Discord\\Discord.exe",
+      icon_data_url: ICON_DISCORD,
       session_count: 2,
       pid: 23456,
-      routed_endpoint_id: null,
       active: true,
-      session_volume: 1.0,
+      session_volume: 0.92,
       session_muted: false,
-      multi_out: false,
-      active_labels: ["扬声器 (Submixr Virtual Audio 02)"],
-      degraded: false,
-      notice: null,
-      branch_gains: [],
+      assigned_cable: 1,
+      desired: [
+        { endpoint_id: PHYS_B_ID, label: "有线头戴耳机 B (USB-C DAC Audio)", gain: 0.95, delay_ms: 0, forceOffline: true },
+        { endpoint_id: PHYS_C_ID, label: "无线蓝牙耳机 C (WH-1000XM5 Stereo)", gain: 0.85, delay_ms: -12 },
+      ],
     },
     {
       hash: 0x63e374ef,
       exe_name: "chrome.exe",
-      exe_readable: true,
+      display_name: "Google Chrome",
+      exe_path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      icon_data_url: ICON_CHROME,
+      session_count: 3,
+      pid: 34567,
+      active: true,
+      session_volume: 0.65,
+      session_muted: false,
+      assigned_cable: 2,
+      desired: [
+        { endpoint_id: PHYS_B_ID, label: "有线头戴耳机 B (USB-C DAC Audio)", gain: 1.0, delay_ms: 0 },
+        { endpoint_id: PHYS_C_ID, label: "无线蓝牙耳机 C (WH-1000XM5 Stereo)", gain: 0.8, delay_ms: 0 },
+        { endpoint_id: PHYS_D_ID, label: "显示器 HDMI 音频 D (NVIDIA Output)", gain: 0.5, delay_ms: 15 },
+      ],
+    },
+    {
+      hash: 0x41b82901,
+      exe_name: "cloudmusic.exe",
+      display_name: "网易云音乐",
+      exe_path: "C:\\Program Files (x86)\\Netease\\CloudMusic\\cloudmusic.exe",
+      icon_data_url: ICON_CLOUDMUSIC,
       session_count: 1,
-      pid: 0, // 读不到 pid 的场景（管理员进程）
-      routed_endpoint_id: null,
+      pid: 45678,
       active: false,
-      session_volume: 0.35,
-      session_muted: true,
-      multi_out: false,
-      active_labels: [],
-      degraded: false,
-      notice: null,
-      branch_gains: [],
+      session_volume: 0.84,
+      session_muted: false,
+      assigned_cable: null,
+      desired: [],
     },
   ];
 }
 
-function mockOutputs(): EndpointItem[] {
-  return [
-    { endpoint_id: "{0.0.0.00000000}.{aaa}", friendly_name: "扬声器 (Submixr Virtual Audio 01)" },
-    { endpoint_id: "{0.0.0.00000000}.{bbb}", friendly_name: "扬声器 (Submixr Virtual Audio 02)" },
-    { endpoint_id: "{0.0.0.00000000}.{ccc}", friendly_name: "U34G2G4R3 (NVIDIA High Definition Audio)" },
-    { endpoint_id: "{0.0.0.00000000}.{ddd}", friendly_name: "耳机 (Realtek High Definition Audio)" },
-  ];
-}
+let mockAppsState: InternalApp[] = buildInitialApps();
+let emptyOverride = false;
+let workspaceTab: "apps" | "settings" = "apps";
 
-function mockInputs(): EndpointItem[] {
-  return [
-    { endpoint_id: "{0.0.1.00000000}.{xxx}", friendly_name: "麦克风 (Submixr Virtual Audio 01)" },
-    { endpoint_id: "{0.0.1.00000000}.{yyy}", friendly_name: "麦克风阵列 (Realtek High Definition Audio)" },
-  ];
+function resolveAppRow(a: InternalApp): AppRow {
+  const defPhys = PHYS_DEVICES.find((d) => d.endpoint_id === defaultOutId) ?? PHYS_DEVICES[0];
+  if (a.desired.length === 0) {
+    return {
+      hash: a.hash,
+      exe_name: a.exe_name,
+      display_name: a.display_name,
+      exe_readable: true,
+      exe_path: a.exe_path,
+      icon_data_url: a.icon_data_url,
+      session_count: a.session_count,
+      pid: a.pid,
+      routed_endpoint_id: null,
+      active: a.active,
+      session_volume: a.session_volume,
+      session_muted: a.session_muted,
+      multi_out: false,
+      route_mode: "default",
+      assigned_cable: null,
+      active_labels: [defPhys.friendly_name],
+      offline_labels: [],
+      effective_targets: [
+        {
+          endpoint_id: defPhys.endpoint_id,
+          label: defPhys.friendly_name,
+          gain: 1.0,
+          delay_ms: 0,
+          online: true,
+          is_fallback: false,
+        },
+      ],
+      desired_targets: [],
+      degraded: false,
+      notice: null,
+      branch_gains: [],
+    };
+  }
+
+  const effective_targets: AppTargetStatus[] = [];
+  const offline_labels: string[] = [];
+  const desired_targets: AppTargetStatus[] = [];
+
+  for (const t of a.desired) {
+    const dev = PHYS_DEVICES.find((d) => d.endpoint_id === t.endpoint_id);
+    const isOnline = !!dev && dev.online && !t.forceOffline;
+    desired_targets.push({
+      endpoint_id: t.endpoint_id,
+      label: t.label,
+      gain: t.gain,
+      delay_ms: t.delay_ms,
+      online: isOnline,
+      is_fallback: false,
+    });
+    if (isOnline && dev) {
+      effective_targets.push({
+        endpoint_id: dev.endpoint_id,
+        label: dev.friendly_name,
+        gain: t.gain,
+        delay_ms: t.delay_ms,
+        online: true,
+        is_fallback: false,
+      });
+    } else {
+      offline_labels.push(t.label);
+    }
+  }
+
+  if (effective_targets.length === 0) {
+    return {
+      hash: a.hash,
+      exe_name: a.exe_name,
+      display_name: a.display_name,
+      exe_readable: true,
+      exe_path: a.exe_path,
+      icon_data_url: a.icon_data_url,
+      session_count: a.session_count,
+      pid: a.pid,
+      routed_endpoint_id: null,
+      active: a.active,
+      session_volume: a.session_volume,
+      session_muted: a.session_muted,
+      multi_out: desired_targets.length >= 2,
+      route_mode: "fallback",
+      assigned_cable: a.assigned_cable,
+      active_labels: [defPhys.friendly_name],
+      offline_labels,
+      effective_targets: [
+        {
+          endpoint_id: defPhys.endpoint_id,
+          label: defPhys.friendly_name,
+          gain: 1.0,
+          delay_ms: 0,
+          online: true,
+          is_fallback: true,
+        },
+      ],
+      desired_targets,
+      degraded: true,
+      notice: `目标设备（${offline_labels.join("、")}）均已断开，已自动回退到默认设备「${defPhys.friendly_name}」；任一设备重连后自动恢复`,
+      branch_gains: [],
+    };
+  }
+
+  const degraded = offline_labels.length > 0;
+  const notice = degraded
+    ? `设备「${offline_labels.join("、")}」已断开，当前输出至「${effective_targets.map((e) => e.label).join("、")}」；重连后自动恢复`
+    : null;
+
+  return {
+    hash: a.hash,
+    exe_name: a.exe_name,
+    display_name: a.display_name,
+    exe_readable: true,
+    exe_path: a.exe_path,
+    icon_data_url: a.icon_data_url,
+    session_count: a.session_count,
+    pid: a.pid,
+    routed_endpoint_id: effective_targets[0]?.endpoint_id ?? null,
+    active: a.active,
+    session_volume: a.session_volume,
+    session_muted: a.session_muted,
+    multi_out: desired_targets.length >= 2 || effective_targets.length >= 2,
+    route_mode: a.desired.length >= 2 ? "multi" : "single",
+    assigned_cable: a.assigned_cable,
+    active_labels: effective_targets.map((e) => e.label),
+    offline_labels,
+    effective_targets,
+    desired_targets,
+    degraded,
+    notice,
+    branch_gains: effective_targets.map((t, index) => ({
+      index,
+      label: t.label,
+      ratio: t.gain,
+      effective: t.gain * a.session_volume,
+      delay_ms: t.delay_ms,
+    })),
+  };
 }
 
 const MOCK_DSP: DspSettings = {
   denoise_enabled: true,
   denoise_mix: 85,
+  vad_threshold: 0.35,
+  max_attenuation_db: 24.0,
   eq_enabled: true,
-  preamp_db: 2.5,
-  band_gains: [4, 3, 1, 0, -1, -2, -1, 1, 3, 5],
+  preamp_db: 1.5,
+  band_gains: [3, 2, 0.5, 0, -1, -1.5, 0, 1.5, 2.5, 3.5],
   band_freqs: [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
 };
 
+let MOCK_SETTINGS: AppSettings = {
+  onboarding_completed: true,
+  apps_view_mode: "list",
+  virtual_cable_count: 4,
+  buffer_profile: "balanced",
+  denoise_enabled: MOCK_DSP.denoise_enabled,
+  denoise_mix: MOCK_DSP.denoise_mix,
+  denoise_vad_threshold: MOCK_DSP.vad_threshold,
+  denoise_max_attenuation_db: MOCK_DSP.max_attenuation_db,
+  eq_enabled: MOCK_DSP.eq_enabled,
+  preamp_db: MOCK_DSP.preamp_db,
+  band_gains: [...MOCK_DSP.band_gains],
+};
+
 const MOCK_PERF: PerfReport = {
-  cold_start_ms: 128,
-  warm_show_us: 44,
+  cold_start_ms: 96,
+  warm_show_us: 38,
   drawer_expanded: false,
   popover_state: "collapsed",
   telemetry: { frames_sent: 609, frames_taken: 609, frames_overwritten: 0 },
-  onboarding_ms: 8.04,
+  onboarding_ms: 6.2,
   onboarding_done: true,
   onboarding_step: "Done",
 };
@@ -135,95 +389,89 @@ const MOCK_PERF: PerfReport = {
 const MOCK_ROUTE_SUPPORT: RouteSupport = {
   available: true,
   iid: "ab3d4648-e242-459f-b02f-541c70306324",
-  variant: "21H2+",
+  variant: "24H2+",
   reason: null,
   usbip_driver_installed: true,
 };
 
 const MOCK_SYS_AUDIO: SystemAudioSupport = { available: true, reason: null };
 
-const MOCK_PROFILES: ProfileSummary[] = [
-  { name: "默认（推荐）", is_builtin: true, description: "2 条虚拟线缆，均衡器关闭", rule_count: 0, branch_count: 2, denoise_mix: 0 },
-  { name: "音乐优先", is_builtin: true, description: "高解析，关降噪", rule_count: 1, branch_count: 2, denoise_mix: 0 },
-  { name: "语音会议", is_builtin: true, description: "开降噪，压背景音", rule_count: 2, branch_count: 1, denoise_mix: 85 },
-  { name: "直播分轨", is_builtin: true, description: "3 路独立输出", rule_count: 3, branch_count: 3, denoise_mix: 60 },
-  { name: "我的配置", is_builtin: false, description: "用户保存", rule_count: 1, branch_count: 2, denoise_mix: 50 },
+let MOCK_PROFILES: ProfileSummary[] = [
+  { name: "默认（推荐）", is_builtin: true, description: "4 条虚拟多路通道，均衡器关闭", rule_count: 0, branch_count: 2, denoise_mix: 0 },
+  { name: "音乐高保真", is_builtin: true, description: "关闭降噪，轻度EQ增强声场", rule_count: 0, branch_count: 2, denoise_mix: 0 },
+  { name: "语音会议", is_builtin: true, description: "开启 AI 降噪 85%，清晰人声", rule_count: 1, branch_count: 1, denoise_mix: 85 },
+  { name: "直播分轨", is_builtin: true, description: "3 路独立设备分发", rule_count: 2, branch_count: 3, denoise_mix: 60 },
+  { name: "深夜影院", is_builtin: false, description: "用户保存配方", rule_count: 1, branch_count: 2, denoise_mix: 50 },
 ];
-
-// ---------------------------------------------------------------------------
-// Mock 状态覆盖钩子（供自动化 UI 审查脚本按场景切换空态 / 引导态 / 自定义应用）
-// ---------------------------------------------------------------------------
 
 interface MockWindowHooks {
   __mockCalls?: Array<{ cmd: string; args: unknown }>;
-  __mockAppsOverride?: (apps: AppRow[] | null) => void;
+  __mockAppsEmpty?: (empty: boolean) => void;
   __mockOnboardingOverride?: (completed: boolean) => void;
+  __mockSetScenario?: (name: "normal" | "fallback" | "empty") => void;
 }
 
-let appsOverride: AppRow[] | null = null;
-let onboardingDoneOverride = true;
-
 const winHooks = window as unknown as MockWindowHooks;
-winHooks.__mockAppsOverride = (apps: AppRow[] | null) => {
-  appsOverride = apps;
+winHooks.__mockAppsEmpty = (empty: boolean) => {
+  emptyOverride = empty;
 };
 winHooks.__mockOnboardingOverride = (completed: boolean) => {
-  onboardingDoneOverride = completed;
+  MOCK_SETTINGS.onboarding_completed = completed;
   MOCK_PERF.onboarding_done = completed;
 };
+winHooks.__mockSetScenario = (name: "normal" | "fallback" | "empty") => {
+  mockAppsState = buildInitialApps();
+  emptyOverride = name === "empty";
+  if (name === "fallback") {
+    const cm = mockAppsState.find((a) => a.exe_name === "cloudmusic.exe");
+    if (cm) {
+      cm.assigned_cable = 3;
+      cm.desired = [
+        { endpoint_id: PHYS_B_ID, label: "有线头戴耳机 B (USB-C DAC Audio)", gain: 1.0, delay_ms: 0, forceOffline: true },
+        { endpoint_id: PHYS_C_ID, label: "无线蓝牙耳机 C (WH-1000XM5 Stereo)", gain: 0.9, delay_ms: 0, forceOffline: true },
+      ];
+    }
+  }
+};
 
-// ---------------------------------------------------------------------------
-// Mock invoke
-// ---------------------------------------------------------------------------
-
-/** 记录最后一次操作，便于在控制台确认「点了确实发生后端调用」 */
 const mockCalls: Array<{ cmd: string; args: unknown }> = [];
-(window as unknown as { __mockCalls: typeof mockCalls }).__mockCalls = mockCalls;
+winHooks.__mockCalls = mockCalls;
 
-/** mock 电平帧序号（每调一次 `poll_meter` +1） */
+// 支持无头截图脚本直接通过 URL 查询参数切入特定初始状态（消除异步竞赛）
+if (typeof window !== "undefined") {
+  const sp = new URLSearchParams(window.location.search);
+  if (sp.get("onboarding") === "0") {
+    MOCK_SETTINGS.onboarding_completed = false;
+    MOCK_PERF.onboarding_done = false;
+  }
+  const av = sp.get("appsView");
+  if (av === "grid" || av === "list") {
+    MOCK_SETTINGS.apps_view_mode = av;
+  }
+  const sc = sp.get("scenario");
+  if (sc === "fallback" || sc === "empty") {
+    winHooks.__mockSetScenario?.(sc);
+  }
+}
+
 let mockFrameSeq = 0;
 
-/**
- * 模拟 `@tauri-apps/api/core` 的 `invoke`。
- *
- * 返回结构与 Rust 侧 `#[tauri::command]` 的真实返回完全一致。
- */
 export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   mockCalls.push({ cmd, args });
-  // 加一点延迟模拟真实 IPC（但也别太慢，方便截图）
-  await new Promise((r) => setTimeout(r, 8));
-
+  await new Promise((r) => setTimeout(r, 6));
   const as = (v: unknown) => v as T;
 
   switch (cmd) {
-    // ---- 性能 / 电平 ----
     case "get_perf":
-      return as(MOCK_PERF);
+      return as({ ...MOCK_PERF, onboarding_done: MOCK_SETTINGS.onboarding_completed });
     case "poll_meter": {
-      // 必须与 `telemetry.ts` 的 `decodeMeterFrame` 布局**逐字节**一致：
-      //   0..4   u32 帧序号
-      //   4..8   f32 输出峰值
-      //   8..12  f32 麦克风峰值
-      //   12..16 u32 条目数 N
-      //   16..   (u32 hash, f32 peak) × N
-      //
-      // ⚠ 旧实现是全 0 的 Float32Array：offset 0..4 会被写成 f32，
-      //   等于把 seq **覆盖成 0x0**，而且没有条目段 → N=0。
-      //   浏览器调试时电平条永远是 0，掩盖了真实问题。
       const t = performance.now() / 1000;
-
-      // 用一条正弦「假装在放音乐」：浏览器里能看到条真的动
-      const wave = (phase: number) => Math.abs(Math.sin(t * 2.2 + phase)) * 0.85;
+      const wave = (phase: number) => Math.abs(Math.sin(t * 2.2 + phase)) * 0.82;
       const out = wave(0);
-      const mic = wave(1.7) * 0.6;
-
-      // hash 必须与 `mockApps()` 里的 hash 一致，否则按行取峰值会取不到
-      const rows: Array<[number, number]> = [
-        [0xd7a97698, wave(0.4)],
-        [0x84eb0b2d, wave(2.1) * 0.7],
-        [0x63e374ef, 0], // 这条是 muted 的
-      ];
-
+      const mic = wave(1.7) * 0.62;
+      const rows = emptyOverride
+        ? []
+        : mockAppsState.map((a, idx) => [a.hash, a.session_muted || !a.active ? 0 : wave(idx * 0.8)] as [number, number]);
       const buf = new ArrayBuffer(16 + 8 * rows.length);
       const dv = new DataView(buf);
       dv.setUint32(0, mockFrameSeq++, true);
@@ -238,9 +486,16 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return as(buf);
     }
 
-    // ---- 窗口与主题 ----
     case "hide_popover":
+    case "close_workspace":
+    case "minimize_workspace":
+    case "set_popover_height":
       return as(undefined);
+    case "open_workspace":
+      workspaceTab = (args?.tab as "apps" | "settings") ?? "apps";
+      return as(true);
+    case "get_workspace_tab":
+      return as(workspaceTab);
     case "toggle_drawer":
       MOCK_PERF.drawer_expanded = !MOCK_PERF.drawer_expanded;
       return as(MOCK_PERF.drawer_expanded);
@@ -253,237 +508,277 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           : "dark",
       );
 
-    // ---- 设备 ----
-    case "list_output_endpoints":
-      return as(mockOutputs());
-    case "list_input_endpoints":
+    case "list_physical_outputs":
+      return as(
+        PHYS_DEVICES.filter((d) => d.online).map((d) => ({
+          ...d,
+          is_default: d.endpoint_id === defaultOutId,
+        })),
+      );
+    case "list_physical_inputs":
       return as(mockInputs());
+    case "list_output_endpoints":
+      return as(
+        PHYS_DEVICES.filter((d) => d.online).map((d) => ({
+          endpoint_id: d.endpoint_id,
+          friendly_name: d.friendly_name,
+        })) satisfies EndpointItem[],
+      );
+    case "list_input_endpoints":
+      return as(mockInputs().map((i) => ({ endpoint_id: i.endpoint_id, friendly_name: i.friendly_name })));
     case "get_default_output":
-      return as("{0.0.0.00000000}.{aaa}");
+      return as(defaultOutId);
     case "get_default_input":
-      return as("{0.0.1.00000000}.{xxx}");
+      return as(defaultInId);
     case "set_default_output":
-      return as(args?.endpointId as string);
+      defaultOutId = args?.endpointId as string;
+      return as(defaultOutId);
     case "set_default_input":
-      return as(args?.endpointId as string);
+      defaultInId = args?.endpointId as string;
+      return as(defaultInId);
     case "get_endpoint_volume":
-      return as(0.78);
-    case "set_endpoint_volume":
-      return as(args?.volume as number);
+      return as(endpointVols.get(args?.endpointId as string) ?? 0.78);
+    case "set_endpoint_volume": {
+      const id = args?.endpointId as string;
+      const v = Math.max(0, Math.min(1, Number(args?.volume ?? 0.78)));
+      endpointVols.set(id, v);
+      return as(v);
+    }
     case "get_endpoint_mute":
-      return as(false);
-    case "set_endpoint_mute":
-      return as(args?.mute as boolean);
+      return as(endpointMutes.get(args?.endpointId as string) ?? false);
+    case "set_endpoint_mute": {
+      const id = args?.endpointId as string;
+      const m = Boolean(args?.mute);
+      endpointMutes.set(id, m);
+      return as(m);
+    }
     case "probe_system_audio":
       return as(MOCK_SYS_AUDIO);
-
     case "list_devices":
     case "list_devices_cached":
       return as(
-        mockOutputs().map((o, i) => ({
-          index: i,
-          label: o.friendly_name,
-          endpoint_id: o.endpoint_id,
-          online: true,
+        PHYS_DEVICES.map((d, index) => ({
+          index,
+          label: d.friendly_name,
+          endpoint_id: d.endpoint_id,
+          online: d.online,
         })),
       );
     case "enumerate_outputs":
       return as(
-        mockOutputs().map((o) => ({
-          endpoint_id: o.endpoint_id,
-          friendly_name: o.friendly_name,
-          format: "48000 Hz / 2ch / 16-bit",
+        PHYS_DEVICES.map((d) => ({
+          endpoint_id: d.endpoint_id,
+          friendly_name: d.friendly_name,
+          format: d.format,
         })),
       );
 
-    // ---- 应用 ----
     case "list_apps":
-      return as(appsOverride !== null ? appsOverride : mockApps());
-    case "set_session_volume":
-    case "set_session_mute":
+      return as(emptyOverride ? [] : mockAppsState.map(resolveAppRow));
+    case "set_session_volume": {
+      const a = mockAppsState.find((x) => x.hash === args?.hash);
+      if (a) a.session_volume = Math.max(0, Math.min(1, Number(args?.volume ?? 1)));
+      return as(true);
+    }
+    case "set_session_mute": {
+      const a = mockAppsState.find((x) => x.hash === args?.hash);
+      if (a) a.session_muted = Boolean(args?.mute);
+      return as(true);
+    }
+    case "set_app_custom_route": {
+      const exeName = String(args?.exeName ?? "").toLowerCase();
+      const ids = (args?.endpointIds as string[]) ?? [];
+      const app = mockAppsState.find((x) => x.exe_name.toLowerCase() === exeName);
+      if (!app) return as(null);
+      if (ids.length === 0) {
+        app.desired = [];
+        app.assigned_cable = null;
+      } else {
+        const prevMap = new Map(app.desired.map((t) => [t.endpoint_id, t]));
+        app.desired = ids.map((id) => {
+          const prev = prevMap.get(id);
+          const phys = PHYS_DEVICES.find((d) => d.endpoint_id === id);
+          return {
+            endpoint_id: id,
+            label: prev?.label ?? phys?.friendly_name ?? id,
+            gain: prev?.gain ?? 1.0,
+            delay_ms: prev?.delay_ms ?? 0,
+            forceOffline: prev?.forceOffline,
+          };
+        });
+        if (ids.length >= 2 && app.assigned_cable === null) {
+          app.assigned_cable = 3;
+        }
+      }
+      return as(resolveAppRow(app));
+    }
+    case "set_app_target_gain": {
+      const exeName = String(args?.exeName ?? "").toLowerCase();
+      const epId = String(args?.endpointId ?? "");
+      const gain = Math.max(0, Math.min(1, Number(args?.gain ?? 1)));
+      const app = mockAppsState.find((x) => x.exe_name.toLowerCase() === exeName);
+      const t = app?.desired.find((x) => x.endpoint_id === epId);
+      if (t) t.gain = gain;
+      return as(Boolean(t));
+    }
+    case "set_app_target_delay": {
+      const exeName = String(args?.exeName ?? "").toLowerCase();
+      const epId = String(args?.endpointId ?? "");
+      const delay = Math.max(-100, Math.min(100, Number(args?.delayMs ?? 0)));
+      const app = mockAppsState.find((x) => x.exe_name.toLowerCase() === exeName);
+      const t = app?.desired.find((x) => x.endpoint_id === epId);
+      if (t) t.delay_ms = delay;
+      return as(Boolean(t));
+    }
+    case "reset_app_route": {
+      const exeName = String(args?.exeName ?? "").toLowerCase();
+      const app = mockAppsState.find((x) => x.exe_name.toLowerCase() === exeName);
+      if (app) {
+        app.desired = [];
+        app.assigned_cable = null;
+      }
+      return as(true);
+    }
+    case "clear_all_custom_routes":
+      for (const a of mockAppsState) {
+        a.desired = [];
+        a.assigned_cable = null;
+      }
+      return as(true);
+    case "refresh_sessions":
+      return as(emptyOverride ? 0 : mockAppsState.length);
+
+    case "get_app_settings":
+      return as({ ...MOCK_SETTINGS });
+    case "set_apps_view_mode":
+      MOCK_SETTINGS.apps_view_mode = args?.mode === "grid" ? "grid" : "list";
+      return as({ ...MOCK_SETTINGS });
+    case "set_engine_settings":
+      MOCK_SETTINGS.buffer_profile = (args?.bufferProfile as AppSettings["buffer_profile"]) ?? "balanced";
+      MOCK_SETTINGS.virtual_cable_count = Math.max(2, Math.min(12, Number(args?.virtualCableCount ?? 4)));
+      return as({ ...MOCK_SETTINGS });
+    case "get_matrix_status": {
+      const bufferMs = MOCK_SETTINGS.buffer_profile === "low" ? 80 : MOCK_SETTINGS.buffer_profile === "stable" ? 250 : 140;
+      const activeCables = new Set(mockAppsState.map((a) => a.assigned_cable).filter((c) => c !== null)).size;
+      return as({
+        running: true,
+        buffer_ms: bufferMs,
+        total_cables: MOCK_SETTINGS.virtual_cable_count,
+        active_cables: activeCables,
+        outputs: [
+          { endpoint_id: PHYS_A_ID, label: PHYS_DEVICES[0].friendly_name, state: "running", error: null, feed_count: 1, fill_ratio: 0.5, buffer_latency_ms: bufferMs * 0.5, underflows: 0, overflows: 0 },
+          { endpoint_id: PHYS_B_ID, label: PHYS_DEVICES[1].friendly_name, state: "running", error: null, feed_count: 2, fill_ratio: 0.51, buffer_latency_ms: bufferMs * 0.5, underflows: 0, overflows: 0 },
+          { endpoint_id: PHYS_C_ID, label: PHYS_DEVICES[2].friendly_name, state: "running", error: null, feed_count: 2, fill_ratio: 0.49, buffer_latency_ms: bufferMs * 0.5, underflows: 0, overflows: 0 },
+        ],
+      } satisfies MatrixStatus);
+    }
+
+    case "probe_route_support":
+      return as(MOCK_ROUTE_SUPPORT);
+    case "route_app":
+      return as({ ok: true, degraded: false, endpoint_id: String(args?.endpointId ?? ""), wanted_label: null, notice: "已更新定向策略" } satisfies RouteResult);
+    case "restore_app_routing":
+    case "clear_all_routing":
     case "set_branch_ratio":
     case "set_branch_delay":
     case "set_app_branches":
     case "remember_app_route":
       return as(true);
-    case "refresh_sessions":
-      return as(3);
-    case "effective_gain":
-      return as(1.0);
-
-    // ---- 路由 ----
-    case "probe_route_support":
-      return as(MOCK_ROUTE_SUPPORT);
-    case "route_app":
-      return as({
-        ok: true,
-        degraded: false,
-        endpoint_id: args?.endpointId as string,
-        wanted_label: null,
-        notice: "已设置。正在播放的声音不会立刻切换 —— 需重启该应用（或切歌）后才走新设备。",
-      } satisfies RouteResult);
-    case "restore_app_routing":
-    case "clear_all_routing":
-      return as(true);
     case "get_app_route":
       return as(null);
     case "list_route_memory":
       return as([]);
+    case "effective_gain":
+      return as(1.0);
 
-    // ---- DSP ----
     case "get_dsp_settings":
       return as({ ...MOCK_DSP });
     case "set_denoise":
-      MOCK_DSP.denoise_enabled = args?.enabled as boolean;
-      MOCK_DSP.denoise_mix = args?.mix as number;
+      MOCK_DSP.denoise_enabled = Boolean(args?.enabled);
+      MOCK_DSP.denoise_mix = Math.max(0, Math.min(100, Number(args?.mix ?? 100)));
+      MOCK_SETTINGS.denoise_enabled = MOCK_DSP.denoise_enabled;
+      MOCK_SETTINGS.denoise_mix = MOCK_DSP.denoise_mix;
+      return as({ ...MOCK_DSP });
+    case "set_denoise_advanced":
+      MOCK_DSP.vad_threshold = Math.max(0, Math.min(0.95, Number(args?.vadThreshold ?? 0)));
+      MOCK_DSP.max_attenuation_db = Math.max(0, Math.min(40, Number(args?.maxAttenuationDb ?? 24)));
+      MOCK_SETTINGS.denoise_vad_threshold = MOCK_DSP.vad_threshold;
+      MOCK_SETTINGS.denoise_max_attenuation_db = MOCK_DSP.max_attenuation_db;
       return as({ ...MOCK_DSP });
     case "set_eq_enabled":
-      MOCK_DSP.eq_enabled = args?.enabled as boolean;
-      MOCK_DSP.preamp_db = args?.preampDb as number;
+      MOCK_DSP.eq_enabled = Boolean(args?.enabled);
+      MOCK_DSP.preamp_db = Number(args?.preampDb ?? 0);
       return as({ ...MOCK_DSP });
     case "set_eq_band":
-      MOCK_DSP.band_gains[args?.index as number] = args?.gainDb as number;
+      MOCK_DSP.band_gains[Number(args?.index ?? 0)] = Number(args?.gainDb ?? 0);
       return as({ ...MOCK_DSP });
     case "set_eq_bands":
-      MOCK_DSP.band_gains = args?.gains as number[];
+      MOCK_DSP.band_gains = [...((args?.gains as number[]) ?? MOCK_DSP.band_gains)];
       return as({ ...MOCK_DSP });
     case "load_eqapo_config":
       return as([]);
+    case "get_mic_chain_status":
+      return as({
+        running: MOCK_DSP.denoise_enabled || MOCK_DSP.eq_enabled,
+        reason: null,
+        endpoint_id: defaultInId,
+        captured_frames: 48200,
+        written_bytes: 192800,
+        denoise_frames: MOCK_DSP.denoise_enabled ? 48200 : 0,
+        dropped_frames: 0,
+        denoise_enabled: MOCK_DSP.denoise_enabled,
+        denoise_mix: MOCK_DSP.denoise_enabled ? MOCK_DSP.denoise_mix : 0,
+        last_vad: MOCK_DSP.denoise_enabled ? 0.74 : 0.0,
+      });
 
-    // ---- 引导 ----
     case "onboarding_completed":
-      return as(onboardingDoneOverride);
+      return as(MOCK_SETTINGS.onboarding_completed);
     case "onboarding_begin":
     case "onboarding_step":
       return as(undefined);
     case "onboarding_finish":
-      onboardingDoneOverride = true;
+    case "skip_onboarding":
+      MOCK_SETTINGS.onboarding_completed = true;
       MOCK_PERF.onboarding_done = true;
-      return as(8.04);
-    case "enable_multi_out":
-      return as([]);
+      return as(cmd === "skip_onboarding" ? true : 6.2);
+    case "reset_onboarding":
+      MOCK_SETTINGS.onboarding_completed = false;
+      MOCK_PERF.onboarding_done = false;
+      return as(true);
 
-    // ---- 配方 ----
     case "list_profiles":
       return as([...MOCK_PROFILES]);
     case "apply_profile":
-      return as(
-        `已应用配方「${args?.name}」\n- 降噪：关闭（读回 false）\n- 均衡器：平直（读回 10 段 0.0 dB）\n- 分路目标：2 台设备在线`,
-      );
-    case "save_profile":
+      return as(`配方「${args?.name}」已应用：参数已同步并读回确认`);
+    case "save_profile": {
+      const name = String(args?.name ?? "").trim();
+      if (name && !MOCK_PROFILES.some((p) => p.name === name)) {
+        MOCK_PROFILES.push({
+          name,
+          is_builtin: false,
+          description: "用户保存配方",
+          rule_count: 1,
+          branch_count: 2,
+          denoise_mix: MOCK_DSP.denoise_mix,
+        });
+      }
+      return as(name);
+    }
     case "delete_profile":
+      MOCK_PROFILES = MOCK_PROFILES.filter((p) => p.name !== args?.name || p.is_builtin);
       return as(undefined);
 
-    // ---- 虚拟音频 ----
     case "get_virtual_audio_status":
       return as({
         status: "ready",
         available: true,
-        message: "虚拟音频已就绪",
-        cable_count: 2,
+        message: "虚拟多路通道已就绪",
+        cable_count: MOCK_SETTINGS.virtual_cable_count,
         port: 3240,
       });
-
-    // ---- M11：音频数据面（P0-A）----
-    //
-    // # 为什么要有 mock 分支（不是"可选美化"）
-    //
-    // `default` 分支只 `console.warn` 然后返回 `undefined`，而调用方按
-    // `AudioEngineStatus` 的结构去读字段 → 浏览器调试模式下会立刻抛
-    // `Cannot read properties of undefined`。
-    //
-    // 这个项目**依赖浏览器模式做 UI 截图**（透明窗口 + PrintWindow 全黑，
-    // 屏幕抓取会被遮挡 —— 见 `lib/api.ts` 顶部注释与
-    // `scripts/ui-audit/shot_web.py`）。所以浏览器模式下数据面读不到，
-    // 等于"改数据面相关 UI 时没法截图验收"，这不是小事。
-    //
-    // 构造的是**与真实 DTO 字段完全一致**的假数据，且刻意演示两种状态：
-    // 一条 running 的分支 + 一条 failed 的分支，让 UI 的失败重试路径
-    // 在浏览器里也能被看到（真实环境要构造设备占用才能复现）。
-    case "get_audio_engine_status":
-      return as({
-        running: true,
-        available: true,
-        reason: null,
-        source_label: "Submixr Virtual Audio 01",
-        source_active: true,
-        source_buffered: 19200,
-        source_bytes_read: 3840000,
-        source_underruns: 0,
-        uptime_secs: 42,
-        branches: [
-          {
-            index: 0,
-            label: "U34G2G4R3 (NVIDIA High Definition Audio)",
-            endpoint_id: "{0.0.0.00000000}.{ccc}",
-            state: "running",
-            error: null,
-            attempts: 1,
-            is_default_derived: false,
-            format: "48000Hz/2ch/Float32(32bit)",
-            fill_ratio: 0.5,
-            underflows: 0,
-            overflows: 0,
-            written_bytes: 3840000,
-            consumed_bytes: 3839616,
-            gain: 1.0,
-            delay_ms: 12,
-            capacity_bytes: 24000,
-            buffer_latency_ms: 125.0,
-            running: true,
-          },
-          {
-            index: 1,
-            label: "耳机 (Realtek High Definition Audio)",
-            endpoint_id: "{0.0.0.00000000}.{ddd}",
-            state: "failed",
-            error: "该设备被其它程序独占（AUDCLNT_E_DEVICE_IN_USE 0x8889000A）。关掉占用它的程序后点「重试」。",
-            attempts: 4,
-            is_default_derived: false,
-            format: "48000Hz/2ch/Float32(32bit)",
-            fill_ratio: 0.0,
-            underflows: 0,
-            overflows: 0,
-            written_bytes: 0,
-            consumed_bytes: 0,
-            gain: 0.6,
-            delay_ms: -8,
-            capacity_bytes: 24000,
-            buffer_latency_ms: 0.0,
-            running: false,
-          },
-        ],
-        ready_branches: 1,
-        failed_branches: 1,
-        default_source: "system_default",
-        notice: null,
-        drift_ratios: [0.9987],
-        excluded_own: 2,
-        unsupported_format: 0,
-        over_capacity: 0,
-      });
-    case "retry_failed_branches":
-      // 返回本轮回成功的分支数；mock 下假装重试立刻成功
-      return as(1);
-    case "set_audio_targets":
-      // mock 下不真的重建分支，只回报成功
-      return as(true);
     case "restart_audio_engine":
-      // 返回重启后接上的分支数；mock 下固定 1 条
-      return as(1);
-    case "get_mic_chain_status":
-      // mock 下假装有一支物理麦在跑（真实环境无麦时 running=false + reason 非空）
-      return as({
-        running: true,
-        reason: null,
-        endpoint_id: "{0.0.1.00000000}.{mock-mic}",
-        captured_frames: 48000,
-        written_bytes: 192000,
-        denoise_frames: 48000,
-        dropped_frames: 0,
-        denoise_enabled: true,
-        denoise_mix: 80,
-      });
+    case "retry_failed_branches":
+      return as(0);
 
     default:
       console.warn(`[mock] 未实现: ${cmd}`);
@@ -491,8 +786,6 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
   }
 }
 
-/** 判断是否处于浏览器调试模式 */
 export function isBrowserMock(): boolean {
-  // Tauri 会注入 __TAURI_INTERNALS__；没有就是浏览器
   return !(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 }

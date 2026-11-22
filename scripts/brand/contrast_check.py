@@ -77,17 +77,21 @@ def main() -> int:
 
     all_ok = True
 
+    dark_accent_soft_bg = blend(hexrgb("#007AFF"), 0.16, DARK_CARD_WORST)
+    light_accent_soft_bg = blend(hexrgb("#007AFF"), 0.12, LIGHT_CARD_WORST)
+
     all_ok &= check_group(
-        "[1] 深色主题文字与语义色 vs 最亮卡片合成底",
+        "[1] 深色主题文字与语义色 vs 最亮卡片/胶囊合成底",
         [
-            ("--text-primary      #F5F5F7", hexrgb("#F5F5F7"), DARK_CARD_WORST, 4.5),
-            ("--text-secondary    #C7C7CC", hexrgb("#C7C7CC"), DARK_CARD_WORST, 4.5),
-            ("--text-tertiary     #A1A1AA", hexrgb("#A1A1AA"), DARK_CARD_WORST, 4.5),
-            ("--text-quaternary   #8E8E98", hexrgb("#8E8E98"), DARK_CARD_WORST, 4.5),
-            ("--color-accent-hover #0A84FF", hexrgb("#0A84FF"), DARK_CARD_WORST, 4.5),
-            ("--color-success-text #34C759", hexrgb("#34C759"), DARK_CARD_WORST, 4.5),
-            ("--color-warning-text #FF9F0A", hexrgb("#FF9F0A"), DARK_CARD_WORST, 4.5),
-            ("--color-danger-text  #FF453A", hexrgb("#FF453A"), DARK_CARD_WORST, 4.5),
+            ("--text-primary       #F5F5F7", hexrgb("#F5F5F7"), DARK_CARD_WORST, 4.5),
+            ("--text-secondary     #C7C7CC", hexrgb("#C7C7CC"), DARK_CARD_WORST, 4.5),
+            ("--text-tertiary      #A1A1AA", hexrgb("#A1A1AA"), DARK_CARD_WORST, 4.5),
+            ("--text-quaternary    #8E8E98", hexrgb("#8E8E98"), DARK_CARD_WORST, 4.5),
+            ("--color-accent-text  #5EB8FF (卡片)", hexrgb("#5EB8FF"), DARK_CARD_WORST, 4.5),
+            ("--color-accent-text  #5EB8FF (胶囊)", hexrgb("#5EB8FF"), dark_accent_soft_bg, 4.5),
+            ("--color-success-text #45D469", hexrgb("#45D469"), DARK_CARD_WORST, 4.5),
+            ("--color-warning-text #FFB340", hexrgb("#FFB340"), DARK_CARD_WORST, 4.5),
+            ("--color-danger-text  #FF6961", hexrgb("#FF6961"), DARK_CARD_WORST, 4.5),
             ("--color-accent 图形  #007AFF", hexrgb("#007AFF"), DARK_CARD_WORST, 3.0),
         ],
     )
@@ -100,14 +104,15 @@ def main() -> int:
     all_ok &= check_group(
         "[2] 浅色主题文字与语义色 vs 最暗卡片/胶囊合成底",
         [
-            ("--text-primary      #1D1D1F", hexrgb("#1D1D1F"), LIGHT_CARD_WORST, 4.5),
-            ("--text-secondary    #48484C", hexrgb("#48484C"), LIGHT_CARD_WORST, 4.5),
-            ("--text-tertiary     #5E5E63", hexrgb("#5E5E63"), LIGHT_CARD_WORST, 4.5),
-            ("--text-quaternary   #68686E", hexrgb("#68686E"), LIGHT_CARD_WORST, 4.5),
-            ("--color-accent-hover #0066D6", hexrgb("#0066D6"), LIGHT_CARD_WORST, 4.5),
-            ("--color-success-text #1F7A36", hexrgb("#1F7A36"), light_success_bg, 4.5),
-            ("--color-warning-text #9E5C00", hexrgb("#9E5C00"), light_warn_bg, 4.5),
-            ("--color-danger-text  #C82820", hexrgb("#C82820"), light_danger_bg, 4.5),
+            ("--text-primary       #1D1D1F", hexrgb("#1D1D1F"), LIGHT_CARD_WORST, 4.5),
+            ("--text-secondary     #48484C", hexrgb("#48484C"), LIGHT_CARD_WORST, 4.5),
+            ("--text-tertiary      #55555B", hexrgb("#55555B"), LIGHT_CARD_WORST, 4.5),
+            ("--text-quaternary    #5C5C62", hexrgb("#5C5C62"), LIGHT_CARD_WORST, 4.5),
+            ("--color-accent-text  #005AC2 (卡片)", hexrgb("#005AC2"), LIGHT_CARD_WORST, 4.5),
+            ("--color-accent-text  #005AC2 (胶囊)", hexrgb("#005AC2"), light_accent_soft_bg, 4.5),
+            ("--color-success-text #186C2D", hexrgb("#186C2D"), light_success_bg, 4.5),
+            ("--color-warning-text #8A4F00", hexrgb("#8A4F00"), light_warn_bg, 4.5),
+            ("--color-danger-text  #B8211A", hexrgb("#B8211A"), light_danger_bg, 4.5),
             ("--color-accent 图形  #007AFF", hexrgb("#007AFF"), LIGHT_CARD_WORST, 3.0),
         ],
     )

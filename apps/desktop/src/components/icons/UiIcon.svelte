@@ -25,9 +25,20 @@
     | "chevron-right"
     | "chevron-down"
     | "sliders"
+    | "sliders-h"
     | "layers"
     | "trash"
-    | "refresh";
+    | "refresh"
+    | "settings"
+    | "grid"
+    | "list"
+    | "search"
+    | "arrow-left"
+    | "minimize"
+    | "chevron-up"
+    | "link-off"
+    | "sparkles"
+    | "cpu";
 
   interface Props {
     name: UiIconName;
@@ -113,6 +124,13 @@
     <polyline points="6 9 12 15 18 9" stroke="currentColor" stroke-width="2" />
   {:else if name === "sliders"}
     <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "sliders-h"}
+    <line x1="4" y1="6" x2="20" y2="6" stroke="currentColor" stroke-width="1.8" />
+    <line x1="4" y1="12" x2="20" y2="12" stroke="currentColor" stroke-width="1.8" />
+    <line x1="4" y1="18" x2="20" y2="18" stroke="currentColor" stroke-width="1.8" />
+    <circle cx="9" cy="6" r="2" fill="var(--surface-window, #111)" stroke="currentColor" stroke-width="1.8" />
+    <circle cx="15" cy="12" r="2" fill="var(--surface-window, #111)" stroke="currentColor" stroke-width="1.8" />
+    <circle cx="11" cy="18" r="2" fill="var(--surface-window, #111)" stroke="currentColor" stroke-width="1.8" />
   {:else if name === "layers"}
     <polygon points="12 3 3 7.5 12 12 21 7.5 12 3" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.8" />
     <polyline points="3 12 12 16.5 21 12" stroke="currentColor" stroke-width="1.8" />
@@ -122,5 +140,39 @@
   {:else if name === "refresh"}
     <path d="M20 6v5h-5" stroke="currentColor" stroke-width="1.8" />
     <path d="M19.3 14.2A7.5 7.5 0 1 1 17.5 6.8L20 11" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "settings"}
+    <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8" />
+    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" stroke="currentColor" stroke-width="1.65" />
+  {:else if name === "grid"}
+    <rect x="3.5" y="3.5" width="7" height="7" rx="1.6" stroke="currentColor" stroke-width="1.8" />
+    <rect x="13.5" y="3.5" width="7" height="7" rx="1.6" stroke="currentColor" stroke-width="1.8" />
+    <rect x="3.5" y="13.5" width="7" height="7" rx="1.6" stroke="currentColor" stroke-width="1.8" />
+    <rect x="13.5" y="13.5" width="7" height="7" rx="1.6" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "list"}
+    <line x1="8" y1="6.5" x2="20" y2="6.5" stroke="currentColor" stroke-width="1.9" />
+    <line x1="8" y1="12" x2="20" y2="12" stroke="currentColor" stroke-width="1.9" />
+    <line x1="8" y1="17.5" x2="20" y2="17.5" stroke="currentColor" stroke-width="1.9" />
+    <circle cx="4.5" cy="6.5" r="1.2" fill="currentColor" />
+    <circle cx="4.5" cy="12" r="1.2" fill="currentColor" />
+    <circle cx="4.5" cy="17.5" r="1.2" fill="currentColor" />
+  {:else if name === "search"}
+    <circle cx="11" cy="11" r="6.8" stroke="currentColor" stroke-width="1.8" />
+    <path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="1.9" />
+  {:else if name === "arrow-left"}
+    <line x1="19" y1="12" x2="5" y2="12" stroke="currentColor" stroke-width="1.9" />
+    <polyline points="11 6 5 12 11 18" stroke="currentColor" stroke-width="1.9" />
+  {:else if name === "minimize"}
+    <line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="2" />
+  {:else if name === "chevron-up"}
+    <polyline points="18 15 12 9 6 15" stroke="currentColor" stroke-width="2" />
+  {:else if name === "link-off"}
+    <path d="M9 15l6-6M11 6.5l1.5-1.5a4.2 4.2 0 0 1 6 6L17 12.5M7 11.5 5.5 13a4.2 4.2 0 0 0 6 6l1.5-1.5" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "sparkles"}
+    <path d="m12 3 1.7 4.3L18 9l-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7L12 3Z" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.7" />
+    <path d="M19 16v3M17.5 17.5h3M5.5 17v2.5M4.2 18.2h2.6" stroke="currentColor" stroke-width="1.7" />
+  {:else if name === "cpu"}
+    <rect x="6.5" y="6.5" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8" />
+    <rect x="9.5" y="9.5" width="5" height="5" rx="0.8" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.4" />
+    <path d="M9 3v3.5M15 3v3.5M9 17.5V21M15 17.5V21M3 9h3.5M3 15h3.5M17.5 9H21M17.5 15H21" stroke="currentColor" stroke-width="1.6" />
   {/if}
 </svg>

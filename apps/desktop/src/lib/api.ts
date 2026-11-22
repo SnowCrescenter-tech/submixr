@@ -63,24 +63,83 @@ export interface BranchGain {
   delay_ms: number;
 }
 
+export interface AppTargetStatus {
+  endpoint_id: string;
+  label: string;
+  gain: number;
+  delay_ms: number;
+  online: boolean;
+  is_fallback: boolean;
+}
+
 export interface AppRow {
   hash: number;
   exe_name: string;
+  display_name: string;
   exe_readable: boolean;
+  exe_path: string | null;
+  icon_data_url: string | null;
   session_count: number;
   /** 主会话进程 ID（按应用换设备要用）。为 0 表示读不到（管理员进程） */
   pid: number;
-  /** 该应用当前被定向到的端点 ID（null = 跟随系统默认） */
+  /** 该应用当前实际绑定的端点 ID（null = 跟随系统默认） */
   routed_endpoint_id: string | null;
   active: boolean;
-  /** 端点级（只影响"原生那一份"） */
+  /** 端点级总输入音量 */
   session_volume: number;
   session_muted: boolean;
   multi_out: boolean;
+  route_mode: "default" | "single" | "multi" | "fallback";
+  assigned_cable: number | null;
   active_labels: string[];
+  offline_labels: string[];
+  effective_targets: AppTargetStatus[];
+  desired_targets: AppTargetStatus[];
   degraded: boolean;
   notice: string | null;
   branch_gains: BranchGain[];
+}
+
+export interface PhysicalDevice {
+  endpoint_id: string;
+  friendly_name: string;
+  format: string;
+  container_id: string;
+  is_default: boolean;
+}
+
+export interface AppSettings {
+  onboarding_completed: boolean;
+  apps_view_mode: "list" | "grid";
+  virtual_cable_count: number;
+  buffer_profile: "low" | "balanced" | "stable";
+  denoise_enabled: boolean;
+  denoise_mix: number;
+  denoise_vad_threshold: number;
+  denoise_max_attenuation_db: number;
+  eq_enabled: boolean;
+  preamp_db: number;
+  band_gains: number[];
+}
+
+export interface MatrixPhysicalOut {
+  endpoint_id: string;
+  label: string;
+  state: "starting" | "running" | "failed" | "stopped";
+  error: string | null;
+  feed_count: number;
+  fill_ratio: number;
+  buffer_latency_ms: number;
+  underflows: number;
+  overflows: number;
+}
+
+export interface MatrixStatus {
+  running: boolean;
+  buffer_ms: number;
+  total_cables: number;
+  active_cables: number;
+  outputs: MatrixPhysicalOut[];
 }
 
 // ---- 调用 ----
@@ -98,16 +157,48 @@ export const api = {
   },
 
   hidePopover: () => invoke<void>("hide_popover"),
+  openWorkspace: (tab?: "apps" | "settings") =>
+    invoke<boolean>("open_workspace", { tab: tab ?? "apps" }),
+  getWorkspaceTab: () => invoke<"apps" | "settings">("get_workspace_tab"),
+  closeWorkspace: () => invoke<void>("close_workspace"),
+  minimizeWorkspace: () => invoke<void>("minimize_workspace"),
+  setPopoverHeight: (height: number) => invoke<void>("set_popover_height", { height }),
   toggleDrawer: () => invoke<boolean>("toggle_drawer"),
   /** 读取操作系统应用主题（AppsUseLightTheme）："light" | "dark" */
   getSystemTheme: () => invoke<"light" | "dark">("get_system_theme"),
 
+  /** 枚举全部物理输出设备（已屏蔽 Submixr 自有虚拟设备） */
+  listPhysicalOutputs: () => invoke<PhysicalDevice[]>("list_physical_outputs"),
+  /** 枚举全部物理输入设备（已屏蔽 Submixr 自有虚拟麦） */
+  listPhysicalInputs: () => invoke<PhysicalDevice[]>("list_physical_inputs"),
   /** 刷新设备缓存（**会做一次 WASAPI 枚举**，只在抽屉打开/点刷新时调） */
   listDevices: () => invoke<DeviceOption[]>("list_devices"),
   /** 读设备缓存（零 WASAPI 开销，可高频调用） */
   listDevicesCached: () => invoke<DeviceOption[]>("list_devices_cached"),
   listApps: () => invoke<AppRow[]>("list_apps"),
   enumerateOutputs: () => invoke<OutputDevice[]>("enumerate_outputs"),
+
+  /** 为单个应用设置任意物理输出设备组合（空数组 = 恢复跟随系统默认） */
+  setAppCustomRoute: (exeName: string, pid: number | null, endpointIds: string[]) =>
+    invoke<AppRow | null>("set_app_custom_route", { exeName, pid, endpointIds }),
+  /** 调整应用在特定目标设备上的独立输出音量 (0.0..=1.0) */
+  setAppTargetGain: (exeName: string, endpointId: string, gain: number) =>
+    invoke<boolean>("set_app_target_gain", { exeName, endpointId, gain }),
+  /** 调整应用在特定目标设备上的独立延迟补偿 (-100..=100 ms) */
+  setAppTargetDelay: (exeName: string, endpointId: string, delayMs: number) =>
+    invoke<boolean>("set_app_target_delay", { exeName, endpointId, delayMs }),
+  /** 重置单个应用为跟随系统默认 */
+  resetAppRoute: (exeName: string, pid: number | null) =>
+    invoke<boolean>("reset_app_route", { exeName, pid }),
+  /** 清空全部应用自定义路由 */
+  clearAllCustomRoutes: () => invoke<boolean>("clear_all_custom_routes"),
+
+  /** 全局持久化设置读取与写入 */
+  getAppSettings: () => invoke<AppSettings>("get_app_settings"),
+  setAppsViewMode: (mode: "list" | "grid") => invoke<AppSettings>("set_apps_view_mode", { mode }),
+  setEngineSettings: (bufferProfile: "low" | "balanced" | "stable", virtualCableCount: number) =>
+    invoke<AppSettings>("set_engine_settings", { bufferProfile, virtualCableCount }),
+  getMatrixStatus: () => invoke<MatrixStatus>("get_matrix_status"),
 
   /** 端点级：只影响"原生那一份" */
   setSessionVolume: (hash: number, volume: number) =>
@@ -137,6 +228,9 @@ export const api = {
    */
   setDenoise: (enabled: boolean, mix: number) =>
     invoke<DspSettings>("set_denoise", { enabled, mix }),
+  /** 设置高级降噪参数（VAD 语音门控阈值 0..=0.95、最大衰减 dB 0..=40） */
+  setDenoiseAdvanced: (vadThreshold: number, maxAttenuationDb: number) =>
+    invoke<DspSettings>("set_denoise_advanced", { vadThreshold, maxAttenuationDb }),
 
   /** 设置均衡器开关与预放大。 */
   setEqEnabled: (enabled: boolean, preampDb: number) =>
@@ -176,6 +270,8 @@ export const api = {
     invoke<void>("onboarding_step", { step }),
   onboardingFinish: () => invoke<number>("onboarding_finish"),
   onboardingCompleted: () => invoke<boolean>("onboarding_completed"),
+  skipOnboarding: () => invoke<boolean>("skip_onboarding"),
+  resetOnboarding: () => invoke<boolean>("reset_onboarding"),
   enableMultiOut: (deviceIndices: number[]) =>
     invoke<string[]>("enable_multi_out", { deviceIndices }),
 
@@ -386,6 +482,8 @@ export interface MicChainStatus {
   denoise_enabled: boolean;
   /** 降噪混度 0..=100 */
   denoise_mix: number;
+  /** 最近一帧 VAD 语音活动概率 0.0..=1.0 */
+  last_vad: number;
 }
 
 /** 定向路由结果 */
@@ -438,6 +536,10 @@ export interface DspSettings {
   denoise_enabled: boolean;
   /** 降噪干湿混度 0..=100。100 = 全降噪。 */
   denoise_mix: number;
+  /** VAD 语音门控阈值 0.0..=0.95 */
+  vad_threshold: number;
+  /** 门控静音最大衰减 0.0..=40.0 dB */
+  max_attenuation_db: number;
   /** 均衡器开关。 */
   eq_enabled: boolean;
   /** 预放大（dB，-20..=20）。 */

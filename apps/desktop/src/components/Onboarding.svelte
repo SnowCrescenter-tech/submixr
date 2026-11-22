@@ -1,10 +1,12 @@
 <script lang="ts">
   /**
-   * 首次配置引导（<= 60 秒完成同播设置）。
-   * 计时由 Rust 侧单调时钟完成（onboarding_begin / onboarding_finish），前端只负责展示。
+   * 首次使用引导（简洁 2 步完成并永久持久化，彻底去除旧版强制全局同步设备的流程）。
+   * - 第 1 步：阐明设计理念（托盘极简控音 + 每应用独立自由组合多设备 + 热插拔自动流转）与 3 款品牌图标风格预览
+   * - 第 2 步：硬件就绪摘要与一键进入应用声音设置 / 完成
    */
+  import { onMount } from "svelte";
   import { api } from "../lib/api";
-  import type { OutputDevice } from "../lib/api";
+  import type { PhysicalDevice, VirtualAudioStatus } from "../lib/api";
   import {
     subscribeBrandIcon,
     setBrandIconPreference,
@@ -12,27 +14,22 @@
   } from "../lib/theme";
   import BrandIcon from "./icons/BrandIcon.svelte";
   import BrandMark from "./icons/BrandMark.svelte";
-  import DeviceIcon from "./icons/DeviceIcon.svelte";
-  import { inferDeviceKind } from "./icons/deviceKind";
   import UiIcon from "./icons/UiIcon.svelte";
 
   interface Props {
-    onDone?: (elapsedMs: number) => void;
+    onDone?: (openAppsAfter?: boolean) => void;
     onCancel?: () => void;
   }
 
   let { onDone, onCancel }: Props = $props();
 
-  type Step = "ask" | "pick" | "enable" | "done";
-  let step = $state<Step>("ask");
-  let outputs = $state<OutputDevice[]>([]);
-  let picked = $state<Set<number>>(new Set());
-  let error = $state<string | null>(null);
-  let elapsedMs = $state(0);
-  let working = $state(false);
+  let step = $state<1 | 2>(1);
+  let outputs = $state<PhysicalDevice[]>([]);
+  let inputs = $state<PhysicalDevice[]>([]);
+  let virtStatus = $state<VirtualAudioStatus | null>(null);
+  let saving = $state(false);
   let brandIcon = $state<BrandIconVariant>("dark");
 
-  const STEPS: Step[] = ["ask", "pick", "enable", "done"];
   const ICON_VARIANTS: Array<{ id: BrandIconVariant; label: string }> = [
     { id: "default", label: "海洋蓝" },
     { id: "dark", label: "黑曜石" },
@@ -46,113 +43,85 @@
     return off;
   });
 
-  // 进入引导即开始单调时钟打点并枚举输出设备
-  $effect(() => {
+  onMount(() => {
     void api.onboardingBegin();
-    api
-      .enumerateOutputs()
-      .then((list) => {
-        outputs = list;
-        picked = new Set(list.slice(0, 2).map((_, i) => i));
-        if (list.length < 2) {
-          error = `当前只检测到 ${list.length} 个输出设备。开启多设备同播需要至少 2 个设备。`;
-        }
-      })
-      .catch((e) => (error = String(e)));
+    Promise.all([
+      api.listPhysicalOutputs().catch(() => []),
+      api.listPhysicalInputs().catch(() => []),
+      api.getVirtualAudioStatus().catch(() => null),
+    ]).then(([outs, ins, virt]) => {
+      outputs = outs;
+      inputs = ins;
+      virtStatus = virt;
+    });
   });
 
-  async function next() {
-    if (step === "ask") {
-      step = "pick";
-      await api.onboardingStep("pick");
-    } else if (step === "pick") {
-      step = "enable";
-      await api.onboardingStep("enable");
-      await enable();
-    }
-  }
-
-  async function enable() {
-    working = true;
-    error = null;
+  async function finish(openAppsAfter: boolean) {
+    if (saving) return;
+    saving = true;
     try {
-      const labels = await api.enableMultiOut([...picked]);
-      if (labels.length < 2) {
-        error = "至少需要选择 2 个输出设备才能开启同播。";
-        step = "pick";
-        working = false;
-        return;
-      }
-      elapsedMs = await api.onboardingFinish();
-      step = "done";
-      onDone?.(elapsedMs);
-    } catch (e) {
-      error = String(e);
-      step = "pick";
+      await api.onboardingFinish();
+    } catch {
+      /* 即使异常也退出引导，避免卡死主界面 */
     } finally {
-      working = false;
+      saving = false;
+      onDone?.(openAppsAfter);
     }
   }
 
-  function toggle(i: number) {
-    if (picked.has(i)) picked.delete(i);
-    else picked.add(i);
-    picked = new Set(picked);
+  async function handleSkip() {
+    if (saving) return;
+    saving = true;
+    try {
+      await api.skipOnboarding();
+    } catch {
+      /* ignore */
+    } finally {
+      saving = false;
+      onCancel?.();
+    }
   }
-
-  const canProceed = $derived(
-    step === "ask" ? outputs.length >= 2 : picked.size >= 2,
-  );
-  const within60 = $derived(elapsedMs <= 60_000);
-  const stepIndex = $derived(STEPS.indexOf(step));
 </script>
 
-<div class="onboarding-root flex h-full flex-col px-4 py-3.5" data-testid="onboarding-panel">
-  <!-- 顶部进度分段与关闭按钮 -->
+<div class="flex h-full flex-col px-4 py-3.5" data-testid="onboarding-panel">
+  <!-- 顶部 2 步进度与永久关闭按钮 -->
   <div class="flex items-center justify-between gap-2">
     <div class="flex items-center gap-2">
       <div class="flex items-center gap-1">
-        {#each STEPS as s, i (s)}
-          <span
-            class="step-seg"
-            class:step-seg-done={i < stepIndex}
-            class:step-seg-current={i === stepIndex}
-          ></span>
-        {/each}
+        <span class="step-seg" class:step-seg-done={step > 1} class:step-seg-current={step === 1}></span>
+        <span class="step-seg" class:step-seg-current={step === 2}></span>
       </div>
       <span class="tnum text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-        第 {Math.min(stepIndex + 1, 4)} 步 / 共 4 步
+        第 {step} 步 / 共 2 步
       </span>
     </div>
 
-    {#if onCancel && step !== "done"}
-      <button
-        type="button"
-        class="btn btn-ghost btn-icon"
-        data-testid="onboarding-close"
-        onclick={onCancel}
-        title="暂不设置，返回主界面"
-        aria-label="返回主界面"
-      >
-        <UiIcon name="close" size={13} />
-      </button>
-    {/if}
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon"
+      data-testid="onboarding-close"
+      disabled={saving}
+      onclick={handleSkip}
+      title="跳过引导并记住选择"
+      aria-label="跳过引导"
+    >
+      <UiIcon name="close" size={13} />
+    </button>
   </div>
 
-  <!-- 主内容区 -->
-  <div class="mt-3 flex min-h-0 flex-1 flex-col">
-    {#if step === "ask"}
-      <div class="ob-hero card flex flex-col items-center px-4 py-3.5 text-center">
-        <div class="ob-icon-wrap">
-          <BrandIcon variant={brandIcon} size={52} />
-        </div>
-        <h1 class="ob-title mt-2.5">要让多台设备同时出声吗？</h1>
-        <p class="ob-body mt-1">
-          已检测到 <span class="ob-emphasis tnum">{outputs.length}</span> 个输出设备。
-          开启同播后，同一路声音会实时分流到多副耳机或音箱。
+  <!-- 主体 -->
+  <div class="mt-2.5 flex min-h-0 flex-1 flex-col">
+    {#if step === 1}
+      <div class="card flex flex-col items-center px-3.5 py-3 text-center">
+        <BrandIcon variant={brandIcon} size={46} />
+        <h1 class="mt-2 text-[length:var(--text-md)] font-semibold" style:color="var(--text-primary)">
+          每个软件的声音，各自去往任意设备
+        </h1>
+        <p class="mt-1 text-[length:var(--text-xs)] leading-relaxed" style:color="var(--text-secondary)">
+          Submixr 用极简托盘替换系统音量控制，并在后台为不同软件按需分发多台设备。
         </p>
 
-        <!-- 三款品牌图标风格同屏即时预览与联动切换 -->
+        <!-- 三款品牌图标即时对比选择 -->
         <div
           class="mt-2.5 flex items-center justify-center gap-1.5"
           data-testid="onboarding-icon-variants"
@@ -165,131 +134,112 @@
               data-testid="onboarding-icon-opt-{opt.id}"
               onclick={() => setBrandIconPreference(opt.id)}
             >
-              <BrandMark variant={opt.id} size={16} />
+              <BrandMark variant={opt.id} size={15} />
               <span class="text-[length:var(--text-2xs)] font-medium">{opt.label}</span>
             </button>
           {/each}
         </div>
       </div>
 
-      <div class="ob-feature-grid mt-2.5 grid grid-cols-2 gap-2">
-        <div class="ob-feature-item">
-          <UiIcon name="multi-split" size={15} class="text-[var(--color-accent-hover)]" />
+      <div class="mt-2.5 flex flex-col gap-1.5">
+        <div class="ob-item">
+          <UiIcon name="sliders" size={14} class="mt-0.5 shrink-0 text-[var(--color-accent-text)]" />
           <div>
-            <div class="ob-feature-title">多设备独立比例</div>
-            <div class="ob-feature-desc">分路增益与延迟微调</div>
+            <div class="ob-item-title">按应用自由组合多路输出</div>
+            <div class="ob-item-desc">例如应用 1 输出至 A+B，应用 2 同时输出至 B+C，互不干扰。</div>
           </div>
         </div>
-        <div class="ob-feature-item">
-          <UiIcon name="auto-heal" size={15} class="text-[var(--color-success-text)]" />
+        <div class="ob-item">
+          <UiIcon name="auto-heal" size={14} class="mt-0.5 shrink-0 text-[var(--color-success-text)]" />
           <div>
-            <div class="ob-feature-title">热插拔自动流转</div>
-            <div class="ob-feature-desc">蓝牙断开重连无缝恢复</div>
+            <div class="ob-item-title">热插拔自动流转与默认回退</div>
+            <div class="ob-item-desc">部分设备断开保持在线设备出声；全部断开自动回退系统默认，插回即复原。</div>
           </div>
         </div>
-      </div>
-
-      {#if error}
-        <p class="ob-error mt-2">{error}</p>
-      {/if}
-    {:else if step === "pick"}
-      <h1 class="ob-title">勾选需要同步出声的设备</h1>
-      <p class="ob-subtitle">建议选择 2 个或以上物理音频设备</p>
-
-      <ul class="mt-2 min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
-        {#each outputs as d, i (d.endpoint_id)}
-          <li>
-            <label class="ob-device-row" class:ob-device-picked={picked.has(i)}>
-              <input
-                type="checkbox"
-                class="cbx"
-                checked={picked.has(i)}
-                onchange={() => toggle(i)}
-              />
-              <DeviceIcon
-                kind={inferDeviceKind(d.friendly_name)}
-                size={15}
-                class="text-[var(--text-tertiary)]"
-              />
-              <div class="min-w-0 flex-1">
-                <div class="truncate ob-device-name" title={d.friendly_name}>
-                  {d.friendly_name}
-                </div>
-                <div class="truncate text-[length:var(--text-2xs)] tnum" style:color="var(--text-quaternary)">
-                  {d.format}
-                </div>
-              </div>
-            </label>
-          </li>
-        {/each}
-      </ul>
-
-      {#if error}
-        <p class="ob-error mt-2">{error}</p>
-      {/if}
-    {:else if step === "enable"}
-      <div class="card flex flex-1 flex-col items-center justify-center p-5 text-center">
-        <BrandIcon variant={brandIcon} size={48} />
-        <h1 class="ob-title mt-3">正在建立同步分路</h1>
-        <p class="ob-body mt-1">正在为 {picked.size} 台设备初始化低延迟音频通路</p>
       </div>
     {:else}
-      <div class="card flex flex-1 flex-col items-center justify-center px-4 py-5 text-center">
-        <div class="ob-done-badge">
-          <UiIcon name="check" size={20} />
+      <div class="card flex flex-col gap-2.5 px-3.5 py-3">
+        <div class="flex items-center gap-2.5">
+          <div class="ob-ready-badge">
+            <UiIcon name="check" size={17} />
+          </div>
+          <div>
+            <h1 class="text-[length:var(--text-md)] font-semibold" style:color="var(--text-primary)">
+              音频环境已准备就绪
+            </h1>
+            <p class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+              此引导仅展示一次，可在「设置」中随时重新打开。
+            </p>
+          </div>
         </div>
-        <h1 class="ob-title ob-title-success mt-2.5">同播分路已就绪</h1>
-        <p class="ob-body mt-1.5">
-          已将 {picked.size} 台设备接入同播。可在主浮窗随时调节单应用音量与独立分路增益。
-        </p>
-        <div class="ob-timing mt-3 w-full">
-          <span>配置耗时</span>
-          <span class="ob-timing-value tnum" class:ob-timing-ok={within60} class:ob-timing-warn={!within60}>
-            {(elapsedMs / 1000).toFixed(1)} 秒
-          </span>
-          <span style:color="var(--text-quaternary)">（目标 60 秒内）</span>
+
+        <div class="grid grid-cols-2 gap-2">
+          <div class="rounded-lg px-2.5 py-2" style:background="var(--surface-inset)">
+            <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">物理输出设备</div>
+            <div class="tnum mt-0.5 text-[length:var(--text-base)] font-semibold" style:color="var(--text-primary)">
+              {outputs.length} 台在线
+            </div>
+          </div>
+          <div class="rounded-lg px-2.5 py-2" style:background="var(--surface-inset)">
+            <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">物理麦克风</div>
+            <div class="tnum mt-0.5 text-[length:var(--text-base)] font-semibold" style:color="var(--text-primary)">
+              {inputs.length} 支可用
+            </div>
+          </div>
+        </div>
+
+        <div
+          class="rounded-lg border px-2.5 py-2 text-[length:var(--text-2xs)] leading-relaxed {virtStatus?.available ? 'notice-ok notice-ok-text' : 'notice-warn notice-warn-text'}"
+        >
+          {#if virtStatus?.available}
+            多设备矩阵通道已就绪（{virtStatus.cable_count} 条独立通道），打开「应用声音设置」即可勾选组合。
+          {:else}
+            {virtStatus?.message ?? "虚拟多路驱动未就绪；单设备切换与默认回退仍完整可用。"}
+          {/if}
         </div>
       </div>
     {/if}
   </div>
 
-  <!-- 底部主动作区 -->
-  <div class="mt-3 flex items-center gap-2">
-    {#if step !== "done"}
-      {#if step === "pick"}
-        <button
-          type="button"
-          class="btn btn-secondary py-1.5 px-3 text-[length:var(--text-xs)]"
-          disabled={working}
-          onclick={() => (step = "ask")}
-        >
-          上一步
-        </button>
-      {/if}
+  <!-- 底部动作 -->
+  <div class="mt-2.5 flex items-center justify-between gap-2">
+    {#if step === 1}
       <button
         type="button"
-        class="btn btn-primary min-w-0 flex-1 py-1.5 text-[length:var(--text-sm)]"
-        disabled={!canProceed || working}
-        onclick={next}
+        class="btn btn-ghost btn-sm"
+        disabled={saving}
+        onclick={handleSkip}
       >
-        {#if working}
-          正在启用…
-        {:else if step === "ask"}
-          开始设置（{outputs.length} 台设备）
-        {:else}
-          一键启用同播（已选 {picked.size} 台）
-        {/if}
+        跳过
+      </button>
+      <button
+        type="button"
+        class="btn btn-primary"
+        data-testid="onboarding-next"
+        onclick={() => (step = 2)}
+      >
+        <span>下一步</span>
+        <UiIcon name="chevron-right" size={13} />
       </button>
     {:else}
       <button
         type="button"
-        class="btn btn-primary w-full py-1.5 text-[length:var(--text-sm)]"
-        onclick={() => {
-          if (onCancel) onCancel();
-          else void api.hidePopover();
-        }}
+        class="btn btn-secondary"
+        disabled={saving}
+        onclick={() => finish(false)}
+        data-testid="onboarding-finish-popover"
       >
-        开始使用 Submixr
+        留在本面板
+      </button>
+      <button
+        type="button"
+        class="btn btn-primary"
+        disabled={saving}
+        onclick={() => finish(true)}
+        data-testid="onboarding-finish-apps"
+      >
+        <UiIcon name="sliders" size={13} />
+        <span>配置应用声音</span>
       </button>
     {/if}
   </div>
@@ -297,30 +247,19 @@
 
 <style>
   .step-seg {
-    display: block;
-    width: 14px;
-    height: 4px;
+    display: inline-block;
+    height: 3.5px;
+    width: 18px;
     border-radius: var(--radius-pill);
     background: var(--step-seg-bg);
-    transition: background-color var(--dur-normal) var(--ease-apple);
+    transition: width var(--dur-normal) var(--ease-apple), background-color var(--dur-fast) var(--ease-apple);
   }
   .step-seg-done {
     background: var(--step-seg-done-bg);
   }
   .step-seg-current {
-    width: 22px;
+    width: 30px;
     background: var(--color-accent);
-    transition:
-      background-color var(--dur-normal) var(--ease-apple),
-      width var(--dur-normal) var(--ease-apple);
-  }
-
-  .ob-hero {
-    box-shadow: var(--shadow-card);
-  }
-
-  .ob-icon-wrap {
-    filter: drop-shadow(0 8px 16px var(--color-accent-soft));
   }
 
   .ob-icon-pill {
@@ -331,145 +270,52 @@
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-pill);
     background: var(--surface-inset);
-    color: var(--text-tertiary);
+    color: var(--text-secondary);
     cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-apple),
+    transition: background-color var(--dur-fast) var(--ease-apple),
       border-color var(--dur-fast) var(--ease-apple),
       color var(--dur-fast) var(--ease-apple);
   }
   .ob-icon-pill:hover {
-    background: var(--surface-card-hover);
+    background: var(--surface-inset-hover);
     color: var(--text-primary);
   }
   .ob-icon-pill-active {
+    background: var(--color-accent-soft);
     border-color: var(--color-accent);
-    background: var(--color-accent-softer);
-    color: var(--text-primary);
+    color: var(--color-accent-text);
   }
 
-  .ob-title {
-    font-size: var(--text-md);
-    font-weight: 650;
-    line-height: var(--leading-tight);
-    letter-spacing: var(--tracking-tight);
-    color: var(--text-primary);
-  }
-
-  .ob-subtitle {
-    margin-top: 2px;
-    font-size: var(--text-xs);
-    color: var(--text-tertiary);
-  }
-
-  .ob-title-success {
-    color: var(--color-success-text);
-  }
-
-  .ob-body {
-    font-size: var(--text-xs);
-    line-height: var(--leading-normal);
-    color: var(--text-secondary);
-    max-width: 34ch;
-  }
-
-  .ob-emphasis {
-    font-weight: 650;
-    color: var(--color-accent-hover);
-  }
-
-  .ob-feature-grid {
-    margin-top: 10px;
-  }
-
-  .ob-feature-item {
+  .ob-item {
     display: flex;
     align-items: flex-start;
     gap: 8px;
-    padding: 8px 9px;
+    padding: 8px 10px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
     background: var(--surface-card);
   }
-
-  .ob-feature-title {
+  .ob-item-title {
     font-size: var(--text-xs);
     font-weight: 600;
     color: var(--text-primary);
     line-height: 1.3;
   }
-
-  .ob-feature-desc {
+  .ob-item-desc {
     margin-top: 2px;
     font-size: var(--text-2xs);
     color: var(--text-tertiary);
-    line-height: 1.35;
+    line-height: 1.4;
   }
 
-  .ob-error {
-    padding: 6px 8px;
-    border: 1px solid var(--border-warn);
-    border-radius: var(--radius-sm);
-    background: var(--color-warning-soft);
-    font-size: var(--text-2xs);
-    line-height: 1.45;
-    color: var(--color-warning-text);
-  }
-
-  .ob-done-badge {
+  .ob-ready-badge {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 38px;
-    height: 38px;
+    width: 34px;
+    height: 34px;
     border-radius: var(--radius-pill);
     background: var(--color-success-soft);
     color: var(--color-success-text);
-  }
-
-  .ob-timing {
-    padding: 6px 10px;
-    border-radius: var(--radius-sm);
-    background: var(--surface-inset);
-    font-size: var(--text-xs);
-    color: var(--text-secondary);
-  }
-
-  .ob-timing-value {
-    font-weight: 650;
-    margin: 0 3px;
-  }
-  .ob-timing-ok {
-    color: var(--color-success-text);
-  }
-  .ob-timing-warn {
-    color: var(--color-warning-text);
-  }
-
-  .ob-device-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 9px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: var(--surface-card);
-    cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-apple),
-      border-color var(--dur-fast) var(--ease-apple);
-  }
-  .ob-device-row:hover {
-    background: var(--surface-card-hover);
-    border-color: var(--border-subtle);
-  }
-  .ob-device-picked {
-    border-color: var(--border-default);
-  }
-
-  .ob-device-name {
-    font-size: var(--text-sm);
-    font-weight: 500;
-    color: var(--text-primary);
   }
 </style>

@@ -22,9 +22,10 @@
 
   /* 品牌主色：矢量描边、轨道、大图形（小字文本在浅色模式下改走 --color-accent-hover） */
   --color-accent: #007aff;
-  /* 悬浮高亮 / 深色小字强调；浅色模式覆写为 #0066D6 以达标 WCAG AA */
+  /* 悬浮高亮 / 深色小字强调；小字文本在双主题下使用 --color-accent-text 达标 WCAG AA */
   --color-accent-hover: #0a84ff;
   --color-accent-pressed: #0066d6;
+  --color-accent-text: #5eb8ff;
 
   /* 实底主按钮专用填充色（白字压底 5.42:1，强制与 --color-accent 分离） */
   --color-accent-fill: #0066d6;
@@ -41,19 +42,19 @@
 
   /* 成功 / 活跃运行（Active Mint） */
   --color-success: #34c759;
-  --color-success-text: #34c759;
+  --color-success-text: #45d469;
   --color-success-soft: rgb(52 199 89 / 0.15);
 
   /* 警告 / 自愈恢复 */
   --color-warning: #ff9f0a;
-  --color-warning-text: #ff9f0a;
+  --color-warning-text: #ffb340;
   --color-warning-soft: rgb(255 159 10 / 0.13);
 
   /* 危险 / 错误 / 静音 */
   --color-danger: #ff3b30;
   --color-danger-fill: #d62f26;
   --color-danger-fill-hover: #c52a22;
-  --color-danger-text: #ff453a;
+  --color-danger-text: #ff6961;
   --color-danger-soft: rgb(255 59 48 / 0.14);
 
   /* 信息青 / 辅助靛蓝 */
@@ -215,20 +216,21 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* 浅色小字与图标强调必须用 #0066D6（5.42:1），避免 #007AFF 压浅底对比度不足 */
+  /* 浅色小字与图标强调必须用 #005CC4 / #0066D6，避免 #007AFF 压浅底或蓝胶囊对比度不足 */
   --color-accent-hover: #0066d6;
   --color-accent-pressed: #0052b3;
+  --color-accent-text: #005ac2;
 
   --color-accent-soft: rgb(0 122 255 / 0.12);
   --color-accent-softer: rgb(0 122 255 / 0.08);
 
-  --color-success-text: #1f7a36;
+  --color-success-text: #186c2d;
   --color-success-soft: rgb(52 199 89 / 0.15);
 
-  --color-warning-text: #9e5c00;
+  --color-warning-text: #8a4f00;
   --color-warning-soft: rgb(255 159 10 / 0.15);
 
-  --color-danger-text: #c82820;
+  --color-danger-text: #b8211a;
   --color-danger-soft: rgb(255 59 48 / 0.12);
 
   --color-info: #007aff;
@@ -276,9 +278,9 @@
 
   --text-primary: #1d1d1f;
   --text-secondary: #48484c;
-  --text-tertiary: #5e5e63;
-  --text-quaternary: #68686e;
-  --text-disabled: #8e8e93;
+  --text-tertiary: #55555b;
+  --text-quaternary: #5c5c62;
+  --text-disabled: #76767c;
 
   --shadow-card: 0 1px 2px rgb(0 0 0 / 0.05), 0 4px 12px -4px rgb(0 0 0 / 0.08);
   --shadow-float: 0 4px 14px rgb(0 0 0 / 0.1), 0 18px 36px -12px rgb(0 0 0 / 0.16);

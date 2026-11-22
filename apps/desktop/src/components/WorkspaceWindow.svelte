@@ -1,0 +1,302 @@
+<script lang="ts">
+  /**
+   * 独立主工作区窗口（780×560 可调节，绝不从托盘浮窗右侧强行展开溢出）。
+   *
+   * 承载两枚顶层视图：
+   * - 应用声音设置（默认核心页：列表胶囊 / 网格卡片 -> 点击进入每应用详细多设备与独立音量页）
+   * - 设置（AI 降噪模型与 VAD 门控参数 / 10 段均衡器 / 延迟缓冲与虚拟通道上限 / 外观品牌图标）
+   */
+  import { onMount } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
+  import { api, BROWSER_MOCK } from "../lib/api";
+  import type {
+    AppRow,
+    AppSettings,
+    MatrixStatus,
+    PhysicalDevice,
+    VirtualAudioStatus,
+  } from "../lib/api";
+  import { gatedInterval } from "../lib/ticker";
+  import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
+  import {
+    subscribeTheme,
+    toggleTheme,
+    subscribeBrandIcon,
+    type ResolvedTheme,
+    type BrandIconVariant,
+  } from "../lib/theme";
+  import AppAudioPanel from "./AppAudioPanel.svelte";
+  import AppDetailView from "./AppDetailView.svelte";
+  import SettingsPanel from "./SettingsPanel.svelte";
+  import type { SettingsSection } from "./SettingsPanel.svelte";
+  import BrandIcon from "./icons/BrandIcon.svelte";
+  import UiIcon from "./icons/UiIcon.svelte";
+
+  interface Props {
+    initialTab: "apps" | "settings";
+    activeTab: "apps" | "settings";
+  }
+
+  let { initialTab, activeTab = $bindable(initialTab) }: Props = $props();
+
+  let apps = $state<AppRow[]>([]);
+  let outputs = $state<PhysicalDevice[]>([]);
+  let appSettings = $state<AppSettings>({
+    onboarding_completed: true,
+    apps_view_mode: "list",
+    virtual_cable_count: 4,
+    buffer_profile: "balanced",
+    denoise_enabled: false,
+    denoise_mix: 100,
+    denoise_vad_threshold: 0,
+    denoise_max_attenuation_db: 24,
+    eq_enabled: false,
+    preamp_db: 0,
+    band_gains: new Array(10).fill(0),
+  });
+  let matrixStatus = $state<MatrixStatus | null>(null);
+  let virtualStatus = $state<VirtualAudioStatus | null>(null);
+  let loading = $state(false);
+  let selectedExe = $state<string | null>(null);
+  let settingsSection = $state<SettingsSection>("denoise");
+
+  let theme = $state<ResolvedTheme>("dark");
+  let brandIcon = $state<BrandIconVariant>("dark");
+
+  $effect(() => {
+    return subscribeTheme((t) => {
+      theme = t;
+    });
+  });
+
+  $effect(() => {
+    return subscribeBrandIcon((v) => {
+      brandIcon = v;
+    });
+  });
+
+  const selectedApp = $derived(
+    selectedExe ? apps.find((a) => a.exe_name === selectedExe) ?? null : null,
+  );
+
+  async function refreshData(forceSessionScan = false) {
+    loading = true;
+    try {
+      if (forceSessionScan) {
+        await api.refreshSessions().catch(() => 0);
+      }
+      const [appList, outList, cfg, mx, virt] = await Promise.all([
+        api.listApps(),
+        api.listPhysicalOutputs(),
+        api.getAppSettings(),
+        api.getMatrixStatus().catch(() => null),
+        api.getVirtualAudioStatus().catch(() => null),
+      ]);
+      apps = appList;
+      outputs = outList;
+      appSettings = cfg;
+      matrixStatus = mx;
+      virtualStatus = virt;
+    } catch (e) {
+      console.error("工作区数据加载失败", e);
+    } finally {
+      loading = false;
+    }
+  }
+
+  onMount(() => {
+    // 浏览器截图或自动化场景允许直接通过查询参数直达某应用详情或设置子区
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      const viewModeParam = p.get("appsView");
+      const detailParam = p.get("detail");
+      const secParam = p.get("section");
+      if (secParam === "engine" || secParam === "appearance" || secParam === "denoise") {
+        settingsSection = secParam;
+      }
+      if (viewModeParam === "grid" || viewModeParam === "list") {
+        void api.setAppsViewMode(viewModeParam);
+      }
+      if (detailParam) {
+        selectedExe = detailParam;
+      }
+    }
+
+    void refreshData(false);
+
+    let unlistenRoutes: (() => void) | undefined;
+    let unlistenSettings: (() => void) | undefined;
+    if (!BROWSER_MOCK) {
+      listen("routes-updated", () => {
+        void refreshData(false);
+      })
+        .then((fn) => {
+          unlistenRoutes = fn;
+        })
+        .catch(() => {});
+      listen("settings-updated", () => {
+        void api.getAppSettings().then((s) => (appSettings = s)).catch(() => {});
+      })
+        .then((fn) => {
+          unlistenSettings = fn;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      unlistenRoutes?.();
+      unlistenSettings?.();
+    };
+  });
+
+  // 20Hz 电平采样
+  $effect(() => {
+    return gatedInterval(async () => {
+      try {
+        ingestMeterFrame(await api.pollMeter());
+      } catch {
+        /* ignore */
+      }
+    }, POLL_MS);
+  });
+
+  // 2s 低频应用列表/热插拔增量对齐
+  $effect(() => {
+    return gatedInterval(async () => {
+      try {
+        const [appList, mx] = await Promise.all([api.listApps(), api.getMatrixStatus()]);
+        apps = appList;
+        matrixStatus = mx;
+      } catch {
+        /* ignore */
+      }
+    }, 2000);
+  });
+
+  async function handleChangeViewMode(mode: "list" | "grid") {
+    appSettings = { ...appSettings, apps_view_mode: mode };
+    try {
+      appSettings = await api.setAppsViewMode(mode);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function handleTabSwitch(tab: "apps" | "settings") {
+    activeTab = tab;
+    if (tab === "apps") {
+      void refreshData(false);
+    }
+  }
+</script>
+
+<div class="flex h-full w-full flex-col overflow-hidden select-none" data-testid="workspace-window">
+  <!-- 可拖拽无边框顶栏 -->
+  <header
+    class="flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2.5"
+    style:border-color="var(--border-subtle)"
+    data-tauri-drag-region
+  >
+    <div class="flex items-center gap-3" data-tauri-drag-region>
+      <div class="flex items-center gap-2" data-tauri-drag-region>
+        <BrandIcon variant={brandIcon} size={20} />
+        <span class="text-[length:var(--text-base)] font-semibold tracking-tight" style:color="var(--text-primary)">
+          Submixr
+        </span>
+      </div>
+
+      <!-- 主导航分段 -->
+      <nav class="seg-ctrl" aria-label="主工作区导航">
+        <button
+          type="button"
+          class="seg-btn"
+          class:seg-btn-active={activeTab === "apps"}
+          data-testid="ws-nav-apps"
+          onclick={() => handleTabSwitch("apps")}
+        >
+          <UiIcon name="sliders" size={12} />
+          <span>应用声音设置</span>
+        </button>
+        <button
+          type="button"
+          class="seg-btn"
+          class:seg-btn-active={activeTab === "settings"}
+          data-testid="ws-nav-settings"
+          onclick={() => handleTabSwitch("settings")}
+        >
+          <UiIcon name="settings" size={12} />
+          <span>设置</span>
+        </button>
+      </nav>
+    </div>
+
+    <div class="flex items-center gap-1">
+      <button
+        type="button"
+        class="btn btn-ghost btn-icon h-7 w-7"
+        data-testid="ws-theme-toggle"
+        onclick={toggleTheme}
+        title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+        aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+      >
+        <UiIcon name={theme === "dark" ? "sun" : "moon"} size={14} />
+      </button>
+      <button
+        type="button"
+        class="btn btn-ghost btn-icon h-7 w-7"
+        onclick={() => api.minimizeWorkspace()}
+        title="最小化窗口"
+        aria-label="最小化窗口"
+      >
+        <UiIcon name="minimize" size={13} />
+      </button>
+      <button
+        type="button"
+        class="btn btn-ghost btn-icon h-7 w-7"
+        onclick={() => api.closeWorkspace()}
+        title="隐藏到托盘"
+        aria-label="关闭窗口并保持托盘常驻"
+      >
+        <UiIcon name="close" size={13} />
+      </button>
+    </div>
+  </header>
+
+  <!-- 主工作区内容 -->
+  <main class="min-h-0 flex-1 overflow-hidden p-4">
+    {#if activeTab === "apps"}
+      {#if selectedApp}
+        <AppDetailView
+          app={selectedApp}
+          {outputs}
+          {matrixStatus}
+          onBack={() => (selectedExe = null)}
+          onGoEngineSettings={() => {
+            settingsSection = "engine";
+            activeTab = "settings";
+          }}
+          onChanged={() => void refreshData(false)}
+        />
+      {:else}
+        <AppAudioPanel
+          {apps}
+          viewMode={appSettings.apps_view_mode}
+          {loading}
+          onChangeViewMode={handleChangeViewMode}
+          onRefresh={() => void refreshData(true)}
+          onSelectApp={(exe) => (selectedExe = exe)}
+          onAppMutated={() => void refreshData(false)}
+        />
+      {/if}
+    {:else}
+      <SettingsPanel
+        initialSection={settingsSection}
+        settings={appSettings}
+        {matrixStatus}
+        {virtualStatus}
+        onSettingsUpdated={(next) => (appSettings = next)}
+        onRefreshEngine={() => void refreshData(true)}
+      />
+    {/if}
+  </main>
+</div>

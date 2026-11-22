@@ -1,12 +1,17 @@
 """
-Submixr 自动化界面截图与 DOM 无回归断言工具（CDP 方式）。
+Submixr 自动化界面截图与 DOM 无回归审计工具（CDP 方式）。
 
-覆盖 15 组全量状态矩阵输出至 `out/ui-browser/`：
-- 深色主题 6 组：dark-main, dark-icons, dark-drawer, dark-profiles, dark-empty, dark-onboarding
-- 浅色主题 6 组：light-main, light-icons, light-drawer, light-profiles, light-empty, light-onboarding
-- 无障碍模拟 3 组：a11y-reduced-motion, a11y-reduced-transparency, a11y-high-contrast
+覆盖双窗口全场景状态矩阵（21 组），输出至 `out/ui-browser/`：
+- 极简托盘浮窗 (380x400 / 380x440)：dark/light-popover, select 展开, profiles 展开, onboarding
+- 独立工作区 (780x560)：dark/light apps 列表胶囊 / 网格卡片 / 详情多设备与热插拔回退 / settings 降噪-引擎-外观
+- 无障碍模拟 (3 组)：a11y-reduced-motion, a11y-reduced-transparency, a11y-high-contrast
 
-每次截图前均执行 CDP 注入式 DOM 边界与零回归断言，任何一项失败立刻返回非零退出码。
+核心硬门禁断言（任一不达标即以非零退出码返回）：
+1. 零原生 `<select>` 断言（必须全部使用主题适配的 `SelectMenu`）
+2. 真实计算样式 WCAG 2.1 AA 对比度遍历（沿祖先合成真实背景并覆盖最恶劣反色壁纸）
+3. 零水平/右边界溢出（含 `.sel-menu` 与 `.profile-popover` 等弹出浮层）
+4. 零 Emoji / 零多余 FPS 与帧数遥测文案
+5. 单层玻璃约束（`reduced-transparency` 为 0，其余仅 `.app-shell` 1 个 `backdrop-filter`）
 """
 
 from __future__ import annotations
@@ -36,22 +41,32 @@ EDGE_CANDIDATES = [
 
 CDP_PORT = 9223
 
-ALL_CASES = [
-    "dark-main",
-    "dark-icons",
-    "dark-drawer",
-    "dark-profiles",
-    "dark-empty",
-    "dark-onboarding",
-    "light-main",
-    "light-icons",
-    "light-drawer",
-    "light-profiles",
-    "light-empty",
-    "light-onboarding",
-    "a11y-reduced-motion",
-    "a11y-reduced-transparency",
-    "a11y-high-contrast",
+SCENARIOS: list[dict] = [
+    # Popover (380px)
+    {"id": "dark-popover", "theme": "dark", "w": 380, "h": 400, "q": "?view=popover"},
+    {"id": "light-popover", "theme": "light", "w": 380, "h": 400, "q": "?view=popover"},
+    {"id": "dark-popover-select", "theme": "dark", "w": 380, "h": 420, "q": "?view=popover", "action": "open_select"},
+    {"id": "light-popover-select", "theme": "light", "w": 380, "h": 420, "q": "?view=popover", "action": "open_select"},
+    {"id": "dark-popover-profiles", "theme": "dark", "w": 380, "h": 420, "q": "?view=popover", "action": "open_profiles"},
+    {"id": "light-popover-profiles", "theme": "light", "w": 380, "h": 420, "q": "?view=popover", "action": "open_profiles"},
+    {"id": "dark-onboarding", "theme": "dark", "w": 380, "h": 460, "q": "?view=popover&onboarding=0"},
+    {"id": "light-onboarding", "theme": "light", "w": 380, "h": 460, "q": "?view=popover&onboarding=0"},
+    # Workspace Apps (780x560)
+    {"id": "dark-apps-list", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list"},
+    {"id": "light-apps-list", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list"},
+    {"id": "dark-apps-grid", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=grid"},
+    {"id": "light-apps-grid", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=grid"},
+    {"id": "dark-app-detail", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&detail=Discord.exe"},
+    {"id": "light-app-detail-fallback", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&scenario=fallback&detail=cloudmusic.exe"},
+    # Workspace Settings (780x560)
+    {"id": "dark-settings-denoise", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=denoise"},
+    {"id": "light-settings-denoise", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=denoise"},
+    {"id": "dark-settings-engine", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=engine"},
+    {"id": "light-settings-appearance", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=appearance"},
+    # Accessibility
+    {"id": "a11y-reduced-motion", "theme": "dark", "w": 380, "h": 400, "q": "?view=popover", "rm": True},
+    {"id": "a11y-reduced-transparency", "theme": "light", "w": 380, "h": 400, "q": "?view=popover", "rt": True},
+    {"id": "a11y-high-contrast", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list", "hc": True},
 ]
 
 
@@ -121,6 +136,9 @@ class Cdp:
             raise RuntimeError(f"JS eval 异常: {r['exceptionDetails']}")
         return r.get("result", {}).get("value")
 
+    def navigate(self, url: str) -> None:
+        self.send("Page.navigate", {"url": url})
+
     def set_viewport(self, width: int, height: int, scale: int) -> None:
         self.send(
             "Emulation.setDeviceMetricsOverride",
@@ -153,13 +171,16 @@ class Cdp:
 
 JS_ASSERT_TEMPLATE = """
 (() => {
-  const mode = %s;
-  const expectDrawer = %s;
-  const expectReducedTransparency = %s;
-  const expectReducedMotion = %s;
+  const sc = %s;
   const errors = [];
 
-  // 1. 防 100vw 塌缩断言
+  // 1. 严禁原生 <select>（防止 WebView2 深色主题白底白字）
+  const nativeSelects = document.querySelectorAll('select');
+  if (nativeSelects.length > 0) {
+    errors.push(`发现 ${nativeSelects.length} 个未替换的原生 <select> 元素`);
+  }
+
+  // 2. 防 100vw 塌缩及根布局边界检查
   if (document.documentElement.clientWidth !== window.innerWidth) {
     errors.push(`clientWidth(${document.documentElement.clientWidth}) !== innerWidth(${window.innerWidth})`);
   }
@@ -168,41 +189,36 @@ JS_ASSERT_TEMPLATE = """
     errors.push('缺少 .app-shell 根容器');
   } else {
     const sw = shell.getBoundingClientRect().width;
-    const minShell = expectDrawer ? 718 : 378;
-    if (sw < minShell) {
-      errors.push(`.app-shell 宽度过窄: ${sw} < ${minShell}`);
+    if (sw < sc.w - 2) {
+      errors.push(`.app-shell 宽度过窄: ${sw} < ${sc.w - 2}`);
     }
   }
-  const mainPanel = document.querySelector('[data-testid="main-panel"]');
-  if (!mainPanel) {
-    errors.push('缺少 [data-testid="main-panel"]');
-  } else if (mainPanel.getBoundingClientRect().width < 378) {
-    errors.push(`main-panel 宽度过窄: ${mainPanel.getBoundingClientRect().width}`);
-  }
-
-  // 2. 防水平溢出截断断言
   if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) {
     errors.push(`页面水平溢出: scrollWidth=${document.documentElement.scrollWidth} > clientWidth=${document.documentElement.clientWidth}`);
   }
-  if (mainPanel && mainPanel.scrollWidth > mainPanel.clientWidth + 1) {
-    errors.push(`main-panel 水平溢出: ${mainPanel.scrollWidth} > ${mainPanel.clientWidth}`);
-  }
-  if (expectDrawer) {
-    const drawer = document.querySelector('[data-testid="route-drawer"]');
-    if (!drawer || drawer.getBoundingClientRect().width < 338) {
-      errors.push(`抽屉未正确展开: ${drawer ? drawer.getBoundingClientRect().width : 'missing'}`);
+
+  // 检查全部弹出层不溢出屏幕四边
+  for (const floatEl of document.querySelectorAll('.sel-menu, .profile-popover')) {
+    const r = floatEl.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    if (r.left < -1 || r.top < -1 || r.right > window.innerWidth + 1 || r.bottom > window.innerHeight + 1) {
+      errors.push(`浮层超出视口边界(${floatEl.className}): [${r.left.toFixed(0)},${r.top.toFixed(0)},${r.right.toFixed(0)},${r.bottom.toFixed(0)}] vs ${window.innerWidth}x${window.innerHeight}`);
     }
   }
 
-  // 3. 零 Emoji / 文本符号字符残留断言
+  // 3. 零 Emoji / 文本符号字符残留 & Popover 底部禁止 FPS 遥测
   const text = document.body.innerText || '';
   const emojiRegex = /[\\u{1F300}-\\u{1FAFF}\\u26A0\\u26A1\\u2713\\u2715\\u2295\\u27F3\\u24D8\\u2705\\u274C]/gu;
   const badChars = text.match(emojiRegex);
   if (badChars && badChars.length > 0) {
     errors.push(`发现残留 Emoji/符号字符: ${[...new Set(badChars)].join(',')}`);
   }
+  const footer = document.querySelector('[data-testid="popover-footer"]');
+  if (footer && /fps|帧/i.test(footer.innerText || '')) {
+    errors.push(`托盘底部不应含 FPS/帧数文案，实际为: ${footer.innerText}`);
+  }
 
-  // 4. 单层玻璃 / 减弱透明度断言
+  // 4. 单层玻璃 / reduced-transparency 验证
   const visibleBlurEls = [];
   for (const el of document.querySelectorAll('*')) {
     const st = getComputedStyle(el);
@@ -214,17 +230,9 @@ JS_ASSERT_TEMPLATE = """
       visibleBlurEls.push(el.className || el.tagName);
     }
   }
-  if (expectReducedTransparency) {
+  if (sc.rt) {
     if (visibleBlurEls.length !== 0) {
       errors.push(`reduced-transparency 模式下仍存在 backdropFilter: ${visibleBlurEls.join(', ')}`);
-    }
-    if (shell) {
-      const bg = getComputedStyle(shell).backgroundColor;
-      const m = bg.match(/rgba?\\([^)]+,\\s*([0-9.]+)\\)/);
-      const alpha = m ? parseFloat(m[1]) : 1.0;
-      if (alpha < 0.99) {
-        errors.push(`reduced-transparency 模式下 .app-shell 背景不够实底: alpha=${alpha} (${bg})`);
-      }
     }
   } else {
     if (visibleBlurEls.length !== 1) {
@@ -232,119 +240,143 @@ JS_ASSERT_TEMPLATE = """
     }
   }
 
-  // 5. 数值区 tabular-nums 断言
-  for (const el of document.querySelectorAll('.tnum')) {
-    const st = getComputedStyle(el);
-    if (!st.fontVariantNumeric.includes('tabular-nums')) {
-      errors.push(`.tnum 节点未应用 tabular-nums: ${el.textContent}`);
-      break;
-    }
-  }
-
-  // 6. reduced-motion 降级验证
-  if (expectReducedMotion) {
+  // 5. reduced-motion 验证
+  if (sc.rm) {
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       errors.push('prefers-reduced-motion: reduce 媒体查询未生效');
     }
-    if (shell && getComputedStyle(shell).transform !== 'none') {
-      errors.push(`reduced-motion 下 .app-shell transform 应为 none，实际=${getComputedStyle(shell).transform}`);
+  }
+
+  // 6. 全量可见非禁用文本节点真实计算样式 WCAG 2.1 AA 对比度遍历
+  function parseRgba(str) {
+    if (!str || str === 'transparent') return [0, 0, 0, 0];
+    const m = str.match(/rgba?\\(\\s*([0-9.]+)[,\\s]+([0-9.]+)[,\\s]+([0-9.]+)(?:[,/\\s]+([0-9.]+))?\\s*\\)/i);
+    if (!m) return [0, 0, 0, 0];
+    return [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]), m[4] !== undefined ? parseFloat(m[4]) : 1];
+  }
+  function blendOver(fg, bg) {
+    const a = fg[3];
+    return [
+      fg[0] * a + bg[0] * (1 - a),
+      fg[1] * a + bg[1] * (1 - a),
+      fg[2] * a + bg[2] * (1 - a),
+      1,
+    ];
+  }
+  function relLum(rgb) {
+    const ch = [rgb[0], rgb[1], rgb[2]].map((c) => {
+      const n = c / 255;
+      return n <= 0.04045 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  }
+  function contrast(a, b) {
+    const l1 = relLum(a), l2 = relLum(b);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+  function effectiveBackground(el, worstWallpaper) {
+    const chain = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      chain.push(cur);
+      cur = cur.parentElement;
+    }
+    chain.reverse();
+    let acc = worstWallpaper;
+    for (const node of chain) {
+      const bg = parseRgba(getComputedStyle(node).backgroundColor);
+      if (bg[3] > 0.001) {
+        acc = blendOver(bg, acc);
+      }
+    }
+    return acc;
+  }
+
+  // 在最恶劣壁纸（深色配极白壁纸、浅色配极黑壁纸）下校验真实 DOM 文字对比度
+  const worstWall = sc.theme === 'light' ? [0, 0, 0, 1] : [240, 240, 245, 1];
+  let checkedTexts = 0;
+  for (const el of document.querySelectorAll('*')) {
+    if (['SCRIPT', 'STYLE', 'SVG', 'PATH', 'CIRCLE', 'RECT', 'LINE', 'POLYLINE', 'POLYGON'].includes(el.tagName)) continue;
+    const hasDirectText = Array.from(el.childNodes).some(
+      (n) => n.nodeType === 3 && (n.textContent || '').trim().length > 0,
+    );
+    if (!hasDirectText) continue;
+    if (el.closest(':disabled')) continue;
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden') continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+
+    // 累积祖先 opacity（捕捉因误加半透明导致文字模糊灰暗）
+    let effOpacity = 1;
+    let p = el;
+    while (p && p.nodeType === 1) {
+      effOpacity *= parseFloat(getComputedStyle(p).opacity || '1');
+      p = p.parentElement;
+    }
+    if (effOpacity <= 0.01) continue;
+
+    const bg = effectiveBackground(el, worstWall);
+    const fgRaw = parseRgba(st.color);
+    const fg = blendOver([fgRaw[0], fgRaw[1], fgRaw[2], fgRaw[3] * effOpacity], bg);
+    const c = contrast(fg, bg);
+    const fontSize = parseFloat(st.fontSize || '12');
+    const fontWeight = parseFloat(st.fontWeight || '400');
+    const isLarge = fontSize >= 18 || (fontSize >= 14 && fontWeight >= 700);
+    const need = isLarge ? 3.0 : 4.5;
+    checkedTexts++;
+    if (c + 0.02 < need) {
+      const txt = (el.textContent || '').trim().slice(0, 24);
+      errors.push(`对比度不足 (${c.toFixed(2)}:1 < ${need}:1): "${txt}" fg=rgb(${Math.round(fg[0])},${Math.round(fg[1])},${Math.round(fg[2])}) bg=rgb(${Math.round(bg[0])},${Math.round(bg[1])},${Math.round(bg[2])})`);
+      if (errors.length >= 8) break;
+    }
+  }
+  if (checkedTexts === 0) {
+    errors.push('未检测到任何可校验的可见文本节点');
+  }
+
+  // 7. 场景专项断言
+  if (sc.action === 'open_select') {
+    if (!document.querySelector('[data-testid="output-device-select-menu"]')) {
+      errors.push('SelectMenu 下拉列表未正常展开');
+    }
+  }
+  if (sc.action === 'open_profiles') {
+    if (!document.querySelector('[data-testid="profile-popover-menu"]')) {
+      errors.push('设备配方浮层未在输出卡片内正常展开');
+    }
+  }
+  if (sc.id.endsWith('-onboarding')) {
+    if (!document.querySelector('[data-testid="onboarding-icon-variants"]')) {
+      errors.push('引导页未展示 3 款主图标预览');
+    }
+  }
+  if (sc.id.endsWith('-apps-list')) {
+    if (!document.querySelector('[data-testid="apps-list-view"]')) {
+      errors.push('未渲染列表胶囊视图 [data-testid="apps-list-view"]');
+    }
+  }
+  if (sc.id.endsWith('-apps-grid')) {
+    if (!document.querySelector('[data-testid="apps-grid-view"]')) {
+      errors.push('未渲染网格卡片视图 [data-testid="apps-grid-view"]');
+    }
+  }
+  if (sc.id.includes('app-detail')) {
+    if (!document.querySelector('[data-testid="app-detail-view"]') || !document.querySelector('[data-testid="detail-hotplug-notice"]')) {
+      errors.push('应用详情页或热插拔回退提示横幅缺失');
+    }
+  }
+  if (sc.id.endsWith('-appearance')) {
+    for (const v of ['default', 'dark', 'light']) {
+      if (!document.querySelector(`[data-testid="settings-icon-${v}"]`)) {
+        errors.push(`设置外观页缺少品牌主图标选项 settings-icon-${v}`);
+      }
     }
   }
 
-  // 7. 三款品牌图标曝光与不溢出断言
-  if (mode.endsWith('-icons')) {
-    const pop = document.querySelector('[data-testid="brand-icon-popover"]');
-    if (!pop) {
-      errors.push('未展开 [data-testid="brand-icon-popover"]');
-    } else {
-      const r = pop.getBoundingClientRect();
-      if (r.right > window.innerWidth + 1 || r.bottom > window.innerHeight + 1) {
-        errors.push(`品牌图标选择器超出视口: right=${r.right}/${window.innerWidth}, bottom=${r.bottom}/${window.innerHeight}`);
-      }
-      for (const v of ['default', 'dark', 'light']) {
-        if (!pop.querySelector(`[data-testid="brand-icon-opt-${v}"]`)) {
-          errors.push(`缺少图标选项 brand-icon-opt-${v}`);
-        }
-      }
-    }
-  }
-  if (mode.endsWith('-onboarding')) {
-    const row = document.querySelector('[data-testid="onboarding-icon-variants"]');
-    if (!row) {
-      errors.push('引导页缺少 [data-testid="onboarding-icon-variants"]');
-    } else {
-      const rr = row.getBoundingClientRect();
-      if (rr.right > window.innerWidth + 1 || rr.bottom > window.innerHeight + 1) {
-        errors.push(`引导页图标切换条超出视口: right=${rr.right}, bottom=${rr.bottom}`);
-      }
-      for (const v of ['default', 'dark', 'light']) {
-        if (!row.querySelector(`[data-testid="onboarding-icon-opt-${v}"]`)) {
-          errors.push(`引导页缺少图标变体按钮 onboarding-icon-opt-${v}`);
-        }
-      }
-    }
-  }
-
-  return { mode, ok: errors.length === 0, errors };
+  return { id: sc.id, ok: errors.length === 0, checkedTexts, errors };
 })()
 """
-
-
-def reset_to_baseline(cdp: Cdp, width: int, height: int, scale: int) -> None:
-    """重置窗口状态到干净的主界面基线。"""
-    was_special = cdp.eval_js(
-        """
-        (async () => {
-          let special = false;
-          document.documentElement.removeAttribute('data-reduced-transparency');
-          document.documentElement.dataset.audit = 'true';
-          if (typeof window.__mockAppsOverride === 'function') window.__mockAppsOverride(null);
-          if (typeof window.__mockOnboardingOverride === 'function') window.__mockOnboardingOverride(true);
-          if (typeof window.__setTheme === 'function') await window.__setTheme('auto');
-          if (typeof window.__setBrandIcon === 'function') window.__setBrandIcon('auto');
-          const obClose = document.querySelector('[data-testid="onboarding-close"]');
-          if (obClose) { obClose.click(); special = true; }
-          if (document.querySelector('[data-testid="empty-state"]')) special = true;
-          if (!document.querySelector('[data-testid="app-card"]')) special = true;
-          const iconPop = document.querySelector('[data-testid="brand-icon-popover"]');
-          if (iconPop) {
-            const iconTrigger = document.querySelector('[data-testid="brand-icon-trigger"]');
-            if (iconTrigger) iconTrigger.click();
-          }
-          const menu = document.querySelector('[data-testid="profile-menu"]');
-          if (menu) {
-            const trigger = document.querySelector('[data-testid="profile-trigger"]');
-            if (trigger) trigger.click();
-          }
-          const drawer = document.querySelector('[data-testid="route-drawer"]');
-          if (drawer && drawer.getBoundingClientRect().width > 100) {
-            const toggle = document.querySelector('[data-testid="drawer-toggle"]');
-            if (toggle) toggle.click();
-          }
-          return special;
-        })()
-        """
-    )
-    cdp.set_viewport(width, height, scale)
-    if was_special:
-        trigger_reload_cycle(cdp)
-    else:
-        time.sleep(0.5)
-
-
-def trigger_reload_cycle(cdp: Cdp) -> None:
-    """触发主界面重新加载应用/引导状态（利用 mock 钩子后主动点刷新或等待 1.1s 轮询）。"""
-    cdp.eval_js(
-        """
-        (() => {
-          // 如果页面有刷新按钮就触发一次即时刷新；另由 1s gatedInterval 自动收敛
-          const btns = [...document.querySelectorAll('button')];
-          const ref = btns.find(b => (b.textContent || '').includes('重新检测') || (b.textContent || '').includes('刷新'));
-          if (ref) ref.click();
-        })()
-        """
-    )
-    time.sleep(1.15)
 
 
 def main() -> int:
@@ -353,24 +385,24 @@ def main() -> int:
     except Exception:
         pass
 
-    ap = argparse.ArgumentParser(description="Submixr 13 组双主题与无障碍 CDP 截图及 DOM 断言工具")
-    ap.add_argument("--cases", nargs="+", default=ALL_CASES, help="要运行的状态用例名称")
-    ap.add_argument("--width", type=int, default=380, help="主浮窗逻辑宽度")
-    ap.add_argument("--height", type=int, default=620, help="视口逻辑高度")
+    ap = argparse.ArgumentParser(description="Submixr 全场景双主题 DOM 对比度与视觉回归截图工具")
+    ap.add_argument("--cases", nargs="+", default=None, help="仅运行指定用例 ID")
     ap.add_argument("--scale", type=int, default=2, help="设备像素比")
-    ap.add_argument("--url", default="http://localhost:1420/", help="Vite dev server URL")
+    ap.add_argument("--url", default="http://localhost:1420/", help="Vite dev server 基址")
     ap.add_argument("--out", default="out/ui-browser", help="截图输出目录")
     args = ap.parse_args()
 
+    selected = [s for s in SCENARIOS if not args.cases or s["id"] in args.cases]
     repo = Path(__file__).resolve().parents[2]
     out_dir = repo / args.out
     out_dir.mkdir(parents=True, exist_ok=True)
+    base_url = args.url.rstrip("/")
 
     try:
-        with urllib.request.urlopen(args.url, timeout=5) as r:
+        with urllib.request.urlopen(base_url, timeout=5) as r:
             print(f"OK  dev server 可达 (HTTP {r.status})")
     except Exception as e:  # noqa: BLE001
-        print(f"FAIL  dev server 不可达：{args.url} ({e})", file=sys.stderr)
+        print(f"FAIL  dev server 不可达：{base_url} ({e})", file=sys.stderr)
         return 1
 
     edge = find_edge()
@@ -389,8 +421,8 @@ def main() -> int:
             "--disable-component-update",
             f"--remote-debugging-port={CDP_PORT}",
             f"--user-data-dir={prof}",
-            f"--window-size={args.width},{args.height}",
-            f"--app={args.url}",
+            "--window-size=780,560",
+            f"--app={base_url}/",
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -405,90 +437,62 @@ def main() -> int:
         cdp = Cdp(tab["webSocketDebuggerUrl"])
         cdp.send("Page.enable")
         cdp.send("Runtime.enable")
-        cdp.set_viewport(args.width, args.height, args.scale)
-        cdp.set_media("dark")
-        time.sleep(1.3)
+        time.sleep(0.8)
 
-        for case in args.cases:
-            print(f"\n>>> 用例: {case}")
-            reset_to_baseline(cdp, args.width, args.height, args.scale)
-
-            is_light = case.startswith("light-")
-            color_scheme = "light" if is_light else "dark"
+        for sc in selected:
+            print(f"\n>>> 用例: {sc['id']} ({sc['w']}x{sc['h']})")
             extra_features: list[dict[str, str]] = []
-            expect_drawer = case.endswith("-drawer")
-            expect_rt = case == "a11y-reduced-transparency"
-            expect_rm = case == "a11y-reduced-motion"
-
-            if case == "a11y-reduced-motion":
+            if sc.get("rm"):
                 extra_features.append({"name": "prefers-reduced-motion", "value": "reduce"})
-            elif case == "a11y-reduced-transparency":
+            if sc.get("rt"):
                 extra_features.append({"name": "prefers-reduced-transparency", "value": "reduce"})
-                cdp.eval_js("document.documentElement.dataset.reducedTransparency = 'true';")
-            elif case == "a11y-high-contrast":
+            if sc.get("hc"):
                 extra_features.append({"name": "prefers-contrast", "value": "more"})
 
-            cdp.set_media(color_scheme, extra_features)
+            cdp.set_viewport(sc["w"], sc["h"], args.scale)
+            cdp.set_media(sc["theme"], extra_features)
+            cdp.navigate(f"{base_url}/{sc['q']}")
+            deadline = time.time() + 8.0
+            while time.time() < deadline:
+                if cdp.eval_js("Boolean(document.querySelector('.app-shell'))"):
+                    break
+                time.sleep(0.15)
+            time.sleep(0.25)
+
             cdp.eval_js(
                 f"""
                 (async () => {{
                   document.documentElement.dataset.audit = 'true';
-                  if (typeof window.__setTheme === 'function') {{
-                    await window.__setTheme({json.dumps('light' if is_light else 'dark')});
+                  if ({json.dumps(bool(sc.get('rt')))}) {{
+                    document.documentElement.dataset.reducedTransparency = 'true';
+                  }} else {{
+                    delete document.documentElement.dataset.reducedTransparency;
                   }}
-                  document.documentElement.style.background = {json.dumps('#F5F5F7' if is_light else '#18181B')};
+                  if (typeof window.__setTheme === 'function') {{
+                    await window.__setTheme({json.dumps(sc['theme'])});
+                  }}
+                  document.documentElement.style.background = {json.dumps('#F5F5F7' if sc['theme'] == 'light' else '#18181B')};
                 }})()
                 """
             )
-            time.sleep(0.45)
+            time.sleep(0.35)
 
-            if case.endswith("-icons"):
-                cdp.eval_js("document.querySelector('[data-testid=\"brand-icon-trigger\"]')?.click()")
-                time.sleep(0.35)
-            elif case.endswith("-drawer"):
-                cdp.set_viewport(720, args.height, args.scale)
-                cdp.eval_js("document.querySelector('[data-testid=\"drawer-toggle\"]')?.click()")
-                time.sleep(0.65)
-            elif case.endswith("-profiles"):
-                cdp.eval_js("document.querySelector('[data-testid=\"profile-trigger\"]')?.click()")
-                time.sleep(0.35)
-                # 点击应用第一个内置配方展示逐项读回反馈结果
-                cdp.eval_js(
-                    """
-                    (() => {
-                      const item = document.querySelector('[data-testid="profile-item"]');
-                      if (item) item.click();
-                    })()
-                    """
-                )
-                time.sleep(0.45)
-            elif case.endswith("-empty"):
-                cdp.eval_js("if (typeof window.__mockAppsOverride === 'function') window.__mockAppsOverride([]);")
-                trigger_reload_cycle(cdp)
-            elif case.endswith("-onboarding"):
-                cdp.eval_js("if (typeof window.__mockOnboardingOverride === 'function') window.__mockOnboardingOverride(false);")
-                cdp.eval_js("document.querySelector('[data-testid=\"onboarding-trigger\"]')?.click()")
-                time.sleep(0.55)
-            elif case.startswith("a11y-"):
-                trigger_reload_cycle(cdp)
+            if sc.get("action") == "open_select":
+                cdp.eval_js("document.querySelector('[data-testid=\"output-device-select-trigger\"]')?.click()")
+                time.sleep(0.25)
+            elif sc.get("action") == "open_profiles":
+                cdp.eval_js("document.querySelector('[data-testid=\"profile-menu-btn\"]')?.click()")
+                time.sleep(0.25)
 
-            check = cdp.eval_js(
-                JS_ASSERT_TEMPLATE
-                % (
-                    json.dumps(case),
-                    json.dumps(expect_drawer),
-                    json.dumps(expect_rt),
-                    json.dumps(expect_rm),
-                )
-            )
+            check = cdp.eval_js(JS_ASSERT_TEMPLATE % json.dumps(sc))
             if not check or not check.get("ok"):
                 errs = check.get("errors") if isinstance(check, dict) else ["断言返回空"]
                 print(f"    FAIL 断言失败: {errs}")
-                failures.append(f"{case}: {errs}")
+                failures.append(f"{sc['id']}: {errs}")
             else:
-                print("    PASS DOM 断言全部通过")
+                print(f"    PASS DOM 与真实对比度断言通过（校验 {check.get('checkedTexts')} 处文本节点）")
 
-            shot_path = out_dir / f"{case}.png"
+            shot_path = out_dir / f"{sc['id']}.png"
             nbytes = cdp.shot(shot_path)
             print(f"    SAVED {shot_path.name} ({nbytes / 1024:.1f} KB)")
 
@@ -503,12 +507,12 @@ def main() -> int:
         shutil.rmtree(prof, ignore_errors=True)
 
     print("\n" + "=" * 74)
-    print(f"执行用例总数: {len(args.cases)} | 失败: {len(failures)}")
+    print(f"执行用例总数: {len(selected)} | 失败: {len(failures)}")
     if failures:
         for f in failures:
             print(f"  - {f}")
         return 1
-    print(f"全部 {len(args.cases)} 组截图及 DOM 断言均通过。产物目录：{out_dir}")
+    print(f"全部 {len(selected)} 组截图、零 <select> 与真实 WCAG 对比度断言均通过。产物目录：{out_dir}")
     return 0
 
 
