@@ -23,6 +23,7 @@ const htmlPath = path.join(repoRoot, "docs", "brand", "submixr_apple_svg.html");
 const outBuildDir = path.join(repoRoot, "build", "brand", "out");
 const trayDir = path.join(repoRoot, "apps", "desktop", "src-tauri", "icons", "tray");
 const bannerOutPath = path.join(repoRoot, "docs", "brand", "submixr-github-banner.svg");
+const heroDiagramOutPath = path.join(repoRoot, "docs", "brand", "submixr-hero-diagram.svg");
 
 fs.mkdirSync(outBuildDir, { recursive: true });
 fs.mkdirSync(trayDir, { recursive: true });
@@ -88,6 +89,14 @@ function buildCleanBannerSvg(rawBanner) {
     );
 }
 
+/** 为 880x340 概念原理图补充浅色圆角底板，确保在深/浅主题 README 中均有清晰对比度 */
+function buildCleanHeroDiagramSvg(rawDiagram) {
+  return rawDiagram.replace(
+    /<\/defs>/,
+    `</defs>\n\n  <!-- 柔和浅色圆角底板（兼容 GitHub 深/浅色 README 展示） -->\n  <rect x="0.5" y="0.5" width="879" height="339" rx="24" fill="#F6F8FC" stroke="#E5E7EB" stroke-width="1"/>`,
+  );
+}
+
 /** 构造四态托盘 SVG */
 function resolveTraySvg(assets, state, theme, size) {
   const fg = theme === "white" ? "#FFFFFF" : "#1D1D1F";
@@ -126,10 +135,14 @@ function main() {
   fs.writeFileSync(path.join(outBuildDir, "icon-16.png"), renderPng(crispSmallSvg, 16));
   console.log("[brand] 已生成主图标母图及 16..1024px 多档帧到 build/brand/out/");
 
-  // 2. 导出无字符依赖的 GitHub 宣传横幅 SVG
+  // 2. 导出无字符依赖的 GitHub 宣传横幅 SVG 与 880x340 概念原理图 SVG
   const cleanBanner = buildCleanBannerSvg(SVG_ASSETS["submixr-github-banner"]);
   fs.writeFileSync(bannerOutPath, `<?xml version="1.0" encoding="UTF-8"?>\n${cleanBanner}\n`, "utf8");
   console.log("[brand] 已导出社区宣传 SVG: docs/brand/submixr-github-banner.svg");
+
+  const cleanHeroDiagram = buildCleanHeroDiagramSvg(SVG_ASSETS["submixr-hero-diagram"]);
+  fs.writeFileSync(heroDiagramOutPath, `<?xml version="1.0" encoding="UTF-8"?>\n${cleanHeroDiagram}\n`, "utf8");
+  console.log("[brand] 已导出概念原理图 SVG: docs/brand/submixr-hero-diagram.svg");
 
   // 3. 生成 40 枚四态托盘 PNG（4 运行态 x 2 任务栏主题 x 5 尺寸）
   const states = ["idle", "active", "muted", "heal"];

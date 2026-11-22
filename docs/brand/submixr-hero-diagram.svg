@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" fill="none">
+  <defs>
+    <linearGradient id="smx-dg-flow1" x1="286" y1="170" x2="520" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#007AFF"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="smx-dg-flow2" x1="286" y1="170" x2="520" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#007AFF"/>
+      <stop offset="100%" stop-color="#5856D6"/>
+    </linearGradient>
+    <linearGradient id="smx-dg-flow3" x1="286" y1="170" x2="520" y2="266" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#007AFF" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#8E8E93" stop-opacity="0.35"/>
+    </linearGradient>
+    <linearGradient id="smx-dg-hub" x1="12%" y1="4%" x2="88%" y2="96%">
+      <stop offset="0%" stop-color="#40B0FF"/>
+      <stop offset="48%" stop-color="#007AFF"/>
+      <stop offset="100%" stop-color="#3E44E0"/>
+    </linearGradient>
+    <linearGradient id="smx-dg-music" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF5E7E"/>
+      <stop offset="100%" stop-color="#FF2D55"/>
+    </linearGradient>
+    <filter id="smx-dg-card" x="-10%" y="-15%" width="120%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0F172A" flood-opacity="0.07"/>
+    </filter>
+    <filter id="smx-dg-hubsh" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#007AFF" flood-opacity="0.3"/>
+    </filter>
+  </defs>
+
+  <!-- 柔和浅色圆角底板（兼容 GitHub 深/浅色 README 展示） -->
+  <rect x="0.5" y="0.5" width="879" height="339" rx="24" fill="#F6F8FC" stroke="#E5E7EB" stroke-width="1"/>
+
+  <!-- 流畅丝带路由连线 -->
+  <path d="M 284,170 L 382,170" stroke="#007AFF" stroke-width="4" stroke-linecap="round"/>
+  <path d="M 432,170 C 482,170 478,74 532,74" stroke="url(#smx-dg-flow1)" stroke-width="4" stroke-linecap="round"/>
+  <path d="M 432,170 L 532,170" stroke="url(#smx-dg-flow2)" stroke-width="4" stroke-linecap="round"/>
+  <path d="M 432,170 C 482,170 478,266 532,266" stroke="url(#smx-dg-flow3)" stroke-width="3" stroke-linecap="round" stroke-dasharray="6 6"/>
+
+  <!-- 左侧：单个应用音频源卡片 -->
+  <g filter="url(#smx-dg-card)">
+    <rect x="34" y="106" width="250" height="128" rx="24" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.2"/>
+    <!-- 模拟音乐应用图标 -->
+    <rect x="56" y="130" width="52" height="52" rx="14" fill="url(#smx-dg-music)"/>
+    <path d="M 77,166 V 148 L 92,145 V 162" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="74" cy="166" r="3.5" fill="#FFFFFF"/>
+    <circle cx="89" cy="162" r="3.5" fill="#FFFFFF"/>
+    <!-- 文字与极简声波 -->
+    <text x="122" y="152" fill="#1D1D1F" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', sans-serif" font-size="17" font-weight="650">Apple Music</text>
+    <text x="122" y="173" fill="#86868B" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="12.5" font-weight="500">正在播放 · 2 路同步</text>
+    <!-- 底部柔美音量条 -->
+    <rect x="56" y="200" width="206" height="8" rx="4" fill="#EEF1F6"/>
+    <rect x="56" y="200" width="154" height="8" rx="4" fill="#007AFF"/>
+    <circle cx="210" cy="204" r="7" fill="#FFFFFF" stroke="#007AFF" stroke-width="2.5"/>
+  </g>
+
+  <!-- 中央：Submixr 枢纽徽章 -->
+  <g transform="translate(366, 134) scale(0.14)" filter="url(#smx-dg-hubsh)">
+    <path d="M 156,16 L 356,16 C 442,16 496,70 496,156 L 496,356 C 496,442 442,496 356,496 L 156,496 C 70,496 16,442 16,356 L 16,156 C 16,70 70,16 156,16 Z" fill="url(#smx-dg-hub)"/>
+    <path d="M 138,256 C 234,256 244,346 368,346" stroke="#FFFFFF" stroke-opacity="0.58" stroke-width="58" stroke-linecap="round"/>
+    <path d="M 138,256 C 234,256 244,166 368,166" stroke="#FFFFFF" stroke-width="58" stroke-linecap="round"/>
+    <circle cx="368" cy="256" r="29" fill="#FFFFFF" fill-opacity="0.92"/>
+  </g>
+  <text x="402" y="226" text-anchor="middle" fill="#6E6E73" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="12" font-weight="600">Submixr</text>
+
+  <!-- 右侧输出 1：头戴耳机（已勾选） -->
+  <g filter="url(#smx-dg-card)">
+    <rect x="532" y="38" width="314" height="72" rx="20" fill="#FFFFFF" stroke="#007AFF" stroke-opacity="0.35" stroke-width="1.5"/>
+    <!-- 图标容器 -->
+    <rect x="550" y="52" width="44" height="44" rx="13" fill="#007AFF" fill-opacity="0.1"/>
+    <g transform="translate(560, 62)">
+      <rect x="3" y="13" width="4" height="6.5" rx="2" fill="#007AFF" fill-opacity="0.2" stroke="#007AFF" stroke-width="1.8"/>
+      <rect x="17" y="13" width="4" height="6.5" rx="2" fill="#007AFF" fill-opacity="0.2" stroke="#007AFF" stroke-width="1.8"/>
+      <path d="M 4.5,13.5 V 12 A 7.5,7.5 0 0 1 19.5,12 V 13.5" stroke="#007AFF" stroke-width="1.8" stroke-linecap="round"/>
+    </g>
+    <text x="608" y="71" fill="#1D1D1F" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="15" font-weight="600">AirPods Max</text>
+    <text x="608" y="90" fill="#34C759" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="12" font-weight="500">同步输出中 · 蓝牙音频</text>
+    <!-- iOS 圆形蓝勾 -->
+    <circle cx="814" cy="74" r="13" fill="#007AFF"/>
+    <path d="M 808.5,74.2 L 812.2,77.8 L 819.5,70.2" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- 右侧输出 2：桌面音箱（已勾选） -->
+  <g filter="url(#smx-dg-card)">
+    <rect x="532" y="134" width="314" height="72" rx="20" fill="#FFFFFF" stroke="#007AFF" stroke-opacity="0.35" stroke-width="1.5"/>
+    <rect x="550" y="148" width="44" height="44" rx="13" fill="#5856D6" fill-opacity="0.1"/>
+    <g transform="translate(560, 158)">
+      <rect x="5" y="2.8" width="14" height="18.4" rx="3.2" fill="#5856D6" fill-opacity="0.18" stroke="#5856D6" stroke-width="1.8"/>
+      <circle cx="12" cy="7.5" r="1.2" fill="#5856D6"/>
+      <circle cx="12" cy="14.5" r="3.2" stroke="#5856D6" stroke-width="1.8"/>
+    </g>
+    <text x="608" y="167" fill="#1D1D1F" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="15" font-weight="600">桌面监听音箱</text>
+    <text x="608" y="186" fill="#34C759" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="12" font-weight="500">同步输出中 · USB DAC</text>
+    <circle cx="814" cy="170" r="13" fill="#007AFF"/>
+    <path d="M 808.5,170.2 L 812.2,173.8 L 819.5,166.2" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- 右侧输出 3：OBS 直播通道（未勾选） -->
+  <g opacity="0.72" filter="url(#smx-dg-card)">
+    <rect x="532" y="230" width="314" height="72" rx="20" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.2"/>
+    <rect x="550" y="244" width="44" height="44" rx="13" fill="#8E8E93" fill-opacity="0.12"/>
+    <g transform="translate(560, 254)">
+      <rect x="3.5" y="4.5" width="17" height="15" rx="3.5" stroke="#6E6E73" stroke-width="1.8"/>
+      <circle cx="12" cy="12" r="2" fill="#6E6E73"/>
+      <path d="M 8.2,9.2 A 4.8,4.8 0 0 0 8.2,14.8 M 15.8,9.2 A 4.8,4.8 0 0 1 15.8,14.8" stroke="#6E6E73" stroke-width="1.6" stroke-linecap="round"/>
+    </g>
+    <text x="608" y="263" fill="#1D1D1F" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="15" font-weight="600">OBS 观众分轨</text>
+    <text x="608" y="282" fill="#86868B" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="12" font-weight="500">点击勾选即可加入输出</text>
+    <circle cx="814" cy="266" r="12.5" fill="#FFFFFF" stroke="#D1D5DB" stroke-width="2"/>
+  </g>
+</svg>
