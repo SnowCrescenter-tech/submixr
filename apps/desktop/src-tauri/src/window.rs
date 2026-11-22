@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use windows_core::Interface;
 
-use tauri::{Manager, WebviewWindow};
+use tauri::{Emitter, Manager, WebviewWindow};
 
 /// 浮窗逻辑宽度（PRD §5.3）
 pub const POPOVER_WIDTH: f64 = 380.0;
@@ -68,6 +68,11 @@ pub struct WindowManager {
     cold_start_first_frame_ms: AtomicU64,
     warm_show_micros: AtomicU64,
     anim_installed: AtomicBool,
+    workspace_visible: AtomicBool,
+    workspace_anim_installed: AtomicBool,
+    workspace_positioned: AtomicBool,
+    pending_workspace_tab: Mutex<String>,
+    last_tray_rect: Mutex<Option<(i32, i32, i32, i32)>>,
 }
 
 impl WindowManager {
@@ -79,7 +84,38 @@ impl WindowManager {
             cold_start_first_frame_ms: AtomicU64::new(0),
             warm_show_micros: AtomicU64::new(0),
             anim_installed: AtomicBool::new(false),
+            workspace_visible: AtomicBool::new(false),
+            workspace_anim_installed: AtomicBool::new(false),
+            workspace_positioned: AtomicBool::new(false),
+            pending_workspace_tab: Mutex::new("apps".to_string()),
+            last_tray_rect: Mutex::new(None),
         }
+    }
+
+    /// 记录最近请求打开的工作区页签（供工作窗冷启动挂载后主动拉取，避免 eval 丢事件）。
+    pub fn set_workspace_tab(&self, tab: &str) {
+        let safe = if tab == "settings" { "settings" } else { "apps" };
+        if let Ok(mut g) = self.pending_workspace_tab.lock() {
+            *g = safe.to_string();
+        }
+    }
+
+    /// 读取当前待展示的工作区页签（`"apps"` | `"settings"`）。
+    pub fn workspace_tab(&self) -> String {
+        self.pending_workspace_tab
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "apps".to_string())
+    }
+
+    /// 工作主窗口当前是否可见。
+    pub fn is_workspace_visible(&self) -> bool {
+        self.workspace_visible.load(Ordering::SeqCst)
+    }
+
+    /// 任一窗口（托盘面板或独立工作窗）当前是否可见。
+    pub fn any_visible(&self) -> bool {
+        self.state() != PopoverState::Hidden || self.is_workspace_visible()
     }
 
     /// 当前状态。
@@ -175,6 +211,14 @@ pub fn install_animation(w: &WebviewWindow, wm: &Arc<WindowManager>) {
     let _ = w.eval(format!("(function(){{ {} }})();", ANIM_JS));
 }
 
+/// 为独立工作窗口安装受控动画循环（幂等）。
+pub fn install_workspace_animation(w: &WebviewWindow, wm: &Arc<WindowManager>) {
+    if wm.workspace_anim_installed.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = w.eval(format!("(function(){{ {} }})();", ANIM_JS));
+}
+
 /// 广播可见性给前端所有监听器。
 ///
 /// ⚠️ 只停 rAF **不够**：`setInterval` 不受 rAF 控制，隐藏窗口里照样每 400ms
@@ -258,11 +302,12 @@ pub fn hide_popover(app: &tauri::AppHandle) {
     // ④ 隐藏 Win32 窗口
     let _ = w.hide();
 
-    // ⑤ 会话线程降频（可见 2s → 隐藏 10s）。
-    //    全量枚举实测 6.6ms/次，2s 一次 = 199ms/分钟，占常驻 CPU 约 24%。
-    app.state::<Arc<crate::AppState>>().sessions.set_fast_poll(false);
-
     *wm.state.lock().unwrap() = PopoverState::Hidden;
+
+    // ⑤ 仅当工作窗口也隐藏时才将后台会话线程降频
+    if !wm.any_visible() {
+        app.state::<Arc<crate::AppState>>().sessions.set_fast_poll(false);
+    }
 }
 
 /// 显示浮窗（热窗路径）。返回 `show()` 调用耗时 —— PRD 要求 < 1ms。
@@ -314,6 +359,20 @@ pub fn toggle_drawer(app: &tauri::AppHandle) -> bool {
     wm.expanded.store(next, Ordering::SeqCst);
 
     let target = if next { EXPANDED_WIDTH } else { POPOVER_WIDTH };
+    // 先算溢出安全目标位置（右侧空间不足自动向左平移展开），避免抽屉右半边冲出屏幕
+    let scale = w.scale_factor().unwrap_or(1.0);
+    let (cur_lw, cur_lh) = logical_size(&w);
+    let cur_pw = (cur_lw * scale).round() as i32;
+    let next_pw = (target * scale).round() as i32;
+    let ph = (cur_lh * scale).round() as i32;
+    if let Ok(pos) = w.outer_position() {
+        let wa = work_area_tuple(&w);
+        let (nx, ny) = compute_expanded_position(pos.x, pos.y, cur_pw, next_pw, ph, wa);
+        if (nx, ny) != (pos.x, pos.y) {
+            let _ = w.set_position(tauri::PhysicalPosition::new(nx, ny));
+        }
+    }
+
     animate_width(&w, target, EXPAND_DURATION_MS);
 
     if wm.state() != PopoverState::Hidden {
@@ -420,28 +479,256 @@ pub fn anchor_to_tray(app: &tauri::AppHandle, tray_rect: &tauri::Rect) {
     // 托盘图标在物理坐标系里的位置（tauri::Rect.position 已是 Physical）
     let tray_pos = tray_rect.position.to_physical::<i32>(scale);
     let tray_size = tray_rect.size.to_physical::<u32>(scale);
-    let tray_cx = tray_pos.x + (tray_size.width as i32) / 2;
-    let tray_top = tray_pos.y;
-
-    // 水平居中于图标
-    let mut x = tray_cx - phys_w / 2;
-    // 底边贴住托盘图标上沿（= 任务栏上沿）
-    let mut y = tray_top - phys_h;
-
-    // 夹到所在显示器 work_area 内（多显示器 / 贴边场景）
-    if let Ok(Some(monitor)) = w.current_monitor() {
-        let wa = monitor.work_area();
-        let left = wa.position.x;
-        let top = wa.position.y;
-        let right = wa.position.x + wa.size.width as i32;
-        let bottom = wa.position.y + wa.size.height as i32;
-
-        // 托盘在任务栏上，work_area 通常不含任务栏 → 允许 y 略低于 bottom
-        x = x.clamp(left, (right - phys_w).max(left));
-        y = y.clamp(top, (bottom - 8).max(top));
+    let tray_tuple = (
+        tray_pos.x,
+        tray_pos.y,
+        tray_size.width as i32,
+        tray_size.height as i32,
+    );
+    if let Ok(mut slot) = app.state::<Arc<crate::AppState>>().wm.last_tray_rect.lock() {
+        *slot = Some(tray_tuple);
     }
 
+    let wa = work_area_tuple(&w);
+    let (x, y) = compute_anchored_position(tray_tuple.0, tray_tuple.1, tray_tuple.2, phys_w, phys_h, wa);
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
+/// 动态调整托盘浮窗高度（并按已缓存的托盘矩形重锚定底边，绝不越界工作区顶部）。
+pub fn set_popover_height(app: &tauri::AppHandle, logical_h: f64) {
+    let Some(w) = app.get_webview_window("popover") else {
+        return;
+    };
+    let scale = w.scale_factor().unwrap_or(1.0);
+    let wa = work_area_tuple(&w);
+    let max_logical_h = match wa {
+        Some((_l, top, _r, bottom)) => ((bottom - top) as f64 / scale - 24.0).max(260.0),
+        None => 640.0,
+    };
+    let clamped_h = logical_h.clamp(260.0, max_logical_h);
+    let (lw, cur_h) = logical_size(&w);
+    if (cur_h - clamped_h).abs() >= 1.0 {
+        let _ = w.set_size(tauri::LogicalSize::new(lw, clamped_h));
+    }
+
+    let cached_rect = app
+        .state::<Arc<crate::AppState>>()
+        .wm
+        .last_tray_rect
+        .lock()
+        .ok()
+        .and_then(|g| *g);
+    if let Some((tx, ty, tw, _th)) = cached_rect {
+        let pw = (lw * scale).round() as i32;
+        let ph = (clamped_h * scale).round() as i32;
+        let (x, y) = compute_anchored_position(tx, ty, tw, pw, ph, wa);
+        let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
+/// 打开并激活独立工作窗口（`tab`: `"apps"` | `"settings"`），自动检测屏幕工作区避免越界溢出。
+pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
+    let st = app.state::<Arc<crate::AppState>>();
+    let wm = st.wm.clone();
+    let Some(w) = app.get_webview_window("workspace") else {
+        return;
+    };
+    install_workspace_animation(&w, &wm);
+
+    let safe_tab = if tab == "settings" { "settings" } else { "apps" };
+    wm.set_workspace_tab(safe_tab);
+
+    let first_open = !wm.workspace_positioned.load(Ordering::SeqCst);
+    // 首次打开优先对齐当前托盘弹窗所在显示器，后续重开优先遵循工作窗当前显示器
+    let monitor = if first_open {
+        app.get_webview_window("popover")
+            .and_then(|p| p.current_monitor().ok().flatten())
+            .or_else(|| w.current_monitor().ok().flatten())
+    } else {
+        w.current_monitor().ok().flatten().or_else(|| {
+            app.get_webview_window("popover")
+                .and_then(|p| p.current_monitor().ok().flatten())
+        })
+    };
+    let wa = monitor.map(|m| {
+        let r = m.work_area();
+        (
+            r.position.x,
+            r.position.y,
+            r.position.x + r.size.width as i32,
+            r.position.y + r.size.height as i32,
+        )
+    });
+
+    let scale = w.scale_factor().unwrap_or(1.0);
+    let desired_pw = (780.0 * scale).round() as i32;
+    let desired_ph = (560.0 * scale).round() as i32;
+    let margin_px = (16.0 * scale).round() as i32;
+
+    if !wm.workspace_positioned.swap(true, Ordering::SeqCst) {
+        let (cx, cy, cw, ch) = compute_workspace_centered(wa, desired_pw, desired_ph, margin_px);
+        let _ = w.set_size(tauri::PhysicalSize::new(cw as u32, ch as u32));
+        let _ = w.set_position(tauri::PhysicalPosition::new(cx, cy));
+    } else if let (Ok(pos), Ok(sz)) = (w.outer_position(), w.outer_size()) {
+        let (nx, ny, nw, nh) = clamp_window_to_work_area(
+            pos.x,
+            pos.y,
+            sz.width as i32,
+            sz.height as i32,
+            wa,
+            margin_px,
+        );
+        if (nw, nh) != (sz.width as i32, sz.height as i32) {
+            let _ = w.set_size(tauri::PhysicalSize::new(nw as u32, nh as u32));
+        }
+        if (nx, ny) != (pos.x, pos.y) {
+            let _ = w.set_position(tauri::PhysicalPosition::new(nx, ny));
+        }
+    }
+
+    let _ = w.unminimize();
+    let _ = w.show();
+    let _ = w.set_focus();
+    let _ = w.with_webview(|pw| {
+        let _ = unsafe { pw.controller().SetIsVisible(true) };
+    });
+    resume_animation(&w);
+
+    let _ = app.emit_to("workspace", "workspace-tab", safe_tab);
+    let _ = w.eval(format!(
+        "window.__pendingWorkspaceTab='{safe_tab}';\
+         if(window.__setWorkspaceTab){{window.__setWorkspaceTab('{safe_tab}');}}"
+    ));
+
+    wm.workspace_visible.store(true, Ordering::SeqCst);
+    st.sessions.set_fast_poll(true);
+
+    // 切入宽工作区时顺滑收起托盘浮窗，防止两窗堆叠遮挡
+    hide_popover(app);
+}
+
+/// 隐藏独立工作窗口并挂起 WebView2 合成与动画。
+pub fn hide_workspace(app: &tauri::AppHandle) {
+    let st = app.state::<Arc<crate::AppState>>();
+    let wm = st.wm.clone();
+    let Some(w) = app.get_webview_window("workspace") else {
+        wm.workspace_visible.store(false, Ordering::SeqCst);
+        return;
+    };
+
+    pause_animation(&w);
+    let _ = w.with_webview(|pw| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        };
+        let _ = unsafe { pw.controller().SetIsVisible(false) };
+        if let Ok(core) = unsafe { pw.controller().CoreWebView2() } {
+            if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
+                let _ = unsafe {
+                    v19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
+                };
+            }
+        }
+    });
+    let _ = w.hide();
+
+    wm.workspace_visible.store(false, Ordering::SeqCst);
+    if !wm.any_visible() {
+        st.sessions.set_fast_poll(false);
+    }
+}
+
+/// 最小化独立工作窗口。
+pub fn minimize_workspace(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("workspace") {
+        let _ = w.minimize();
+    }
+}
+
+fn work_area_tuple(w: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
+    let Ok(Some(monitor)) = w.current_monitor() else {
+        return None;
+    };
+    let wa = monitor.work_area();
+    Some((
+        wa.position.x,
+        wa.position.y,
+        wa.position.x + wa.size.width as i32,
+        wa.position.y + wa.size.height as i32,
+    ))
+}
+
+/// 将任意矩形尺寸与坐标约束到显示器工作区内（防止超屏与右/下溢出）。
+#[must_use]
+pub fn clamp_window_to_work_area(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    work_area: Option<(i32, i32, i32, i32)>,
+    margin: i32,
+) -> (i32, i32, i32, i32) {
+    let Some((left, top, right, bottom)) = work_area else {
+        return (x, y, w.max(200), h.max(200));
+    };
+    let m = margin.max(0);
+    let avail_w = (right - left - m * 2).max(200);
+    let avail_h = (bottom - top - m * 2).max(200);
+    let cw = w.min(avail_w).max(200);
+    let ch = h.min(avail_h).max(200);
+
+    let min_x = left + m;
+    let max_x = (right - m - cw).max(min_x);
+    let min_y = top + m;
+    let max_y = (bottom - m - ch).max(min_y);
+
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y), cw, ch)
+}
+
+/// 计算工作窗口在显示器工作区内的居中且绝不溢出的坐标与尺寸。
+#[must_use]
+pub fn compute_workspace_centered(
+    work_area: Option<(i32, i32, i32, i32)>,
+    desired_w: i32,
+    desired_h: i32,
+    margin: i32,
+) -> (i32, i32, i32, i32) {
+    let Some((left, top, right, bottom)) = work_area else {
+        return (120, 80, desired_w, desired_h);
+    };
+    let m = margin.max(0);
+    let avail_w = (right - left - m * 2).max(320);
+    let avail_h = (bottom - top - m * 2).max(240);
+    let cw = desired_w.min(avail_w);
+    let ch = desired_h.min(avail_h);
+    let cx = left + ((right - left - cw) / 2).max(m);
+    let cy = top + ((bottom - top - ch) / 2).max(m);
+    (cx, cy, cw, ch)
+}
+
+/// 计算从 `cur_w` 切换至 `next_w` 时防右侧溢出的目标左上角坐标：
+/// 右侧够放保持左缘不动；右侧不够放则向左平移（优先贴右缘或对齐展开后右边界）。
+#[must_use]
+pub fn compute_expanded_position(
+    cur_x: i32,
+    cur_y: i32,
+    cur_w: i32,
+    next_w: i32,
+    h: i32,
+    work_area: Option<(i32, i32, i32, i32)>,
+) -> (i32, i32) {
+    let Some((left, top, right, bottom)) = work_area else {
+        return (cur_x, cur_y);
+    };
+    let mut nx = cur_x;
+    if cur_x + next_w > right {
+        // 优先保持原右边缘对齐（托盘右贴边体验最自然）
+        let right_edge = (cur_x + cur_w).min(right);
+        nx = right_edge - next_w;
+    }
+    nx = nx.clamp(left, (right - next_w).max(left));
+    let ny = cur_y.clamp(top, (bottom - h).max(top));
+    (nx, ny)
 }
 
 /// 把当前浮窗位置读回来（验收用：坐标证明）。
@@ -477,7 +764,10 @@ pub fn compute_anchored_position(
 
 #[cfg(test)]
 mod tests {
-    use super::compute_anchored_position;
+    use super::{
+        clamp_window_to_work_area, compute_anchored_position, compute_expanded_position,
+        compute_workspace_centered,
+    };
 
     #[test]
     fn anchors_above_and_centered() {
@@ -518,5 +808,33 @@ mod tests {
         let (x, _y) =
             compute_anchored_position(-1600, 1040, 32, 380, 420, Some((-1920, 0, 0, 1080)));
         assert_eq!(x, -1774, "副屏负坐标必须保留，不能被夹到 0");
+    }
+
+    #[test]
+    fn expanded_position_shifts_left_when_right_edge_overflows() {
+        // 380px 浮窗原本锚定在屏幕右下角 (1530, 620)，1920x1040 工作区
+        // 向右展开到 720px 时 1530+720=2250 > 1920，必须保持右缘对齐向左退到 1910-720=1190
+        let (nx, ny) = compute_expanded_position(1530, 620, 380, 720, 420, Some((0, 0, 1920, 1040)));
+        assert!(nx + 720 <= 1920, "展开后右边界绝不能超出屏幕工作区：{nx}");
+        assert_eq!(nx, 1190);
+        assert_eq!(ny, 620);
+    }
+
+    #[test]
+    fn workspace_centered_shrinks_on_small_or_high_dpi_screen() {
+        // 小屏幕 800x600（或 150% DPI 相当于小工作区）下，780x560 + 16*2 margin 超出 -> 自动缩窄并居中
+        let (x, y, w, h) = compute_workspace_centered(Some((0, 0, 720, 500)), 780, 560, 16);
+        assert!(x >= 16 && x + w <= 704);
+        assert!(y >= 16 && y + h <= 484);
+        assert_eq!(w, 688);
+        assert_eq!(h, 468);
+    }
+
+    #[test]
+    fn clamp_handles_negative_multi_monitor_work_area() {
+        let (x, y, w, h) =
+            clamp_window_to_work_area(-50, -50, 780, 560, Some((-1920, 0, 0, 1040)), 16);
+        assert!(x >= -1904 && x + w <= -16);
+        assert!(y >= 16 && y + h <= 1024);
     }
 }

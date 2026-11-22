@@ -1,0 +1,278 @@
+//! 应用全局设置与首次引导状态持久化（`%APPDATA%\Submixr\app_settings.json`）。
+//!
+//! 解决旧版 `Onboarding` 仅存内存导致每次重启都重复弹出的问题，
+//! 同时集中持久化应用视图偏好、虚拟线缆池上限、缓冲延迟档位与高级降噪/EQ 参数。
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// 最小虚拟线缆数量。
+pub const MIN_CABLE_COUNT: usize = 2;
+/// 最大虚拟线缆数量（受 `usbip-win2` UDE 默认 30 端口限制收窄到实用范围）。
+pub const MAX_CABLE_COUNT: usize = 12;
+/// 默认预创建虚拟线缆数量。
+pub const DEFAULT_CABLE_COUNT_SETTING: usize = 4;
+
+fn default_view_mode() -> String {
+    "list".to_string()
+}
+
+fn default_cable_count() -> usize {
+    DEFAULT_CABLE_COUNT_SETTING
+}
+
+fn default_buffer_profile() -> String {
+    "balanced".to_string()
+}
+
+fn default_denoise_mix() -> u8 {
+    100
+}
+
+fn default_max_attenuation_db() -> f32 {
+    24.0
+}
+
+fn default_band_gains() -> Vec<f32> {
+    vec![0.0; 10]
+}
+
+/// 持久化设置载体。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AppSettings {
+    /// 是否已完成（或关闭跳过）首次引导。
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    /// 应用声音设置列表视图偏好：`"list"` | `"grid"`。
+    #[serde(default = "default_view_mode")]
+    pub apps_view_mode: String,
+    /// 虚拟多路通道上限（2..=12，重启或引擎重载生效）。
+    #[serde(default = "default_cable_count")]
+    pub virtual_cable_count: usize,
+    /// 音频引擎缓冲档位：`"low"` (80ms) / `"balanced"` (140ms) / `"stable"` (250ms)。
+    #[serde(default = "default_buffer_profile")]
+    pub buffer_profile: String,
+    /// 麦克风 AI 降噪开关。
+    #[serde(default)]
+    pub denoise_enabled: bool,
+    /// 降噪干湿混度（0..=100）。
+    #[serde(default = "default_denoise_mix")]
+    pub denoise_mix: u8,
+    /// VAD 语音门控阈值（0.0 = 关闭，0.0..=0.95）。
+    #[serde(default)]
+    pub denoise_vad_threshold: f32,
+    /// VAD 门控未触发时的最大衰减（dB，0.0..=40.0）。
+    #[serde(default = "default_max_attenuation_db")]
+    pub denoise_max_attenuation_db: f32,
+    /// 10 段参量均衡器开关。
+    #[serde(default)]
+    pub eq_enabled: bool,
+    /// EQ 预放大（dB，-20.0..=20.0）。
+    #[serde(default)]
+    pub preamp_db: f32,
+    /// 10 段 EQ 增益（dB，-24.0..=24.0）。
+    #[serde(default = "default_band_gains")]
+    pub band_gains: Vec<f32>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            onboarding_completed: false,
+            apps_view_mode: default_view_mode(),
+            virtual_cable_count: default_cable_count(),
+            buffer_profile: default_buffer_profile(),
+            denoise_enabled: false,
+            denoise_mix: default_denoise_mix(),
+            denoise_vad_threshold: 0.0,
+            denoise_max_attenuation_db: default_max_attenuation_db(),
+            eq_enabled: false,
+            preamp_db: 0.0,
+            band_gains: default_band_gains(),
+        }
+    }
+}
+
+impl AppSettings {
+    /// 对所有字段执行边界钳位与合法化，防止手动改 JSON 导致越界。
+    pub fn sanitize(&mut self) {
+        if self.apps_view_mode != "grid" {
+            self.apps_view_mode = "list".to_string();
+        }
+        self.virtual_cable_count = self
+            .virtual_cable_count
+            .clamp(MIN_CABLE_COUNT, MAX_CABLE_COUNT);
+        match self.buffer_profile.as_str() {
+            "low" | "balanced" | "stable" => {}
+            _ => self.buffer_profile = "balanced".to_string(),
+        }
+        self.denoise_mix = self.denoise_mix.min(100);
+        self.denoise_vad_threshold = if self.denoise_vad_threshold.is_nan() {
+            0.0
+        } else {
+            self.denoise_vad_threshold.clamp(0.0, 0.95)
+        };
+        self.denoise_max_attenuation_db = if self.denoise_max_attenuation_db.is_nan() {
+            24.0
+        } else {
+            self.denoise_max_attenuation_db.clamp(0.0, 40.0)
+        };
+        self.preamp_db = if self.preamp_db.is_nan() {
+            0.0
+        } else {
+            self.preamp_db.clamp(-20.0, 20.0)
+        };
+        if self.band_gains.len() != 10 {
+            let mut normalized = vec![0.0; 10];
+            for (dst, src) in normalized.iter_mut().zip(self.band_gains.iter()) {
+                *dst = if src.is_nan() { 0.0 } else { src.clamp(-24.0, 24.0) };
+            }
+            self.band_gains = normalized;
+        } else {
+            for g in &mut self.band_gains {
+                *g = if g.is_nan() { 0.0 } else { g.clamp(-24.0, 24.0) };
+            }
+        }
+    }
+
+    /// 把缓冲档位名映射到目标缓冲毫秒数。
+    #[must_use]
+    pub fn buffer_ms(&self) -> u32 {
+        match self.buffer_profile.as_str() {
+            "low" => 80,
+            "stable" => 250,
+            _ => 140,
+        }
+    }
+}
+
+/// 返回配置目录 `%APPDATA%\Submixr`。
+#[must_use]
+pub fn config_dir() -> PathBuf {
+    std::env::var("APPDATA")
+        .map(|d| PathBuf::from(d).join("Submixr"))
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// 默认设置文件路径。
+#[must_use]
+pub fn settings_path() -> PathBuf {
+    config_dir().join("app_settings.json")
+}
+
+/// 从指定路径读取设置；缺失或解析失败时回退安全默认值。
+#[must_use]
+pub fn load_settings_from(path: &Path) -> AppSettings {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return AppSettings::default();
+    };
+    match serde_json::from_str::<AppSettings>(&text) {
+        Ok(mut s) => {
+            s.sanitize();
+            s
+        }
+        Err(e) => {
+            eprintln!("[settings] 解析 {} 失败（回退默认）：{e}", path.display());
+            AppSettings::default()
+        }
+    }
+}
+
+/// 从默认路径加载设置。
+#[must_use]
+pub fn load_settings() -> AppSettings {
+    load_settings_from(&settings_path())
+}
+
+/// 将设置原子写入指定路径（写临时文件后 rename，避免崩在半截）。
+pub fn save_settings_to(path: &Path, settings: &AppSettings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    }
+    let mut clean = settings.clone();
+    clean.sanitize();
+    let json = serde_json::to_string_pretty(&clean)
+        .map_err(|e| format!("序列化设置失败：{e}"))?;
+
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| format!("写临时设置文件失败：{e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(path);
+        std::fs::rename(&tmp, path).map_err(|e2| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("替换设置文件失败：{e} / {e2}")
+        })?;
+    }
+    Ok(())
+}
+
+/// 保存到默认路径（失败仅记日志不崩溃）。
+pub fn save_settings(settings: &AppSettings) {
+    let p = settings_path();
+    if let Err(e) = save_settings_to(&p, settings) {
+        eprintln!("[settings] 保存失败：{e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_clamps_out_of_range_values() {
+        let mut s = AppSettings {
+            onboarding_completed: true,
+            apps_view_mode: "unknown".into(),
+            virtual_cable_count: 99,
+            buffer_profile: "invalid".into(),
+            denoise_enabled: true,
+            denoise_mix: 180,
+            denoise_vad_threshold: 1.5,
+            denoise_max_attenuation_db: 75.0,
+            eq_enabled: true,
+            preamp_db: -50.0,
+            band_gains: vec![30.0, -30.0],
+        };
+        s.sanitize();
+        assert_eq!(s.apps_view_mode, "list");
+        assert_eq!(s.virtual_cable_count, MAX_CABLE_COUNT);
+        assert_eq!(s.buffer_profile, "balanced");
+        assert_eq!(s.buffer_ms(), 140);
+        assert_eq!(s.denoise_mix, 100);
+        assert!((s.denoise_vad_threshold - 0.95).abs() < 1e-6);
+        assert!((s.denoise_max_attenuation_db - 40.0).abs() < 1e-6);
+        assert!((s.preamp_db + 20.0).abs() < 1e-6);
+        assert_eq!(s.band_gains.len(), 10);
+        assert!((s.band_gains[0] - 24.0).abs() < 1e-6);
+        assert!((s.band_gains[1] + 24.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn roundtrip_save_and_load_preserves_onboarding_flag() {
+        let dir = std::env::temp_dir().join(format!("submixr-settings-{}", std::process::id()));
+        let path = dir.join("app_settings.json");
+        let mut s = AppSettings::default();
+        s.onboarding_completed = true;
+        s.apps_view_mode = "grid".into();
+        s.buffer_profile = "low".into();
+        s.denoise_vad_threshold = 0.42;
+
+        save_settings_to(&path, &s).expect("写盘应成功");
+        let loaded = load_settings_from(&path);
+        assert!(loaded.onboarding_completed);
+        assert_eq!(loaded.apps_view_mode, "grid");
+        assert_eq!(loaded.buffer_ms(), 80);
+        assert!((loaded.denoise_vad_threshold - 0.42).abs() < 1e-5);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_file_falls_back_to_default() {
+        let p = std::env::temp_dir().join("nonexistent-submixr-app-settings.json");
+        let loaded = load_settings_from(&p);
+        assert_eq!(loaded, AppSettings::default());
+        assert!(!loaded.onboarding_completed);
+    }
+}

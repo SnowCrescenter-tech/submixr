@@ -934,23 +934,6 @@ pub fn explain_audio_error(err: &submixr_audio::AudioError) -> String {
 }
 
 /// 分支启动失败后的**退避重试**计划（毫秒）。
-///
-/// # 为什么不是无限重试（Lead 明确要求）
-///
-/// `AUDCLNT_E_DEVICE_IN_USE` 有两种截然不同的成因：
-///
-/// | 成因 | 持续时间 | 该怎么处理 |
-/// |---|---|---|
-/// | 瞬态（音频服务重建端点、OBS 切场景） | 几百 ms | 重试能吃掉，用户无感 |
-/// | 长期占用（OBS 一直开着 VB-Cable 独占） | 分钟 ~ 永久 | 重试**纯烧 CPU 与日志** |
-///
-/// 无法在运行时区分两者，所以取折中：**有限次 + 指数退避**。
-/// 首次立即试，之后 1s / 2s / 4s。总耗时 ~7s、4 次 COM 调用（微秒级），
-/// 既吃掉瞬态，又不会长期空转。
-///
-/// 仍失败就标 [`BranchState::Failed`] 并**停止重试**，
-/// 等用户关掉占用程序后手动触发 `retry_failed_branches` 命令
-/// （或在 `set_targets` 重建时自动重试一次）。
 const BRANCH_RETRY_DELAYS_MS: &[u64] = &[0, 1_000, 2_000, 4_000];
 
 // ---------------------------------------------------------------------------
@@ -1645,6 +1628,8 @@ impl AudioEngine {
         let config = MicChainConfig {
             endpoint_id: mic.device.endpoint_id.clone(),
             denoise_mix: dsp.denoise_mix,
+            vad_threshold: dsp.vad_threshold,
+            max_attenuation_db: dsp.max_attenuation_db,
             eq_enabled: dsp.eq_enabled,
             cable_number: SOURCE_CABLE_INDEX + 1,
         };
@@ -1727,6 +1712,7 @@ impl AudioEngine {
                 dropped_frames: rt.stats.dropped_frames.load(Ordering::Relaxed),
                 denoise_enabled: true,
                 denoise_mix: 0, // 由调用方（IPC）补齐真实值
+                last_vad: rt.stats.last_vad(),
             },
             None => MicChainStatusDto {
                 running: false,
@@ -2506,16 +2492,33 @@ impl Drop for AudioEngine {
 /// `DspSettings` 定义在 `main.rs`（Tauri 层），而本模块是纯音频引擎层。
 /// 直接引用会让 `audio_engine` 反向依赖 UI 层，也不好单测。
 /// 这个结构是**最小必要集**，且能自己造 `DynamicEq`（见 `build_eq`）。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct DspParams {
     /// 降噪干湿混度 0..=100（0 = 不处理）。
     pub denoise_mix: u8,
+    /// VAD 语音门控阈值（0.0 = 关闭，0.0..=0.95）。
+    pub vad_threshold: f32,
+    /// 门控静音最大衰减（dB，0.0..=40.0）。
+    pub max_attenuation_db: f32,
     /// 是否启用 EQ。
     pub eq_enabled: bool,
     /// 预放大（dB）。
     pub preamp_db: f32,
     /// 各段增益（dB）。
     pub band_gains: Vec<f32>,
+}
+
+impl Default for DspParams {
+    fn default() -> Self {
+        Self {
+            denoise_mix: 0,
+            vad_threshold: 0.0,
+            max_attenuation_db: 24.0,
+            eq_enabled: false,
+            preamp_db: 0.0,
+            band_gains: Vec::new(),
+        }
+    }
 }
 
 impl DspParams {
@@ -2572,6 +2575,8 @@ pub struct MicChainStatusDto {
     pub denoise_enabled: bool,
     /// 当前降噪混度 0..=100。
     pub denoise_mix: u8,
+    /// 最近一帧语音活动概率（0.0..=1.0）。
+    pub last_vad: f32,
 }
 
 // ---------------------------------------------------------------------------
@@ -2684,6 +2689,7 @@ mod mic_tests {
             dropped_frames: 0,
             denoise_enabled: true,
             denoise_mix: 80,
+            last_vad: 0.65,
         };
         let j = serde_json::to_value(&dto).unwrap();
         for k in [
@@ -2694,6 +2700,7 @@ mod mic_tests {
             "denoise_frames",
             "denoise_enabled",
             "denoise_mix",
+            "last_vad",
         ] {
             assert!(j.get(k).is_some(), "DTO 缺字段 {k}");
         }

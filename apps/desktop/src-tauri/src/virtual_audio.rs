@@ -41,9 +41,9 @@ use submixr_virt::usbip::{Server, ServerConfig};
 
 /// 默认虚拟线缆条数。
 ///
-/// 2 条是产品决策：一条给「音乐同播」、一条给「语音/会议」，
-/// 覆盖绝大多数场景且不占满设备列表。
-pub const DEFAULT_CABLE_COUNT: usize = 2;
+/// 4 条用于支持多组并发自定义多设备应用路由（如 App1→{A,B}、App2→{B,C}、App3→{B,C,D} 并行互不干扰）；
+/// 可在设置面板中调整为 2..=12 条，单一物理设备直连不占用线缆槽位。
+pub const DEFAULT_CABLE_COUNT: usize = 4;
 
 /// 服务端默认监听端口（USB/IP 标准端口）。
 ///
@@ -178,7 +178,7 @@ impl Drop for VirtualAudioSubsystem {
     }
 }
 
-/// 启动虚拟音频子系统。
+/// 启动虚拟音频子系统（使用默认环形缓冲延迟）。
 ///
 /// **永不返回 Err** —— 失败时返回一个状态为失败但仍在的句柄，
 /// 让 UI 能显示原因，也让程序继续运行。
@@ -189,8 +189,15 @@ impl Drop for VirtualAudioSubsystem {
 /// * `port` —— 服务端监听端口，一般用 [`DEFAULT_PORT`]
 #[must_use]
 pub fn start(cable_count: usize, port: u16) -> VirtualAudioSubsystem {
+    start_with_latency(cable_count, port, DEFAULT_LATENCY_MS)
+}
+
+/// 启动虚拟音频子系统（支持指定环形缓冲时长 `latency_ms`）。
+#[must_use]
+pub fn start_with_latency(cable_count: usize, port: u16, latency_ms: u32) -> VirtualAudioSubsystem {
     let status = Arc::new(std::sync::Mutex::new(VirtualAudioStatus::Starting));
     let shutdown = Arc::new(AtomicBool::new(false));
+    let clamped_latency = latency_ms.clamp(20, 1000);
 
     // ---- 第 1 步：驱动检测 ----
     // 放在最前面：没装驱动就没必要建设备、占端口。
@@ -206,7 +213,7 @@ pub fn start(cable_count: usize, port: u16) -> VirtualAudioSubsystem {
     }
 
     // ---- 第 2 步：建注册表（全进程唯一一次 Device::new）----
-    let registry = match DeviceRegistry::new(cable_count, DEFAULT_LATENCY_MS) {
+    let registry = match DeviceRegistry::new(cable_count, clamped_latency) {
         Ok(r) => Some(Arc::new(r)),
         Err(e) => {
             set_status(
@@ -577,9 +584,9 @@ mod tests {
     }
 
     #[test]
-    fn cable_count_default_is_two() {
-        // 产品决策：默认 2 条（音乐同播 + 语音会议）
-        assert_eq!(DEFAULT_CABLE_COUNT, 2);
+    fn cable_count_default_is_four() {
+        // 默认 4 条虚拟多路通道，支持多个应用并行使用互不相同的多设备输出组合
+        assert_eq!(DEFAULT_CABLE_COUNT, 4);
     }
 
     #[test]

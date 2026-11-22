@@ -24,6 +24,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_icon;
+mod app_routing;
+mod app_settings;
 mod art_tokens;
 mod audio_engine;
 mod device_events;
@@ -31,6 +34,7 @@ mod driver_status;
 mod virtual_audio;
 mod system_audio;
 mod ipc;
+mod matrix_engine;
 mod policy;
 mod profiles;
 mod rule_exec;
@@ -50,7 +54,7 @@ use serde::Serialize;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, RunEvent,
+    Emitter, Manager, RunEvent, WindowEvent,
 };
 
 use ipc::{Telemetry, TelemetryStats};
@@ -83,12 +87,24 @@ pub struct Onboarding {
 
 impl Onboarding {
     fn new() -> Self {
+        Self::new_with_completed(false)
+    }
+    fn new_with_completed(done: bool) -> Self {
         Self {
-            step: Mutex::new(OnboardingStep::Detecting),
+            step: Mutex::new(if done {
+                OnboardingStep::Done
+            } else {
+                OnboardingStep::Detecting
+            }),
             started_at: Mutex::new(None),
             elapsed_ms: AtomicU64::new(0),
-            completed: AtomicBool::new(false),
+            completed: AtomicBool::new(done),
         }
+    }
+    fn reset(&self) {
+        self.completed.store(false, Ordering::SeqCst);
+        *self.started_at.lock().unwrap() = None;
+        *self.step.lock().unwrap() = OnboardingStep::Detecting;
     }
     fn begin(&self) {
         *self.started_at.lock().unwrap() = Some(Instant::now());
@@ -160,6 +176,18 @@ pub struct AppState {
     /// 与 `virt_audio` 分开存：数据面是**独立生命周期**的
     /// （虚拟音频失败时它不可用但不 panic，虚拟音频成功时它要能重启）。
     audio_engine: Arc<audio_engine::AudioEngine>,
+    /// N×M 多线缆矩阵混音数据面（每应用独立多设备输出与热插拔流转）
+    matrix_engine: Arc<matrix_engine::MatrixEngine>,
+    /// Per-App 独立多设备路由表与线缆池状态机
+    app_routes: Mutex<app_routing::AppRouteManager>,
+    /// 持久化设置（引导状态 / 视图模式 / 缓冲延迟 / 高级降噪）
+    settings: Mutex<app_settings::AppSettings>,
+    /// 已绑定应用的真实 .exe 图标缓存
+    icon_cache: app_icon::IconCache,
+    /// 记录最近一次对某 pid 下发的 Windows 默认端点（None = 跟随系统默认）
+    last_applied_bindings: Mutex<std::collections::HashMap<u32, Option<String>>>,
+    /// 当前物理系统默认输出设备 ID 缓存
+    default_render_cache: Mutex<Option<String>>,
     /// 主输出当前静音标志（由低频控制路径更新，用于驱动系统托盘 Muted 状态）
     default_out_muted: AtomicBool,
     /// 系统托盘句柄（setup 初始化后保留）
@@ -175,6 +203,10 @@ pub struct DspSettings {
     pub denoise_enabled: bool,
     /// 降噪干湿混度（0..=100）。
     pub denoise_mix: u8,
+    /// VAD 语音门控阈值（0.0..=0.95）。
+    pub vad_threshold: f32,
+    /// 门控最大衰减（dB，0.0..=40.0）。
+    pub max_attenuation_db: f32,
     /// EQ 开关。
     pub eq_enabled: bool,
     /// 预放大（dB，-20..=20）。
@@ -190,6 +222,8 @@ impl Default for DspSettings {
         Self {
             denoise_enabled: false,
             denoise_mix: 100,
+            vad_threshold: 0.0,
+            max_attenuation_db: 24.0,
             eq_enabled: false,
             preamp_db: 0.0,
             // 默认 10 段：31Hz–16kHz（与 submixr_dsp::eq::DEFAULT_FREQUENCIES 一致）
@@ -201,6 +235,22 @@ impl Default for DspSettings {
     }
 }
 
+impl DspSettings {
+    fn from_app_settings(cfg: &app_settings::AppSettings) -> Self {
+        let mut s = Self::default();
+        s.denoise_enabled = cfg.denoise_enabled;
+        s.denoise_mix = cfg.denoise_mix.min(100);
+        s.vad_threshold = cfg.denoise_vad_threshold.clamp(0.0, 0.95);
+        s.max_attenuation_db = cfg.denoise_max_attenuation_db.clamp(0.0, 40.0);
+        s.eq_enabled = cfg.eq_enabled;
+        s.preamp_db = cfg.preamp_db.clamp(-20.0, 20.0);
+        if cfg.band_gains.len() == s.band_gains.len() {
+            s.band_gains = cfg.band_gains.clone();
+        }
+        s
+    }
+}
+
 /// DSP 设置的前端镜像（serde）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DspSettingsDto {
@@ -208,6 +258,10 @@ pub struct DspSettingsDto {
     pub denoise_enabled: bool,
     /// 降噪干湿混度（0..=100）。
     pub denoise_mix: u8,
+    /// VAD 语音门控阈值（0.0..=0.95）。
+    pub vad_threshold: f32,
+    /// 门控最大衰减（dB）。
+    pub max_attenuation_db: f32,
     /// EQ 开关。
     pub eq_enabled: bool,
     /// 预放大（dB）。
@@ -223,6 +277,8 @@ impl From<&DspSettings> for DspSettingsDto {
         Self {
             denoise_enabled: s.denoise_enabled,
             denoise_mix: s.denoise_mix,
+            vad_threshold: s.vad_threshold,
+            max_attenuation_db: s.max_attenuation_db,
             eq_enabled: s.eq_enabled,
             preamp_db: s.preamp_db,
             band_gains: s.band_gains.clone(),
@@ -321,51 +377,80 @@ pub struct DeviceOption {
     pub online: bool,
 }
 
-/// 一个渲染用的应用行（Multi-Out 两组控件）。
+/// 单个已解析/期望目标的完整前后端 DTO。
+#[derive(Debug, Clone, Serialize)]
+pub struct AppTargetStatusDto {
+    /// 物理设备端点 ID
+    pub endpoint_id: String,
+    /// 设备友好名
+    pub label: String,
+    /// 独立输出音量 0.0..=1.0
+    pub gain: f32,
+    /// 独立延迟补偿 -100..=100 ms
+    pub delay_ms: i32,
+    /// 当前是否在线
+    pub online: bool,
+    /// 是否由全部目标离线触发的默认设备回退
+    pub is_fallback: bool,
+}
+
+/// 一个渲染用的应用行（应用声音设置列表 / 网格 / 详情页通用）。
 #[derive(Debug, Clone, Serialize)]
 pub struct AppRow {
     /// 服务端稳定 hash（控音量用）
     pub hash: u32,
     /// exe 名
     pub exe_name: String,
+    /// 去掉 `.exe` 后的友好展示名
+    pub display_name: String,
     /// exe 名是否可读（管理员进程读不到 → false）
     pub exe_readable: bool,
+    /// 可执行文件完整路径
+    pub exe_path: Option<String>,
+    /// 提取并缓存的真实应用图标 DataURL（32×32 PNG）
+    pub icon_data_url: Option<String>,
     /// 子会话数
     pub session_count: usize,
-
-    /// 主会话进程 ID（M8：按应用换设备要用）
-
-    ///
-
-    /// 为 0 表示读不到（管理员进程），此时 UI 必须禁用换设备并说明原因 ——
-
-    /// `SetPersistedDefaultAudioEndpoint` 以 pid 为单位，没有 pid 就无从下手。
+    /// 主会话进程 ID（0 = 管理员进程，无法通过 SetPersistedDefaultAudioEndpoint 定向）
     pub pid: u32,
-
-    /// 该应用当前被定向到的端点 ID（`None` = 跟随系统默认）
-
-    ///
-
-    /// UI 用它作为「输出到」下拉的初始选中项。**不能靠前端猜** ——
-
-    /// 用户可能在 Windows 设置里给这个应用单独设过设备。
+    /// 该应用当前实际绑定的端点 ID（`None` = 跟随系统默认）
     pub routed_endpoint_id: Option<String>,
     /// 是否 Active
     pub active: bool,
-    /// **端点级**会话音量 0.0–1.0（只影响原生那一份）
+    /// **端点级**会话音量 0.0–1.0（总输入音量）
     pub session_volume: f32,
     /// **端点级**静音
     pub session_muted: bool,
-    /// 是否 Multi-Out
+    /// 是否 Multi-Out（当前或期望输出 >= 2 台设备）
     pub multi_out: bool,
-    /// 勾选的分路标签
+    /// `"default"` | `"single"` | `"multi"` | `"fallback"`
+    pub route_mode: String,
+    /// 占用的虚拟线缆索引（`None` = 未占虚拟线缆）
+    pub assigned_cable: Option<usize>,
+    /// 当前在线输出设备名称列表
     pub active_labels: Vec<String>,
-    /// 是否降级
+    /// 当前已断开的期望设备名称列表
+    pub offline_labels: Vec<String>,
+    /// 当前生效目标（在线期望目标，或回退后的系统默认设备）
+    pub effective_targets: Vec<AppTargetStatusDto>,
+    /// 用户保存的全部期望目标（含断线离线设备）
+    pub desired_targets: Vec<AppTargetStatusDto>,
+    /// 是否发生部分断开或全断回退
     pub degraded: bool,
-    /// 降级提示
+    /// 状态提示文案
     pub notice: Option<String>,
-    /// 每个分路的增益（引擎级，与 session_volume 相乘）
+    /// 兼容字段：每个分路的增益
     pub branch_gains: Vec<BranchGain>,
+}
+
+/// 物理输出/输入端点条目（已排除 Submixr 自有虚拟设备）。
+#[derive(Debug, Clone, Serialize)]
+pub struct PhysicalDeviceDto {
+    pub endpoint_id: String,
+    pub friendly_name: String,
+    pub format: String,
+    pub container_id: String,
+    pub is_default: bool,
 }
 
 /// 一个分路的增益（Multi-Out 的**第二组控件**）。
@@ -430,10 +515,334 @@ fn hide_popover(app: tauri::AppHandle) {
     window::hide_popover(&app);
 }
 
+/// 打开独立工作区窗口（`tab`: `"apps"` | `"settings"`），同时自动隐藏托盘浮窗。
+#[tauri::command]
+fn open_workspace(app: tauri::AppHandle, tab: Option<String>) -> bool {
+    let tab = tab.as_deref().unwrap_or("apps");
+    window::open_workspace(&app, tab);
+    true
+}
+
+/// 读取工作区窗口最近被请求切换的目标页签（冷启动挂载时主动同步，消除 eval 竞态）。
+#[tauri::command]
+fn get_workspace_tab(state: tauri::State<'_, Arc<AppState>>) -> String {
+    state.wm.workspace_tab()
+}
+
+/// 隐藏工作区窗口（关闭按钮改为隐藏，维持托盘常驻）。
+#[tauri::command]
+fn close_workspace(app: tauri::AppHandle) {
+    window::hide_workspace(&app);
+}
+
+/// 最小化工作区窗口。
+#[tauri::command]
+fn minimize_workspace(app: tauri::AppHandle) {
+    window::minimize_workspace(&app);
+}
+
+/// 动态调整托盘浮窗逻辑高度（在当前屏幕 work_area 内上下防溢出）。
+#[tauri::command]
+fn set_popover_height(app: tauri::AppHandle, height: f64) {
+    window::set_popover_height(&app, height);
+}
+
 /// 展开/收起抽屉（180ms）。
 #[tauri::command]
 fn toggle_drawer(app: tauri::AppHandle) -> bool {
     window::toggle_drawer(&app)
+}
+
+/// 将指定应用自定义输出到任意物理设备组合（空列表 = 恢复跟随系统默认）。
+#[tauri::command]
+fn set_app_custom_route(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+    pid: Option<u32>,
+    endpoint_ids: Vec<String>,
+) -> Result<Option<AppRow>, String> {
+    if endpoint_ids.len() >= 2 {
+        let virt_err = state
+            .virt_audio
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|v| v.status()))
+            .and_then(|s| match s {
+                virtual_audio::VirtualAudioStatus::DriverMissing
+                | virtual_audio::VirtualAudioStatus::AttachFailed { .. }
+                | virtual_audio::VirtualAudioStatus::ServerFailed { .. } => {
+                    Some(s.user_message().to_string())
+                }
+                _ => None,
+            });
+        if let Some(reason) = virt_err {
+            return Err(format!(
+                "多设备同时输出依赖虚拟音频驱动，当前不可用：{reason}（单一物理设备定向不受影响）"
+            ));
+        }
+    }
+
+    let mut all_eps = state.device_cache.lock().unwrap().clone();
+    // 若用户选择了新上线但尚未进缓存的端点，立即补一次 WASAPI 枚举
+    let need_refresh = endpoint_ids.iter().any(|want| {
+        !all_eps
+            .iter()
+            .any(|e| &e.device.endpoint_id == want && audio_engine::is_target_endpoint(e.name()))
+    });
+    if need_refresh || all_eps.is_empty() {
+        all_eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+        *state.device_cache.lock().unwrap() = all_eps.clone();
+    }
+
+    let phys_eps: Vec<&submixr_audio::EndpointInfo> = all_eps
+        .iter()
+        .filter(|e| audio_engine::is_target_endpoint(e.name()))
+        .collect();
+
+    let mut specs = Vec::with_capacity(endpoint_ids.len());
+    {
+        let mgr = state.app_routes.lock().unwrap();
+        let prev_targets = mgr
+            .get(&exe_name)
+            .map(|r| r.targets.as_slice())
+            .unwrap_or(&[]);
+
+        for ep_id in &endpoint_ids {
+            if let Some(ep) = phys_eps.iter().find(|e| &e.device.endpoint_id == ep_id) {
+                let fp = submixr_audio::DeviceFingerprint::from_device(&ep.device);
+                let prev = prev_targets.iter().find(|t| {
+                    t.fingerprint.endpoint_id == *ep_id
+                        || (!t.fingerprint.container_id.is_empty()
+                            && crate::device_memory::same_physical_device(
+                                &submixr_audio::DeviceFingerprint::from(t.fingerprint.clone()),
+                                &fp,
+                            ))
+                });
+                specs.push(app_routing::AppTargetSpec::new(
+                    crate::router::StoredFingerprint::from(&fp),
+                    ep.device.friendly_name.clone(),
+                    prev.map(|p| p.gain).unwrap_or(1.0),
+                    prev.map(|p| p.delay_ms).unwrap_or(0),
+                ));
+            } else if let Some(prev) = prev_targets
+                .iter()
+                .find(|t| t.fingerprint.endpoint_id == *ep_id)
+            {
+                // 保留用户明确未移除的离线设备条目
+                specs.push(prev.clone());
+            } else {
+                return Err(format!("所选输出设备已离线或不可用：{ep_id}"));
+            }
+        }
+    }
+
+    {
+        let mut mgr = state.app_routes.lock().unwrap();
+        mgr.set_route(&exe_name, specs)?;
+        if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
+            eprintln!("[routing] 保存应用路由失败：{e}");
+        }
+    }
+
+    if endpoint_ids.is_empty() {
+        if let Some(p) = pid.filter(|&p| p > 0) {
+            let _ = crate::policy::restore_system_default(p);
+            state.last_applied_bindings.lock().unwrap().insert(p, None);
+        }
+    }
+
+    reconcile_routes_inner(&state, false);
+    let _ = app.emit("routes-updated", ());
+    sync_tray_icon(&app);
+
+    let online_phys = online_physical_from_eps(&all_eps);
+    let def_id_opt = state.default_render_cache.lock().unwrap().clone();
+    let default_phys = def_id_opt
+        .as_ref()
+        .and_then(|id| online_phys.iter().find(|d| &d.fingerprint.endpoint_id == id))
+        .or_else(|| online_phys.first())
+        .cloned();
+    let snap = state.sessions.snapshot();
+    let applied = state.last_applied_bindings.lock().unwrap().clone();
+    let mgr = state.app_routes.lock().unwrap();
+    let found = snap
+        .apps
+        .iter()
+        .find(|a| a.exe_name.eq_ignore_ascii_case(&exe_name))
+        .map(|a| {
+            let bound = applied.get(&a.pid).cloned().flatten();
+            build_app_row(&state, a, &mgr, &online_phys, default_phys.as_ref(), bound)
+        });
+    Ok(found)
+}
+
+fn schedule_routes_save(state: &Arc<AppState>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SAVE_GEN: AtomicU64 = AtomicU64::new(0);
+    static SAVE_PENDING: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    let my_gen = SAVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    if SAVE_PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let st = Arc::clone(state);
+    std::thread::Builder::new()
+        .name("submixr-routes-save".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            if SAVE_GEN.load(Ordering::SeqCst) == my_gen {
+                let mgr = st.app_routes.lock().unwrap();
+                if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
+                    eprintln!("[routing] 保存路由增益/延迟失败：{e}");
+                }
+            }
+            SAVE_PENDING.store(false, Ordering::SeqCst);
+        })
+        .ok();
+}
+
+/// 调整应用在某个特定目标设备上的独立输出音量（0.0..=1.0）。
+#[tauri::command]
+fn set_app_target_gain(
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+    endpoint_id: String,
+    gain: f32,
+) -> Result<bool, String> {
+    let eps = state.device_cache.lock().unwrap().clone();
+    let online_phys = online_physical_from_eps(&eps);
+    let ok = {
+        let mut mgr = state.app_routes.lock().unwrap();
+        mgr.update_target_gain(&exe_name, &endpoint_id, gain, &online_phys)
+    };
+    if ok {
+        reconcile_routes_inner(&state, false);
+        schedule_routes_save(&state);
+    }
+    Ok(ok)
+}
+
+/// 调整应用在某个特定目标设备上的独立延迟补偿（-100..=100 ms）。
+#[tauri::command]
+fn set_app_target_delay(
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+    endpoint_id: String,
+    delay_ms: i32,
+) -> Result<bool, String> {
+    let eps = state.device_cache.lock().unwrap().clone();
+    let online_phys = online_physical_from_eps(&eps);
+    let ok = {
+        let mut mgr = state.app_routes.lock().unwrap();
+        mgr.update_target_delay(&exe_name, &endpoint_id, delay_ms, &online_phys)
+    };
+    if ok {
+        reconcile_routes_inner(&state, false);
+        schedule_routes_save(&state);
+    }
+    Ok(ok)
+}
+
+/// 重置单个应用为“跟随系统默认”。
+#[tauri::command]
+fn reset_app_route(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+    pid: Option<u32>,
+) -> Result<bool, String> {
+    let removed = {
+        let mut mgr = state.app_routes.lock().unwrap();
+        let c = mgr.clear_route(&exe_name);
+        mgr.save_to(&app_routing::routes_path())?;
+        c.is_some()
+    };
+    if let Some(p) = pid.filter(|&p| p > 0) {
+        let _ = crate::policy::restore_system_default(p);
+        state.last_applied_bindings.lock().unwrap().insert(p, None);
+    }
+    reconcile_routes_inner(&state, false);
+    let _ = app.emit("routes-updated", ());
+    sync_tray_icon(&app);
+    Ok(removed)
+}
+
+/// 清空全部应用的自定义路由偏好并恢复系统默认。
+#[tauri::command]
+fn clear_all_custom_routes(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    {
+        let mut mgr = state.app_routes.lock().unwrap();
+        mgr.clear_all();
+        mgr.save_to(&app_routing::routes_path())?;
+    }
+    let _ = crate::policy::clear_all_persisted();
+    state.last_applied_bindings.lock().unwrap().clear();
+    reconcile_routes_inner(&state, false);
+    let _ = app.emit("routes-updated", ());
+    sync_tray_icon(&app);
+    Ok(true)
+}
+
+/// 读取持久化应用全局设置。
+#[tauri::command]
+fn get_app_settings(state: tauri::State<'_, Arc<AppState>>) -> app_settings::AppSettings {
+    state.settings.lock().unwrap().clone()
+}
+
+/// 保存“应用声音设置”视图切换偏好（`list` | `grid`）。
+#[tauri::command]
+fn set_apps_view_mode(
+    state: tauri::State<'_, Arc<AppState>>,
+    mode: String,
+) -> Result<app_settings::AppSettings, String> {
+    let mut cfg = state.settings.lock().unwrap();
+    cfg.apps_view_mode = if mode == "grid" {
+        "grid".to_string()
+    } else {
+        "list".to_string()
+    };
+    app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+    Ok(cfg.clone())
+}
+
+/// 修改音频缓冲延迟档位与虚拟线缆通道上限。
+#[tauri::command]
+fn set_engine_settings(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    buffer_profile: String,
+    virtual_cable_count: usize,
+) -> Result<app_settings::AppSettings, String> {
+    let snapshot = {
+        let mut cfg = state.settings.lock().unwrap();
+        cfg.buffer_profile = buffer_profile;
+        cfg.virtual_cable_count = virtual_cable_count;
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+        cfg.clone()
+    };
+    state.matrix_engine.set_buffer_ms(snapshot.buffer_ms());
+    {
+        let mut mgr = state.app_routes.lock().unwrap();
+        mgr.set_cable_limit(snapshot.virtual_cable_count);
+    }
+    let _ = app.emit("settings-updated", ());
+    Ok(snapshot)
+}
+
+/// 读取 N×M 矩阵引擎实时状态与线缆池占用。
+#[tauri::command]
+fn get_matrix_status(state: tauri::State<'_, Arc<AppState>>) -> matrix_engine::MatrixStatusDto {
+    let (limit, active) = {
+        let mgr = state.app_routes.lock().unwrap();
+        (mgr.cable_limit(), mgr.active_cable_count())
+    };
+    state.matrix_engine.status(limit, active)
 }
 
 /// 枚举系统物理输出设备。
@@ -499,97 +908,300 @@ fn list_devices_cached(state: tauri::State<'_, Arc<AppState>>) -> Vec<DeviceOpti
     cached_device_options(&state)
 }
 
-/// 读某应用当前被定向到的端点 ID（`None` = 跟随系统默认）。
-///
-/// # 为什么 UI 需要这个
-///
-/// 「输出到」下拉的初始选中项必须反映**真实状态**。
-/// 用户可能在 Windows 设置里给某个应用单独设过设备（或我们之前设过），
-/// 如果前端凭记忆而不是读真实值，下拉框会显示错误项，
-/// 用户一改就覆盖了原有设置。
-///
-/// # 读取顺序
-///
-/// 1. **设备记忆**（`route_memory`）—— 用户在 Submixr 里选过的
-/// 2. 返回 `None` 表示「跟随系统默认」
-///
-/// 注意：`policy::get_persisted_endpoint(pid)` **不可用**（维护者确认该方法
-/// 不填值且会崩，见 `policy.rs` 注释），所以只能靠我们自己的记录。
-fn route_endpoint_for(exe_name: &str) -> Option<String> {
-    let slot = MEMORY_SNAPSHOT.with(|m| m.borrow().clone());
-    slot.as_ref()
-        .and_then(|list| list.iter().find(|(k, _)| k.eq_ignore_ascii_case(exe_name)))
-        .map(|(_, fp)| fp.endpoint_id.clone())
+fn display_name_from_exe(exe_name: &str) -> String {
+    let trimmed = exe_name.trim();
+    if trimmed.len() > 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".exe") {
+        trimmed[..trimmed.len() - 4].to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
-thread_local! {
-    /// 设备记忆的线程本地快照。
-    ///
-    /// `list_apps` 是 `&self` 上下文（拿不到 `&AppState`），而 `route_memory`
-    /// 在 `AppState` 里需要加锁。用线程本地快照避免在热路径上锁 ——
-    /// 快照由 `list_apps` 入口处刷新。
-    static MEMORY_SNAPSHOT: std::cell::RefCell<Option<Vec<(String, submixr_audio::DeviceFingerprint)>>> =
-        const { std::cell::RefCell::new(None) };
+fn online_physical_from_eps(
+    eps: &[submixr_audio::EndpointInfo],
+) -> Vec<app_routing::OnlinePhysicalDevice> {
+    eps.iter()
+        .filter(|e| audio_engine::is_target_endpoint(e.name()))
+        .map(|e| app_routing::OnlinePhysicalDevice {
+            fingerprint: submixr_audio::DeviceFingerprint::from_device(&e.device),
+            label: e.device.friendly_name.clone(),
+        })
+        .collect()
 }
 
-/// 列出当前可观测的音频应用（会话已聚合，带两组控件所需数据）。
-#[tauri::command]
-fn list_apps(state: tauri::State<'_, Arc<AppState>>) -> Vec<AppRow> {
-    // 刷新设备记忆快照（供 `route_endpoint_for` 在闭包里读，避免反复加锁）
-    let mem: Vec<(String, submixr_audio::DeviceFingerprint)> = state
-        .route_memory
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    MEMORY_SNAPSHOT.with(|m| *m.borrow_mut() = Some(mem));
+fn build_app_row(
+    state: &Arc<AppState>,
+    a: &session::AggregatedApp,
+    mgr: &app_routing::AppRouteManager,
+    online_phys: &[app_routing::OnlinePhysicalDevice],
+    default_phys: Option<&app_routing::OnlinePhysicalDevice>,
+    mem_routed_ep: Option<String>,
+) -> AppRow {
+    let resolved = mgr.resolve_for(&a.exe_name, online_phys, default_phys);
+    let mode_str = match resolved.mode {
+        app_routing::RouteMode::Default => "default",
+        app_routing::RouteMode::Single => "single",
+        app_routing::RouteMode::Multi => "multi",
+        app_routing::RouteMode::Fallback => "fallback",
+    }
+    .to_string();
+
+    let effective_targets: Vec<AppTargetStatusDto> = resolved
+        .effective_targets
+        .iter()
+        .map(|t| AppTargetStatusDto {
+            endpoint_id: t.endpoint_id.clone(),
+            label: t.label.clone(),
+            gain: t.gain,
+            delay_ms: t.delay_ms,
+            online: t.online,
+            is_fallback: t.is_fallback,
+        })
+        .collect();
+
+    let desired_targets: Vec<AppTargetStatusDto> = resolved
+        .desired_targets
+        .iter()
+        .map(|spec| {
+            let matched = app_routing::match_online_device(&spec.fingerprint, online_phys);
+            AppTargetStatusDto {
+                endpoint_id: matched
+                    .map(|m| m.fingerprint.endpoint_id.clone())
+                    .unwrap_or_else(|| spec.fingerprint.endpoint_id.clone()),
+                label: matched
+                    .map(|m| m.label.clone())
+                    .unwrap_or_else(|| spec.label.clone()),
+                gain: spec.gain,
+                delay_ms: spec.delay_ms,
+                online: matched.is_some(),
+                is_fallback: false,
+            }
+        })
+        .collect();
+
+    let active_labels: Vec<String> = effective_targets.iter().map(|t| t.label.clone()).collect();
+
+    let routed_endpoint_id = match resolved.mode {
+        app_routing::RouteMode::Single => effective_targets.first().map(|t| t.endpoint_id.clone()),
+        app_routing::RouteMode::Multi | app_routing::RouteMode::Fallback => mem_routed_ep,
+        app_routing::RouteMode::Default => None,
+    };
+
+    let branch_gains: Vec<BranchGain> = effective_targets
+        .iter()
+        .enumerate()
+        .map(|(k, t)| BranchGain {
+            index: k,
+            label: t.label.clone(),
+            ratio: t.gain as f64,
+            effective: (a.volume as f64) * (t.gain as f64),
+            delay_ms: t.delay_ms,
+        })
+        .collect();
+
+    let multi_out = desired_targets.len() >= 2 || effective_targets.len() >= 2;
+
+    AppRow {
+        hash: a.primary_hash,
+        exe_name: a.exe_name.clone(),
+        display_name: display_name_from_exe(&a.exe_name),
+        exe_readable: a.exe_readable,
+        exe_path: a.exe_path.clone(),
+        icon_data_url: state.icon_cache.get_or_extract(a.exe_path.as_deref()),
+        session_count: a.session_count,
+        pid: a.pid,
+        routed_endpoint_id,
+        active: a.state == SessionState::Active,
+        session_volume: a.volume,
+        session_muted: a.muted,
+        multi_out,
+        route_mode: mode_str,
+        assigned_cable: resolved.assigned_cable,
+        active_labels,
+        offline_labels: resolved.offline_labels,
+        effective_targets,
+        desired_targets,
+        degraded: resolved.degraded,
+        notice: resolved.notice,
+        branch_gains,
+    }
+}
+
+/// 根据缓存或最新枚举计算全局路由矩阵并应用到 Windows 与矩阵引擎。
+fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
+    let all_render_eps = if refresh_wasapi {
+        let eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+        *state.device_cache.lock().unwrap() = eps.clone();
+        let def_raw = system_audio::get_default_render();
+        let online_tmp = online_physical_from_eps(&eps);
+        let phys_def = def_raw
+            .as_ref()
+            .and_then(|id| online_tmp.iter().find(|d| &d.fingerprint.endpoint_id == id))
+            .or_else(|| online_tmp.first())
+            .map(|d| d.fingerprint.endpoint_id.clone());
+        *state.default_render_cache.lock().unwrap() = phys_def;
+        eps
+    } else {
+        state.device_cache.lock().unwrap().clone()
+    };
+
+    let online_phys = online_physical_from_eps(&all_render_eps);
+    let def_id_opt = state.default_render_cache.lock().unwrap().clone();
+    let default_phys = def_id_opt
+        .as_ref()
+        .and_then(|id| online_phys.iter().find(|d| &d.fingerprint.endpoint_id == id))
+        .or_else(|| online_phys.first())
+        .cloned();
+
+    // 构建 virtual cable_idx -> Windows 渲染端点 ID 映射
+    let mut cable_ep_map: std::collections::HashMap<usize, String> =
+        std::collections::HashMap::new();
+    for ep in &all_render_eps {
+        if audio_engine::is_our_endpoint_name(ep.name()) {
+            for idx in 0..app_settings::MAX_CABLE_COUNT {
+                let prod = submixr_virt::branding::product_name(idx + 1);
+                if ep.name().contains(&prod) {
+                    cable_ep_map.insert(idx, ep.device.endpoint_id.clone());
+                    break;
+                }
+            }
+        }
+    }
 
     let snap = state.sessions.snapshot();
-    let table = state.router.snapshot();
+
+    // 在锁下解析每个运行中应用的路由决策，构造矩阵计划和期望 Windows 策略更新
+    let mut plan = matrix_engine::MatrixPlan::new();
+    let mut desired_policy: Vec<(u32, Option<String>, bool)> = Vec::new();
+    let applied_snap = state.last_applied_bindings.lock().unwrap().clone();
+
+    {
+        let mgr = state.app_routes.lock().unwrap();
+        for app in &snap.apps {
+            let resolved = mgr.resolve_for(&app.exe_name, &online_phys, default_phys.as_ref());
+            let is_custom = mgr.get(&app.exe_name).is_some();
+
+            let target_win_ep: Option<String> = match resolved.mode {
+                app_routing::RouteMode::Default => None,
+                app_routing::RouteMode::Fallback => {
+                    // 若该 pid 在本轮进程生命期内已被绑上虚拟线缆且中途全部设备断开，
+                    // 为防止正在播放的流无法立刻热迁回物理 A，继续将原线缆喂向默认物理 A，
+                    // 同时下发清除持久化端点指令，确保新开流与重开应用直接落在 A 上。
+                    if let (Some(c), Some(Some(prev_ep))) =
+                        (resolved.assigned_cable, applied_snap.get(&app.pid))
+                    {
+                        if cable_ep_map.get(&c) == Some(prev_ep) {
+                            if let Some(def) = &default_phys {
+                                plan.entry(def.fingerprint.endpoint_id.clone())
+                                    .or_default()
+                                    .push(matrix_engine::MatrixFeed {
+                                        cable_idx: c,
+                                        gain: 1.0,
+                                        delay_ms: 0,
+                                    });
+                            }
+                        }
+                    }
+                    None
+                }
+                app_routing::RouteMode::Single => {
+                    resolved.effective_targets.first().map(|t| t.endpoint_id.clone())
+                }
+                app_routing::RouteMode::Multi => {
+                    if let Some(c) = resolved.assigned_cable {
+                        for t in &resolved.effective_targets {
+                            plan.entry(t.endpoint_id.clone())
+                                .or_default()
+                                .push(matrix_engine::MatrixFeed {
+                                    cable_idx: c,
+                                    gain: t.gain,
+                                    delay_ms: t.delay_ms,
+                                });
+                        }
+                        cable_ep_map.get(&c).cloned()
+                    } else {
+                        resolved.effective_targets.first().map(|t| t.endpoint_id.clone())
+                    }
+                }
+            };
+
+            if app.pid > 0 {
+                desired_policy.push((app.pid, target_win_ep, is_custom));
+            }
+        }
+    }
+
+    // 下发到 N×M 矩阵混音引擎（只增删变化设备，未变动设备零断音）
+    state.matrix_engine.apply_plan(plan, &all_render_eps);
+
+    // 对需要变更的进程应用 Windows AudioPolicy（不在锁内做 COM 调用）
+    let mut updates: Vec<(u32, Option<String>)> = Vec::new();
+    for (pid, want_ep, is_custom) in desired_policy {
+        let prev = applied_snap.get(&pid).cloned().flatten();
+        match (want_ep, is_custom) {
+            (Some(ref target_ep), _) => {
+                if prev.as_ref() != Some(target_ep) {
+                    if let Err(e) = crate::policy::set_persisted_endpoint(pid, target_ep) {
+                        eprintln!("[routing] pid={pid} 定向失败：{e}");
+                    } else {
+                        updates.push((pid, Some(target_ep.clone())));
+                    }
+                }
+            }
+            (None, true) => {
+                // 在 Submixr 有自定义规则但当前进入 Fallback（全离线）或初次见此 pid：
+                // 清理旧虚拟线缆绑定，让新会话/重启直接归位当前系统默认物理设备。
+                if !applied_snap.contains_key(&pid) || prev.is_some() {
+                    let _ = crate::policy::restore_system_default(pid);
+                    updates.push((pid, None));
+                }
+            }
+            (None, false) => {
+                // 非 Submixr 接管的应用只在之前本进程设过路由时才恢复，绝不干扰用户在 Windows 原生设置的偏好
+                if prev.is_some() {
+                    let _ = crate::policy::restore_system_default(pid);
+                    updates.push((pid, None));
+                }
+            }
+        }
+    }
+
+    if !updates.is_empty() {
+        let mut map = state.last_applied_bindings.lock().unwrap();
+        for (pid, ep) in updates {
+            map.insert(pid, ep);
+        }
+    }
+}
+
+/// 列出当前可观测的音频应用（零 WASAPI 枚举，高频轮询安全）。
+#[tauri::command]
+fn list_apps(state: tauri::State<'_, Arc<AppState>>) -> Vec<AppRow> {
+    let eps = state.device_cache.lock().unwrap().clone();
+    let online_phys = online_physical_from_eps(&eps);
+    let def_id_opt = state.default_render_cache.lock().unwrap().clone();
+    let default_phys = def_id_opt
+        .as_ref()
+        .and_then(|id| online_phys.iter().find(|d| &d.fingerprint.endpoint_id == id))
+        .or_else(|| online_phys.first())
+        .cloned();
+
+    let snap = state.sessions.snapshot();
+    let applied = state.last_applied_bindings.lock().unwrap().clone();
+    let mgr = state.app_routes.lock().unwrap();
 
     snap.apps
         .iter()
         .map(|a| {
-            let route = state.router.resolve(&a.exe_name);
-            let branch_gains: Vec<BranchGain> = route
-                .active_labels
-                .iter()
-                .enumerate()
-                .filter_map(|(k, label)| {
-                    // route.active_labels 与 selected_branches 同序，用 k 索引回分路
-                    let idx = state
-                        .router
-                        .app_route(&a.exe_name)
-                        .selected_branches
-                        .get(k)
-                        .copied()?;
-                    let b = table.branches.get(idx)?;
-                    Some(BranchGain {
-                        index: idx,
-                        label: label.clone(),
-                        ratio: b.ratio,
-                        effective: router::effective_gain(a.volume, a.muted, b.ratio),
-                        delay_ms: b.delay_ms,
-                    })
-                })
-                .collect();
-
-            AppRow {
-                hash: a.primary_hash,
-                exe_name: a.exe_name.clone(),
-                exe_readable: a.exe_readable,
-                session_count: a.session_count,
-
-                pid: a.pid,
-
-                routed_endpoint_id: route_endpoint_for(&a.exe_name),                active: a.state == SessionState::Active,
-                session_volume: a.volume,
-                session_muted: a.muted,
-                multi_out: route.active_labels.len() > 1,
-                active_labels: route.active_labels,
-                degraded: !matches!(route.degraded, router::DegradeReason::None),
-                notice: route.notice,
-                branch_gains,
-            }
+            let bound = applied.get(&a.pid).cloned().flatten();
+            build_app_row(
+                &state,
+                a,
+                &mgr,
+                &online_phys,
+                default_phys.as_ref(),
+                bound,
+            )
         })
         .collect()
 }
@@ -697,10 +1309,36 @@ fn onboarding_step(state: tauri::State<'_, Arc<AppState>>, step: String) {
     state.onboarding.set_step(s);
 }
 
-/// 完成首次配置，返回耗时（毫秒）。
+/// 完成首次配置并持久化，返回耗时（毫秒）。
 #[tauri::command]
 fn onboarding_finish(state: tauri::State<'_, Arc<AppState>>) -> u64 {
-    state.onboarding.finish()
+    let ms = state.onboarding.finish();
+    {
+        let mut cfg = state.settings.lock().unwrap();
+        cfg.onboarding_completed = true;
+        let _ = app_settings::save_settings(&cfg);
+    }
+    ms
+}
+
+/// 跳过引导并持久化记录“已完成”。
+#[tauri::command]
+fn skip_onboarding(state: tauri::State<'_, Arc<AppState>>) -> bool {
+    let _ = state.onboarding.finish();
+    let mut cfg = state.settings.lock().unwrap();
+    cfg.onboarding_completed = true;
+    let _ = app_settings::save_settings(&cfg);
+    true
+}
+
+/// 从设置重置引导，下次/立即重新展示。
+#[tauri::command]
+fn reset_onboarding(state: tauri::State<'_, Arc<AppState>>) -> bool {
+    state.onboarding.reset();
+    let mut cfg = state.settings.lock().unwrap();
+    cfg.onboarding_completed = false;
+    let _ = app_settings::save_settings(&cfg);
+    true
 }
 
 /// 是否已完成过首次配置。
@@ -822,9 +1460,7 @@ fn set_audio_targets(
     Ok(true)
 }
 
-/// 重连一次数据面：重新枚举物理端点并全部接上（最多 [`audio_engine::MAX_BRANCHES`] 条）。
-///
-/// 用户点「重新检测」时调这个。虚拟音频子系统没起来时返回原因而不 panic。
+/// 重连/刷新音频矩阵数据面与设备缓存（用户点「重新检测」时触发）。
 #[tauri::command]
 fn restart_audio_engine(
     app: tauri::AppHandle,
@@ -845,29 +1481,39 @@ fn restart_audio_engine(
                 .into(),
         );
     };
-    state.audio_engine.start(&registry)?;
+    let buffer_ms = state.settings.lock().unwrap().buffer_ms();
+    state.matrix_engine.start_with_registry(registry, buffer_ms);
+    reconcile_routes_inner(&state, true);
+    let (limit, active) = {
+        let m = state.app_routes.lock().unwrap();
+        (m.cable_limit(), m.active_cable_count())
+    };
+    let _ = app.emit("routes-updated", ());
     sync_tray_icon(&app);
-    Ok(state.audio_engine.status().branches.len())
+    Ok(state.matrix_engine.status(limit, active).outputs.len())
 }
 
-/// 重试所有失败的分支（设备被独占等暂时性故障恢复后调这个）。
-///
-/// # 为什么需要用户手动触发
-///
-/// [`audio_engine::BranchState`] 的文档说明了：`AUDCLNT_E_DEVICE_IN_USE`
-/// 可能是长期占用，自动无限重试只会白烧 CPU。引擎在有限次退避重试后
-/// 就停手并标 `Failed`，把"什么时候再试"的决定权交给用户 ——
-/// 他刚关掉 OBS，点一下这个按钮，比我们猜一个重试时机可靠得多。
-///
-/// 返回重建后**仍失败**的分支数（0 = 全部恢复）。
+/// 重试所有失败的物理输出分支，返回仍失败的设备数量。
 #[tauri::command]
 fn retry_failed_branches(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<usize, String> {
-    let res = state.audio_engine.retry_failed_branches();
+    reconcile_routes_inner(&state, true);
+    let (limit, active) = {
+        let m = state.app_routes.lock().unwrap();
+        (m.cable_limit(), m.active_cable_count())
+    };
+    let failed = state
+        .matrix_engine
+        .status(limit, active)
+        .outputs
+        .iter()
+        .filter(|o| o.state == "failed")
+        .count();
+    let _ = app.emit("routes-updated", ());
     sync_tray_icon(&app);
-    res
+    Ok(failed)
 }
 
 /// 分路最终实际响度（端点级 × 引擎级）—— UI 提示用。
@@ -935,23 +1581,68 @@ fn report_first_frame(ms: u64, state: tauri::State<'_, Arc<AppState>>) {
 // Windows 的 `SetDefaultEndpoint` 返回 S_OK 也可能没真生效（deviceId 格式不对时），
 // 所以 `system_audio` 内部已经做了「设完立即读回比对」，这里把读回值透传给前端。
 
-/// 列出全部活动输出端点（`[endpoint_id, friendly_name]`）。
-///
-/// 每次调用都重新枚举（设备插拔频繁）。UI 只在打开面板/点刷新时调，
-/// **不要放轮询路径**（PRD 铁律 4）。
+/// 列出全部物理输出端点（已屏蔽 Submixr 自有虚拟设备）。
+#[tauri::command]
+fn list_physical_outputs(state: tauri::State<'_, Arc<AppState>>) -> Vec<PhysicalDeviceDto> {
+    let eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+    *state.device_cache.lock().unwrap() = eps.clone();
+    let def_id = system_audio::get_default_render();
+    let phys_only: Vec<&submixr_audio::EndpointInfo> = eps
+        .iter()
+        .filter(|e| audio_engine::is_target_endpoint(e.name()))
+        .collect();
+    let effective_def = def_id
+        .as_ref()
+        .filter(|id| phys_only.iter().any(|e| &e.device.endpoint_id == *id))
+        .cloned()
+        .or_else(|| phys_only.first().map(|e| e.device.endpoint_id.clone()));
+    *state.default_render_cache.lock().unwrap() = effective_def.clone();
+
+    phys_only
+        .into_iter()
+        .map(|e| PhysicalDeviceDto {
+            endpoint_id: e.device.endpoint_id.clone(),
+            friendly_name: e.device.friendly_name.clone(),
+            format: format!("{}", e.mix_format),
+            container_id: e.device.container_id.clone(),
+            is_default: effective_def.as_ref() == Some(&e.device.endpoint_id),
+        })
+        .collect()
+}
+
+/// 列出全部物理输入端点（麦克风，已屏蔽 Submixr 自有虚拟麦）。
+#[tauri::command]
+fn list_physical_inputs() -> Vec<PhysicalDeviceDto> {
+    let def_id = system_audio::get_default_capture();
+    system_audio::list_capture_devices()
+        .into_iter()
+        .filter(|(_, name)| audio_engine::is_target_endpoint(name))
+        .map(|(id, name)| PhysicalDeviceDto {
+            is_default: def_id.as_ref() == Some(&id),
+            endpoint_id: id,
+            friendly_name: name,
+            format: "48kHz / 16bit".to_string(),
+            container_id: String::new(),
+        })
+        .collect()
+}
+
+/// 列出全部活动输出端点（排除自有虚拟设备，防止用户误选回环）。
 #[tauri::command]
 fn list_output_endpoints() -> Vec<EndpointItem> {
     system_audio::list_render_devices()
         .into_iter()
+        .filter(|(_, name)| audio_engine::is_target_endpoint(name))
         .map(|(id, name)| EndpointItem { endpoint_id: id, friendly_name: name })
         .collect()
 }
 
-/// 列出全部活动输入端点（麦克风列表）。
+/// 列出全部活动输入端点（麦克风列表，排除自有虚拟麦）。
 #[tauri::command]
 fn list_input_endpoints() -> Vec<EndpointItem> {
     system_audio::list_capture_devices()
         .into_iter()
+        .filter(|(_, name)| audio_engine::is_target_endpoint(name))
         .map(|(id, name)| EndpointItem { endpoint_id: id, friendly_name: name })
         .collect()
 }
@@ -968,7 +1659,7 @@ fn get_default_input() -> Option<String> {
     system_audio::get_default_capture()
 }
 
-/// 设置系统默认输出设备，**返回读回值**。
+/// 设置系统默认输出设备，**返回读回值**并触发全量路由协调（更新 Fallback 与 默认归位设备）。
 #[tauri::command]
 fn set_default_output(
     app: tauri::AppHandle,
@@ -979,6 +1670,8 @@ fn set_default_output(
     if let Ok(muted) = system_audio::get_endpoint_mute(&actual) {
         state.default_out_muted.store(muted, Ordering::SeqCst);
     }
+    reconcile_routes_inner(&state, true);
+    let _ = app.emit("routes-updated", ());
     sync_tray_icon(&app);
     Ok(actual)
 }
@@ -1148,13 +1841,27 @@ fn get_dsp_settings(state: tauri::State<'_, Arc<AppState>>) -> DspSettingsDto {
 ///
 /// 重启而非热更新：`run_mic_chain` 的参数在启动时固定。降噪开关是低频操作
 /// （用户拖 EQ 滑块会高频调，但那种情况下面做了去抖，见 `set_eq_band`）。
+fn sync_dsp_to_settings(state: &Arc<AppState>) {
+    let dsp = state.dsp.lock().unwrap().clone();
+    let mut cfg = state.settings.lock().unwrap();
+    cfg.denoise_enabled = dsp.denoise_enabled;
+    cfg.denoise_mix = dsp.denoise_mix.min(100);
+    cfg.denoise_vad_threshold = dsp.vad_threshold.clamp(0.0, 0.95);
+    cfg.denoise_max_attenuation_db = dsp.max_attenuation_db.clamp(0.0, 40.0);
+    cfg.eq_enabled = dsp.eq_enabled;
+    cfg.preamp_db = dsp.preamp_db.clamp(-20.0, 20.0);
+    cfg.band_gains = dsp.band_gains.clone();
+    cfg.sanitize();
+    let _ = app_settings::save_settings(&cfg);
+}
+
 fn apply_dsp_to_engine(state: &Arc<AppState>) {
     // 取参数快照（不持锁去调引擎，避免死锁）
-    let (mix, eq_on) = {
+    let (enabled, mix, eq_on) = {
         let s = state.dsp.lock().unwrap();
-        (s.denoise_mix, s.eq_enabled)
+        (s.denoise_enabled, s.denoise_mix, s.eq_enabled)
     };
-    let want_mic = mix > 0 || eq_on;
+    let want_mic = (enabled && mix > 0) || eq_on;
 
     if !want_mic {
         // 都关了 → 停掉链路
@@ -1192,6 +1899,8 @@ fn apply_dsp_to_engine(state: &Arc<AppState>) {
 fn dsp_params_from(s: &DspSettings) -> audio_engine::DspParams {
     audio_engine::DspParams {
         denoise_mix: if s.denoise_enabled { s.denoise_mix } else { 0 },
+        vad_threshold: s.vad_threshold.clamp(0.0, 0.95),
+        max_attenuation_db: s.max_attenuation_db.clamp(0.0, 40.0),
         eq_enabled: s.eq_enabled,
         preamp_db: s.preamp_db,
         band_gains: s.band_gains.clone(),
@@ -1217,8 +1926,33 @@ fn set_denoise(
         s.denoise_mix = mix.min(100);
         DspSettingsDto::from(&*s)
     };
-    // ★ 真的下发到麦克风链路（此前只改字段，开关是假的）
+    sync_dsp_to_settings(&state);
     apply_dsp_to_engine(&state);
+    out
+}
+
+/// 设置高级降噪参数（VAD 语音门控阈值、门控最大衰减）。
+#[tauri::command]
+fn set_denoise_advanced(
+    state: tauri::State<'_, Arc<AppState>>,
+    vad_threshold: f32,
+    max_attenuation_db: f32,
+) -> DspSettingsDto {
+    let out = {
+        let mut s = state.dsp.lock().unwrap();
+        s.vad_threshold = if vad_threshold.is_finite() {
+            vad_threshold.clamp(0.0, 0.95)
+        } else {
+            0.0
+        };
+        s.max_attenuation_db = if max_attenuation_db.is_finite() {
+            max_attenuation_db.clamp(0.0, 40.0)
+        } else {
+            24.0
+        };
+        DspSettingsDto::from(&*s)
+    };
+    schedule_dsp_apply(&state);
     out
 }
 
@@ -1236,7 +1970,7 @@ fn set_eq_enabled(
         s.preamp_db = preamp_db.clamp(-20.0, 20.0);
         DspSettingsDto::from(&*s)
     };
-    // ★ 真的下发到麦克风链路（此前只改字段，开关是假的）
+    sync_dsp_to_settings(&state);
     apply_dsp_to_engine(&state);
     out
 }
@@ -1311,6 +2045,7 @@ fn schedule_dsp_apply(state: &Arc<AppState>) {
                 SCHEDULED.store(false, Ordering::SeqCst);
                 return;
             }
+            sync_dsp_to_settings(&st);
             apply_dsp_to_engine(&st);
             SCHEDULED.store(false, Ordering::SeqCst);
         })
@@ -1337,7 +2072,7 @@ fn set_eq_bands(
         }
         DspSettingsDto::from(&*s)
     };
-    // ★ 真的下发（整组设置是低频操作，直接重启链路可接受）
+    sync_dsp_to_settings(&state);
     apply_dsp_to_engine(&state);
     Ok(out)
 }
@@ -1368,7 +2103,8 @@ fn load_eqapo_config(
         }
     }
 
-    // ★ 载入配置是低频操作（用户点「导入」），直接下发
+    // ★ 载入配置是低频操作（用户点「导入」），直接下发并落盘
+    sync_dsp_to_settings(&state);
     apply_dsp_to_engine(&state);
 
     Ok(warnings.iter().map(|w| w.to_string()).collect())
@@ -1585,7 +2321,8 @@ fn apply_profile_impl(state: &Arc<AppState>, name: &str) -> Result<String, Strin
     // UI 显示"已应用 ✅"，而声音毫无变化 —— 又是一次"读回成功 ≠ 真的生效"。
     //
     // 这一行把配方里的 DSP 真正接上（与 UI 手动改设置走**同一条路径**）。
-    apply_dsp_to_engine(&state);
+    sync_dsp_to_settings(state);
+    apply_dsp_to_engine(state);
 
     let head = format!(
         "配方「{}」已应用{}：",
@@ -1756,14 +2493,22 @@ fn compute_tray_state(state: &Arc<AppState>) -> art_tokens::TrayState {
                     | virtual_audio::VirtualAudioStatus::ServerFailed { .. }
             )
         });
+    let (limit, active_cables) = state
+        .app_routes
+        .lock()
+        .map(|m| (m.cable_limit(), m.active_cable_count()))
+        .unwrap_or((4, 0));
+    let matrix = state.matrix_engine.status(limit, active_cables);
+    let matrix_failed = matrix.outputs.iter().any(|o| o.state == "failed");
     let eng = state.audio_engine.status();
-    if virt_degraded || eng.failed_branches > 0 {
+    if virt_degraded || matrix_failed || eng.failed_branches > 0 {
         return art_tokens::TrayState::Heal;
     }
     if state.default_out_muted.load(Ordering::SeqCst) {
         return art_tokens::TrayState::Muted;
     }
-    if eng.running && eng.ready_branches >= 2 {
+    let has_active_outputs = matrix.running && !matrix.outputs.is_empty();
+    if has_active_outputs || (eng.running && eng.ready_branches >= 2) {
         return art_tokens::TrayState::Active;
     }
     art_tokens::TrayState::Idle
@@ -2021,26 +2766,53 @@ fn main() {
         ))
     };
 
+    // 加载持久化全局设置、Per-App 自定义路由表与首次引导完成标志
+    let loaded_settings = app_settings::load_settings();
+    let initial_cable_limit = loaded_settings.virtual_cable_count;
+    let initial_buffer_ms = loaded_settings.buffer_ms();
+    let initial_onboarding_done = loaded_settings.onboarding_completed;
+    let initial_dsp = DspSettings::from_app_settings(&loaded_settings);
+    let loaded_routes =
+        app_routing::AppRouteManager::load_from(&app_routing::routes_path(), initial_cable_limit);
+
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             get_perf,
             poll_meter,
             hide_popover,
+            open_workspace,
+            get_workspace_tab,
+            close_workspace,
+            minimize_workspace,
+            set_popover_height,
             toggle_drawer,
             get_system_theme,
             list_devices,
             list_devices_cached,
+            list_physical_outputs,
+            list_physical_inputs,
             list_apps,
             set_session_volume,
             set_session_mute,
             set_branch_ratio,
             set_branch_delay,
             set_app_branches,
+            set_app_custom_route,
+            set_app_target_gain,
+            set_app_target_delay,
+            reset_app_route,
+            clear_all_custom_routes,
+            get_app_settings,
+            set_apps_view_mode,
+            set_engine_settings,
+            get_matrix_status,
             refresh_sessions,
             onboarding_begin,
             onboarding_step,
             onboarding_finish,
             onboarding_completed,
+            skip_onboarding,
+            reset_onboarding,
             enable_multi_out,
             enumerate_outputs,
             effective_gain,
@@ -2048,6 +2820,7 @@ fn main() {
             // ---- M5：DSP（降噪 + EQ）----
             get_dsp_settings,
             set_denoise,
+            set_denoise_advanced,
             set_eq_enabled,
             set_eq_band,
             set_eq_bands,
@@ -2090,17 +2863,18 @@ fn main() {
             router: router.clone(),
             sessions,
             telemetry: telemetry.clone(),
-            onboarding: Arc::new(Onboarding::new()),
+            onboarding: Arc::new(Onboarding::new_with_completed(initial_onboarding_done)),
             device_cache: Mutex::new(Vec::new()),
             route_memory: Mutex::new(Vec::new()),
-            dsp: Mutex::new(DspSettings::default()),
-            // 虚拟音频子系统在 setup 里启动后才写入；这里先放 None。
-            // 用 Mutex<Option<..>> 而不是在 setup 里 manage 一次，
-            // 是因为 AppState 已经在 manage 里被 move 走了，无法再追加字段。
+            dsp: Mutex::new(initial_dsp),
             virt_audio: Mutex::new(None),
-            // P0-A：数据面引擎在这里创建（未启动 = "尚未启动"状态），
-            // 真正 start 在 setup 里 `virtual_audio::start()` 之后。
             audio_engine: Arc::new(audio_engine::AudioEngine::new()),
+            matrix_engine: Arc::new(matrix_engine::MatrixEngine::new(initial_buffer_ms)),
+            app_routes: Mutex::new(loaded_routes),
+            settings: Mutex::new(loaded_settings),
+            icon_cache: app_icon::IconCache::new(),
+            last_applied_bindings: Mutex::new(std::collections::HashMap::new()),
+            default_render_cache: Mutex::new(None),
             default_out_muted: AtomicBool::new(false),
             tray_icon: Mutex::new(None),
             tray_cache: Mutex::new(None),
@@ -2118,12 +2892,16 @@ fn main() {
             }
 
             // ---- 托盘菜单 ----
-            let show_i = MenuItem::with_id(app, "show", "显示浮窗", true, None::<&str>)?;
-            let drawer_i = MenuItem::with_id(app, "drawer", "路由抽屉", true, None::<&str>)?;
-            let hidden_i = MenuItem::with_id(app, "hide", "隐藏", true, None::<&str>)?;
+            let show_i = MenuItem::with_id(app, "show", "显示音量面板", true, None::<&str>)?;
+            let apps_i = MenuItem::with_id(app, "apps", "应用声音设置", true, None::<&str>)?;
+            let settings_i = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
+            let hidden_i = MenuItem::with_id(app, "hide", "隐藏全部窗口", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &drawer_i, &hidden_i, &sep, &quit_i])?;
+            let menu = Menu::with_items(
+                app,
+                &[&show_i, &apps_i, &settings_i, &hidden_i, &sep, &quit_i],
+            )?;
 
             let tray = TrayIconBuilder::with_id("main")
                 .icon(make_icon())
@@ -2132,16 +2910,21 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
                     "show" => {
-                        // 菜单触发没有 tray rect；用缓存的上次锚定位置（若有）
                         window::show_popover(app);
                         sync_tray_icon(app);
                     }
-                    "drawer" => {
-                        window::show_popover(app);
-                        window::toggle_drawer(app);
+                    "apps" => {
+                        window::open_workspace(app, "apps");
                         sync_tray_icon(app);
                     }
-                    "hide" => window::hide_popover(app),
+                    "settings" => {
+                        window::open_workspace(app, "settings");
+                        sync_tray_icon(app);
+                    }
+                    "hide" => {
+                        window::hide_popover(app);
+                        window::hide_workspace(app);
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -2185,56 +2968,106 @@ fn main() {
             }
             sync_tray_icon(&handle);
 
-            // ---- 浮窗初始设置 ----
+            // ---- 浮窗 & 工作区窗口初始设置 ----
             if let Some(w) = app.get_webview_window("popover") {
                 window::lock_resizable(&w);
                 window::install_animation(&w, &wm);
             }
+            if let Some(w) = app.get_webview_window("workspace") {
+                window::install_workspace_animation(&w, &wm);
+            }
 
             // ---- 虚拟音频子系统 ----
-            //
-            // 启动顺序（在 `virtual_audio` 模块内完成）：
-            //   驱动检测 → 建注册表 → 服务端 bind → serve → attach → 就绪
-            //
-            // **同步启动**而不是丢到后台：需要在这里把当前状态写进 AppState，
-            // 否则 UI 首次查询会拿到 None 而显示「正在启动」。启动耗时主要是
-            // attach（约 1–3 秒/条），可以接受；失败也不会阻塞，只是降级。
             {
-                // 先拷出 Arc<AppState>，不要直接用 `app.state()` 返回的借用：
-                // 它的生命周期绑在 `app` 上，跨语句持有会在 drop 时与 MutexGuard 冲突。
                 let st: Arc<AppState> = Arc::clone(&app.state::<Arc<AppState>>());
-                let subsystem = virtual_audio::start(
-                    virtual_audio::DEFAULT_CABLE_COUNT,
+                let subsystem = virtual_audio::start_with_latency(
+                    initial_cable_limit,
                     virtual_audio::DEFAULT_PORT,
+                    initial_buffer_ms,
                 );
                 let status = subsystem.status();
                 eprintln!("[virt] 启动结果：{status:?}");
                 if !status.is_available() {
                     eprintln!("[virt] {}", status.user_message());
                 }
-                // 注意末尾的分号：`if let` 的临时量（MutexGuard 的 Result）
-                // 会活到整个 `if let` 表达式结束。少了分号，它会在 `st` drop
-                // 之后才析构，触发 E0597（borrowed value does not live long enough）。
                 if let Ok(mut g) = st.virt_audio.lock() {
                     *g = Some(subsystem);
                 };
 
-                // ---- P0-A：等虚拟音频就绪后再启动音频数据面 ----
-                //
-                // # 为什么必须等 Ready 而不是直接 start
-                //
-                // `virtual_audio::start()` 把 attach 丢进了后台线程
-                //（`usbip attach` 1–3 秒/条），返回时状态通常还是 `Starting`。
-                // 此时 Windows 里那 4 个端点**还没出现**，
-                // `enumerate_render_endpoints()` 只能看到别的设备 ——
-                // 数据面会接错设备（甚至一条都接不上）。
-                //
-                // # 为什么放到独立线程
-                //
-                // Ready 要等 1–6 秒，阻塞 `setup` 会让窗口/托盘迟迟不出现
-                // （冷启动首帧指标直接崩，PRD 红线 200ms）。
-                // 所以这里轮询状态，就绪后才真正 start 数据面。
-                let engine = Arc::clone(&st.audio_engine);
+                // ---- 设备热插拔监听与路由协调（不阻塞、不依赖虚拟驱动即可就绪） ----
+                reconcile_routes_inner(&st, true);
+                let engine_ev = Arc::clone(&st.audio_engine);
+                engine_ev.start_device_events();
+
+                if !args_no_audio {
+                    let st_watch = Arc::clone(&st);
+                    let h_watch = handle.clone();
+                    let engine_watch = Arc::clone(&engine_ev);
+                    std::thread::Builder::new()
+                        .name("submixr-route-watcher".into())
+                        .spawn(move || {
+                            let mut last_seq = engine_watch.device_event_seq().unwrap_or(0);
+                            let mut last_pids: std::collections::HashSet<u32> = st_watch
+                                .sessions
+                                .snapshot()
+                                .apps
+                                .iter()
+                                .filter(|a| a.pid > 0)
+                                .map(|a| a.pid)
+                                .collect();
+                            let mut last_failed_retry = Instant::now();
+
+                            loop {
+                                std::thread::sleep(Duration::from_millis(300));
+
+                                let cur_seq = engine_watch.device_event_seq().unwrap_or(last_seq);
+                                let seq_changed = cur_seq != last_seq;
+
+                                let (limit, active) = {
+                                    let m = st_watch.app_routes.lock().unwrap();
+                                    (m.cable_limit(), m.active_cable_count())
+                                };
+                                let has_failed = st_watch
+                                    .matrix_engine
+                                    .status(limit, active)
+                                    .outputs
+                                    .iter()
+                                    .any(|o| o.state == "failed");
+                                let retry_due = has_failed
+                                    && last_failed_retry.elapsed() >= Duration::from_secs(5);
+
+                                if seq_changed || retry_due {
+                                    last_seq = cur_seq;
+                                    if retry_due {
+                                        last_failed_retry = Instant::now();
+                                    }
+                                    // 稍作合并防抖，等待 USB/Bluetooth 多端点通知稳定
+                                    std::thread::sleep(Duration::from_millis(200));
+                                    reconcile_routes_inner(&st_watch, true);
+                                    let _ = h_watch.emit("routes-updated", ());
+                                    sync_tray_icon(&h_watch);
+                                }
+
+                                let cur_pids: std::collections::HashSet<u32> = st_watch
+                                    .sessions
+                                    .snapshot()
+                                    .apps
+                                    .iter()
+                                    .filter(|a| a.pid > 0)
+                                    .map(|a| a.pid)
+                                    .collect();
+                                if cur_pids != last_pids {
+                                    last_pids = cur_pids;
+                                    reconcile_routes_inner(&st_watch, false);
+                                    let _ = h_watch.emit("routes-updated", ());
+                                    sync_tray_icon(&h_watch);
+                                }
+                            }
+                        })
+                        .ok();
+                }
+
+                // ---- P0-A + N×M 矩阵引擎：等虚拟音频就绪后接管多路数据面 ----
                 let handle_boot = handle.clone();
                 if args_no_audio {
                     eprintln!("[audio] --no-audio-data：数据面已禁用（因素分解用）");
@@ -2263,25 +3096,22 @@ fn main() {
                                     }
                                 };
                                 match status {
-                                    // 就绪 → 立即接管
                                     Some(s) if s.is_available() => break reg,
-                                    // 明确失败 → 不空等，直接降级并说清原因
                                     Some(
                                         virtual_audio::VirtualAudioStatus::DriverMissing
                                         | virtual_audio::VirtualAudioStatus::AttachFailed { .. }
                                         | virtual_audio::VirtualAudioStatus::ServerFailed { .. },
                                     ) => {
                                         eprintln!(
-                                            "[audio] 虚拟音频不可用，数据面不启动（不影响其它功能）"
+                                            "[audio] 虚拟音频不可用，矩阵数据面不启动（单设备路由与降级不受影响）"
                                         );
                                         sync_tray_icon(&handle_boot);
                                         return;
                                     }
-                                    // 还在启动 / 尚未写入 → 继续等
                                     _ => {}
                                 }
                                 if Instant::now() >= deadline {
-                                    eprintln!("[audio] 等虚拟音频就绪超时（30s），数据面不启动");
+                                    eprintln!("[audio] 等虚拟音频就绪超时（30s），矩阵数据面不启动");
                                     sync_tray_icon(&handle_boot);
                                     return;
                                 }
@@ -2290,117 +3120,16 @@ fn main() {
                         };
 
                         let Some(registry) = registry else {
-                            eprintln!("[audio] 拿不到设备注册表，数据面不启动");
+                            eprintln!("[audio] 拿不到设备注册表，矩阵数据面不启动");
                             return;
                         };
 
-                        // ★ 恢复用户上次的勾选（2026-11-21 补的坑）
-                        //
-                        // # 为什么要在 start 之前做
-                        //
-                        // `engine.start(&registry)` 会按「默认目标策略」自动接
-                        // 1 条系统默认设备。如果用户上次勾了「耳机 + 音箱」，
-                        // 我们要覆盖掉这个默认选择 —— 而不是先接默认再重建，
-                        // 那样会在启动瞬间让声音先出一次系统默认设备
-                        // （用户听到一秒钟的"从别处冒出来"）。
-                        //
-                        // # 找不到的设备怎么办
-                        //
-                        // 跳过并记日志。**不用"最像的那台"顶替** ——
-                        // 耳机没插着就少一条，不能擅自换成音箱。
-                        match audio_engine::load_targets() {
-                            None => {
-                                eprintln!("[audio] 没有保存的勾选，按默认策略接系统默认设备");
-                            }
-                            Some(saved) if saved.is_empty() => {
-                                eprintln!("[audio] 保存的勾选是空的（用户取消过全部），按默认策略接");
-                            }
-                            Some(saved) => {
-                                let (targets, missing) =
-                                    audio_engine::resolve_saved_targets(&saved);
-                                if targets.is_empty() {
-                                    eprintln!(
-                                        "[audio] 保存的 {} 条勾选当前一条都不在线，按默认策略接",
-                                        saved.len()
-                                    );
-                                } else {
-                                    eprintln!(
-                                        "[audio] 恢复上次勾选：{}/{} 条在线",
-                                        targets.len(),
-                                        saved.len()
-                                    );
-                                    for m in &missing {
-                                        eprintln!("[audio]    · 跳过 {m}");
-                                    }
-                                    engine.set_targets(targets).ok();
-                                }
-                            }
-                        }
-
-                        // 幂等：已在跑就直接返回（例如用户先点了「重新检测」）
-                        match engine.start(&registry) {
-                            Ok(()) => {
-                                // 给渲染线程一点时间完成 Initialize（含退避重试首轮）
-                                std::thread::sleep(Duration::from_millis(400));
-                                let s = engine.status();
-                                // ★ 诚实日志：就绪数 / 总数，而不是"已启动 N 条"
-                                // （真机验收抓到过「✅ 8 条」而实际 7 条工作的谎报）
-                                if s.failed_branches == 0 {
-                                    eprintln!(
-                                        "[audio] ✅ 数据面已就绪：{}/{} 条分支，音源「{}」",
-                                        s.ready_branches,
-                                        s.branches.len(),
-                                        s.source_label
-                                    );
-                                } else {
-                                    eprintln!(
-                                        "[audio] ⚠️ 数据面 {}/{} 条分支就绪（{} 条失败），音源「{}」",
-                                        s.ready_branches,
-                                        s.branches.len(),
-                                        s.failed_branches,
-                                        s.source_label
-                                    );
-                                }
-                                eprintln!(
-                                    "[audio]    默认目标依据：{}，排除自有虚拟设备 {} 个",
-                                    s.default_source, s.excluded_own
-                                );
-                                for b in &s.branches {
-                                    match (&b.state[..], &b.error) {
-                                        ("failed", Some(e)) => {
-                                            eprintln!("[audio]    · ❌ {} —— {e}", b.label)
-                                        }
-                                        ("running", _) => eprintln!(
-                                            "[audio]    · ✅ {}{}  ({})",
-                                            b.label,
-                                            if b.is_default_derived { "（系统默认）" } else { "" },
-                                            b.format
-                                        ),
-                                        (st, _) => eprintln!("[audio]    · ⏳ {}  ({st})", b.label),
-                                    }
-                                }
-                                if let Some(n) = &s.notice {
-                                    eprintln!("[audio]    ⚠️ {n}");
-                                }
-                            }
-                            Err(e) => {
-                                // 降级：程序照常运行，UI 会显示原因（绝不 panic）
-                                eprintln!("[audio] ⚠️ 数据面未启动：{e}");
-                            }
-                        }
-
-                        // ---- 注册设备事件监听（热插拔走系统回调，不再轮询）----
-                        //
-                        // # 为什么放在数据面启动之后
-                        //
-                        // 监听是"设备变化时重建"的触发器。数据面还没起时
-                        // 重建没有意义；数据面起好之后再挂上，语义最干净。
-                        //
-                        // # 为什么失败也不影响启动
-                        //
-                        // 起不来只意味着"拔插设备不会自动重连"，
-                        // 多设备输出本身照常工作。不能因为监听失败就不出声。
-                        engine.start_device_events();
+                        let buffer_ms = st.settings.lock().unwrap().buffer_ms();
+                        st.matrix_engine.start_with_registry(registry, buffer_ms);
+                        reconcile_routes_inner(&st, true);
+                        // 恢复用户持久化开启的麦克风 AI 降噪 / EQ 链路
+                        apply_dsp_to_engine(&st);
+                        let _ = handle_boot.emit("routes-updated", ());
                         sync_tray_icon(&handle_boot);
                     })
                     .ok();
@@ -2528,10 +3257,19 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("Tauri 启动失败")
-        .run(|_app, event| {
-            if let RunEvent::ExitRequested { .. } = event {
+        .run(|app, event| match event {
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::CloseRequested { api, .. },
+                ..
+            } if label == "workspace" => {
+                api.prevent_close();
+                window::hide_workspace(app);
+            }
+            RunEvent::ExitRequested { .. } => {
                 // 托盘常驻：关窗不退出
             }
+            _ => {}
         });
 }
 

@@ -196,6 +196,8 @@ pub enum SessionState {
 pub struct AggregatedApp {
     /// 可执行名，例如 `Spotify.exe`
     pub exe_name: String,
+    /// 可执行文件完整路径（用于提取应用真实图标；管理员进程或不可读时为 `None`）
+    pub exe_path: Option<String>,
     /// exe 名是否成功读取（管理员进程读不到 → `false`，UI 应显示 PID）
     pub exe_readable: bool,
     /// 该行代表的主会话 hash（控音量用）
@@ -594,6 +596,7 @@ struct LiveSession {
     session_id: String,
     pid: u32,
     exe_name: Option<String>,
+    exe_path: Option<String>,
     volume: ISimpleAudioVolume,
     /// **缓存**的 meter 接口（枚举时 `cast` 一次，之后每帧只读标量）。
     ///
@@ -774,6 +777,7 @@ impl SessionManager {
                 session_id: r.session_id,
                 pid: r.pid,
                 exe_name: r.exe_name,
+                exe_path: r.exe_path,
                 volume: r.volume,
                 meter: r.meter,
                 state,
@@ -901,8 +905,10 @@ impl SessionManager {
                     SessionState::GracePeriod
                 };
                 let exe_readable = !exe.starts_with("PID ");
+                let exe_path = group.iter().find_map(|s| s.exe_path.clone());
                 AggregatedApp {
                     exe_name: exe,
+                    exe_path,
                     exe_readable,
                     primary_hash: primary.hash_id(),
 
@@ -969,6 +975,7 @@ struct RawSession {
     session_id: String,
     pid: u32,
     exe_name: Option<String>,
+    exe_path: Option<String>,
     volume: ISimpleAudioVolume,
     /// 缓存好的 meter 接口（`None` = 该会话不提供峰值，如系统声音）
     meter: Option<IAudioMeterInformation>,
@@ -1127,10 +1134,42 @@ unsafe fn read_one_session(
         session_id: sid,
         pid,
         exe_name: exe_name_from_pid(pid),
+        exe_path: exe_path_from_pid(pid),
         volume,
         meter,
         is_active,
     })
+}
+
+/// 读取进程完整路径（仅用 `PROCESS_QUERY_LIMITED_INFORMATION`，比读模块名权限要求更低）。
+fn exe_path_from_pid(pid: u32) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    };
+
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: 句柄在使用完毕后立即关闭
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_FORMAT(0),
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if !ok || size == 0 {
+            None
+        } else {
+            Some(String::from_utf16_lossy(&buf[..size as usize]))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

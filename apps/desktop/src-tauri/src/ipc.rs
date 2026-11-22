@@ -228,7 +228,7 @@ pub fn spawn_pusher(telemetry: Arc<Telemetry>, wm: Arc<WindowManager>, sessions:
             // 即使 `continue` 不推送，60Hz 的线程唤醒本身也要消耗调度器时间
             // （本机实测这项约占常驻 CPU 的 1/3）。
             // 现在隐藏时降到 2Hz，可见时保持 60Hz。
-            let hidden = wm.state() == crate::window::PopoverState::Hidden;
+            let hidden = !wm.any_visible();
             std::thread::sleep(std::time::Duration::from_millis(if hidden {
                 HIDDEN_POLL_MS
             } else {
