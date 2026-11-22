@@ -23,8 +23,14 @@
 
     本脚本对**源码只读**：只调用 cargo / rustup / npm / git 的检查类命令，
     自身只写日志到 logs/ci/<runId>/（已在 .gitignore 中）。它不修改
-    crates/、apps/ 下的任何源文件；target/ 与 apps/desktop/dist/ 是被调用
-    工具自行刷新的构建缓存。
+    crates/、apps/ 下的任何源文件；target/ 与被调用工具自刷新的构建缓存除外。
+
+    ★ 前端构建写**独立输出目录** apps/desktop/dist-ci，不碰 apps/desktop/dist：
+      dist/ 是 `installer\\build-installer.ps1` 出包时的嵌入源（tauri-build 在
+      编译期把它烘进 exe）。历史上两者共用同一个目录，导致"出包之后 CI 又重写
+      了 dist/"这种难解释的时间线（2026-11-22 实遇到：setup.exe 比 dist 旧 107 秒）。
+      Vite 输出是确定性的、那次字节级核对无漂移，但**能用目录隔离消除歧义，
+      就不该靠"恰好确定性"来担保**。dist-ci/ 已在 .gitignore 中。
 
 .PARAMETER Skip
     要显式跳过的门禁 Id。可用 Id：root-test, desktop-test, frontend-build,
@@ -413,8 +419,8 @@ $steps = @(
 
     [pscustomobject]@{
         Id    = 'frontend-build'
-        Title = '前端构建（vite）'
-        Hint  = 'cd apps/desktop; npm run build   （期望 128 modules）'
+        Title = '前端构建（vite → dist-ci/，不碰 dist/）'
+        Hint  = 'cd apps/desktop; npm run build -- --outDir dist-ci   （期望 128~137 modules）'
         Route = {
             param($ctx)
             if (-not $exeNpm) {
@@ -426,14 +432,23 @@ $steps = @(
             if (-not (Test-Path -LiteralPath (Join-Path $ctx.DesktopRoot 'node_modules'))) {
                 return [pscustomobject]@{ Status = 'SKIP'; Reason = 'apps/desktop/node_modules 不存在：请先运行 `cd apps/desktop; npm ci`（或 `npm install`）。' }
             }
-            # 桌面端的 build.rs 走 tauri_build::build()，而 tauri-codegen 在编译期会读
-            # tauri.conf.json 的 frontendDist="../dist"，路径不存在时直接 panic:
-            #   The `frontendDist` configuration is set to `"../dist"` but this path doesn't exist
-            # dist/ 被 .gitignore 排除，所以干净 clone 后必须先建出 dist/。
-            # 这里先跑前端构建（它本身就会产出 dist/），保证后面的桌面端测试能编译。
+            # ★ 输出到 dist-ci/ 而不是 dist/（2026-11-22 采纳的建议，理由见文件头）。
+            #
+            # 这里校验的仍然是"前端能不能构建成功"这件事本身 —— vite 的配置校验、
+            # svelte/tailwind 编译、产物生成全都会真跑一遍。被隔离的只是**落地目录**，
+            # 以此保证 CI 永远不会改写 build-installer.ps1 出包时要嵌入的 dist/。
+            #
+            # 为什么用 `-- --outDir dist-ci` 而不是改 vite.config.js：
+            #   vite.config.js 里的 build.outDir 是**出包路径**的一部分
+            #   （tauri.conf.json 的 frontendDist="../dist" 就指着它），
+            #   不该为了 CI 的洁癖去动一条产品构建链上的配置。
+            #   npm run build 会把参数原样透传给 vite（`--` 是 npm 的参数分隔符）。
+            #
+            # 注意：vite 的 outDir 默认会 emptyOutDir，但仅当目录在 root 之内时。
+            # dist-ci 在 apps/desktop 之内，所以每次都是干净重建。
             return [pscustomobject]@{ Status = 'RUN'; Spec = [pscustomobject]@{
                 FilePath         = $exeNpm
-                Arguments        = @('run', 'build')
+                Arguments        = @('run', 'build', '--', '--outDir', 'dist-ci')
                 WorkingDirectory = $ctx.DesktopRoot
                 Timeout          = $ctx.Timeouts.FrontendBuild
             } }

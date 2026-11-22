@@ -2,6 +2,10 @@
 /target/
 /apps/desktop/src-tauri/target/
 /apps/desktop/dist/
+# CI 前端构建的独立输出目录（见 scripts/ci.ps1 文件头）。
+# 刻意与 dist/ 分开：dist/ 是出包时被 tauri-build 嵌进 exe 的那份，
+# CI 不该去改写它。
+/apps/desktop/dist-ci/
 /apps/desktop/dist_probe/
 /apps/desktop/node_modules/
 /内部文档
