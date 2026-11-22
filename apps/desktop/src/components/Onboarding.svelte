@@ -5,8 +5,13 @@
    */
   import { api } from "../lib/api";
   import type { OutputDevice } from "../lib/api";
-  import { subscribeTheme, type ResolvedTheme } from "../lib/theme";
+  import {
+    subscribeBrandIcon,
+    setBrandIconPreference,
+    type BrandIconVariant,
+  } from "../lib/theme";
   import BrandIcon from "./icons/BrandIcon.svelte";
+  import BrandMark from "./icons/BrandMark.svelte";
   import DeviceIcon from "./icons/DeviceIcon.svelte";
   import { inferDeviceKind } from "./icons/deviceKind";
   import UiIcon from "./icons/UiIcon.svelte";
@@ -25,13 +30,18 @@
   let error = $state<string | null>(null);
   let elapsedMs = $state(0);
   let working = $state(false);
-  let theme = $state<ResolvedTheme>("dark");
+  let brandIcon = $state<BrandIconVariant>("dark");
 
   const STEPS: Step[] = ["ask", "pick", "enable", "done"];
+  const ICON_VARIANTS: Array<{ id: BrandIconVariant; label: string }> = [
+    { id: "default", label: "海洋蓝" },
+    { id: "dark", label: "黑曜石" },
+    { id: "light", label: "陶瓷白" },
+  ];
 
   $effect(() => {
-    const off = subscribeTheme((t) => {
-      theme = t;
+    const off = subscribeBrandIcon((resolved) => {
+      brandIcon = resolved;
     });
     return off;
   });
@@ -132,15 +142,34 @@
   <!-- 主内容区 -->
   <div class="mt-3 flex min-h-0 flex-1 flex-col">
     {#if step === "ask"}
-      <div class="ob-hero card flex flex-col items-center px-4 py-5 text-center">
+      <div class="ob-hero card flex flex-col items-center px-4 py-3.5 text-center">
         <div class="ob-icon-wrap">
-          <BrandIcon variant={theme === "light" ? "default" : "default"} size={54} />
+          <BrandIcon variant={brandIcon} size={52} />
         </div>
-        <h1 class="ob-title mt-3">要让多台设备同时出声吗？</h1>
-        <p class="ob-body mt-1.5">
+        <h1 class="ob-title mt-2.5">要让多台设备同时出声吗？</h1>
+        <p class="ob-body mt-1">
           已检测到 <span class="ob-emphasis tnum">{outputs.length}</span> 个输出设备。
           开启同播后，同一路声音会实时分流到多副耳机或音箱。
         </p>
+
+        <!-- 三款品牌图标风格同屏即时预览与联动切换 -->
+        <div
+          class="mt-2.5 flex items-center justify-center gap-1.5"
+          data-testid="onboarding-icon-variants"
+        >
+          {#each ICON_VARIANTS as opt (opt.id)}
+            <button
+              type="button"
+              class="ob-icon-pill"
+              class:ob-icon-pill-active={brandIcon === opt.id}
+              data-testid="onboarding-icon-opt-{opt.id}"
+              onclick={() => setBrandIconPreference(opt.id)}
+            >
+              <BrandMark variant={opt.id} size={16} />
+              <span class="text-[length:var(--text-2xs)] font-medium">{opt.label}</span>
+            </button>
+          {/each}
+        </div>
       </div>
 
       <div class="ob-feature-grid mt-2.5 grid grid-cols-2 gap-2">
@@ -200,7 +229,7 @@
       {/if}
     {:else if step === "enable"}
       <div class="card flex flex-1 flex-col items-center justify-center p-5 text-center">
-        <BrandIcon variant={theme === "light" ? "light" : "dark"} size={48} />
+        <BrandIcon variant={brandIcon} size={48} />
         <h1 class="ob-title mt-3">正在建立同步分路</h1>
         <p class="ob-body mt-1">正在为 {picked.size} 台设备初始化低延迟音频通路</p>
       </div>
@@ -292,6 +321,31 @@
 
   .ob-icon-wrap {
     filter: drop-shadow(0 8px 16px var(--color-accent-soft));
+  }
+
+  .ob-icon-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    background: var(--surface-inset);
+    color: var(--text-tertiary);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-apple),
+      border-color var(--dur-fast) var(--ease-apple),
+      color var(--dur-fast) var(--ease-apple);
+  }
+  .ob-icon-pill:hover {
+    background: var(--surface-card-hover);
+    color: var(--text-primary);
+  }
+  .ob-icon-pill-active {
+    border-color: var(--color-accent);
+    background: var(--color-accent-softer);
+    color: var(--text-primary);
   }
 
   .ob-title {

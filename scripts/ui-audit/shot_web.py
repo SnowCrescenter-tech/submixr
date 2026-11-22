@@ -1,9 +1,9 @@
 """
 Submixr 自动化界面截图与 DOM 无回归断言工具（CDP 方式）。
 
-覆盖 13 组全量状态矩阵输出至 `out/ui-browser/`：
-- 深色主题 5 组：dark-main, dark-drawer, dark-profiles, dark-empty, dark-onboarding
-- 浅色主题 5 组：light-main, light-drawer, light-profiles, light-empty, light-onboarding
+覆盖 15 组全量状态矩阵输出至 `out/ui-browser/`：
+- 深色主题 6 组：dark-main, dark-icons, dark-drawer, dark-profiles, dark-empty, dark-onboarding
+- 浅色主题 6 组：light-main, light-icons, light-drawer, light-profiles, light-empty, light-onboarding
 - 无障碍模拟 3 组：a11y-reduced-motion, a11y-reduced-transparency, a11y-high-contrast
 
 每次截图前均执行 CDP 注入式 DOM 边界与零回归断言，任何一项失败立刻返回非零退出码。
@@ -38,11 +38,13 @@ CDP_PORT = 9223
 
 ALL_CASES = [
     "dark-main",
+    "dark-icons",
     "dark-drawer",
     "dark-profiles",
     "dark-empty",
     "dark-onboarding",
     "light-main",
+    "light-icons",
     "light-drawer",
     "light-profiles",
     "light-empty",
@@ -249,6 +251,40 @@ JS_ASSERT_TEMPLATE = """
     }
   }
 
+  // 7. 三款品牌图标曝光与不溢出断言
+  if (mode.endsWith('-icons')) {
+    const pop = document.querySelector('[data-testid="brand-icon-popover"]');
+    if (!pop) {
+      errors.push('未展开 [data-testid="brand-icon-popover"]');
+    } else {
+      const r = pop.getBoundingClientRect();
+      if (r.right > window.innerWidth + 1 || r.bottom > window.innerHeight + 1) {
+        errors.push(`品牌图标选择器超出视口: right=${r.right}/${window.innerWidth}, bottom=${r.bottom}/${window.innerHeight}`);
+      }
+      for (const v of ['default', 'dark', 'light']) {
+        if (!pop.querySelector(`[data-testid="brand-icon-opt-${v}"]`)) {
+          errors.push(`缺少图标选项 brand-icon-opt-${v}`);
+        }
+      }
+    }
+  }
+  if (mode.endsWith('-onboarding')) {
+    const row = document.querySelector('[data-testid="onboarding-icon-variants"]');
+    if (!row) {
+      errors.push('引导页缺少 [data-testid="onboarding-icon-variants"]');
+    } else {
+      const rr = row.getBoundingClientRect();
+      if (rr.right > window.innerWidth + 1 || rr.bottom > window.innerHeight + 1) {
+        errors.push(`引导页图标切换条超出视口: right=${rr.right}, bottom=${rr.bottom}`);
+      }
+      for (const v of ['default', 'dark', 'light']) {
+        if (!row.querySelector(`[data-testid="onboarding-icon-opt-${v}"]`)) {
+          errors.push(`引导页缺少图标变体按钮 onboarding-icon-opt-${v}`);
+        }
+      }
+    }
+  }
+
   return { mode, ok: errors.length === 0, errors };
 })()
 """
@@ -265,10 +301,16 @@ def reset_to_baseline(cdp: Cdp, width: int, height: int, scale: int) -> None:
           if (typeof window.__mockAppsOverride === 'function') window.__mockAppsOverride(null);
           if (typeof window.__mockOnboardingOverride === 'function') window.__mockOnboardingOverride(true);
           if (typeof window.__setTheme === 'function') await window.__setTheme('auto');
+          if (typeof window.__setBrandIcon === 'function') window.__setBrandIcon('auto');
           const obClose = document.querySelector('[data-testid="onboarding-close"]');
           if (obClose) { obClose.click(); special = true; }
           if (document.querySelector('[data-testid="empty-state"]')) special = true;
           if (!document.querySelector('[data-testid="app-card"]')) special = true;
+          const iconPop = document.querySelector('[data-testid="brand-icon-popover"]');
+          if (iconPop) {
+            const iconTrigger = document.querySelector('[data-testid="brand-icon-trigger"]');
+            if (iconTrigger) iconTrigger.click();
+          }
           const menu = document.querySelector('[data-testid="profile-menu"]');
           if (menu) {
             const trigger = document.querySelector('[data-testid="profile-trigger"]');
@@ -400,7 +442,10 @@ def main() -> int:
             )
             time.sleep(0.45)
 
-            if case.endswith("-drawer"):
+            if case.endswith("-icons"):
+                cdp.eval_js("document.querySelector('[data-testid=\"brand-icon-trigger\"]')?.click()")
+                time.sleep(0.35)
+            elif case.endswith("-drawer"):
                 cdp.set_viewport(720, args.height, args.scale)
                 cdp.eval_js("document.querySelector('[data-testid=\"drawer-toggle\"]')?.click()")
                 time.sleep(0.65)

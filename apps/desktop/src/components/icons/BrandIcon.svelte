@@ -57,7 +57,7 @@
     </defs>
     <path d={squircle} fill="url(#{uid}-bg)" />
     <path d={squircle} fill="url(#{uid}-ambient)" />
-    <path d={squircle} stroke="url(#{uid}-rim)" stroke-width="2.5" />
+    <path d={squircle} stroke="url(#{uid}-rim)" stroke-width="8" />
     <path
       d="M 138,256 C 234,256 244,346 368,346"
       stroke="url(#{uid}-back)"
@@ -98,7 +98,7 @@
         <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0066EE" flood-opacity="0.22" />
       </filter>
     </defs>
-    <path d={squircle} fill="url(#{uid}-bg)" stroke="url(#{uid}-rim)" stroke-width="3" />
+    <path d={squircle} fill="url(#{uid}-bg)" stroke="url(#{uid}-rim)" stroke-width="8" />
     <path
       d="M 138,256 C 234,256 244,346 368,346"
       stroke="url(#{uid}-back)"

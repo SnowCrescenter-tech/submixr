@@ -17,10 +17,19 @@
   import type { AppRow, EndpointItem, ProfileSummary, SystemAudioSupport } from "../lib/api";
   import { gatedInterval } from "../lib/ticker";
   import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
-  import { subscribeTheme, toggleTheme, type ResolvedTheme } from "../lib/theme";
+  import {
+    subscribeTheme,
+    toggleTheme,
+    subscribeBrandIcon,
+    setBrandIconPreference,
+    type ResolvedTheme,
+    type BrandIconVariant,
+    type BrandIconPreference,
+  } from "../lib/theme";
   import AppCard from "./AppCard.svelte";
   import MeterBar from "./MeterBar.svelte";
   import Onboarding from "./Onboarding.svelte";
+  import BrandIcon from "./icons/BrandIcon.svelte";
   import BrandMark from "./icons/BrandMark.svelte";
   import DeviceIcon from "./icons/DeviceIcon.svelte";
   import { inferDeviceKind } from "./icons/deviceKind";
@@ -68,11 +77,51 @@
   let saveInputEl: HTMLInputElement | undefined = $state();
   let profileMenuWrapEl: HTMLElement | undefined = $state();
 
+  // 三款品牌图标风格状态（随主题 / 手动锁定）
+  let brandIcon = $state<BrandIconVariant>("dark");
+  let brandIconPref = $state<BrandIconPreference>("auto");
+  let iconPickerOpen = $state(false);
+  let iconPickerWrapEl: HTMLElement | undefined = $state();
+
+  const BRAND_ICON_OPTIONS: Array<{ id: BrandIconVariant; label: string }> = [
+    { id: "default", label: "海洋蓝" },
+    { id: "dark", label: "黑曜石" },
+    { id: "light", label: "陶瓷白" },
+  ];
+
   $effect(() => {
     const off = subscribeTheme((t) => {
       theme = t;
     });
     return off;
+  });
+
+  $effect(() => {
+    const off = subscribeBrandIcon((resolved, pref) => {
+      brandIcon = resolved;
+      brandIconPref = pref;
+    });
+    return off;
+  });
+
+  // 外部点击或 Escape 收起品牌图标选择器
+  $effect(() => {
+    if (!iconPickerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") iconPickerOpen = false;
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (iconPickerWrapEl && target && !iconPickerWrapEl.contains(target)) {
+        iconPickerOpen = false;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPointerDown);
+    };
   });
 
   // 外部点击或 Escape 收起配方浮层
@@ -126,6 +175,7 @@
   async function toggleProfileMenu() {
     profileMenuOpen = !profileMenuOpen;
     if (profileMenuOpen) {
+      iconPickerOpen = false;
       profileResult = null;
       savingFormOpen = false;
       pendingDeleteName = null;
@@ -412,11 +462,69 @@
     {:else}
       <!-- 顶部控制甲板：极简品牌身份行 + 系统输出/麦克风控制 -->
       <header class="popover-header px-3 pt-2 pb-1.5">
-        <!-- 品牌识别行（Wayfinding） -->
+        <!-- 品牌识别行（Wayfinding + 三款品牌图标切换器） -->
         <div class="mb-1.5 flex items-center justify-between gap-2">
           <div class="flex min-w-0 items-center gap-2">
-            <BrandMark size={18} />
-            <span class="brand-name">Submixr</span>
+            <div class="relative flex items-center" bind:this={iconPickerWrapEl}>
+              <button
+                type="button"
+                class="brand-trigger -ml-1 flex items-center gap-2 rounded-lg px-1 py-0.5"
+                data-testid="brand-icon-trigger"
+                aria-expanded={iconPickerOpen}
+                aria-haspopup="menu"
+                title="切换品牌图标风格（海洋蓝 / 黑曜石 / 陶瓷白）"
+                onclick={() => {
+                  iconPickerOpen = !iconPickerOpen;
+                  if (iconPickerOpen) profileMenuOpen = false;
+                }}
+              >
+                <BrandMark variant={brandIcon} size={20} />
+                <span class="brand-name">Submixr</span>
+              </button>
+
+              {#if iconPickerOpen}
+                <div
+                  class="brand-icon-popover absolute left-0 top-full z-30 mt-1.5 w-[264px]"
+                  data-testid="brand-icon-popover"
+                  role="menu"
+                  aria-label="选择品牌图标风格"
+                >
+                  <div class="mb-2 flex items-center justify-between gap-2 px-0.5">
+                    <span
+                      class="text-[length:var(--text-xs)] font-semibold"
+                      style:color="var(--text-primary)"
+                    >
+                      品牌图标
+                    </span>
+                    <button
+                      type="button"
+                      class="brand-auto-chip"
+                      class:brand-auto-chip-active={brandIconPref === "auto"}
+                      data-testid="brand-icon-auto"
+                      onclick={() => setBrandIconPreference("auto")}
+                      title="跟随浅色/深色主题自动切换图标"
+                    >
+                      随主题
+                    </button>
+                  </div>
+                  <div class="grid grid-cols-3 gap-1.5">
+                    {#each BRAND_ICON_OPTIONS as opt (opt.id)}
+                      {@const selected = brandIcon === opt.id}
+                      <button
+                        type="button"
+                        class="brand-icon-card"
+                        class:brand-icon-card-active={selected}
+                        data-testid="brand-icon-opt-{opt.id}"
+                        onclick={() => setBrandIconPreference(opt.id)}
+                      >
+                        <BrandIcon variant={opt.id} size={40} />
+                        <span class="text-[length:var(--text-2xs)] font-medium">{opt.label}</span>
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+            </div>
             <span
               class="chip"
               class:chip-success={hubStatus === "active"}
@@ -865,6 +973,87 @@
     font-size: var(--text-base);
     font-weight: 660;
     letter-spacing: var(--tracking-tight);
+    color: var(--text-primary);
+  }
+
+  .brand-trigger {
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-apple);
+  }
+  .brand-trigger:hover {
+    background: var(--surface-card-hover);
+  }
+
+  /* 单层高不透明品牌图标浮层（严禁添加 backdrop-filter，保证单层玻璃断言通过） */
+  @keyframes iconPopIn {
+    from {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  .brand-icon-popover {
+    padding: 9px;
+    border: 1px solid var(--border-default);
+    border-top-color: var(--border-highlight);
+    border-radius: var(--radius-card);
+    background: var(--surface-float);
+    box-shadow: var(--shadow-float);
+    transform-origin: top left;
+    animation: iconPopIn var(--dur-normal) var(--ease-apple) both;
+  }
+
+  .brand-auto-chip {
+    padding: 2px 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    background: var(--surface-card);
+    color: var(--text-tertiary);
+    font-size: var(--text-2xs);
+    font-weight: 550;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-apple),
+      border-color var(--dur-fast) var(--ease-apple),
+      color var(--dur-fast) var(--ease-apple);
+  }
+  .brand-auto-chip:hover {
+    background: var(--surface-card-hover);
+    color: var(--text-primary);
+  }
+  .brand-auto-chip-active {
+    border-color: var(--color-accent);
+    background: var(--color-accent-softer);
+    color: var(--color-accent-hover);
+  }
+
+  .brand-icon-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    padding: 7px 4px 6px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--surface-card);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-apple),
+      border-color var(--dur-fast) var(--ease-apple),
+      color var(--dur-fast) var(--ease-apple);
+  }
+  .brand-icon-card:hover {
+    background: var(--surface-card-hover);
+    color: var(--text-primary);
+  }
+  .brand-icon-card-active {
+    border-color: var(--color-accent);
+    background: var(--color-accent-softer);
     color: var(--text-primary);
   }
 

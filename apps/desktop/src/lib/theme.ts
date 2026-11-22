@@ -9,12 +9,28 @@ import { api } from "./api";
 
 export type ThemePreference = "auto" | "dark" | "light";
 export type ResolvedTheme = "dark" | "light";
+export type BrandIconVariant = "default" | "dark" | "light";
+export type BrandIconPreference = "auto" | BrandIconVariant;
 
 const STORAGE_KEY = "submixr.theme.preference";
+const ICON_STORAGE_KEY = "submixr.brand.icon";
 
 let currentPref: ThemePreference = "auto";
 let currentResolved: ResolvedTheme = "dark";
+let currentIconPref: BrandIconPreference = "auto";
 const listeners = new Set<(resolved: ResolvedTheme, pref: ThemePreference) => void>();
+const iconListeners = new Set<(resolved: BrandIconVariant, pref: BrandIconPreference) => void>();
+
+/** 根据当前主题解析生效的品牌图标变体 */
+export function resolveBrandIcon(
+  pref: BrandIconPreference,
+  resolvedTheme: ResolvedTheme,
+): BrandIconVariant {
+  if (pref === "auto") {
+    return resolvedTheme === "light" ? "light" : "dark";
+  }
+  return pref;
+}
 
 function notify(): void {
   for (const fn of listeners) {
@@ -26,10 +42,22 @@ function notify(): void {
   }
 }
 
+function notifyBrandIcon(): void {
+  const resolved = resolveBrandIcon(currentIconPref, currentResolved);
+  for (const fn of iconListeners) {
+    try {
+      fn(resolved, currentIconPref);
+    } catch {
+      /* 单个监听异常不影响其它监听 */
+    }
+  }
+}
+
 function applyResolved(theme: ResolvedTheme): void {
   currentResolved = theme;
   document.documentElement.dataset.theme = theme;
   notify();
+  notifyBrandIcon();
 }
 
 function readStoredPreference(): ThemePreference {
@@ -42,9 +70,27 @@ function readStoredPreference(): ThemePreference {
   return "auto";
 }
 
+function readStoredIconPreference(): BrandIconPreference {
+  try {
+    const v = localStorage.getItem(ICON_STORAGE_KEY);
+    if (v === "default" || v === "dark" || v === "light" || v === "auto") return v;
+  } catch {
+    /* 禁用存储时回落 auto */
+  }
+  return "auto";
+}
+
 function savePreference(pref: ThemePreference): void {
   try {
     localStorage.setItem(STORAGE_KEY, pref);
+  } catch {
+    /* ignore */
+  }
+}
+
+function saveIconPreference(pref: BrandIconPreference): void {
+  try {
+    localStorage.setItem(ICON_STORAGE_KEY, pref);
   } catch {
     /* ignore */
   }
@@ -69,6 +115,7 @@ let initialized = false;
 /** 初始化主题并绑定系统明暗变化监听 */
 export function initTheme(): () => void {
   currentPref = readStoredPreference();
+  currentIconPref = readStoredIconPreference();
 
   const refresh = async () => {
     if (currentPref === "auto") {
@@ -94,11 +141,16 @@ export function initTheme(): () => void {
   };
   mq?.addEventListener("change", onMediaChange);
 
-  // 允许自动化验证脚本直接设置偏好或重置 auto
-  (window as unknown as {
+  // 允许自动化验证脚本直接设置主题与品牌图标偏好或重置 auto
+  const hooks = window as unknown as {
     __setTheme?: (pref: ThemePreference) => Promise<void>;
-  }).__setTheme = async (pref: ThemePreference) => {
+    __setBrandIcon?: (pref: BrandIconPreference) => BrandIconVariant;
+  };
+  hooks.__setTheme = async (pref: ThemePreference) => {
     await setThemePreference(pref);
+  };
+  hooks.__setBrandIcon = (pref: BrandIconPreference) => {
+    return setBrandIconPreference(pref);
   };
 
   return () => {
@@ -129,5 +181,32 @@ export function subscribeTheme(
   cb(currentResolved, currentPref);
   return () => {
     listeners.delete(cb);
+  };
+}
+
+/** 获取当前品牌图标变体与偏好 */
+export function getBrandIcon(): { resolved: BrandIconVariant; preference: BrandIconPreference } {
+  return {
+    resolved: resolveBrandIcon(currentIconPref, currentResolved),
+    preference: currentIconPref,
+  };
+}
+
+/** 设置品牌图标偏好（auto 随主题切换，或锁定 default / dark / light） */
+export function setBrandIconPreference(pref: BrandIconPreference): BrandIconVariant {
+  currentIconPref = pref;
+  saveIconPreference(pref);
+  notifyBrandIcon();
+  return resolveBrandIcon(currentIconPref, currentResolved);
+}
+
+/** 订阅当前品牌图标变体与偏好 */
+export function subscribeBrandIcon(
+  cb: (resolved: BrandIconVariant, pref: BrandIconPreference) => void,
+): () => void {
+  iconListeners.add(cb);
+  cb(resolveBrandIcon(currentIconPref, currentResolved), currentIconPref);
+  return () => {
+    iconListeners.delete(cb);
   };
 }
