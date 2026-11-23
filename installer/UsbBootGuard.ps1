@@ -20,6 +20,7 @@
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ([Console]::IsOutputRedirected) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 }
 
 # 判定为「USB 启动」的证据类别（用于日志/报告）
 $script:UsbEvidence = New-Object System.Collections.Generic.List[string]

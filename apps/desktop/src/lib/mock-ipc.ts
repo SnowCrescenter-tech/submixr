@@ -13,13 +13,16 @@ import type {
   AppTargetStatus,
   DspSettings,
   EndpointItem,
+  InstallerContext,
   MatrixStatus,
   PerfReport,
   PhysicalDevice,
   ProfileSummary,
+  RestorePointResult,
   RouteResult,
   RouteSupport,
   SystemAudioSupport,
+  UsbBootCheck,
 } from "./api";
 
 function svgIconDataUrl(bgHex: string, fgHex: string, glyphPath: string): string {
@@ -438,6 +441,11 @@ const mockCalls: Array<{ cmd: string; args: unknown }> = [];
 winHooks.__mockCalls = mockCalls;
 
 // 支持无头截图脚本直接通过 URL 查询参数切入特定初始状态（消除异步竞赛）
+let mockInstallerMode: "install" | "uninstall" = "install";
+let mockUsbBootState: "ok" | "usb_boot" | "unknown" = "ok";
+let mockInstallerDriverInstalled = false;
+let mockThemeParam: "light" | "dark" | null = null;
+
 if (typeof window !== "undefined") {
   const sp = new URLSearchParams(window.location.search);
   if (sp.get("onboarding") === "0") {
@@ -452,6 +460,22 @@ if (typeof window !== "undefined") {
   if (sc === "fallback" || sc === "empty") {
     winHooks.__mockSetScenario?.(sc);
   }
+  const m = sp.get("mode");
+  if (m === "install" || m === "uninstall") {
+    mockInstallerMode = m;
+    if (m === "uninstall") {
+      mockInstallerDriverInstalled = true;
+    }
+  }
+  const usb = sp.get("usbBoot");
+  if (usb === "ok" || usb === "usb_boot" || usb === "unknown") {
+    mockUsbBootState = usb;
+  }
+  const drv = sp.get("driver");
+  if (drv === "0") mockInstallerDriverInstalled = false;
+  if (drv === "1") mockInstallerDriverInstalled = true;
+  const th = sp.get("theme");
+  if (th === "light" || th === "dark") mockThemeParam = th;
 }
 
 let mockFrameSeq = 0;
@@ -501,11 +525,12 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return as(MOCK_PERF.drawer_expanded);
     case "get_system_theme":
       return as(
-        typeof window !== "undefined" &&
+        mockThemeParam ??
+          (typeof window !== "undefined" &&
           window.matchMedia &&
           window.matchMedia("(prefers-color-scheme: light)").matches
-          ? "light"
-          : "dark",
+            ? "light"
+            : "dark"),
       );
 
     case "list_physical_outputs":
@@ -779,6 +804,59 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "restart_audio_engine":
     case "retry_failed_branches":
       return as(0);
+
+    case "installer_get_context": {
+      const ctx: InstallerContext = {
+        mode: mockInstallerMode,
+        version: "0.1.0",
+        default_install_dir: "C:\\Program Files\\Submixr",
+        existing_install_dir: mockInstallerMode === "uninstall" ? "C:\\Program Files\\Submixr" : null,
+        existing_version: mockInstallerMode === "uninstall" ? "0.1.0" : null,
+        driver_payload_available: true,
+        driver_installed: mockInstallerDriverInstalled,
+        is_admin: true,
+      };
+      return as(ctx);
+    }
+    case "installer_check_usb_boot": {
+      const check: UsbBootCheck =
+        mockUsbBootState === "usb_boot"
+          ? {
+              status: "usb_boot",
+              exit_code: 1,
+              summary: "检测到当前系统正从 USB 外置磁盘启动，禁止安装虚拟驱动以防系统失联。",
+              details: ["SystemDisk: BusType=USB, MediaType=External"],
+            }
+          : mockUsbBootState === "unknown"
+            ? {
+                status: "unknown",
+                exit_code: 2,
+                summary: "无法读取启动磁盘总线类型，出于安全原则默认中止安装。",
+                details: ["Get-Disk 调用返回非预期状态"],
+              }
+            : {
+                status: "ok",
+                exit_code: 0,
+                summary: "已确认为内置固定硬盘启动（NVMe / SATA），可安全安装虚拟音频驱动。",
+                details: ["SystemDisk: BusType=NVMe, IsSystem=True, IsBoot=True"],
+              };
+      return as(check);
+    }
+    case "installer_pick_directory":
+      return as(String(args?.initialDir ?? "C:\\Program Files\\Submixr"));
+    case "installer_create_restore_point": {
+      const res: RestorePointResult = {
+        ok: true,
+        message: "已创建系统还原点：Submixr 虚拟音频驱动安装前",
+      };
+      return as(res);
+    }
+    case "installer_start_install":
+    case "installer_start_uninstall":
+    case "installer_launch_app_and_exit":
+    case "installer_close":
+    case "installer_minimize":
+      return as(undefined);
 
     default:
       console.warn(`[mock] 未实现: ${cmd}`);

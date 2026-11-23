@@ -142,6 +142,51 @@ export interface MatrixStatus {
   outputs: MatrixPhysicalOut[];
 }
 
+export interface InstallerContext {
+  mode: "install" | "uninstall";
+  version: string;
+  default_install_dir: string;
+  existing_install_dir: string | null;
+  existing_version: string | null;
+  driver_payload_available: boolean;
+  driver_installed: boolean;
+  is_admin: boolean;
+}
+
+export interface UsbBootCheck {
+  status: "ok" | "usb_boot" | "unknown";
+  exit_code: number;
+  summary: string;
+  details: string[];
+}
+
+export interface RestorePointResult {
+  ok: boolean;
+  message: string;
+}
+
+export interface InstallRequest {
+  install_dir: string;
+  install_driver: boolean;
+  risk_acknowledged: boolean;
+  create_desktop_shortcut: boolean;
+}
+
+export interface UninstallRequest {
+  uninstall_driver: boolean;
+  risk_acknowledged: boolean;
+  purge_config: boolean;
+}
+
+export interface InstallerProgressEvent {
+  kind: "running" | "log" | "done" | "error";
+  percent: number;
+  step_title: string;
+  message: string;
+  driver_installed: boolean | null;
+  warning: string | null;
+}
+
 // ---- 调用 ----
 
 export const api = {
@@ -231,6 +276,20 @@ export const api = {
   /** 设置高级降噪参数（VAD 语音门控阈值 0..=0.95、最大衰减 dB 0..=40） */
   setDenoiseAdvanced: (vadThreshold: number, maxAttenuationDb: number) =>
     invoke<DspSettings>("set_denoise_advanced", { vadThreshold, maxAttenuationDb }),
+  /** 仅向导：安装/卸载上下游 IPC */
+  installerGetContext: () => invoke<InstallerContext>("installer_get_context"),
+  installerCheckUsbBoot: () => invoke<UsbBootCheck>("installer_check_usb_boot"),
+  installerPickDirectory: (initialDir: string) =>
+    invoke<string | null>("installer_pick_directory", { initialDir }),
+  installerCreateRestorePoint: () => invoke<RestorePointResult>("installer_create_restore_point"),
+  installerStartInstall: (request: InstallRequest) =>
+    invoke<void>("installer_start_install", { request }),
+  installerStartUninstall: (request: UninstallRequest) =>
+    invoke<void>("installer_start_uninstall", { request }),
+  installerLaunchAppAndExit: (launch: boolean) =>
+    invoke<void>("installer_launch_app_and_exit", { launch }),
+  installerClose: () => invoke<void>("installer_close"),
+  installerMinimize: () => invoke<void>("installer_minimize"),
 
   /** 设置均衡器开关与预放大。 */
   setEqEnabled: (enabled: boolean, preampDb: number) =>

@@ -31,6 +31,7 @@ mod art_tokens;
 mod audio_engine;
 mod device_events;
 mod driver_status;
+mod installer_mode;
 mod virtual_audio;
 mod system_audio;
 mod ipc;
@@ -2636,6 +2637,12 @@ fn main() {
     // 自检：exe 名读取的两级兜底是否真的有效
     if args.iter().any(|a| a == "--verify-exe-names") {
         println!("{}", session::verify_exe_name_fallback());
+        return;
+    }
+
+    // 自制安装 / 卸载向导分流（独立单窗体，不启动音频引擎与托盘）
+    if let Some(cli) = installer_mode::parse_installer_cli(&args) {
+        installer_mode::run(cli);
         return;
     }
 

@@ -10,18 +10,20 @@
   import { api, BROWSER_MOCK } from "./lib/api";
   import { ensureLoop } from "./lib/ticker";
   import { initTheme } from "./lib/theme";
+  import InstallerWizard from "./components/InstallerWizard.svelte";
   import TrayPopover from "./components/TrayPopover.svelte";
   import WorkspaceWindow from "./components/WorkspaceWindow.svelte";
 
-  ensureLoop();
-
-  type ViewMode = "popover" | "workspace";
+  type ViewMode = "popover" | "workspace" | "installer";
   type WorkspaceTab = "apps" | "settings";
 
   function parseView(): ViewMode {
     if (typeof window === "undefined") return "popover";
     const p = new URLSearchParams(window.location.search);
-    return p.get("view") === "workspace" ? "workspace" : "popover";
+    const v = p.get("view");
+    if (v === "workspace") return "workspace";
+    if (v === "installer") return "installer";
+    return "popover";
   }
 
   function parseTab(): WorkspaceTab {
@@ -34,6 +36,10 @@
 
   const view = $state<ViewMode>(parseView());
   let workspaceTab = $state<WorkspaceTab>(parseTab());
+
+  if (view !== "installer") {
+    ensureLoop();
+  }
 
   $effect(() => {
     const stopTheme = initTheme();
@@ -84,6 +90,8 @@
 >
   {#if view === "workspace"}
     <WorkspaceWindow initialTab={workspaceTab} bind:activeTab={workspaceTab} />
+  {:else if view === "installer"}
+    <InstallerWizard />
   {:else}
     <TrayPopover />
   {/if}

@@ -35,6 +35,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ([Console]::IsOutputRedirected) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 }
 
 # 统一出口：写退出码文件（若指定）后退出。
 # 包成函数是为了保证**所有** return 路径都会落盘，

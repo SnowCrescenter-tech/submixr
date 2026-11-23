@@ -1,10 +1,11 @@
 """
 Submixr 自动化界面截图与 DOM 无回归审计工具（CDP 方式）。
 
-覆盖双窗口全场景状态矩阵（21 组），输出至 `out/ui-browser/`：
+覆盖三视图全场景状态矩阵（27 组），输出至 `out/ui-browser/`：
 - 极简托盘浮窗 (380x400 / 380x440)：dark/light-popover, select 展开, profiles 展开, onboarding
 - 独立工作区 (780x560)：dark/light apps 列表胶囊 / 网格卡片 / 详情多设备与热插拔回退 / settings 降噪-引擎-外观
 - 无障碍模拟 (3 组)：a11y-reduced-motion, a11y-reduced-transparency, a11y-high-contrast
+- 现代自制向导 (680x520, 6 组)：dark/light welcome, dark/light options(含 USB 风险框一屏可见性校验), dark progress, light uninstall
 
 核心硬门禁断言（任一不达标即以非零退出码返回）：
 1. 零原生 `<select>` 断言（必须全部使用主题适配的 `SelectMenu`）
@@ -67,6 +68,13 @@ SCENARIOS: list[dict] = [
     {"id": "a11y-reduced-motion", "theme": "dark", "w": 380, "h": 400, "q": "?view=popover", "rm": True},
     {"id": "a11y-reduced-transparency", "theme": "light", "w": 380, "h": 400, "q": "?view=popover", "rt": True},
     {"id": "a11y-high-contrast", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list", "hc": True},
+    # Installer / Uninstaller Wizard (680x520)
+    {"id": "dark-installer-welcome", "theme": "dark", "w": 680, "h": 520, "q": "?view=installer&mode=install&step=1&theme=dark"},
+    {"id": "light-installer-welcome", "theme": "light", "w": 680, "h": 520, "q": "?view=installer&mode=install&step=1&theme=light"},
+    {"id": "dark-installer-options", "theme": "dark", "w": 680, "h": 520, "q": "?view=installer&mode=install&step=2&theme=dark"},
+    {"id": "light-installer-options", "theme": "light", "w": 680, "h": 520, "q": "?view=installer&mode=install&step=2&theme=light"},
+    {"id": "dark-installer-progress", "theme": "dark", "w": 680, "h": 520, "q": "?view=installer&mode=install&step=3&theme=dark"},
+    {"id": "light-installer-uninstall", "theme": "light", "w": 680, "h": 520, "q": "?view=installer&mode=uninstall&step=1&theme=light", "action": "toggle_uninstall_driver"},
 ]
 
 
@@ -373,6 +381,47 @@ JS_ASSERT_TEMPLATE = """
       }
     }
   }
+  if (sc.id.endsWith('-installer-welcome')) {
+    if (!document.querySelector('[data-testid="installer-usb-guard-card"]') || !document.querySelector('[data-testid="installer-next-btn"]')) {
+      errors.push('向导欢迎页缺少 USB 安全预检卡或下一步按钮');
+    }
+  }
+  if (sc.id.endsWith('-installer-options')) {
+    const riskCard = document.querySelector('[data-testid="installer-risk-card"]');
+    const row = document.querySelector('[data-testid="installer-risk-checkbox-row"]');
+    const cbx = document.querySelector('[data-testid="installer-risk-checkbox"]');
+    const startBtn = document.querySelector('[data-testid="installer-start-btn"]');
+    const footerEl = document.querySelector('[data-testid="installer-footer"]');
+    if (!riskCard || !row || !cbx || !startBtn || !footerEl) {
+      errors.push('安装选项页缺少 USB 瞬断提示框、复选框或底栏按钮');
+    } else {
+      const fRect = footerEl.getBoundingClientRect();
+      for (const [label, el] of [['风险提示卡', riskCard], ['复选框整行', row], ['复选框控件', cbx]]) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0 || r.top < 0 || r.bottom > fRect.top + 1 || r.right > window.innerWidth) {
+          errors.push(`${label} 未免滚动完整呈现在底栏上方视口内: [${r.top.toFixed(0)}..${r.bottom.toFixed(0)}] vs footerTop=${fRect.top.toFixed(0)}`);
+        }
+      }
+    }
+  }
+  if (sc.id.endsWith('-installer-progress')) {
+    if (!document.querySelector('[data-testid="installer-step-progress"]')) {
+      errors.push('安装进度页 [data-testid="installer-step-progress"] 未渲染');
+    }
+  }
+  if (sc.id.endsWith('-installer-uninstall')) {
+    const uCard = document.querySelector('[data-testid="uninstall-risk-card"]');
+    const footerEl = document.querySelector('[data-testid="installer-footer"]');
+    if (!uCard || !footerEl) {
+      errors.push('卸载页勾选驱动后未展示卸载风险确认框');
+    } else {
+      const r = uCard.getBoundingClientRect();
+      const fRect = footerEl.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0 || r.top < 0 || r.bottom > fRect.top + 1 || r.right > window.innerWidth) {
+        errors.push(`卸载风险确认卡未在底栏上方完整显示: [${r.top.toFixed(0)}..${r.bottom.toFixed(0)}] vs footerTop=${fRect.top.toFixed(0)}`);
+      }
+    }
+  }
 
   return { id: sc.id, ok: errors.length === 0, checkedTexts, errors };
 })()
@@ -482,6 +531,9 @@ def main() -> int:
                 time.sleep(0.25)
             elif sc.get("action") == "open_profiles":
                 cdp.eval_js("document.querySelector('[data-testid=\"profile-menu-btn\"]')?.click()")
+                time.sleep(0.25)
+            elif sc.get("action") == "toggle_uninstall_driver":
+                cdp.eval_js("document.querySelector('[data-testid=\"uninstall-driver-switch\"]')?.click()")
                 time.sleep(0.25)
 
             check = cdp.eval_js(JS_ASSERT_TEMPLATE % json.dumps(sc))

@@ -38,7 +38,10 @@
     | "chevron-up"
     | "link-off"
     | "sparkles"
-    | "cpu";
+    | "cpu"
+    | "folder"
+    | "shield-check"
+    | "terminal";
 
   interface Props {
     name: UiIconName;
@@ -174,5 +177,14 @@
     <rect x="6.5" y="6.5" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8" />
     <rect x="9.5" y="9.5" width="5" height="5" rx="0.8" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.4" />
     <path d="M9 3v3.5M15 3v3.5M9 17.5V21M15 17.5V21M3 9h3.5M3 15h3.5M17.5 9H21M17.5 15H21" stroke="currentColor" stroke-width="1.6" />
+  {:else if name === "folder"}
+    <path d="M3.5 6.5a2 2 0 0 1 2-2h4.2l1.8 2H18.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11Z" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "shield-check"}
+    <path d="M12 3 4.8 6v5.2c0 4.6 3 8.6 7.2 9.8 4.2-1.2 7.2-5.2 7.2-9.8V6L12 3Z" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="1.8" />
+    <polyline points="9 12.2 11.2 14.4 15.4 10.2" stroke="currentColor" stroke-width="2" />
+  {:else if name === "terminal"}
+    <rect x="3" y="4.5" width="18" height="15" rx="2.5" stroke="currentColor" stroke-width="1.8" />
+    <polyline points="7.5 9.5 10.5 12 7.5 14.5" stroke="currentColor" stroke-width="1.8" />
+    <line x1="12.5" y1="14.5" x2="16.5" y2="14.5" stroke="currentColor" stroke-width="1.8" />
   {/if}
 </svg>
