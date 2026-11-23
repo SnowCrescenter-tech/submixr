@@ -1,0 +1,272 @@
+<script lang="ts">
+  /**
+   * 响度与音量一体化滑块（仿 Windows 现代音量合成器视觉，且维持 60fps 零 Svelte 响应式更新）。
+   *
+   * 视觉层次：
+   * - 轨道底层：--msl-track-bg
+   * - 设定音量范围：--msl-vol-bg（或 --msl-vol-mic-bg），随拖动滑块实时伸展
+   * - 实时响度流：onTick 直接计算 `shown * currentScale` 写入 GPU transform，严格等比例约束在设定音量内
+   */
+  import { onTick } from "../lib/ticker";
+  import { outputPeak, micPeak, sessionPeak } from "../lib/telemetry";
+
+  interface Props {
+    source?: "output" | "mic" | { session: number };
+    value: number;
+    muted?: boolean;
+    disabled?: boolean;
+    tone?: "output" | "mic";
+    compact?: boolean;
+    peakHoldMs?: number;
+    ariaLabel: string;
+    testId?: string;
+    onInput: (value: number) => void;
+  }
+
+  let {
+    source = "output",
+    value,
+    muted = false,
+    disabled = false,
+    tone = "output",
+    compact = false,
+    peakHoldMs = 750,
+    ariaLabel,
+    testId,
+    onInput,
+  }: Props = $props();
+
+  const effectiveValue = $derived(
+    muted ? 0 : Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)),
+  );
+  const effectivePct = $derived(Math.round(effectiveValue * 1000) / 10);
+
+  // 非响应式动画基准（60fps rAF 直接读取，绝不触发 Svelte 树更新）
+  let currentScale = 1;
+  $effect(() => {
+    currentScale = muted ? 0 : Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
+  });
+
+  function readPeak(): number {
+    const s = source;
+    if (s === "output") return outputPeak();
+    if (s === "mic") return micPeak();
+    return sessionPeak(s.session);
+  }
+
+  // svelte-ignore non_reactive_update
+  let levelEl: HTMLDivElement | undefined;
+  // svelte-ignore non_reactive_update
+  let peakEl: HTMLDivElement | undefined;
+
+  let shown = 0;
+  let peak = 0;
+  let peakAt = 0;
+
+  onTick(() => {
+    const raw = currentScale <= 0.002 ? 0 : readPeak();
+    shown += (raw - shown) * (raw > shown ? 0.72 : 0.14);
+    const scaled = Math.max(0, Math.min(1, shown * currentScale));
+
+    if (levelEl) {
+      levelEl.style.transform = `scaleX(${scaled.toFixed(4)})`;
+    }
+
+    if (raw > peak) {
+      peak = raw;
+      peakAt = performance.now();
+    } else if (peakHoldMs > 0 && performance.now() - peakAt > peakHoldMs) {
+      peak += (raw - peak) * 0.12;
+    }
+
+    if (peakEl) {
+      const scaledPeak = Math.max(0, Math.min(1, peak * currentScale));
+      if (scaledPeak > 0.008) {
+        peakEl.style.opacity = "1";
+        peakEl.style.left = `${(scaledPeak * 100).toFixed(1)}%`;
+      } else {
+        peakEl.style.opacity = "0";
+      }
+    }
+  });
+
+  function handleRangeInput(e: Event) {
+    e.stopPropagation();
+    const v = Number((e.currentTarget as HTMLInputElement).value);
+    onInput(v);
+  }
+</script>
+
+<div
+  class="msl-wrap"
+  class:msl-compact={compact}
+  class:msl-disabled={disabled}
+  data-testid={testId}
+>
+  <div class="msl-bar" aria-hidden="true">
+    <div
+      class="msl-vol"
+      class:msl-vol-mic={tone === "mic"}
+      style:width={`${effectivePct}%`}
+    ></div>
+    <div
+      bind:this={levelEl}
+      class="msl-level"
+      class:msl-level-mic={tone === "mic"}
+      style:transform="scaleX(0)"
+    ></div>
+    {#if peakHoldMs > 0}
+      <div bind:this={peakEl} class="msl-peak" style:opacity="0"></div>
+    {/if}
+  </div>
+
+  <input
+    type="range"
+    min="0"
+    max="1"
+    step="0.01"
+    value={effectiveValue}
+    {disabled}
+    aria-label={ariaLabel}
+    class="msl-input"
+    oninput={handleRangeInput}
+    onclick={(e) => e.stopPropagation()}
+    onpointerdown={(e) => e.stopPropagation()}
+  />
+</div>
+
+<style>
+  .msl-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    height: 18px;
+  }
+  .msl-compact {
+    height: 16px;
+  }
+  .msl-disabled {
+    opacity: 0.45;
+  }
+
+  .msl-bar {
+    position: relative;
+    width: 100%;
+    height: 6px;
+    border-radius: var(--radius-pill);
+    background: var(--msl-track-bg);
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .msl-compact .msl-bar {
+    height: 5px;
+  }
+
+  .msl-vol {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: var(--radius-pill);
+    background: var(--msl-vol-bg);
+    transition: width 40ms linear;
+  }
+  .msl-vol-mic {
+    background: var(--msl-vol-mic-bg);
+  }
+
+  .msl-level {
+    position: absolute;
+    inset: 0;
+    border-radius: var(--radius-pill);
+    transform-origin: left center;
+    will-change: transform;
+    background: linear-gradient(
+      90deg,
+      var(--color-accent) 0%,
+      var(--color-accent-grad-from) 100%
+    );
+  }
+  .msl-level-mic {
+    background: linear-gradient(
+      90deg,
+      var(--color-success) 0%,
+      var(--color-info) 100%
+    );
+  }
+
+  .msl-peak {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1.5px;
+    background: var(--meter-peak-color);
+    transition: opacity 120ms linear;
+  }
+
+  .msl-input {
+    -webkit-appearance: none;
+    appearance: none;
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    width: 100%;
+    height: 18px;
+    margin: 0;
+    background: transparent;
+    cursor: pointer;
+    outline: none;
+  }
+  .msl-compact .msl-input {
+    height: 16px;
+  }
+  .msl-input::-webkit-slider-runnable-track {
+    height: 6px;
+    background: transparent;
+  }
+  .msl-compact .msl-input::-webkit-slider-runnable-track {
+    height: 5px;
+  }
+  .msl-input::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    margin-top: -3px;
+    border-radius: 50%;
+    background: var(--control-thumb);
+    box-shadow: var(--shadow-thumb);
+    transition:
+      transform var(--dur-instant) var(--ease-apple),
+      box-shadow var(--dur-fast) var(--ease-apple);
+  }
+  .msl-compact .msl-input::-webkit-slider-thumb {
+    width: 11px;
+    height: 11px;
+    margin-top: -2.5px;
+  }
+  .msl-input:hover:not(:disabled)::-webkit-slider-thumb {
+    transform: scale(1.12);
+  }
+  .msl-input:active:not(:disabled)::-webkit-slider-thumb {
+    transform: scale(1.16);
+    box-shadow: var(--shadow-thumb-active);
+  }
+  .msl-input:focus-visible::-webkit-slider-thumb {
+    box-shadow: var(--focus-ring-soft);
+  }
+  .msl-input:disabled {
+    cursor: not-allowed;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .msl-vol,
+    .msl-input::-webkit-slider-thumb {
+      transition-duration: 0.01ms !important;
+    }
+    .msl-input:hover:not(:disabled)::-webkit-slider-thumb,
+    .msl-input:active:not(:disabled)::-webkit-slider-thumb {
+      transform: none !important;
+    }
+  }
+</style>

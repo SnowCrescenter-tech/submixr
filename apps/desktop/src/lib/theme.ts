@@ -5,7 +5,8 @@
  * - 默认基线：未显式切换且无法读系统主题时回落 `dark`
  * - 显式写入 `document.documentElement.dataset.theme = "light" | "dark"`
  */
-import { api } from "./api";
+import { emit, listen } from "@tauri-apps/api/event";
+import { api, BROWSER_MOCK } from "./api";
 
 export type ThemePreference = "auto" | "dark" | "light";
 export type ResolvedTheme = "dark" | "light";
@@ -14,6 +15,12 @@ export type BrandIconPreference = "auto" | BrandIconVariant;
 
 const STORAGE_KEY = "submixr.theme.preference";
 const ICON_STORAGE_KEY = "submixr.brand.icon";
+const APPEARANCE_EVENT = "submixr-appearance-changed";
+
+interface AppearanceSyncPayload {
+  themePref?: ThemePreference;
+  iconPref?: BrandIconPreference;
+}
 
 let currentPref: ThemePreference = "auto";
 let currentResolved: ResolvedTheme = "dark";
@@ -112,7 +119,31 @@ async function resolveAutoTheme(): Promise<ResolvedTheme> {
 
 let initialized = false;
 
-/** 初始化主题并绑定系统明暗变化监听 */
+async function applyPreferenceLocally(pref: ThemePreference): Promise<ResolvedTheme> {
+  currentPref = pref;
+  savePreference(pref);
+  const next = pref === "auto" ? await resolveAutoTheme() : pref;
+  applyResolved(next);
+  return next;
+}
+
+function applyIconPreferenceLocally(pref: BrandIconPreference): BrandIconVariant {
+  currentIconPref = pref;
+  saveIconPreference(pref);
+  notifyBrandIcon();
+  return resolveBrandIcon(currentIconPref, currentResolved);
+}
+
+function broadcastAppearance(): void {
+  if (BROWSER_MOCK) return;
+  const payload: AppearanceSyncPayload = {
+    themePref: currentPref,
+    iconPref: currentIconPref,
+  };
+  void emit(APPEARANCE_EVENT, payload).catch(() => {});
+}
+
+/** 初始化主题并绑定系统明暗变化监听 + 跨窗口同步通道 */
 export function initTheme(): () => void {
   currentPref = readStoredPreference();
   currentIconPref = readStoredIconPreference();
@@ -141,6 +172,36 @@ export function initTheme(): () => void {
   };
   mq?.addEventListener("change", onMediaChange);
 
+  const onStorage = (ev: StorageEvent) => {
+    if (ev.key === STORAGE_KEY) {
+      const next = readStoredPreference();
+      if (next !== currentPref) void applyPreferenceLocally(next);
+    } else if (ev.key === ICON_STORAGE_KEY) {
+      const next = readStoredIconPreference();
+      if (next !== currentIconPref) applyIconPreferenceLocally(next);
+    }
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", onStorage);
+  }
+
+  let unlistenAppearance: (() => void) | undefined;
+  if (!BROWSER_MOCK) {
+    void listen<AppearanceSyncPayload>(APPEARANCE_EVENT, (ev) => {
+      const { themePref, iconPref } = ev.payload ?? {};
+      if (themePref && themePref !== currentPref) {
+        void applyPreferenceLocally(themePref);
+      }
+      if (iconPref && iconPref !== currentIconPref) {
+        applyIconPreferenceLocally(iconPref);
+      }
+    })
+      .then((fn) => {
+        unlistenAppearance = fn;
+      })
+      .catch(() => {});
+  }
+
   // 允许自动化验证脚本直接设置主题与品牌图标偏好或重置 auto
   const hooks = window as unknown as {
     __setTheme?: (pref: ThemePreference) => Promise<void>;
@@ -155,15 +216,17 @@ export function initTheme(): () => void {
 
   return () => {
     mq?.removeEventListener("change", onMediaChange);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("storage", onStorage);
+    }
+    unlistenAppearance?.();
   };
 }
 
-/** 显式设定主题偏好（auto / dark / light） */
+/** 显式设定主题偏好（auto / dark / light），并跨窗口同步 */
 export async function setThemePreference(pref: ThemePreference): Promise<ResolvedTheme> {
-  currentPref = pref;
-  savePreference(pref);
-  const next = pref === "auto" ? await resolveAutoTheme() : pref;
-  applyResolved(next);
+  const next = await applyPreferenceLocally(pref);
+  broadcastAppearance();
   return next;
 }
 
@@ -192,12 +255,11 @@ export function getBrandIcon(): { resolved: BrandIconVariant; preference: BrandI
   };
 }
 
-/** 设置品牌图标偏好（auto 随主题切换，或锁定 default / dark / light） */
+/** 设置品牌图标偏好（auto 随主题切换，或锁定 default / dark / light），并跨窗口同步 */
 export function setBrandIconPreference(pref: BrandIconPreference): BrandIconVariant {
-  currentIconPref = pref;
-  saveIconPreference(pref);
-  notifyBrandIcon();
-  return resolveBrandIcon(currentIconPref, currentResolved);
+  const next = applyIconPreferenceLocally(pref);
+  broadcastAppearance();
+  return next;
 }
 
 /** 订阅当前品牌图标变体与偏好 */

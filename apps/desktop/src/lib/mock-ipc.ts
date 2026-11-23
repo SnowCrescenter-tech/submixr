@@ -515,6 +515,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "close_workspace":
     case "minimize_workspace":
     case "set_popover_height":
+    case "set_meter_focus":
       return as(undefined);
     case "open_workspace":
       workspaceTab = (args?.tab as "apps" | "settings") ?? "apps";

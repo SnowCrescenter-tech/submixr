@@ -189,10 +189,10 @@
         </div>
 
         <div
-          class="rounded-lg border px-2.5 py-2 text-[length:var(--text-2xs)] leading-relaxed {virtStatus?.available ? 'notice-ok notice-ok-text' : 'notice-warn notice-warn-text'}"
+          class="rounded-lg px-2.5 py-2 text-[length:var(--text-2xs)] leading-relaxed {virtStatus?.available ? 'notice-ok notice-ok-text' : 'notice-warn notice-warn-text'}"
         >
           {#if virtStatus?.available}
-            多设备矩阵通道已就绪（{virtStatus.cable_count} 条独立通道），打开「应用声音设置」即可勾选组合。
+            多设备矩阵通道已就绪（{virtStatus.cable_count} 条独立通道），进入「多媒体控制」即可勾选组合。
           {:else}
             {virtStatus?.message ?? "虚拟多路驱动未就绪；单设备切换与默认回退仍完整可用。"}
           {/if}
@@ -239,7 +239,7 @@
         data-testid="onboarding-finish-apps"
       >
         <UiIcon name="sliders" size={13} />
-        <span>配置应用声音</span>
+        <span>打开多媒体控制</span>
       </button>
     {/if}
   </div>
@@ -267,7 +267,7 @@
     align-items: center;
     gap: 5px;
     padding: 3px 8px;
-    border: 1px solid var(--border-subtle);
+    border: 1px solid transparent;
     border-radius: var(--radius-pill);
     background: var(--surface-inset);
     color: var(--text-secondary);
@@ -291,9 +291,10 @@
     align-items: flex-start;
     gap: 8px;
     padding: 8px 10px;
-    border: 1px solid var(--border-subtle);
+    border: none;
     border-radius: var(--radius-md);
     background: var(--surface-card);
+    box-shadow: var(--shadow-card);
   }
   .ob-item-title {
     font-size: var(--text-xs);

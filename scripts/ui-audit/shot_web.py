@@ -2,8 +2,8 @@
 Submixr 自动化界面截图与 DOM 无回归审计工具（CDP 方式）。
 
 覆盖三视图全场景状态矩阵（27 组），输出至 `out/ui-browser/`：
-- 极简托盘浮窗 (380x400 / 380x440)：dark/light-popover, select 展开, profiles 展开, onboarding
-- 独立工作区 (780x560)：dark/light apps 列表胶囊 / 网格卡片 / 详情多设备与热插拔回退 / settings 降噪-引擎-外观
+- 极简托盘浮窗 (380x420 / 380x440)：dark/light-popover, select 展开, onboarding
+- 独立工作区（多媒体控制 & 设置, 780x560）：dark/light apps 列表胶囊 / 网格卡片 / 设备配方浮层 / 详情多设备与热插拔回退 / settings 降噪-引擎-外观
 - 无障碍模拟 (3 组)：a11y-reduced-motion, a11y-reduced-transparency, a11y-high-contrast
 - 现代自制向导 (680x520, 6 组)：dark/light welcome, dark/light options(含 USB 风险框一屏可见性校验), dark progress, light uninstall
 
@@ -44,17 +44,17 @@ CDP_PORT = 9223
 
 SCENARIOS: list[dict] = [
     # Popover (380px)
-    {"id": "dark-popover", "theme": "dark", "w": 380, "h": 400, "q": "?view=popover"},
-    {"id": "light-popover", "theme": "light", "w": 380, "h": 400, "q": "?view=popover"},
-    {"id": "dark-popover-select", "theme": "dark", "w": 380, "h": 420, "q": "?view=popover", "action": "open_select"},
-    {"id": "light-popover-select", "theme": "light", "w": 380, "h": 420, "q": "?view=popover", "action": "open_select"},
-    {"id": "dark-popover-profiles", "theme": "dark", "w": 380, "h": 420, "q": "?view=popover", "action": "open_profiles"},
-    {"id": "light-popover-profiles", "theme": "light", "w": 380, "h": 420, "q": "?view=popover", "action": "open_profiles"},
+    {"id": "dark-popover", "theme": "dark", "w": 380, "h": 420, "q": "?view=popover"},
+    {"id": "light-popover", "theme": "light", "w": 380, "h": 420, "q": "?view=popover"},
+    {"id": "dark-popover-select", "theme": "dark", "w": 380, "h": 440, "q": "?view=popover", "action": "open_select"},
+    {"id": "light-popover-select", "theme": "light", "w": 380, "h": 440, "q": "?view=popover", "action": "open_select"},
     {"id": "dark-onboarding", "theme": "dark", "w": 380, "h": 460, "q": "?view=popover&onboarding=0"},
     {"id": "light-onboarding", "theme": "light", "w": 380, "h": 460, "q": "?view=popover&onboarding=0"},
-    # Workspace Apps (780x560)
+    # Workspace Apps / 多媒体控制 (780x560)
     {"id": "dark-apps-list", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list"},
     {"id": "light-apps-list", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list"},
+    {"id": "dark-apps-profiles", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list", "action": "open_profiles"},
+    {"id": "light-apps-profiles", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list", "action": "open_profiles"},
     {"id": "dark-apps-grid", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=grid"},
     {"id": "light-apps-grid", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=grid"},
     {"id": "dark-app-detail", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&detail=Discord.exe"},
@@ -65,8 +65,8 @@ SCENARIOS: list[dict] = [
     {"id": "dark-settings-engine", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=engine"},
     {"id": "light-settings-appearance", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=appearance"},
     # Accessibility
-    {"id": "a11y-reduced-motion", "theme": "dark", "w": 380, "h": 400, "q": "?view=popover", "rm": True},
-    {"id": "a11y-reduced-transparency", "theme": "light", "w": 380, "h": 400, "q": "?view=popover", "rt": True},
+    {"id": "a11y-reduced-motion", "theme": "dark", "w": 380, "h": 420, "q": "?view=popover", "rm": True},
+    {"id": "a11y-reduced-transparency", "theme": "light", "w": 380, "h": 420, "q": "?view=popover", "rt": True},
     {"id": "a11y-high-contrast", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list", "hc": True},
     # Installer / Uninstaller Wizard (680x520)
     {"id": "dark-installer-welcome", "theme": "dark", "w": 680, "h": 520, "q": "?view=installer&mode=install&step=1&theme=dark"},
@@ -350,8 +350,31 @@ JS_ASSERT_TEMPLATE = """
     }
   }
   if (sc.action === 'open_profiles') {
-    if (!document.querySelector('[data-testid="profile-popover-menu"]')) {
-      errors.push('设备配方浮层未在输出卡片内正常展开');
+    const pm = document.querySelector('[data-testid="profile-popover-menu"]');
+    if (!pm) {
+      errors.push('设备配方浮层未在多媒体控制面板内正常展开');
+    }
+  }
+  if ((sc.id.includes('popover') || sc.id.startsWith('a11y-reduced-')) && !sc.id.includes('onboarding') && !sc.id.includes('installer')) {
+    if (document.querySelector('[data-testid="theme-toggle"]')) {
+      errors.push('托盘面板不应保留主题切换按钮');
+    }
+    if (document.querySelector('[data-testid="profile-menu-btn"]')) {
+      errors.push('设备配方已迁移至多媒体控制，不应留在托盘面板');
+    }
+    if (!document.querySelector('[data-testid="popover-status-bar"]') || !document.querySelector('[data-testid="btn-set-default-out"]')) {
+      errors.push('托盘面板缺少精简状态条或「设为默认」按钮');
+    }
+    if (!document.querySelector('[data-testid="meter-slider-output"]') || !document.querySelector('[data-testid="meter-slider-mic"]')) {
+      errors.push('托盘面板缺少响度融合音量滑块 MeterSlider');
+    }
+    const pf = document.querySelector('[data-testid="popover-footer"]');
+    if (!pf || !(pf.innerText || '').includes('多媒体控制')) {
+      errors.push('托盘底栏主按钮文案应为「多媒体控制」');
+    }
+    const pm = document.querySelector('[data-testid="main-panel"] > main');
+    if (pm && pm.scrollHeight > pm.clientHeight + 1) {
+      errors.push(`托盘面板存在垂直滚动条: scrollHeight=${pm.scrollHeight} > clientHeight=${pm.clientHeight}`);
     }
   }
   if (sc.id.endsWith('-onboarding')) {

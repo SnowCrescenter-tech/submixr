@@ -277,16 +277,16 @@
   background: var(--color-danger-fill-hover);
 }
 
-/* 次按钮 */
+/* 次按钮（无多余边框，仅靠内凹槽明度区分层级） */
 .btn-secondary {
   background: var(--surface-inset);
   color: var(--text-secondary);
-  border-color: var(--border-subtle);
+  border-color: transparent;
 }
 .btn-secondary:hover:not(:disabled) {
   background: var(--surface-inset-hover);
   color: var(--text-primary);
-  border-color: var(--border-default);
+  border-color: transparent;
 }
 
 /* 幽灵按钮 */
@@ -376,7 +376,7 @@
   width: 100%;
   min-width: 0;
   padding: 6px 9px;
-  border: 1px solid var(--border-default);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: var(--surface-inset);
   color: var(--text-primary);
@@ -392,7 +392,7 @@
 }
 .sel-trigger:hover:not(:disabled) {
   background: var(--surface-inset-hover);
-  border-color: var(--border-strong);
+  border-color: transparent;
 }
 .sel-trigger:active:not(:disabled) {
   transform: scale(0.99);
@@ -466,7 +466,7 @@
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: var(--surface-inset);
 }
@@ -503,8 +503,7 @@
   align-items: center;
   gap: 12px;
   padding: 9px 14px;
-  border: 1px solid var(--border-subtle);
-  border-top-color: var(--border-highlight);
+  border: 1px solid transparent;
   border-radius: var(--radius-pill);
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
@@ -515,7 +514,6 @@
 }
 .app-pill:hover {
   background: var(--surface-card-hover);
-  border-color: var(--border-default);
 }
 
 .app-tile {
@@ -524,8 +522,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 12px 13px;
-  border: 1px solid var(--border-subtle);
-  border-top-color: var(--border-highlight);
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
@@ -536,14 +533,13 @@
 }
 .app-tile:hover {
   background: var(--surface-card-hover);
-  border-color: var(--border-default);
 }
 
 .target-row {
   padding: 10px 12px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
-  background: var(--surface-card);
+  background: var(--surface-inset);
   transition: background-color var(--dur-fast) var(--ease-apple),
     border-color var(--dur-fast) var(--ease-apple);
 }
@@ -556,7 +552,7 @@
   min-width: 0;
   width: 100%;
   padding: 5px 8px;
-  border: 1px solid var(--border-default);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: var(--surface-inset);
   color: var(--text-primary);
@@ -580,12 +576,11 @@
 }
 
 /* ==========================================================================
- * G. 卡片（单层玻璃，不叠加 blur）
+ * G. 卡片（单层玻璃 + 柔和明度差与微阴影，取消多余描边嵌套）
  * ========================================================================== */
 
 .card {
-  border: 1px solid var(--border-subtle);
-  border-top-color: var(--border-highlight);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
@@ -594,8 +589,21 @@
 }
 
 /* ==========================================================================
- * H. 无障碍：减弱动效
+ * H. 无障碍：减弱动效 与 增强对比度（仅高对比度模式下补回显式结构框线）
  * ========================================================================== */
+
+@media (prefers-contrast: more) {
+  .card,
+  .app-pill,
+  .app-tile,
+  .target-row,
+  .seg-ctrl,
+  .sel-trigger,
+  .btn-secondary,
+  .inpx {
+    border-color: var(--border-default) !important;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .swx,

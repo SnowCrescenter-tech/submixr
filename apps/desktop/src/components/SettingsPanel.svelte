@@ -422,10 +422,7 @@
             </button>
           </div>
 
-          <div
-            class="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5"
-            style:border-color="var(--border-subtle)"
-          >
+          <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 pt-1">
             <div>
               <h3 class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
                 清空全部应用自定义输出记忆
@@ -462,7 +459,7 @@
 <style>
   .option-card {
     padding: 9px 11px;
-    border: 1px solid var(--border-subtle);
+    border: 1px solid transparent;
     border-radius: var(--radius-md);
     background: var(--surface-inset);
     text-align: left;
@@ -472,7 +469,7 @@
   }
   .option-card:hover:not(:disabled) {
     background: var(--surface-inset-hover);
-    border-color: var(--border-default);
+    border-color: transparent;
   }
   .option-card-active {
     background: var(--color-accent-soft);

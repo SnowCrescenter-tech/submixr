@@ -82,7 +82,7 @@ export function peakToDb(peak: number): number {
 //
 // 正确的分工是：
 //   轮询线程（本模块的 `ingestMeterFrame`）→ 写这个普通对象（零重渲染）
-//   `MeterBar` 的 `onTick` → 每帧读它 → 直写 `element.style.width`
+//   `MeterSlider` 的 `onTick` → 每帧读它 → 直写 DOM `style.transform`
 //
 // 即：**数据在模块里，视觉在 DOM 上，两者都不经过 Svelte 响应式系统**。
 
@@ -179,6 +179,6 @@ function clamp01(v: number): number {
  *
  * 后端单次采样实测 52µs（15 会话）。60Hz 是单核 0.31%，会把可见态
  * 从 0.234% 顶到 0.54% —— 越过 PRD 0.5% 红线。20Hz 是 0.104%。
- * 而 20Hz + `MeterBar` 的 0.7/0.12 包络，观感与 60Hz 无异。
+ * 而 20Hz + `MeterSlider` 的 0.72/0.14 包络，观感与 60Hz 无异。
  */
 export const POLL_MS = 50;

@@ -1,13 +1,14 @@
 <script lang="ts">
   /**
-   * 应用声音设置主面板（工作区核心页）。
+   * 多媒体控制主面板（工作区核心页）。
    * - 支持 列表（长条胶囊 `.app-pill`）与 网格（圆角卡片 `.app-tile`）双向切换并持久化
-   * - 显示应用真实图标、友好名称、当前输出设备群、独立应用会话音量
-   * - 点击任意应用卡片/胶囊即可进入该应用的“详细多设备配置页”
+   * - 集成「设备配方」快速切换与保存管理（已由托盘面板迁移至此）
+   * - 应用音量滑块融合实时响度显示，点击卡片/胶囊进入详细多设备配置页
    */
+  import { tick } from "svelte";
   import { api } from "../lib/api";
-  import type { AppRow } from "../lib/api";
-  import MeterBar from "./MeterBar.svelte";
+  import type { AppRow, ProfileSummary } from "../lib/api";
+  import MeterSlider from "./MeterSlider.svelte";
   import HarmonicGlyph from "./icons/HarmonicGlyph.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
 
@@ -33,6 +34,19 @@
 
   let query = $state("");
 
+  // 设备配方（自托盘迁至「多媒体控制」工具栏）
+  let profileMenuOpen = $state(false);
+  let profiles = $state<ProfileSummary[]>([]);
+  let activeProfile = $state<string | null>(null);
+  let profileBusy = $state(false);
+  let profileNotice = $state<string | null>(null);
+  let profileError = $state<string | null>(null);
+  let savingFormOpen = $state(false);
+  let savingDraftName = $state("");
+  let pendingDeleteName = $state<string | null>(null);
+  let saveInputEl: HTMLInputElement | undefined = $state();
+  let profileWrapEl: HTMLDivElement | undefined = $state();
+
   const filteredApps = $derived.by(() => {
     const q = query.trim().toLowerCase();
     if (!q) return apps;
@@ -43,6 +57,103 @@
         a.active_labels.some((l) => l.toLowerCase().includes(q)),
     );
   });
+
+  // 外部点击与 Escape 自动收起设备配方浮层
+  $effect(() => {
+    if (!profileMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (profileWrapEl && target && !profileWrapEl.contains(target)) {
+        profileMenuOpen = false;
+        savingFormOpen = false;
+        pendingDeleteName = null;
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        profileMenuOpen = false;
+        savingFormOpen = false;
+        pendingDeleteName = null;
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  });
+
+  async function toggleProfileMenu() {
+    profileMenuOpen = !profileMenuOpen;
+    savingFormOpen = false;
+    pendingDeleteName = null;
+    if (profileMenuOpen) {
+      profileError = null;
+      try {
+        profiles = await api.listProfiles();
+      } catch (e) {
+        profileError = String(e);
+      }
+    }
+  }
+
+  async function pickProfile(name: string) {
+    profileBusy = true;
+    profileError = null;
+    try {
+      const report = await api.applyProfile(name);
+      activeProfile = name;
+      profileNotice = report;
+      profileMenuOpen = false;
+      onRefresh();
+    } catch (e) {
+      profileError = String(e);
+    } finally {
+      profileBusy = false;
+    }
+  }
+
+  async function startSaveProfile() {
+    savingFormOpen = true;
+    savingDraftName = "";
+    pendingDeleteName = null;
+    await tick();
+    saveInputEl?.focus();
+  }
+
+  async function submitSaveProfile() {
+    const name = savingDraftName.trim();
+    if (!name || profileBusy) return;
+    profileBusy = true;
+    profileError = null;
+    try {
+      await api.saveProfile(name);
+      profiles = await api.listProfiles();
+      activeProfile = name;
+      savingFormOpen = false;
+      savingDraftName = "";
+    } catch (e) {
+      profileError = String(e);
+    } finally {
+      profileBusy = false;
+    }
+  }
+
+  async function confirmDeleteProfile(name: string) {
+    profileBusy = true;
+    profileError = null;
+    try {
+      await api.deleteProfile(name);
+      profiles = await api.listProfiles();
+      if (activeProfile === name) activeProfile = null;
+      pendingDeleteName = null;
+    } catch (e) {
+      profileError = String(e);
+    } finally {
+      profileBusy = false;
+    }
+  }
 
   function initialLetter(name: string): string {
     const ch = name.trim().charAt(0).toUpperCase();
@@ -76,9 +187,7 @@
     return { text: `系统默认 · ${defName}`, tone: "neutral" };
   }
 
-  function onSessionVolInput(app: AppRow, e: Event) {
-    e.stopPropagation();
-    const v = Number((e.currentTarget as HTMLInputElement).value);
+  function onSessionVolChange(app: AppRow, v: number) {
     app.session_volume = v;
     void api.setSessionVolume(app.hash, v).then(() => onAppMutated());
   }
@@ -107,9 +216,9 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="app-audio-panel">
-  <!-- 顶部过滤、列表/网格切换与刷新条 -->
+  <!-- 顶部过滤、设备配方与列表/网格视图切换 -->
   <div class="flex flex-wrap items-center justify-between gap-2">
-    <div class="relative min-w-[180px] flex-1 max-w-xs">
+    <div class="relative min-w-[160px] flex-1 max-w-xs">
       <span
         class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2"
         style:color="var(--text-tertiary)"
@@ -130,6 +239,119 @@
       <span class="tnum text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
         共 {filteredApps.length} 个应用
       </span>
+
+      <!-- 设备配方（从托盘迁移至多媒体控制核心区） -->
+      <div bind:this={profileWrapEl} class="relative">
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm h-7 gap-1 px-2.5"
+          data-testid="profile-menu-btn"
+          onclick={toggleProfileMenu}
+          title="应用或保存设备输出配方"
+        >
+          <UiIcon name="layers" size={12} />
+          <span>{activeProfile ?? "设备配方"}</span>
+          <UiIcon name={profileMenuOpen ? "chevron-up" : "chevron-down"} size={11} />
+        </button>
+
+        {#if profileMenuOpen}
+          <div
+            class="profile-popover"
+            role="menu"
+            data-testid="profile-popover-menu"
+          >
+            <div class="flex items-center justify-between px-3 py-2">
+              <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-secondary)">
+                设备与声学配方
+              </span>
+              {#if !savingFormOpen}
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm h-5 px-1.5 text-[var(--color-accent-text)]"
+                  onclick={startSaveProfile}
+                >
+                  <UiIcon name="plus" size={10} />
+                  <span>存当前</span>
+                </button>
+              {/if}
+            </div>
+
+            {#if savingFormOpen}
+              <div class="mx-2 mb-1.5 rounded-lg p-2" style:background="var(--surface-inset)">
+                <input
+                  bind:this={saveInputEl}
+                  bind:value={savingDraftName}
+                  type="text"
+                  placeholder="配方名称（如 夜间观影）"
+                  class="inpx"
+                  onkeydown={(e) => {
+                    if (e.key === "Enter") void submitSaveProfile();
+                    if (e.key === "Escape") savingFormOpen = false;
+                  }}
+                />
+                <div class="mt-1.5 flex justify-end gap-1">
+                  <button type="button" class="btn btn-ghost btn-sm" onclick={() => (savingFormOpen = false)}>
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm"
+                    disabled={!savingDraftName.trim() || profileBusy}
+                    onclick={submitSaveProfile}
+                  >
+                    保存
+                  </button>
+                </div>
+              </div>
+            {/if}
+
+            <div class="max-h-60 overflow-y-auto px-1 pb-1.5">
+              {#each profiles as p (p.name)}
+                <div class="profile-item-row">
+                  <button
+                    type="button"
+                    class="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    disabled={profileBusy}
+                    onclick={() => pickProfile(p.name)}
+                  >
+                    <div class="min-w-0 flex-1">
+                      <div class="truncate text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
+                        {p.name}
+                      </div>
+                      <div class="truncate text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+                        {p.description}
+                      </div>
+                    </div>
+                    {#if activeProfile === p.name}
+                      <UiIcon name="check" size={12} class="shrink-0 text-[var(--color-accent-text)]" />
+                    {/if}
+                  </button>
+                  {#if !p.is_builtin}
+                    {#if pendingDeleteName === p.name}
+                      <button
+                        type="button"
+                        class="btn btn-danger btn-sm h-5 px-1.5"
+                        onclick={() => confirmDeleteProfile(p.name)}
+                      >
+                        删除
+                      </button>
+                    {:else}
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-icon h-5 w-5"
+                        onclick={() => (pendingDeleteName = p.name)}
+                        aria-label="删除配方"
+                      >
+                        <UiIcon name="trash" size={11} />
+                      </button>
+                    {/if}
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
 
       <!-- 列表（长条胶囊）/ 网格（圆角卡片）切换 -->
       <div class="seg-ctrl" role="group" aria-label="视图切换" data-testid="apps-view-switch">
@@ -172,6 +394,39 @@
     </div>
   </div>
 
+  {#if profileNotice}
+    <div
+      class="flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[length:var(--text-xs)] notice-ok notice-ok-text"
+      data-testid="profile-apply-notice"
+    >
+      <span class="truncate">{profileNotice}</span>
+      <button
+        type="button"
+        class="btn btn-ghost btn-icon h-4 w-4 shrink-0"
+        onclick={() => (profileNotice = null)}
+        aria-label="关闭配方结果"
+      >
+        <UiIcon name="close" size={10} />
+      </button>
+    </div>
+  {/if}
+
+  {#if profileError}
+    <div
+      class="flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[length:var(--text-xs)] notice-danger notice-danger-text"
+    >
+      <span class="truncate">{profileError}</span>
+      <button
+        type="button"
+        class="btn btn-ghost btn-icon h-4 w-4 shrink-0"
+        onclick={() => (profileError = null)}
+        aria-label="关闭错误提示"
+      >
+        <UiIcon name="close" size={10} />
+      </button>
+    </div>
+  {/if}
+
   <!-- 应用列表或网格主体 -->
   {#if filteredApps.length === 0}
     <div class="card flex flex-1 flex-col items-center justify-center p-6 text-center" data-testid="apps-empty-state">
@@ -188,7 +443,7 @@
       </button>
     </div>
   {:else if viewMode === "list"}
-    <!-- 列表模式：长条胶囊一行展示，信息一目了然 -->
+    <!-- 列表模式：长条胶囊一行展示，滑块直接集成实时响度条 -->
     <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1" data-testid="apps-list-view">
       {#each filteredApps as app (app.exe_name)}
         {@const badge = routeBadgeSummary(app)}
@@ -230,7 +485,7 @@
                 <span class="tnum chip chip-neutral">{app.session_count} 会话</span>
               {/if}
             </div>
-            <div class="mt-0.5 flex items-center gap-1.5 min-w-0">
+            <div class="mt-0.5 flex min-w-0 items-center gap-1.5">
               <span
                 class="max-w-full chip {badge.tone === 'warn' ? 'chip-warning' : badge.tone === 'accent' ? 'chip-accent' : 'chip-neutral'}"
                 title={badge.text}
@@ -238,13 +493,10 @@
                 <span class="truncate">{badge.text}</span>
               </span>
             </div>
-            <div class="mt-1 w-40 max-w-full" class:opacity-45={app.session_muted}>
-              <MeterBar source={{ session: app.hash }} />
-            </div>
           </div>
 
-          <!-- 独立会话音量控制（阻止事件穿透到详情跳转） -->
-          <div class="flex w-44 shrink-0 items-center gap-2" data-stop-detail>
+          <!-- 响度融合会话音量控制（阻止事件穿透到详情跳转） -->
+          <div class="flex w-48 shrink-0 items-center gap-2" data-stop-detail>
             <button
               type="button"
               class="btn btn-secondary btn-icon h-7 w-7"
@@ -256,16 +508,16 @@
               <UiIcon name={app.session_muted ? "volume-off" : "volume-on"} size={13} />
             </button>
 
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.01"
-              value={app.session_muted ? 0 : app.session_volume}
-              oninput={(e) => onSessionVolInput(app, e)}
-              class="rng min-w-0 flex-1"
-              aria-label="{app.display_name} 会话音量"
-            />
+            <div class="min-w-0 flex-1">
+              <MeterSlider
+                source={{ session: app.hash }}
+                value={app.session_volume}
+                muted={app.session_muted}
+                compact={true}
+                ariaLabel="{app.display_name} 会话音量与响度"
+                onInput={(v) => onSessionVolChange(app, v)}
+              />
+            </div>
 
             <span class="tnum w-8 shrink-0 text-right text-[length:var(--text-xs)] font-medium" style:color="var(--text-secondary)">
               {app.session_muted ? "0%" : `${Math.round(app.session_volume * 100)}%`}
@@ -333,34 +585,31 @@
             </div>
           </div>
 
-          <div class="flex flex-col gap-1.5 pt-1" data-stop-detail>
-            <div class:opacity-45={app.session_muted}>
-              <MeterBar source={{ session: app.hash }} />
-            </div>
-            <div class="flex items-center gap-1.5">
-              <button
-                type="button"
-                class="btn btn-secondary btn-icon h-6 w-6"
-                class:mute-btn-on={app.session_muted}
-                onclick={(e) => onToggleMute(app, e)}
-                aria-label="静音 {app.display_name}"
-              >
-                <UiIcon name={app.session_muted ? "volume-off" : "volume-on"} size={12} />
-              </button>
-              <input
-                type="range"
-                min="0"
-                max="1"
-                step="0.01"
-                value={app.session_muted ? 0 : app.session_volume}
-                oninput={(e) => onSessionVolInput(app, e)}
-                class="rng min-w-0 flex-1"
-                aria-label="{app.display_name} 会话音量"
+          <div class="flex items-center gap-1.5 pt-1" data-stop-detail>
+            <button
+              type="button"
+              class="btn btn-secondary btn-icon h-6 w-6"
+              class:mute-btn-on={app.session_muted}
+              onclick={(e) => onToggleMute(app, e)}
+              aria-label="静音 {app.display_name}"
+            >
+              <UiIcon name={app.session_muted ? "volume-off" : "volume-on"} size={12} />
+            </button>
+
+            <div class="min-w-0 flex-1">
+              <MeterSlider
+                source={{ session: app.hash }}
+                value={app.session_volume}
+                muted={app.session_muted}
+                compact={true}
+                ariaLabel="{app.display_name} 会话音量与响度"
+                onInput={(v) => onSessionVolChange(app, v)}
               />
-              <span class="tnum w-8 shrink-0 text-right text-[length:var(--text-2xs)] font-medium" style:color="var(--text-secondary)">
-                {app.session_muted ? "0%" : `${Math.round(app.session_volume * 100)}%`}
-              </span>
             </div>
+
+            <span class="tnum w-8 shrink-0 text-right text-[length:var(--text-2xs)] font-medium" style:color="var(--text-secondary)">
+              {app.session_muted ? "0%" : `${Math.round(app.session_volume * 100)}%`}
+            </span>
           </div>
         </div>
       {/each}
@@ -375,7 +624,30 @@
 
   .mute-btn-on {
     background: var(--color-danger-soft);
-    border-color: var(--border-danger);
     color: var(--color-danger-text);
+  }
+
+  .profile-popover {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 65;
+    width: 248px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+    background: var(--surface-float);
+    box-shadow: var(--shadow-float);
+  }
+
+  .profile-item-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border-radius: var(--radius-xs);
+    padding: 6px 8px;
+    transition: background-color var(--dur-instant) var(--ease-apple);
+  }
+  .profile-item-row:hover {
+    background: var(--surface-inset-hover);
   }
 </style>

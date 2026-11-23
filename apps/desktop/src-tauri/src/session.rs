@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use windows::core::Interface;
+use windows::core::{Interface, PCWSTR};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
@@ -318,6 +318,11 @@ pub enum SessionCmd {
     /// 只读已缓存的 meter 标量，成本微秒级；`Refresh` 会做全量
     /// WASAPI 枚举（实测 6641µs）。
     MeterTick,
+    /// 切换系统级输出/输入电平监控的目标物理端点（`None` 表示跟踪系统默认）。
+    SetMeterFocus {
+        output_id: Option<String>,
+        input_id: Option<String>,
+    },
 }
 
 /// 会话控制器（发给 UI 侧的句柄 —— 只含 `Send + Sync` 的东西）。
@@ -373,6 +378,11 @@ impl SessionHandle {
     /// 请求采一帧电平（60Hz 热路径，只读缓存标量）。
     pub fn meter_tick(&self) {
         let _ = self.tx.send(SessionCmd::MeterTick);
+    }
+
+    /// 更新系统输出/麦克风电平采样的聚焦物理设备 ID。
+    pub fn set_meter_focus(&self, output_id: Option<String>, input_id: Option<String>) {
+        let _ = self.tx.send(SessionCmd::SetMeterFocus { output_id, input_id });
     }
 
     /// 活跃应用数。
@@ -458,6 +468,14 @@ fn session_thread(rx: Receiver<SessionCmd>, snap: Arc<Mutex<SessionSnapshot>>) {
             Ok(SessionCmd::MeterTick) => {
                 publish_meters(&snap, &mut mgr);
             }
+            Ok(SessionCmd::SetMeterFocus { output_id, input_id }) => {
+                if let Ok(m) = mgr.as_mut() {
+                    m.focus_output_id = output_id;
+                    m.focus_input_id = input_id;
+                    m.refresh_endpoint_meters();
+                }
+                publish_meters(&snap, &mut mgr);
+            }
             Ok(SessionCmd::SetVolume { hash, volume }) => {
                 if let Ok(m) = mgr.as_mut() {
                     m.set_volume(hash, volume);
@@ -537,22 +555,15 @@ fn publish_meters(snap: &Arc<Mutex<SessionSnapshot>>, mgr: &mut Result<SessionMa
     snap.lock().unwrap().meters = sample;
 }
 
-/// 激活一个默认端点的 meter 接口。
+/// 激活指定物理端点（或回退系统默认端点）的 meter 接口。
 ///
 /// # 参数
 ///
-/// `flow`：`eRender`（默认扬声器）或 `eCapture`（默认麦克风）。
-///
-/// # 为什么在刷新时才 Activate
-///
-/// `IMMDeviceEnumerator::GetDefaultAudioEndpoint` + `Activate` 各是一次 COM 调用，
-/// 放进 60Hz 采样热路径就是铁律 4 那类错误。这里只在秒级刷新时做，
-/// 结果缓存在 [`SessionManager`]，采样时只读标量。
-///
-/// 失败（无设备 / 设备不支持 meter）返回 `None` 并把原因追加到 `errors`，
-/// **不让上层把"读不到"误当成"静音"**。
-fn activate_default_endpoint_meter(
+/// * `flow`：`eRender`（输出）或 `eCapture`（麦克风）。
+/// * `target_id`：用户聚焦的物理端点 ID；为空或激活失败时自动回退系统默认端点。
+fn activate_endpoint_meter(
     flow: windows::Win32::Media::Audio::EDataFlow,
+    target_id: Option<&str>,
     errors: &mut Vec<String>,
 ) -> Option<IAudioMeterInformation> {
     use windows::Win32::Media::Audio::{IMMDevice, MMDeviceEnumerator};
@@ -570,6 +581,14 @@ fn activate_default_endpoint_meter(
                     return None;
                 }
             };
+        if let Some(id) = target_id.filter(|s| !s.trim().is_empty()) {
+            let wide: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+            if let Ok(dev) = enumerator.GetDevice(PCWSTR::from_raw(wide.as_ptr())) {
+                if let Ok(m) = dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) {
+                    return Some(m);
+                }
+            }
+        }
         let device: IMMDevice = match enumerator.GetDefaultAudioEndpoint(flow, eConsole) {
             Ok(d) => d,
             Err(e) => {
@@ -714,8 +733,11 @@ pub struct SessionManager {
     ///
     /// 端点 meter 同样**不能在 60Hz 里 Activate**（那是一次 COM 激活），
     /// 因此在 [`SessionManager::refresh`] 里一并建好，热路径只读。
+    /// 默认端点 meter 接口或用户选定焦点的接口，在 [`SessionManager::refresh`] 及焦点变更时重建。
     output_meter: Option<IAudioMeterInformation>,
     mic_meter: Option<IAudioMeterInformation>,
+    focus_output_id: Option<String>,
+    focus_input_id: Option<String>,
     /// 端点 meter 的建立结果（给 UI/报告说明为什么是 0，**不静默**）
     meter_error: Option<String>,
     /// 各通道的平滑器（会话 hash 分槽 + 两个默认端点）
@@ -736,6 +758,8 @@ impl SessionManager {
             last_refresh_us: 0,
             output_meter: None,
             mic_meter: None,
+            focus_output_id: None,
+            focus_input_id: None,
             meter_error: None,
             smoothers: PeakSmoothers::new(PEAK_DECAY),
         };
@@ -800,8 +824,16 @@ impl SessionManager {
     /// 失败时记进 `meter_error`，UI/报告据此说明原因而不是显示"正常但为 0"。
     fn refresh_endpoint_meters(&mut self) {
         let mut errors: Vec<String> = Vec::new();
-        self.output_meter = activate_default_endpoint_meter(eRender, &mut errors);
-        self.mic_meter = activate_default_endpoint_meter(eCapture, &mut errors);
+        self.output_meter = activate_endpoint_meter(
+            eRender,
+            self.focus_output_id.as_deref(),
+            &mut errors,
+        );
+        self.mic_meter = activate_endpoint_meter(
+            eCapture,
+            self.focus_input_id.as_deref(),
+            &mut errors,
+        );
         self.meter_error = if errors.is_empty() {
             None
         } else {

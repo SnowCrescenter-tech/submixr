@@ -548,6 +548,16 @@ fn set_popover_height(app: tauri::AppHandle, height: f64) {
     window::set_popover_height(&app, height);
 }
 
+/// 切换系统级电平采样所聚焦的输出 / 麦克风物理端点（`None` 表示回退系统默认设备）。
+#[tauri::command]
+fn set_meter_focus(
+    state: tauri::State<'_, Arc<AppState>>,
+    output_id: Option<String>,
+    input_id: Option<String>,
+) {
+    state.sessions.set_meter_focus(output_id, input_id);
+}
+
 /// 展开/收起抽屉（180ms）。
 #[tauri::command]
 fn toggle_drawer(app: tauri::AppHandle) -> bool {
@@ -2792,6 +2802,7 @@ fn main() {
             close_workspace,
             minimize_workspace,
             set_popover_height,
+            set_meter_focus,
             toggle_drawer,
             get_system_theme,
             list_devices,

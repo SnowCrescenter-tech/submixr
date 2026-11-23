@@ -219,6 +219,8 @@ export const api = {
   closeWorkspace: () => invoke<void>("close_workspace"),
   minimizeWorkspace: () => invoke<void>("minimize_workspace"),
   setPopoverHeight: (height: number) => invoke<void>("set_popover_height", { height }),
+  setMeterFocus: (outputId: string | null, inputId: string | null) =>
+    invoke<void>("set_meter_focus", { outputId, inputId }),
   toggleDrawer: () => invoke<boolean>("toggle_drawer"),
   /** 读取操作系统应用主题（AppsUseLightTheme）："light" | "dark" */
   getSystemTheme: () => invoke<"light" | "dark">("get_system_theme"),

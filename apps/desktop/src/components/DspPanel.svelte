@@ -492,8 +492,7 @@
 <style>
   .dsp-card {
     padding: 12px 13px;
-    border: 1px solid var(--border-subtle);
-    border-top-color: var(--border-highlight);
+    border: none;
     border-radius: var(--radius-card);
     background: var(--surface-card);
     box-shadow: var(--shadow-card);
@@ -560,7 +559,7 @@
 
   .preset-chip {
     padding: 3px 10px;
-    border: 1px solid var(--border-subtle);
+    border: 1px solid transparent;
     border-radius: var(--radius-pill);
     background: var(--surface-inset);
     color: var(--text-secondary);
@@ -576,7 +575,6 @@
   .preset-chip:hover:not(:disabled) {
     background: var(--surface-inset-hover);
     color: var(--text-primary);
-    border-color: var(--border-default);
   }
   .preset-chip-active {
     background: var(--color-accent-soft);
@@ -616,7 +614,7 @@
 
   .eqapo-box {
     padding: 9px;
-    border: 1px solid var(--border-default);
+    border: none;
     border-radius: var(--radius-sm);
     background: var(--surface-inset);
   }

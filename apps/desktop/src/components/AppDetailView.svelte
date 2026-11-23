@@ -8,7 +8,7 @@
    */
   import { api } from "../lib/api";
   import type { AppRow, AppTargetStatus, MatrixStatus, PhysicalDevice } from "../lib/api";
-  import MeterBar from "./MeterBar.svelte";
+  import MeterSlider from "./MeterSlider.svelte";
   import DeviceIcon from "./icons/DeviceIcon.svelte";
   import { inferDeviceKind } from "./icons/deviceKind";
   import UiIcon from "./icons/UiIcon.svelte";
@@ -116,8 +116,7 @@
     }
   }
 
-  function onSessionVolInput(e: Event) {
-    const v = Number((e.currentTarget as HTMLInputElement).value);
+  function onSessionVolInput(v: number) {
     app.session_volume = v;
     void api.setSessionVolume(app.hash, v).then(() => onChanged());
   }
@@ -203,14 +202,14 @@
   <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-1">
     <!-- 状态/热插拔回退提示条 -->
     {#if app.pid === 0}
-      <div class="rounded-lg border px-3 py-2 text-[length:var(--text-xs)] leading-relaxed notice-warn notice-warn-text">
+      <div class="rounded-lg px-3 py-2 text-[length:var(--text-xs)] leading-relaxed notice-warn notice-warn-text">
         该进程以更高权限运行，Windows 禁止普通用户权限更改其音频端点。可以正常调节其应用会话音量，或以相同权限运行 Submixr。
       </div>
     {/if}
 
     {#if app.notice}
       <div
-        class="rounded-lg border px-3 py-2 text-[length:var(--text-xs)] leading-relaxed notice-warn notice-warn-text"
+        class="rounded-lg px-3 py-2 text-[length:var(--text-xs)] leading-relaxed notice-warn notice-warn-text"
         data-testid="detail-hotplug-notice"
       >
         {app.notice}
@@ -218,7 +217,7 @@
     {/if}
 
     {#if routeError}
-      <div class="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[length:var(--text-xs)] notice-danger notice-danger-text">
+      <div class="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[length:var(--text-xs)] notice-danger notice-danger-text">
         <span>{routeError}</span>
         {#if routeError.includes("通道")}
           <button type="button" class="btn btn-secondary btn-sm shrink-0" onclick={onGoEngineSettings}>
@@ -255,21 +254,17 @@
           <UiIcon name={app.session_muted ? "volume-off" : "volume-on"} size={13} />
         </button>
 
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.01"
-          value={app.session_muted ? 0 : app.session_volume}
-          oninput={onSessionVolInput}
-          class="rng min-w-0 flex-1"
-          aria-label="应用输入总音量"
-          data-testid="detail-session-volume"
-        />
-      </div>
-
-      <div class="mt-2" class:opacity-45={app.session_muted}>
-        <MeterBar source={{ session: app.hash }} />
+        <div class="min-w-0 flex-1">
+          <MeterSlider
+            source={{ session: app.hash }}
+            value={app.session_volume}
+            muted={app.session_muted}
+            tone="output"
+            ariaLabel="应用输入总音量"
+            testId="detail-session-volume"
+            onInput={onSessionVolInput}
+          />
+        </div>
       </div>
     </section>
 
