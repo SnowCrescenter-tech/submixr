@@ -13,6 +13,7 @@ import type {
   AppTargetStatus,
   DspSettings,
   EndpointItem,
+  HotkeyStatus,
   InstallerContext,
   InstallerProgressSnapshot,
   MatrixStatus,
@@ -22,6 +23,7 @@ import type {
   RestorePointResult,
   RouteResult,
   RouteSupport,
+  StartupStatus,
   SystemAudioSupport,
   UsbBootCheck,
 } from "./api";
@@ -377,6 +379,27 @@ let MOCK_SETTINGS: AppSettings = {
   eq_enabled: MOCK_DSP.eq_enabled,
   preamp_db: MOCK_DSP.preamp_db,
   band_gains: [...MOCK_DSP.band_gains],
+  startup_delay_secs: 0,
+  hotkey_mic_mute: "",
+  hotkey_out_mute: "",
+};
+
+let MOCK_STARTUP: StartupStatus = {
+  is_elevated: false,
+  autostart_enabled: false,
+  run_as_admin: false,
+  delay_secs: 0,
+  backend: "none",
+  exe_path: "C:\\Program Files\\Submixr\\submixr-desktop.exe",
+};
+
+let MOCK_HOTKEYS: HotkeyStatus = {
+  mic_mute: "",
+  out_mute: "",
+  mic_registered: false,
+  out_registered: false,
+  mic_error: null,
+  out_error: null,
 };
 
 const MOCK_PERF: PerfReport = {
@@ -477,6 +500,7 @@ if (typeof window !== "undefined") {
   if (drv === "1") mockInstallerDriverInstalled = true;
   const th = sp.get("theme");
   if (th === "light" || th === "dark") mockThemeParam = th;
+  if (sp.get("elevated") === "1") MOCK_STARTUP.is_elevated = true;
 }
 
 let mockFrameSeq = 0;
@@ -698,6 +722,43 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           { endpoint_id: PHYS_C_ID, label: PHYS_DEVICES[2].friendly_name, state: "running", error: null, feed_count: 2, fill_ratio: 0.49, buffer_latency_ms: bufferMs * 0.5, underflows: 0, overflows: 0 },
         ],
       } satisfies MatrixStatus);
+    }
+
+    case "get_startup_status":
+      return as({ ...MOCK_STARTUP });
+    case "set_startup_config": {
+      const enabled = Boolean(args?.enabled);
+      const admin = enabled && Boolean(args?.runAsAdmin);
+      const delay = [0, 15, 30].includes(Number(args?.delaySecs)) ? Number(args?.delaySecs) : 0;
+      MOCK_STARTUP = {
+        ...MOCK_STARTUP,
+        autostart_enabled: enabled,
+        run_as_admin: admin,
+        delay_secs: enabled ? delay : 0,
+        backend: !enabled ? "none" : admin ? "task_admin" : delay > 0 ? "task_user" : "registry",
+      };
+      MOCK_SETTINGS.startup_delay_secs = MOCK_STARTUP.delay_secs;
+      return as({ ...MOCK_STARTUP });
+    }
+    case "restart_as_admin":
+      MOCK_STARTUP = { ...MOCK_STARTUP, is_elevated: true };
+      return as(undefined);
+    case "get_hotkey_status":
+      return as({ ...MOCK_HOTKEYS });
+    case "set_hotkeys": {
+      const micMute = String(args?.micMute ?? "").trim();
+      const outMute = String(args?.outMute ?? "").trim();
+      MOCK_SETTINGS.hotkey_mic_mute = micMute;
+      MOCK_SETTINGS.hotkey_out_mute = outMute;
+      MOCK_HOTKEYS = {
+        mic_mute: micMute,
+        out_mute: outMute,
+        mic_registered: micMute.length > 0,
+        out_registered: outMute.length > 0,
+        mic_error: null,
+        out_error: null,
+      };
+      return as({ ...MOCK_HOTKEYS });
     }
 
     case "probe_route_support":

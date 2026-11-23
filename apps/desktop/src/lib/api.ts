@@ -120,6 +120,27 @@ export interface AppSettings {
   eq_enabled: boolean;
   preamp_db: number;
   band_gains: number[];
+  startup_delay_secs: number;
+  hotkey_mic_mute: string;
+  hotkey_out_mute: string;
+}
+
+export interface StartupStatus {
+  is_elevated: boolean;
+  autostart_enabled: boolean;
+  run_as_admin: boolean;
+  delay_secs: number;
+  backend: "task_admin" | "task_user" | "registry" | "none" | string;
+  exe_path: string;
+}
+
+export interface HotkeyStatus {
+  mic_mute: string;
+  out_mute: string;
+  mic_registered: boolean;
+  out_registered: boolean;
+  mic_error: string | null;
+  out_error: string | null;
 }
 
 export interface MatrixPhysicalOut {
@@ -257,6 +278,14 @@ export const api = {
   setEngineSettings: (bufferProfile: "low" | "balanced" | "stable", virtualCableCount: number) =>
     invoke<AppSettings>("set_engine_settings", { bufferProfile, virtualCableCount }),
   getMatrixStatus: () => invoke<MatrixStatus>("get_matrix_status"),
+  getStartupStatus: () => invoke<StartupStatus>("get_startup_status"),
+  setStartupConfig: (enabled: boolean, runAsAdmin: boolean, delaySecs: number) =>
+    invoke<StartupStatus>("set_startup_config", { enabled, runAsAdmin, delaySecs }),
+  restartAsAdmin: (tab?: "apps" | "settings") =>
+    invoke<void>("restart_as_admin", { tab: tab ?? "settings" }),
+  getHotkeyStatus: () => invoke<HotkeyStatus>("get_hotkey_status"),
+  setHotkeys: (micMute: string, outMute: string) =>
+    invoke<HotkeyStatus>("set_hotkeys", { micMute, outMute }),
 
   /** 端点级：只影响"原生那一份" */
   setSessionVolume: (hash: number, volume: number) =>

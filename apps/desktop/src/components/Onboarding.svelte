@@ -112,18 +112,15 @@
   <!-- 主体 -->
   <div class="mt-2.5 flex min-h-0 flex-1 flex-col">
     {#if step === 1}
-      <div class="card flex flex-col items-center px-3.5 py-3 text-center">
-        <BrandIcon variant={brandIcon} size={46} />
-        <h1 class="mt-2 text-[length:var(--text-md)] font-semibold" style:color="var(--text-primary)">
-          每个软件的声音，各自去往任意设备
+      <div class="card flex flex-col items-center px-3.5 py-2.5 text-center">
+        <BrandIcon variant={brandIcon} size={42} />
+        <h1 class="mt-1.5 text-[length:var(--text-md)] font-semibold" style:color="var(--text-primary)">
+          每个应用的音频，自由去往任意设备
         </h1>
-        <p class="mt-1 text-[length:var(--text-xs)] leading-relaxed" style:color="var(--text-secondary)">
-          Submixr 用极简托盘替换系统音量控制，并在后台为不同软件按需分发多台设备。
-        </p>
 
         <!-- 三款品牌图标即时对比选择 -->
         <div
-          class="mt-2.5 flex items-center justify-center gap-1.5"
+          class="mt-2 flex items-center justify-center gap-1.5"
           data-testid="onboarding-icon-variants"
         >
           {#each ICON_VARIANTS as opt (opt.id)}
@@ -141,19 +138,19 @@
         </div>
       </div>
 
-      <div class="mt-2.5 flex flex-col gap-1.5">
+      <div class="mt-2 flex flex-col gap-1.5">
         <div class="ob-item">
           <UiIcon name="sliders" size={14} class="mt-0.5 shrink-0 text-[var(--color-accent-text)]" />
           <div>
             <div class="ob-item-title">按应用自由组合多路输出</div>
-            <div class="ob-item-desc">例如应用 1 输出至 A+B，应用 2 同时输出至 B+C，互不干扰。</div>
+            <div class="ob-item-desc">不同应用独立输出到各自勾选的设备并分别调音。</div>
           </div>
         </div>
         <div class="ob-item">
           <UiIcon name="auto-heal" size={14} class="mt-0.5 shrink-0 text-[var(--color-success-text)]" />
           <div>
             <div class="ob-item-title">热插拔自动流转与默认回退</div>
-            <div class="ob-item-desc">部分设备断开保持在线设备出声；全部断开自动回退系统默认，插回即复原。</div>
+            <div class="ob-item-desc">断开保留其余出声，全部断开回退默认，重连自动恢复。</div>
           </div>
         </div>
       </div>

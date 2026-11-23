@@ -117,4 +117,14 @@
       color var(--dur-theme) var(--ease-apple),
       border-color var(--dur-fast) var(--ease-apple);
   }
+
+  /* 安装/卸载向导不使用毛玻璃，改用纯净底色搭配简约品牌 SVG 动画背景 */
+  .app-shell[data-view="installer"] {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background-image: none;
+    background-color: var(--installer-bg);
+    border-color: var(--installer-border);
+    border-top-color: var(--installer-border);
+  }
 </style>

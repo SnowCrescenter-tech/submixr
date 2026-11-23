@@ -1,0 +1,334 @@
+//! Windows 全局快捷键控制器（PRD §6.2，基于 Win32 `RegisterHotKey` + 阻塞 `GetMessageW` 零空闲 CPU）。
+//!
+//! 职责：
+//! - 注册/热更新两枚高需求全局静音快捷键：
+//!   1. `ID_MIC_MUTE`：一键切换默认物理麦克风静音
+//!   2. `ID_OUT_MUTE`：一键切换默认输出设备静音并同步系统托盘静音红叉状态
+//! - 严格诚实回报 `RegisterHotKey` 注册失败（例如被其他软件占用快捷键冲突）。
+
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY, WM_QUIT,
+};
+
+const ID_MIC_MUTE: i32 = 1;
+const ID_OUT_MUTE: i32 = 2;
+const WM_RELOAD_HOTKEYS: u32 = WM_APP + 42;
+
+/// 暴露给前端的全局快捷键实时状态。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+pub struct HotkeyStatusDto {
+    pub mic_mute: String,
+    pub out_mute: String,
+    pub mic_registered: bool,
+    pub out_registered: bool,
+    pub mic_error: Option<String>,
+    pub out_error: Option<String>,
+}
+
+/// 解析后的 Win32 快捷键定义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedHotkey {
+    pub modifiers: u32,
+    pub vk: u32,
+}
+
+/// 把用户配置的快捷键字符串（如 `"Ctrl+Shift+M"`、`"F9"`）解析为 Win32 参数。
+///
+/// 返回 `Ok(None)` 表示用户关闭了该快捷键（空串）。
+pub fn parse_hotkey(raw: &str) -> Result<Option<ParsedHotkey>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") || trimmed == "关闭" {
+        return Ok(None);
+    }
+
+    let mut modifiers = MOD_NOREPEAT.0;
+    let mut mod_count = 0u8;
+    let mut vk: Option<u32> = None;
+
+    for token in trimmed.split('+').map(str::trim).filter(|t| !t.is_empty()) {
+        let up = token.to_ascii_uppercase();
+        match up.as_str() {
+            "CTRL" | "CONTROL" => {
+                modifiers |= MOD_CONTROL.0;
+                mod_count += 1;
+            }
+            "ALT" => {
+                modifiers |= MOD_ALT.0;
+                mod_count += 1;
+            }
+            "SHIFT" => {
+                modifiers |= MOD_SHIFT.0;
+                mod_count += 1;
+            }
+            _ => {
+                if vk.is_some() {
+                    return Err(format!("快捷键「{trimmed}」包含多个主键"));
+                }
+                vk = Some(parse_vk(&up)?);
+            }
+        }
+    }
+
+    let key = vk.ok_or_else(|| format!("快捷键「{trimmed}」缺少有效按键"))?;
+    let is_fn_key = (0x70..=0x7B).contains(&key);
+    if mod_count == 0 && !is_fn_key {
+        return Err("字母或数字快捷键必须配合 Ctrl / Alt / Shift 组合使用".into());
+    }
+
+    Ok(Some(ParsedHotkey { modifiers, vk: key }))
+}
+
+fn parse_vk(up: &str) -> Result<u32, String> {
+    if up.len() == 1 {
+        let b = up.as_bytes()[0];
+        if b.is_ascii_uppercase() || b.is_ascii_digit() {
+            return Ok(u32::from(b));
+        }
+    }
+    if let Some(num) = up.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()) {
+        if (1..=12).contains(&num) {
+            return Ok(0x70 + (num - 1));
+        }
+    }
+    Err(format!("不支持的按键名：{up}"))
+}
+
+#[derive(Debug, Clone)]
+struct Desire {
+    mic_mute: String,
+    out_mute: String,
+}
+
+/// 跨线程全局快捷键管理器。
+pub struct HotkeyManager {
+    desire: Arc<Mutex<Desire>>,
+    status: Arc<Mutex<HotkeyStatusDto>>,
+    thread_id: Arc<Mutex<Option<u32>>>,
+}
+
+impl Default for HotkeyManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HotkeyManager {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            desire: Arc::new(Mutex::new(Desire {
+                mic_mute: String::new(),
+                out_mute: String::new(),
+            })),
+            status: Arc::new(Mutex::new(HotkeyStatusDto::default())),
+            thread_id: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// 启动专用 Win32 消息循环线程并完成初始快捷键注册（仅在应用桌面正常模式调用一次）。
+    pub fn start(
+        &self,
+        app: tauri::AppHandle,
+        initial_mic: &str,
+        initial_out: &str,
+    ) {
+        {
+            let mut d = self.desire.lock().unwrap();
+            d.mic_mute = initial_mic.trim().to_string();
+            d.out_mute = initial_out.trim().to_string();
+        }
+        {
+            let tid_guard = self.thread_id.lock().unwrap();
+            if tid_guard.is_some() {
+                drop(tid_guard);
+                let _ = self.update_hotkeys(initial_mic, initial_out);
+                return;
+            }
+            drop(tid_guard);
+        }
+
+        let desire = Arc::clone(&self.desire);
+        let status = Arc::clone(&self.status);
+        let thread_id_slot = Arc::clone(&self.thread_id);
+        let (tx, rx) = mpsc::channel::<()>();
+
+        let spawned = std::thread::Builder::new()
+            .name("submixr-hotkeys".into())
+            .spawn(move || unsafe {
+                let tid = GetCurrentThreadId();
+                let mut msg = MSG::default();
+                // 确保消息队列在本线程立即创建，避免 PostThreadMessage 丢失早期信号
+                let _ = PeekMessageW(&mut msg, Some(HWND::default()), 0, 0, PM_NOREMOVE);
+                *thread_id_slot.lock().unwrap() = Some(tid);
+
+                apply_on_thread(&desire, &status);
+                let _ = tx.send(());
+
+                while GetMessageW(&mut msg, Some(HWND::default()), 0, 0).as_bool() {
+                    if msg.message == WM_QUIT {
+                        break;
+                    }
+                    if msg.message == WM_RELOAD_HOTKEYS {
+                        apply_on_thread(&desire, &status);
+                    } else if msg.message == WM_HOTKEY {
+                        let id = msg.wParam.0 as i32;
+                        let app_handle = app.clone();
+                        std::thread::spawn(move || {
+                            handle_hotkey_trigger(&app_handle, id);
+                        });
+                    }
+                }
+
+                let _ = UnregisterHotKey(Some(HWND::default()), ID_MIC_MUTE);
+                let _ = UnregisterHotKey(Some(HWND::default()), ID_OUT_MUTE);
+            });
+
+        if spawned.is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(800));
+        }
+    }
+
+    /// 热更新快捷键并同步等待热键线程完成 Win32 重注册，返回真实注册结果。
+    pub fn update_hotkeys(&self, mic_mute: &str, out_mute: &str) -> Result<HotkeyStatusDto, String> {
+        let mic_norm = mic_mute.trim().to_string();
+        let out_norm = out_mute.trim().to_string();
+        // 先行静态校验，防止写入非法组合
+        let _ = parse_hotkey(&mic_norm)?;
+        let _ = parse_hotkey(&out_norm)?;
+        if !mic_norm.is_empty() && mic_norm.eq_ignore_ascii_case(&out_norm) {
+            return Err("麦克风静音与主输出静音不能设置为相同的快捷键".into());
+        }
+
+        {
+            let mut d = self.desire.lock().unwrap();
+            d.mic_mute = mic_norm;
+            d.out_mute = out_norm;
+        }
+
+        if let Some(tid) = *self.thread_id.lock().unwrap() {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_RELOAD_HOTKEYS, Default::default(), Default::default());
+            }
+            // 短等待热键线程处理完成消息并写回状态
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+
+        Ok(self.status())
+    }
+
+    /// 读取当前全局快捷键注册状态。
+    #[must_use]
+    pub fn status(&self) -> HotkeyStatusDto {
+        self.status.lock().unwrap().clone()
+    }
+}
+
+unsafe fn register_single(id: i32, raw: &str) -> (bool, Option<String>) {
+    let _ = UnregisterHotKey(Some(HWND::default()), id);
+    match parse_hotkey(raw) {
+        Ok(None) => (false, None),
+        Ok(Some(hk)) => {
+            if RegisterHotKey(
+                Some(HWND::default()),
+                id,
+                HOT_KEY_MODIFIERS(hk.modifiers),
+                hk.vk,
+            )
+            .is_ok()
+            {
+                (true, None)
+            } else {
+                (
+                    false,
+                    Some(format!("快捷键「{raw}」已被其他程序占用或不可用")),
+                )
+            }
+        }
+        Err(e) => (false, Some(e)),
+    }
+}
+
+unsafe fn apply_on_thread(desire: &Arc<Mutex<Desire>>, status: &Arc<Mutex<HotkeyStatusDto>>) {
+    let d = desire.lock().unwrap().clone();
+    let (mic_ok, mic_err) = register_single(ID_MIC_MUTE, &d.mic_mute);
+    let (out_ok, out_err) = register_single(ID_OUT_MUTE, &d.out_mute);
+
+    let mut st = status.lock().unwrap();
+    st.mic_mute = d.mic_mute;
+    st.out_mute = d.out_mute;
+    st.mic_registered = mic_ok;
+    st.out_registered = out_ok;
+    st.mic_error = mic_err;
+    st.out_error = out_err;
+}
+
+fn handle_hotkey_trigger(app: &tauri::AppHandle, id: i32) {
+    use std::sync::atomic::Ordering;
+    use tauri::{Emitter, Manager};
+
+    match id {
+        ID_MIC_MUTE => {
+            if let Some(ep) = crate::system_audio::get_default_capture() {
+                if let Ok(cur) = crate::system_audio::get_endpoint_mute(&ep) {
+                    if let Ok(next) = crate::system_audio::set_endpoint_mute(&ep, !cur) {
+                        let _ = app.emit("routes-updated", ());
+                        eprintln!("[hotkey] 麦克风静音状态已切换为 {next}");
+                    }
+                }
+            }
+        }
+        ID_OUT_MUTE => {
+            if let Some(ep) = crate::system_audio::get_default_render() {
+                if let Ok(cur) = crate::system_audio::get_endpoint_mute(&ep) {
+                    if let Ok(next) = crate::system_audio::set_endpoint_mute(&ep, !cur) {
+                        let st = app.state::<Arc<crate::AppState>>();
+                        st.default_out_muted.store(next, Ordering::SeqCst);
+                        crate::sync_tray_icon(app);
+                        let _ = app.emit("routes-updated", ());
+                        eprintln!("[hotkey] 主输出静音状态已切换为 {next}");
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_hotkey_handles_valid_and_disabled_inputs() {
+        assert_eq!(parse_hotkey("").unwrap(), None);
+        assert_eq!(parse_hotkey("  none ").unwrap(), None);
+        assert_eq!(parse_hotkey("关闭").unwrap(), None);
+
+        let hk1 = parse_hotkey("Ctrl+Shift+M").unwrap().expect("应解析成功");
+        assert_eq!(hk1.vk, u32::from(b'M'));
+        assert_ne!(hk1.modifiers & MOD_CONTROL.0, 0);
+        assert_ne!(hk1.modifiers & MOD_SHIFT.0, 0);
+        assert_ne!(hk1.modifiers & MOD_NOREPEAT.0, 0);
+
+        let hk_fn = parse_hotkey("f9").unwrap().expect("功能键可单独使用");
+        assert_eq!(hk_fn.vk, 0x78);
+    }
+
+    #[test]
+    fn parse_hotkey_rejects_unmodified_letter_or_multi_keys() {
+        assert!(parse_hotkey("M").is_err());
+        assert!(parse_hotkey("Ctrl+A+B").is_err());
+        assert!(parse_hotkey("Ctrl+Alt").is_err());
+    }
+}

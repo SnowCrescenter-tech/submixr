@@ -31,9 +31,11 @@ mod art_tokens;
 mod audio_engine;
 mod device_events;
 mod driver_status;
+mod hotkeys;
 mod installer_mode;
 mod virtual_audio;
 mod system_audio;
+mod system_startup;
 mod ipc;
 mod matrix_engine;
 mod policy;
@@ -195,6 +197,8 @@ pub struct AppState {
     tray_icon: Mutex<Option<tauri::tray::TrayIcon>>,
     /// 托盘图标状态缓存，仅在 (TrayState, TaskbarTheme) 变化时刷新 set_icon
     tray_cache: Mutex<Option<(art_tokens::TrayState, art_tokens::TaskbarTheme)>>,
+    /// 全局静音快捷键管理器
+    hotkey_mgr: hotkeys::HotkeyManager,
 }
 
 /// M5 DSP 设置（镜像到前端）。
@@ -854,6 +858,69 @@ fn get_matrix_status(state: tauri::State<'_, Arc<AppState>>) -> matrix_engine::M
         (mgr.cable_limit(), mgr.active_cable_count())
     };
     state.matrix_engine.status(limit, active)
+}
+
+/// 读取当前进程管理员权限态、开机自启动与计划任务延迟真实状态。
+#[tauri::command]
+fn get_startup_status() -> system_startup::StartupStatusDto {
+    system_startup::get_startup_status()
+}
+
+/// 应用开机自启动、管理员自启（免 UAC）与启动延迟配置，并读回真实系统状态。
+#[tauri::command]
+fn set_startup_config(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    enabled: bool,
+    run_as_admin: bool,
+    delay_secs: u32,
+) -> Result<system_startup::StartupStatusDto, String> {
+    let status = system_startup::apply_startup_config(enabled, run_as_admin, delay_secs)?;
+    {
+        let mut cfg = state.settings.lock().unwrap();
+        cfg.startup_delay_secs = status.delay_secs;
+        cfg.sanitize();
+        let _ = app_settings::save_settings_to(&app_settings::settings_path(), &cfg);
+    }
+    let _ = app.emit("settings-updated", ());
+    Ok(status)
+}
+
+/// 请求 UAC 提权以管理员身份重启 Submixr 主程序（允许控制管理员权限应用）。
+#[tauri::command]
+fn restart_as_admin(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
+    system_startup::spawn_elevated_relaunch(tab.as_deref())?;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        app.exit(0);
+    });
+    Ok(())
+}
+
+/// 读取全局静音快捷键当前注册状态。
+#[tauri::command]
+fn get_hotkey_status(state: tauri::State<'_, Arc<AppState>>) -> hotkeys::HotkeyStatusDto {
+    state.hotkey_mgr.status()
+}
+
+/// 更新并热注册全局静音快捷键，落盘设置并回传真实注册状态。
+#[tauri::command]
+fn set_hotkeys(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    mic_mute: String,
+    out_mute: String,
+) -> Result<hotkeys::HotkeyStatusDto, String> {
+    let status = state.hotkey_mgr.update_hotkeys(&mic_mute, &out_mute)?;
+    {
+        let mut cfg = state.settings.lock().unwrap();
+        cfg.hotkey_mic_mute = status.mic_mute.clone();
+        cfg.hotkey_out_mute = status.out_mute.clone();
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+    }
+    let _ = app.emit("settings-updated", ());
+    Ok(status)
 }
 
 /// 枚举系统物理输出设备。
@@ -2656,6 +2723,30 @@ fn main() {
         return;
     }
 
+    // 提权助手子命令：静默创建/删除管理员计划任务后立即退出
+    if let Some(startup_cli) = system_startup::parse_apply_startup_cli(&args) {
+        let code = system_startup::run_apply_startup_cli(&startup_cli);
+        std::process::exit(code);
+    }
+
+    // 提权重启交接：等待旧实例完全退出释放资源
+    if let Some(pid) = args
+        .iter()
+        .position(|a| a == "--wait-pid")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse::<u32>().ok())
+    {
+        system_startup::wait_for_pid_exit(pid, 4_000);
+    }
+
+    let open_on_launch: Option<&'static str> = if args.iter().any(|a| a == "--open-settings") {
+        Some("settings")
+    } else if args.iter().any(|a| a == "--open-apps") {
+        Some("apps")
+    } else {
+        None
+    };
+
     let auto_mode: Option<String> = args
         .iter()
         .position(|a| a == "--auto")
@@ -2788,6 +2879,8 @@ fn main() {
     let initial_cable_limit = loaded_settings.virtual_cable_count;
     let initial_buffer_ms = loaded_settings.buffer_ms();
     let initial_onboarding_done = loaded_settings.onboarding_completed;
+    let initial_mic_hotkey = loaded_settings.hotkey_mic_mute.clone();
+    let initial_out_hotkey = loaded_settings.hotkey_out_mute.clone();
     let initial_dsp = DspSettings::from_app_settings(&loaded_settings);
     let loaded_routes =
         app_routing::AppRouteManager::load_from(&app_routing::routes_path(), initial_cable_limit);
@@ -2824,6 +2917,11 @@ fn main() {
             set_apps_view_mode,
             set_engine_settings,
             get_matrix_status,
+            get_startup_status,
+            set_startup_config,
+            restart_as_admin,
+            get_hotkey_status,
+            set_hotkeys,
             refresh_sessions,
             onboarding_begin,
             onboarding_step,
@@ -2896,9 +2994,16 @@ fn main() {
             default_out_muted: AtomicBool::new(false),
             tray_icon: Mutex::new(None),
             tray_cache: Mutex::new(None),
+            hotkey_mgr: hotkeys::HotkeyManager::new(),
         }))
         .setup(move |app| {
             let handle = app.handle().clone();
+            {
+                let st_hk = app.state::<Arc<AppState>>();
+                st_hk
+                    .hotkey_mgr
+                    .start(handle.clone(), &initial_mic_hotkey, &initial_out_hotkey);
+            }
 
             // 采样初始系统默认输出静音态并保留托盘句柄，供四态按需切换使用
             if let Some(def_out) = system_audio::get_default_render() {
@@ -2911,7 +3016,7 @@ fn main() {
 
             // ---- 托盘菜单 ----
             let show_i = MenuItem::with_id(app, "show", "显示音量面板", true, None::<&str>)?;
-            let apps_i = MenuItem::with_id(app, "apps", "应用声音设置", true, None::<&str>)?;
+            let apps_i = MenuItem::with_id(app, "apps", "多媒体控制", true, None::<&str>)?;
             let settings_i = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
             let hidden_i = MenuItem::with_id(app, "hide", "隐藏全部窗口", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
@@ -3158,7 +3263,12 @@ fn main() {
             //
             // `--no-warmup` 跳过这段（用于隔离"启动时 show 一次"是否会让
             // WebView2 合成器持续工作，从而抬高常驻 CPU）。
-            if args_skip_warmup { return Ok(()); }
+            if args_skip_warmup {
+                if let Some(tab) = open_on_launch {
+                    window::open_workspace(&handle, tab);
+                }
+                return Ok(());
+            }
             //
             // 时序坑（实测）：窗口 `visible:false` 时 WebView2 **尚未创建 DOM**，
             // 此时 `eval` 注入的首帧探针会落在 about:blank 上、随导航被清掉，
@@ -3214,6 +3324,9 @@ fn main() {
 
                 // 进入常驻态（关键：hide 前先停 rAF）
                 window::hide_popover(&h2);
+                if let Some(tab) = open_on_launch {
+                    window::open_workspace(&h2, tab);
+                }
                 if verbose {
                     eprintln!(
                         "[perf] show()={:?} 冷启动首帧={}ms 进程启动→常驻={:?}",

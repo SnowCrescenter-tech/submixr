@@ -53,12 +53,15 @@
     eq_enabled: false,
     preamp_db: 0,
     band_gains: new Array(10).fill(0),
+    startup_delay_secs: 0,
+    hotkey_mic_mute: "",
+    hotkey_out_mute: "",
   });
   let matrixStatus = $state<MatrixStatus | null>(null);
   let virtualStatus = $state<VirtualAudioStatus | null>(null);
   let loading = $state(false);
   let selectedExe = $state<string | null>(null);
-  let settingsSection = $state<SettingsSection>("denoise");
+  let settingsSection = $state<SettingsSection>("general");
 
   let theme = $state<ResolvedTheme>("dark");
   let brandIcon = $state<BrandIconVariant>("dark");
@@ -111,7 +114,12 @@
       const viewModeParam = p.get("appsView");
       const detailParam = p.get("detail");
       const secParam = p.get("section");
-      if (secParam === "engine" || secParam === "appearance" || secParam === "denoise") {
+      if (
+        secParam === "general" ||
+        secParam === "engine" ||
+        secParam === "appearance" ||
+        secParam === "denoise"
+      ) {
         settingsSection = secParam;
       }
       if (viewModeParam === "grid" || viewModeParam === "list") {

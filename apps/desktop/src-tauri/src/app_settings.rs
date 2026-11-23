@@ -38,6 +38,16 @@ fn default_band_gains() -> Vec<f32> {
     vec![0.0; 10]
 }
 
+/// 合法化启动延迟（秒）：仅允许 0 / 15 / 30 秒，就近归整。
+#[must_use]
+pub fn normalize_delay_secs(secs: u32) -> u32 {
+    match secs {
+        0..=7 => 0,
+        8..=22 => 15,
+        _ => 30,
+    }
+}
+
 /// 持久化设置载体。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppSettings {
@@ -74,6 +84,15 @@ pub struct AppSettings {
     /// 10 段 EQ 增益（dB，-24.0..=24.0）。
     #[serde(default = "default_band_gains")]
     pub band_gains: Vec<f32>,
+    /// 开机延迟启动秒数（0 / 15 / 30）。
+    #[serde(default)]
+    pub startup_delay_secs: u32,
+    /// 全局一键静音麦克风快捷键（空串表示关闭）。
+    #[serde(default)]
+    pub hotkey_mic_mute: String,
+    /// 全局一键静音主输出快捷键（空串表示关闭）。
+    #[serde(default)]
+    pub hotkey_out_mute: String,
 }
 
 impl Default for AppSettings {
@@ -90,6 +109,9 @@ impl Default for AppSettings {
             eq_enabled: false,
             preamp_db: 0.0,
             band_gains: default_band_gains(),
+            startup_delay_secs: 0,
+            hotkey_mic_mute: String::new(),
+            hotkey_out_mute: String::new(),
         }
     }
 }
@@ -134,6 +156,9 @@ impl AppSettings {
                 *g = if g.is_nan() { 0.0 } else { g.clamp(-24.0, 24.0) };
             }
         }
+        self.startup_delay_secs = normalize_delay_secs(self.startup_delay_secs);
+        self.hotkey_mic_mute = self.hotkey_mic_mute.trim().to_string();
+        self.hotkey_out_mute = self.hotkey_out_mute.trim().to_string();
     }
 
     /// 把缓冲档位名映射到目标缓冲毫秒数。
@@ -233,6 +258,9 @@ mod tests {
             eq_enabled: true,
             preamp_db: -50.0,
             band_gains: vec![30.0, -30.0],
+            startup_delay_secs: 18,
+            hotkey_mic_mute: " Ctrl+Shift+M ".into(),
+            hotkey_out_mute: "".into(),
         };
         s.sanitize();
         assert_eq!(s.apps_view_mode, "list");
@@ -246,6 +274,8 @@ mod tests {
         assert_eq!(s.band_gains.len(), 10);
         assert!((s.band_gains[0] - 24.0).abs() < 1e-6);
         assert!((s.band_gains[1] + 24.0).abs() < 1e-6);
+        assert_eq!(s.startup_delay_secs, 15);
+        assert_eq!(s.hotkey_mic_mute, "Ctrl+Shift+M");
     }
 
     #[test]

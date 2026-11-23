@@ -202,8 +202,8 @@
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex min-w-0 items-center gap-2">
           <UiIcon name="sparkles" size={14} class="text-[var(--color-accent-text)]" />
-          <span class="dsp-card-title">AI 降噪引擎</span>
-          <span class="chip chip-neutral">RNNoise 48kHz · 10ms 帧长</span>
+          <span class="dsp-card-title">AI 降噪</span>
+          <span class="chip chip-neutral">RNNoise 48kHz</span>
           {#if settings.denoise_enabled}
             <span class="chip chip-success">运行中</span>
           {:else}
@@ -223,9 +223,9 @@
 
       <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <!-- 降噪强度 -->
-        <div class="rounded-lg px-3 py-2" style:background="var(--surface-inset)">
+        <div class="rounded-lg px-3 py-2.5" style:background="var(--surface-inset)">
           <div class="flex items-center justify-between gap-2">
-            <span class="dsp-label">降噪混度</span>
+            <span class="dsp-label">降噪强度</span>
             <span bind:this={mixValueEl} class="dsp-value tnum">
               {settings.denoise_mix}%
             </span>
@@ -238,16 +238,15 @@
             disabled={!settings.denoise_enabled}
             oninput={onMixInput}
             onchange={onMixChange}
-            class="rng mt-2 w-full"
-            aria-label="降噪混度"
+            class="rng mt-2.5 w-full"
+            aria-label="降噪强度"
           />
-          <p class="dsp-hint mt-1.5">0% 保留原声，100% 完全抑制稳态底噪。</p>
         </div>
 
         <!-- VAD 语音门控阈值 -->
-        <div class="rounded-lg px-3 py-2" style:background="var(--surface-inset)">
+        <div class="rounded-lg px-3 py-2.5" style:background="var(--surface-inset)">
           <div class="flex items-center justify-between gap-2">
-            <span class="dsp-label">VAD 语音门控阈值</span>
+            <span class="dsp-label">语音门控 (VAD)</span>
             <span bind:this={vadValueEl} class="dsp-value tnum">
               {settings.vad_threshold <= 0.001 ? "关闭" : `${Math.round(settings.vad_threshold * 100)}%`}
             </span>
@@ -261,16 +260,15 @@
             disabled={!settings.denoise_enabled}
             oninput={onVadInput}
             onchange={onVadChange}
-            class="rng mt-2 w-full"
-            aria-label="VAD 语音门控阈值"
+            class="rng mt-2.5 w-full"
+            aria-label="语音门控阈值"
           />
-          <p class="dsp-hint mt-1.5">高于此概率才放行麦克风，防止键盘敲击或空房间杂音误触发。</p>
         </div>
 
         <!-- 门控最大衰减 -->
-        <div class="rounded-lg px-3 py-2" style:background="var(--surface-inset)">
+        <div class="rounded-lg px-3 py-2.5" style:background="var(--surface-inset)">
           <div class="flex items-center justify-between gap-2">
-            <span class="dsp-label">门控静音衰减深度</span>
+            <span class="dsp-label">静音衰减</span>
             <span bind:this={attenValueEl} class="dsp-value tnum">
               {Math.round(settings.max_attenuation_db)} dB
             </span>
@@ -284,16 +282,15 @@
             disabled={!settings.denoise_enabled || settings.vad_threshold <= 0.001}
             oninput={onAttenInput}
             onchange={onAttenChange}
-            class="rng mt-2 w-full"
-            aria-label="门控最大衰减 dB"
+            class="rng mt-2.5 w-full"
+            aria-label="静音衰减 dB"
           />
-          <p class="dsp-hint mt-1.5">无人说话时压低背景音量，建议 18–26 dB 保留自然呼吸感。</p>
         </div>
 
         <!-- 实时 VAD 语音活动度与帧处理状态 -->
-        <div class="flex flex-col justify-between rounded-lg px-3 py-2" style:background="var(--surface-inset)">
+        <div class="flex flex-col justify-between rounded-lg px-3 py-2.5" style:background="var(--surface-inset)">
           <div class="flex items-center justify-between gap-2">
-            <span class="dsp-label">实时语音活动度 (VAD)</span>
+            <span class="dsp-label">实时语音检测</span>
             <span class="dsp-value tnum">
               {micStatus ? `${Math.round(micStatus.last_vad * 100)}%` : "0%"}
             </span>
@@ -316,14 +313,14 @@
           <div class="mt-1.5 text-[length:var(--text-2xs)]">
             {#if settings.denoise_enabled && micStatus?.running}
               <span class="tnum" style:color="var(--color-success-text)">
-                已处理 {micStatus.denoise_frames} 帧 · 延迟 ≈ 10 ms
+                延迟 ≈ 10 ms
               </span>
             {:else if settings.denoise_enabled && micStatus && !micStatus.running}
               <span style:color="var(--color-warning-text)">
                 {micStatus.reason ?? "麦克风链路未启动"}
               </span>
             {:else}
-              <span style:color="var(--text-tertiary)">关闭时零 CPU / 零延迟直通</span>
+              <span style:color="var(--text-tertiary)">关闭时零延迟直通</span>
             {/if}
           </div>
         </div>
@@ -335,7 +332,7 @@
       <div class="flex items-center justify-between gap-2">
         <div class="flex min-w-0 items-center gap-2">
           <UiIcon name="sliders" size={14} class="text-[var(--color-info-text)]" />
-          <span class="dsp-card-title">麦克风 10 段参数均衡器</span>
+          <span class="dsp-card-title">10 段均衡器</span>
           {#if settings.eq_enabled}
             <span class="chip chip-success">已开启</span>
           {:else}
@@ -518,19 +515,13 @@
     color: var(--text-primary);
   }
 
-  .dsp-hint {
-    font-size: var(--text-2xs);
-    line-height: var(--leading-normal);
-    color: var(--text-tertiary);
-  }
-
   .dsp-freq {
-    font-size: 9px;
+    font-size: 10.5px;
     color: var(--text-tertiary);
   }
 
   .dsp-db {
-    font-size: 9px;
+    font-size: 10.5px;
     line-height: 1;
     color: var(--text-secondary);
   }

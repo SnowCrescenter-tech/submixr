@@ -121,9 +121,9 @@
   async function syncPopoverHeight() {
     await tick();
     if (!rootPanelEl || BROWSER_MOCK) return;
-    let needed = 420;
+    let needed = 440;
     if (showOnboarding) {
-      needed = Math.max(380, rootPanelEl.scrollHeight + 4);
+      needed = Math.max(410, rootPanelEl.scrollHeight + 8);
     } else if (headerEl && mainEl && footerEl) {
       // 将卡片内容自然高度 + 上下边距完整计入窗口尺寸，常规态杜绝垂直滚动条
       const h =
@@ -133,7 +133,7 @@
         38;
       needed = Math.ceil(h);
     }
-    const target = Math.max(340, Math.min(560, needed));
+    const target = Math.max(360, Math.min(560, needed));
     void api.setPopoverHeight(target);
   }
 
@@ -438,7 +438,7 @@
 
       <!-- 卡片 1：音频输出（支持先预览调音，再点「设为默认」切换系统默认输出） -->
       <section class="card p-3" data-testid="popover-output-card">
-        <div class="mb-2 flex items-center justify-between gap-2">
+        <div class="mb-2 flex h-7 items-center justify-between gap-2">
           <div class="flex min-w-0 items-center gap-1.5">
             <UiIcon name="volume-on" size={14} class="text-[var(--color-accent-text)]" />
             <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
@@ -448,9 +448,7 @@
 
           <button
             type="button"
-            class={selectedOutIsSystemDefault
-              ? "chip chip-accent cursor-default"
-              : "btn btn-primary btn-sm h-6 px-2.5"}
+            class="default-action-btn {selectedOutIsSystemDefault ? 'is-default' : 'is-action'}"
             disabled={!selectedOutId || selectedOutIsSystemDefault || busy}
             data-testid="btn-set-default-out"
             onclick={onConfirmSetDefaultOut}
@@ -459,7 +457,7 @@
               : "将该设备设为 Windows 系统默认输出设备"}
           >
             {#if selectedOutIsSystemDefault}
-              <UiIcon name="check" size={10} />
+              <UiIcon name="check" size={11} />
               <span>当前默认</span>
             {:else}
               <span>设为默认</span>
@@ -503,7 +501,7 @@
             />
           </div>
 
-          <span class="tnum w-9 shrink-0 text-right text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
+          <span class="tnum w-10 shrink-0 text-right text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
             {outMuted ? "静音" : `${Math.round(outVolume * 100)}%`}
           </span>
         </div>
@@ -511,7 +509,7 @@
 
       <!-- 卡片 2：麦克风输入与集成 AI 降噪开关 -->
       <section class="card p-3" data-testid="popover-mic-card">
-        <div class="mb-2 flex items-center justify-between gap-2">
+        <div class="mb-2 flex h-7 items-center justify-between gap-2">
           <div class="flex min-w-0 items-center gap-1.5">
             <UiIcon name="mic-on" size={14} class="text-[var(--color-info-text)]" />
             <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
@@ -574,7 +572,7 @@
             />
           </div>
 
-          <span class="tnum w-9 shrink-0 text-right text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
+          <span class="tnum w-10 shrink-0 text-right text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
             {inMuted ? "静音" : `${Math.round(inVolume * 100)}%`}
           </span>
         </div>
@@ -645,5 +643,54 @@
   .mute-active {
     background: var(--color-danger-soft);
     color: var(--color-danger-text);
+  }
+
+  /* 严格锁定「当前默认」与「设为默认」同一 26px 高度与盒子模型，消除切换设备时的布局跳变 */
+  .default-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    font-family: var(--font-sans);
+    font-size: var(--text-2xs);
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    box-sizing: border-box;
+    transition:
+      background-color var(--dur-fast) var(--ease-apple),
+      color var(--dur-fast) var(--ease-apple),
+      transform var(--dur-instant) ease-out;
+  }
+
+  .default-action-btn.is-default {
+    background: var(--color-accent-soft);
+    color: var(--color-accent-text);
+    cursor: default;
+  }
+
+  .default-action-btn.is-action {
+    background: var(--color-accent-fill);
+    color: var(--text-on-accent);
+    cursor: pointer;
+  }
+  .default-action-btn.is-action:hover:not(:disabled) {
+    background: var(--color-accent-fill-hover);
+  }
+  .default-action-btn.is-action:active:not(:disabled) {
+    background: var(--color-accent-fill-pressed);
+    transform: scale(0.97);
+  }
+  .default-action-btn.is-action:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .default-action-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
   }
 </style>

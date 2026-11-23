@@ -202,8 +202,15 @@
   <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-1">
     <!-- 状态/热插拔回退提示条 -->
     {#if app.pid === 0}
-      <div class="rounded-lg px-3 py-2 text-[length:var(--text-xs)] leading-relaxed notice-warn notice-warn-text">
-        该进程以更高权限运行，Windows 禁止普通用户权限更改其音频端点。可以正常调节其应用会话音量，或以相同权限运行 Submixr。
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-[length:var(--text-xs)] notice-warn notice-warn-text">
+        <span>该应用以管理员权限运行，切换其输出设备需要以管理员权限启动 Submixr</span>
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm shrink-0"
+          onclick={() => void api.restartAsAdmin("apps")}
+        >
+          以管理员重启
+        </button>
       </div>
     {/if}
 
@@ -227,17 +234,12 @@
       </div>
     {/if}
 
-    <!-- 1. 应用输入总音量（决定应用向输出口输送的原始响度） -->
-    <section class="card p-3">
+    <!-- 1. 应用音量 -->
+    <section class="card p-3.5">
       <div class="flex items-center justify-between gap-2">
-        <div>
-          <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-            应用输入音量（会话总响度）
-          </h3>
-          <p class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-            决定该应用送入后续所有选定输出设备的基础音量大小
-          </p>
-        </div>
+        <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+          应用音量
+        </h3>
         <span class="tnum text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
           {app.session_muted ? "已静音" : `${Math.round(app.session_volume * 100)}%`}
         </span>
@@ -269,20 +271,15 @@
     </section>
 
     <!-- 2. 勾选任意输出设备 & 独立分路输出音量 -->
-    <section class="card p-3">
+    <section class="card p-3.5">
       <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-            自定义输出设备（可多选独立出声）
-          </h3>
-          <p class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-            勾选多台设备将自动分配独占虚拟通道并发混音；设备断开时保留配置，全部离线时自动回退系统默认。
-          </p>
-        </div>
+        <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+          输出设备
+        </h3>
 
         {#if matrixStatus}
           <span class="tnum chip chip-neutral">
-            多路通道 {matrixStatus.active_cables}/{matrixStatus.total_cables}
+            通道 {matrixStatus.active_cables} / {matrixStatus.total_cables}
           </span>
         {/if}
       </div>
@@ -335,7 +332,7 @@
               >
                 <div class="flex items-center gap-2.5">
                   <span class="w-16 shrink-0 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-                    设备输出音量
+                    分路音量
                   </span>
                   <input
                     type="range"
@@ -348,14 +345,14 @@
                     class="rng min-w-0 flex-1"
                     aria-label="{dev.label} 独立输出音量"
                   />
-                  <span class="tnum w-9 shrink-0 text-right text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
+                  <span class="tnum w-10 shrink-0 text-right text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
                     {Math.round(dev.gain * 100)}%
                   </span>
                 </div>
 
                 <div class="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
                   <span class="tnum">
-                    实际最终响度：{effectivePct}%（输入 × 输出）
+                    实际输出：{effectivePct}%
                   </span>
 
                   {#if app.desired_targets.length >= 2}

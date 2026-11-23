@@ -1,11 +1,11 @@
 <script lang="ts">
   /**
-   * 现代自制安装 / 卸载向导（680×520 无边框液态玻璃窗体，深浅主题自适应）。
+   * 现代自制安装 / 卸载向导（720×540 无边框窗体，无毛玻璃，搭简约品牌 SVG 动画背景）。
    *
-   * 彻底解决旧版 NSIS 向导的三处痛点：
-   * 1. 页面散乱与高 DPI 挤占 -> 清晰 4 步结构，底栏固定操作栏，关键确认区免滚动一屏可见
-   * 2. USB 断开确认框藏在角落无法勾选 -> 仅在开启驱动安装/卸载时展开醒目风险卡与整行可点复选框
-   * 3. 后台全异步流式进度（不弹黑框），安装完毕以标准非提权身份拉起主程序
+   * 设计要点：
+   * 1. 去多层嵌套边框：header / footer 零硬分割线，主区用纯净无框悬浮面，信息清晰呼吸感强
+   * 2. 放大可读字号：正文 13.5px，主标题 22px，关键操作与确认区一目了然
+   * 3. 精简流程让安装更省心：欢迎（带安全预检与可收起许可） -> 选项（带一屏完整可见的 USB 重连确认） -> 进度 -> 完成
    */
   import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
@@ -24,6 +24,7 @@
     type ResolvedTheme,
     type BrandIconVariant,
   } from "../lib/theme";
+  import InstallerBackdrop from "./InstallerBackdrop.svelte";
   import BrandIcon from "./icons/BrandIcon.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
 
@@ -47,8 +48,7 @@
   // 预检与许可
   let usbCheckLoading = $state(true);
   let usbCheck = $state<UsbBootCheck | null>(null);
-  let showUsbDetails = $state(false);
-  let showLicenseNotes = $state(false);
+  let showLegalDetails = $state(false);
 
   // 安装选项
   let installStep = $state<InstallStep>(1);
@@ -71,7 +71,6 @@
   let stepTitle = $state("准备中…");
   let currentMsg = $state("正在准备环境…");
   let logs = $state<string[]>([]);
-  let showLogs = $state(false);
   let finishError = $state<string | null>(null);
   let finishWarning = $state<string | null>(null);
   let finalDriverInstalled = $state(false);
@@ -83,6 +82,8 @@
     (ctx.mode === "install" && installStep === 3) ||
       (ctx.mode === "uninstall" && uninstallStep === 2),
   );
+  const currentStepIndex = $derived(ctx.mode === "install" ? installStep : uninstallStep);
+  const totalSteps = $derived(ctx.mode === "install" ? 4 : 3);
   const usbBootBlocked = $derived(usbCheck !== null && usbCheck.status !== "ok");
   const canStartInstall = $derived(
     !usbBootBlocked &&
@@ -154,7 +155,7 @@
     }
   }
 
-  // 双保险轮询兜底：即便事件信道在极端环境被延迟/阻断，也能每 350ms 从后端同步最新进度与日志
+  // 双保险轮询兜底：每 350ms 从后端同步最新进度与日志
   $effect(() => {
     if (BROWSER_MOCK || !isRunning) return;
     let alive = true;
@@ -194,17 +195,17 @@
             installStep = n as InstallStep;
             if (n === 3) {
               percent = 74;
-              stepTitle = "正在安装虚拟音频驱动";
-              currentMsg = "正在核对驱动 SHA256 与微软 WHQL 数字签名…";
+              stepTitle = "正在部署虚拟音频驱动";
+              currentMsg = "校验微软 WHQL 数字签名并挂载虚拟声卡…";
               logs = [
                 "[10%] 停止运行中的 Submixr 主程序…",
-                "[30%] 已部署应用程序与驱动验签包",
-                "[55%] 已注册开始菜单快捷方式与 64 位卸载条目",
-                "[74%] 校验 usbip2_ude.cat / usbip2_filter.cat 通过，正在执行 pnputil",
+                "[32%] 已复制程序文件与驱动验证包",
+                "[58%] 已注册开始菜单快捷方式与卸载条目",
+                "[74%] 校验 usbip2_ude.cat / usbip2_filter.cat 通过",
               ];
             } else if (n === 4) {
               percent = 100;
-              stepTitle = "安装已完成";
+              stepTitle = "安装完成";
               finalDriverInstalled = true;
             }
           } else if (info.mode === "uninstall" && n >= 1 && n <= 3) {
@@ -224,7 +225,7 @@
         usbCheck = {
           status: "unknown",
           exit_code: 2,
-          summary: `无法完成启动盘预检：${String(e)}`,
+          summary: `无法完成启动盘检测：${String(e)}`,
           details: [],
         };
       } finally {
@@ -238,9 +239,7 @@
         pushProgressEvent(ev.payload);
       })
         .then((fn) => (unlisten = fn))
-        .catch((err) => {
-          console.warn("[installer] 实时事件监听初始化失败，自动切入状态轮询：", err);
-        });
+        .catch(() => {});
     }
     return () => unlisten?.();
   });
@@ -266,12 +265,12 @@
         ? [
             { kind: "running", percent: 25, step_title: "正在复制程序文件", message: `写入目标目录 ${installDir}`, driver_installed: null, warning: null },
             { kind: "running", percent: 60, step_title: "正在配置快捷方式", message: "创建开始菜单与桌面快捷方式…", driver_installed: null, warning: null },
-            { kind: "running", percent: 85, step_title: installDriver ? "正在安装虚拟音频驱动" : "收尾配置", message: installDriver ? "Microsoft WHQL 签名验证通过，挂载完成" : "已跳过虚拟驱动", driver_installed: installDriver, warning: null },
-            { kind: "done", percent: 100, step_title: "安装已完成", message: "Submixr 已成功安装并就绪。", driver_installed: installDriver, warning: null },
+            { kind: "running", percent: 85, step_title: installDriver ? "正在部署虚拟音频驱动" : "收尾配置", message: installDriver ? "Microsoft WHQL 签名验证通过，挂载完成" : "已跳过虚拟驱动", driver_installed: installDriver, warning: null },
+            { kind: "done", percent: 100, step_title: "安装完成", message: "Submixr 已准备就绪。", driver_installed: installDriver, warning: null },
           ]
         : [
-            { kind: "running", percent: 45, step_title: "正在清理组件与快捷方式", message: "移除快捷方式与系统卸载记录…", driver_installed: null, warning: null },
-            { kind: "done", percent: 100, step_title: "卸载已完成", message: "Submixr 已从当前计算机移除。", driver_installed: false, warning: null },
+            { kind: "running", percent: 45, step_title: "正在移除组件与快捷方式", message: "清理快捷方式、自启项与卸载注册表…", driver_installed: null, warning: null },
+            { kind: "done", percent: 100, step_title: "卸载完成", message: "Submixr 已从当前计算机移除。", driver_installed: false, warning: null },
           ];
     steps.forEach((ev, idx) => {
       setTimeout(() => pushProgressEvent(ev), (idx + 1) * 260);
@@ -287,7 +286,7 @@
     lastProgressSeq = 0;
     percent = 4;
     stepTitle = "正在初始化安装任务";
-    currentMsg = "校验目标路径与权限状态…";
+    currentMsg = "准备安装环境…";
     installStep = 3;
 
     try {
@@ -313,7 +312,7 @@
     lastProgressSeq = 0;
     percent = 6;
     stepTitle = "正在初始化卸载任务";
-    currentMsg = "准备停止运行实例…";
+    currentMsg = "停止运行中的程序实例…";
     uninstallStep = 2;
 
     try {
@@ -330,25 +329,28 @@
   }
 </script>
 
-<div class="flex h-full w-full flex-col overflow-hidden select-none" data-testid="installer-wizard">
-  <!-- 顶部无边框拖拽标题栏 -->
+<div class="relative flex h-full w-full flex-col overflow-hidden select-none" data-testid="installer-wizard">
+  <InstallerBackdrop {theme} active={isRunning} />
+
+  <!-- 顶部无边框拖拽标题栏与步骤胶囊 -->
   <header
-    class="flex h-11 shrink-0 items-center justify-between gap-3 border-b px-4"
-    style:border-color="var(--border-subtle)"
+    class="relative z-10 flex h-12 shrink-0 items-center justify-between gap-3 px-6"
     data-tauri-drag-region
   >
-    <div class="flex items-center gap-2.5" data-tauri-drag-region>
-      <BrandIcon variant={brandIcon} size={20} />
-      <span class="text-[length:var(--text-sm)] font-semibold tracking-tight" style:color="var(--text-primary)">
-        Submixr {ctx.version} {ctx.mode === "uninstall" ? "卸载向导" : "安装向导"}
+    <div class="flex items-center gap-3" data-tauri-drag-region>
+      <BrandIcon variant={brandIcon} size={22} />
+      <span class="text-[length:var(--text-base)] font-semibold tracking-tight" style:color="var(--text-primary)">
+        Submixr
       </span>
-      <span class="chip chip-neutral tnum">
-        {#if ctx.mode === "install"}
-          步骤 {installStep} / 4
-        {:else}
-          步骤 {uninstallStep} / 3
-        {/if}
-      </span>
+      <div class="flex items-center gap-1.5 pl-1" aria-label="向导进度">
+        {#each Array.from({ length: totalSteps }, (_, i) => i + 1) as stepNum (stepNum)}
+          <span
+            class="wiz-step-dot"
+            class:wiz-step-done={stepNum < currentStepIndex}
+            class:wiz-step-now={stepNum === currentStepIndex}
+          ></span>
+        {/each}
+      </div>
     </div>
 
     <div class="flex items-center gap-1">
@@ -384,44 +386,38 @@
     </div>
   </header>
 
-  <!-- 中部主体内容区 -->
-  <main class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+  <!-- 中部主体（单层无边框容器浮于 SVG 背景之上） -->
+  <main class="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-2">
     {#if ctx.mode === "install"}
       {#if installStep === 1}
-        <!-- 安装第 1 步：欢迎 + USB 启动预检 + 第三方许可 -->
-        <div class="flex flex-col gap-3" data-testid="installer-step-welcome">
-          <section class="card flex items-center gap-4 px-4 py-3.5">
-            <BrandIcon variant={brandIcon} size={52} />
+        <!-- 安装第 1 步：简洁欢迎与系统盘预检 -->
+        <div class="flex flex-1 flex-col justify-center gap-5" data-testid="installer-step-welcome">
+          <div class="flex items-center gap-5 px-1">
+            <BrandIcon variant={brandIcon} size={64} />
             <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <h1 class="text-[length:var(--text-lg)] font-semibold tracking-tight" style:color="var(--text-primary)">
-                  欢迎使用 Submixr
-                </h1>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <h1 class="wiz-hero-title">安装 Submixr</h1>
+                <span class="chip chip-neutral tnum">v{ctx.version}</span>
                 {#if ctx.existing_version}
-                  <span class="chip chip-accent">检测到已安装 v{ctx.existing_version}（将平滑覆盖升级）</span>
+                  <span class="chip chip-accent">升级自 v{ctx.existing_version}</span>
                 {/if}
               </div>
-              <p class="mt-1 text-[length:var(--text-xs)] leading-relaxed" style:color="var(--text-secondary)">
-                以极简托盘替代系统常规音量面板，支持为每个应用自由指定多台输出设备、独立分路音量，并在拔插耳机或蓝牙断连时自动流转与回退。
+              <p class="mt-2 text-[length:var(--text-base)]" style:color="var(--text-secondary)">
+                为每个应用自由指定多台音频设备，拔插自动流转。
               </p>
             </div>
-          </section>
+          </div>
 
-          <!-- USB 启动安全预检卡 -->
           <section
-            class="rounded-xl border px-3.5 py-2.5 {usbCheckLoading
-              ? 'border-[var(--border-subtle)] bg-[var(--surface-card)]'
-              : usbCheck?.status === 'ok'
-                ? 'notice-ok'
-                : 'notice-danger'}"
+            class="wiz-surface flex flex-col gap-3 p-4 {usbCheck && !usbCheckLoading && usbCheck.status !== 'ok' ? 'notice-danger' : ''}"
             data-testid="installer-usb-guard-card"
           >
-            <div class="flex items-start justify-between gap-2">
-              <div class="flex items-start gap-2.5">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex min-w-0 items-center gap-3">
                 <UiIcon
                   name={usbCheckLoading || usbCheck?.status === "ok" ? "shield-check" : "warning"}
-                  size={16}
-                  class="mt-0.5 shrink-0 {usbCheckLoading
+                  size={18}
+                  class="shrink-0 {usbCheckLoading
                     ? 'text-[var(--text-secondary)]'
                     : usbCheck?.status === 'ok'
                       ? 'notice-ok-text'
@@ -429,97 +425,62 @@
                 />
                 <div class="min-w-0">
                   <div
-                    class="text-[length:var(--text-xs)] font-semibold {usbCheckLoading
+                    class="text-[length:var(--text-sm)] font-semibold {usbCheckLoading
                       ? 'text-[var(--text-primary)]'
                       : usbCheck?.status === 'ok'
                         ? 'notice-ok-text'
                         : 'notice-danger-text'}"
                   >
                     {usbCheckLoading
-                      ? "正在执行系统盘安全预检…"
+                      ? "正在检查系统磁盘环境…"
                       : usbCheck?.status === "ok"
-                        ? "启动介质安全检测通过"
-                        : "安装已阻止：系统盘安全风险（Issue #201 防护）"}
+                        ? "启动介质检查通过，可安全安装"
+                        : "安装已阻止：不支持 USB 启动系统"}
                   </div>
-                  <p class="mt-0.5 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-secondary)">
-                    {usbCheckLoading
-                      ? "检查系统是否运行在 USB / Windows To Go 设备上，防止安装驱动引起引导失败。"
-                      : usbCheck?.summary}
-                  </p>
+                  {#if !usbCheckLoading && usbCheck?.status !== "ok"}
+                    <p class="mt-0.5 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+                      {usbCheck?.summary}
+                    </p>
+                  {/if}
                 </div>
               </div>
 
-              {#if usbCheck && usbCheck.details.length > 0}
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-sm shrink-0"
-                  onclick={() => (showUsbDetails = !showUsbDetails)}
-                >
-                  {showUsbDetails ? "收起明细" : "检测明细"}
-                </button>
-              {/if}
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm shrink-0"
+                onclick={() => (showLegalDetails = !showLegalDetails)}
+              >
+                <span>{showLegalDetails ? "收起明细" : "许可与明细"}</span>
+              </button>
             </div>
 
-            {#if showUsbDetails && usbCheck}
-              <pre
-                class="mt-2 max-h-24 overflow-y-auto rounded-lg p-2 font-mono text-[10px] leading-snug"
-                style:background="var(--surface-inset)"
-                style:color="var(--text-secondary)"
-              >{usbCheck.details.join("\n")}</pre>
-            {/if}
-          </section>
-
-          <!-- 可展开的第三方版权声明与签名说明 -->
-          <section class="card px-3.5 py-2.5">
-            <button
-              type="button"
-              class="flex w-full items-center justify-between text-left"
-              onclick={() => (showLicenseNotes = !showLicenseNotes)}
-            >
-              <div>
-                <div class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-                  许可协议与数字签名说明（GPL-3.0 / BSD-2-Clause）
-                </div>
-                <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-                  含 usbip-win2 WHQL 签名驱动与版权声明；点击可展开完整版权行
-                </div>
-              </div>
-              <UiIcon name={showLicenseNotes ? "chevron-up" : "chevron-down"} size={14} class="text-[var(--text-tertiary)]" />
-            </button>
-
-            {#if showLicenseNotes}
-              <div
-                class="mt-2.5 flex flex-col gap-1.5 border-t pt-2.5 text-[length:var(--text-2xs)] leading-relaxed"
-                style:border-color="var(--border-subtle)"
-                style:color="var(--text-secondary)"
-              >
-                <div class="font-mono">usbip-win2 Copyright (c) 2022-2026 Vadym Hrynchyshyn &lt;vadimgrn@gmail.com&gt;</div>
-                <div class="font-mono">Virtual Cables Copyright (c) 2026 Tarek Wasfy and AI</div>
-                <div>
-                  Submixr 主程序本体采用 GPL-3.0 协议开源分发；所包含的虚拟声卡驱动未经修改并带有微软 WHQL 官方硬件签名，二者签名状态相互独立。
+            {#if showLegalDetails}
+              <div class="wiz-soft-box flex flex-col gap-1.5 p-3 text-[length:var(--text-xs)] leading-relaxed" style:color="var(--text-secondary)">
+                {#if usbCheck?.details && usbCheck.details.length > 0}
+                  <div class="font-mono text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+                    {usbCheck.details.join(" · ")}
+                  </div>
+                {/if}
+                <div>主程序基于 GPL-3.0 开源分发；随附 usbip-win2 虚拟音频驱动具备微软 WHQL 硬件签名。</div>
+                <div class="font-mono text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+                  usbip-win2 Copyright (c) 2022-2026 Vadym Hrynchyshyn | Virtual Cables (c) 2026 Tarek Wasfy
                 </div>
               </div>
             {/if}
           </section>
         </div>
       {:else if installStep === 2}
-        <!-- 安装第 2 步：路径、驱动组件与清晰可见的 USB 瞬断确认 -->
-        <div class="flex flex-col gap-2.5" data-testid="installer-step-options">
-          <!-- 安装位置 -->
-          <section class="card p-3">
-            <div class="mb-1.5 flex items-center justify-between">
-              <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-                目标安装文件夹
+        <!-- 安装第 2 步：极简配置卡片 + 醒目 USB 重连确认（零嵌套边框，一屏完整可见） -->
+        <div class="flex flex-1 flex-col justify-center gap-3.5" data-testid="installer-step-options">
+          <section class="wiz-surface flex flex-col gap-3 p-4">
+            <div class="flex items-center gap-3">
+              <span class="w-20 shrink-0 text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+                安装位置
               </span>
-              <span class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-                建议保留系统盘默认目录
-              </span>
-            </div>
-            <div class="flex items-center gap-2">
               <input
                 bind:value={installDir}
                 type="text"
-                class="inpx flex-1"
+                class="inpx flex-1 text-[length:var(--text-xs)]"
                 aria-label="安装路径"
                 data-testid="installer-dir-input"
               />
@@ -529,31 +490,23 @@
                 onclick={pickFolder}
                 data-testid="installer-browse-btn"
               >
-                <UiIcon name="folder" size={13} />
+                <UiIcon name="folder" size={14} />
                 <span>浏览…</span>
               </button>
             </div>
-          </section>
 
-          <!-- 组件开关 -->
-          <section class="card flex flex-col px-3 py-1">
-            <div class="flex items-center justify-between gap-3 border-b py-2" style:border-color="var(--border-subtle)">
-              <div class="min-w-0">
-                <div class="flex items-center gap-1.5">
-                  <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-                    安装虚拟音频支持（usbip-win2 驱动）
-                  </span>
-                  {#if ctx.driver_installed}
-                    <span class="chip chip-success">本机已检测</span>
-                  {:else if !ctx.driver_payload_available}
-                    <span class="chip chip-warning">未附带驱动包</span>
-                  {:else}
-                    <span class="chip chip-accent">推荐</span>
-                  {/if}
-                </div>
-                <p class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-                  开启后支持单应用多设备同播与麦克风 AI 降噪；关闭仅使用单应用设备切换与音量控制。
-                </p>
+            <div class="flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5" style:background="var(--installer-surface-soft)">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+                  安装虚拟音频支持
+                </span>
+                {#if ctx.driver_installed}
+                  <span class="chip chip-success">已检测</span>
+                {:else if !ctx.driver_payload_available}
+                  <span class="chip chip-warning">缺失驱动</span>
+                {:else}
+                  <span class="chip chip-accent">多设备同播与降噪必需</span>
+                {/if}
               </div>
               <button
                 type="button"
@@ -570,9 +523,9 @@
               ></button>
             </div>
 
-            <div class="flex items-center justify-between gap-3 py-2" style:border-color="var(--border-subtle)">
-              <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
-                在桌面创建 Submixr 快捷方式
+            <div class="flex items-center justify-between gap-3 px-1">
+              <span class="text-[length:var(--text-sm)] font-medium" style:color="var(--text-primary)">
+                创建桌面快捷方式
               </span>
               <button
                 type="button"
@@ -585,23 +538,17 @@
             </div>
           </section>
 
-          <!-- USB 瞬断显眼提示与大热区复选框（仅当选择安装驱动时展示，无需滚动即完整可见） -->
           {#if installDriver}
             <section
-              class="rounded-xl border p-3 notice-warn"
+              class="wiz-surface flex flex-col gap-3 p-4 notice-warn"
               data-testid="installer-risk-card"
             >
-              <div class="flex items-start justify-between gap-2">
-                <div class="flex items-start gap-2">
-                  <UiIcon name="warning" size={16} class="mt-0.5 shrink-0 notice-warn-text" />
-                  <div>
-                    <div class="text-[length:var(--text-xs)] font-semibold notice-warn-text">
-                      安装驱动期间所有 USB 设备将短暂断开重连
-                    </div>
-                    <p class="mt-0.5 text-[length:var(--text-2xs)] leading-snug" style:color="var(--text-secondary)">
-                      usbip-win2 会重启 USB 3.0 Hub：鼠标、键盘、USB 声卡与移动硬盘将短暂失联数秒后自动恢复。请勿在游戏、通话或传输大文件时执行。
-                    </p>
-                  </div>
+              <div class="flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5">
+                  <UiIcon name="warning" size={18} class="shrink-0 notice-warn-text" />
+                  <span class="text-[length:var(--text-sm)] font-semibold notice-warn-text">
+                    安装驱动期间 USB 设备将短暂重连数秒，请避开游戏与通话
+                  </span>
                 </div>
 
                 <button
@@ -611,23 +558,21 @@
                   data-testid="installer-restore-point-btn"
                   onclick={handleRestorePoint}
                 >
-                  {restoreBusy ? "创建中…" : "创建系统恢复点"}
+                  {restoreBusy ? "创建中…" : "创建还原点"}
                 </button>
               </div>
 
               {#if restoreResult}
                 <div
-                  class="mt-1.5 text-[length:var(--text-2xs)] font-medium {restoreResult.ok ? 'notice-ok-text' : 'notice-warn-text'}"
+                  class="text-[length:var(--text-xs)] font-medium {restoreResult.ok ? 'notice-ok-text' : 'notice-warn-text'}"
                 >
                   {restoreResult.message}
                 </div>
               {/if}
 
-              <!-- 整行可点的独立确认框，彻底避免“看不到/点不中” -->
               <label
-                class="mt-2.5 flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 transition-colors"
-                style:background="var(--surface-card)"
-                style:border-color={riskAcknowledged ? "var(--color-accent)" : "var(--border-strong)"}
+                class="flex cursor-pointer items-center gap-3 rounded-xl px-3.5 py-2.5 transition-colors"
+                style:background={riskAcknowledged ? "var(--color-accent-soft)" : "var(--installer-surface)"}
                 data-testid="installer-risk-checkbox-row"
               >
                 <input
@@ -636,62 +581,62 @@
                   bind:checked={riskAcknowledged}
                   data-testid="installer-risk-checkbox"
                 />
-                <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-                  我已了解上述 USB 短暂断开风险，并确认当前未在进行重要操作
+                <span class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+                  我已了解上述 USB 短暂断开风险，确认开始安装
                 </span>
               </label>
             </section>
           {/if}
 
           {#if submitError}
-            <div class="rounded-lg border px-3 py-2 text-[length:var(--text-xs)] notice-danger notice-danger-text">
+            <div class="rounded-xl px-4 py-2.5 text-[length:var(--text-xs)] notice-danger notice-danger-text">
               {submitError}
             </div>
           {/if}
         </div>
       {:else if installStep === 3}
-        <!-- 安装第 3 步：后台流式进度 -->
-        <div class="flex h-full flex-col gap-3" data-testid="installer-step-progress">
-          <section class="card p-4">
-            <div class="flex items-center justify-between gap-2">
+        <!-- 安装第 3 步：流畅进度展示与单层日志卡 -->
+        <div class="flex min-h-0 flex-1 flex-col gap-3.5 py-1" data-testid="installer-step-progress">
+          <section class="wiz-surface p-5">
+            <div class="flex items-center justify-between gap-3">
               <span class="text-[length:var(--text-md)] font-semibold" style:color="var(--text-primary)">
                 {stepTitle}
               </span>
-              <span class="tnum text-[length:var(--text-md)] font-semibold" style:color="var(--color-accent-text)">
+              <span class="tnum text-[length:var(--text-lg)] font-bold" style:color="var(--color-accent-text)">
                 {percent}%
               </span>
             </div>
 
-            <div class="progress-track mt-3">
+            <div class="progress-track mt-3.5">
               <div class="progress-fill" style:width={`${percent}%`}></div>
             </div>
 
-            <p class="mt-2.5 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+            <p class="mt-3 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
               {currentMsg}
             </p>
           </section>
 
-          <section class="card flex min-h-0 flex-1 flex-col overflow-hidden p-3">
+          <section class="wiz-surface flex min-h-0 flex-1 flex-col overflow-hidden p-4">
             <div class="mb-2 flex items-center justify-between">
-              <div class="flex items-center gap-1.5">
-                <UiIcon name="terminal" size={13} class="text-[var(--text-tertiary)]" />
+              <div class="flex items-center gap-2">
+                <UiIcon name="terminal" size={14} class="text-[var(--text-tertiary)]" />
                 <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-secondary)">
-                  实时安装日志
+                  安装详情
                 </span>
               </div>
               <span class="tnum text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-                {logs.length} 条记录
+                {logs.length} 条
               </span>
             </div>
 
             <div
               bind:this={logBoxEl}
-              class="min-h-0 flex-1 overflow-y-auto rounded-lg p-2.5 font-mono text-[11px] leading-relaxed"
-              style:background="var(--surface-inset)"
+              class="min-h-0 flex-1 overflow-y-auto rounded-lg p-3 font-mono text-[12px] leading-relaxed"
+              style:background="var(--installer-surface-soft)"
               style:color="var(--text-secondary)"
             >
               {#if logs.length === 0}
-                <div style:color="var(--text-tertiary)">等待后台工作线程输出…</div>
+                <div style:color="var(--text-tertiary)">正在启动安装工作线程…</div>
               {:else}
                 {#each logs as line, i (i)}
                   <div class="break-all">{line}</div>
@@ -701,47 +646,37 @@
           </section>
         </div>
       {:else}
-        <!-- 安装第 4 步：完成结果页 -->
-        <div class="flex flex-col gap-3" data-testid="installer-step-done">
-          <section class="card p-4">
-            <div class="flex items-start gap-3">
+        <!-- 安装第 4 步：完成页 -->
+        <div class="flex flex-1 flex-col justify-center gap-4" data-testid="installer-step-done">
+          <section class="wiz-surface p-5">
+            <div class="flex items-center gap-4">
               <div
-                class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full {finishError
+                class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full {finishError
                   ? 'notice-danger notice-danger-text'
                   : 'notice-ok notice-ok-text'}"
               >
-                <UiIcon name={finishError ? "warning" : "check"} size={20} />
+                <UiIcon name={finishError ? "warning" : "check"} size={24} />
               </div>
               <div class="min-w-0 flex-1">
-                <h2 class="text-[length:var(--text-lg)] font-semibold" style:color="var(--text-primary)">
+                <h2 class="wiz-hero-title">
                   {finishError ? "安装未能完成" : "Submixr 安装完成"}
                 </h2>
-                <p class="mt-1 text-[length:var(--text-xs)] leading-relaxed" style:color="var(--text-secondary)">
-                  {#if finishError}
-                    {finishError}
-                  {:else}
-                    已成功安装到 {installDir}，程序将以系统托盘极简控制面板常驻运行。
-                  {/if}
+                <p class="mt-1 text-[length:var(--text-sm)]" style:color="var(--text-secondary)">
+                  {finishError ?? `已安装至 ${installDir}`}
                 </p>
               </div>
             </div>
 
             {#if !finishError}
-              <div class="mt-3 grid grid-cols-2 gap-2.5">
-                <div class="rounded-lg px-3 py-2" style:background="var(--surface-inset)">
-                  <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">主程序与路由组件</div>
-                  <div class="mt-0.5 text-[length:var(--text-xs)] font-semibold notice-ok-text">
-                    就绪（含 64 位注册表卸载入口）
-                  </div>
+              <div class="mt-4 grid grid-cols-2 gap-3">
+                <div class="rounded-xl px-3.5 py-2.5" style:background="var(--installer-surface-soft)">
+                  <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">主程序</div>
+                  <div class="mt-0.5 text-[length:var(--text-sm)] font-semibold notice-ok-text">已就绪</div>
                 </div>
-                <div class="rounded-lg px-3 py-2" style:background="var(--surface-inset)">
-                  <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">虚拟音频多路支持</div>
-                  <div
-                    class="mt-0.5 text-[length:var(--text-xs)] font-semibold {finalDriverInstalled
-                      ? 'notice-ok-text'
-                      : 'notice-warn-text'}"
-                  >
-                    {finalDriverInstalled ? "已安装并激活" : "未安装（仅单设备控音可用）"}
+                <div class="rounded-xl px-3.5 py-2.5" style:background="var(--installer-surface-soft)">
+                  <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">虚拟音频驱动</div>
+                  <div class="mt-0.5 text-[length:var(--text-sm)] font-semibold {finalDriverInstalled ? 'notice-ok-text' : 'notice-warn-text'}">
+                    {finalDriverInstalled ? "已激活" : "未安装"}
                   </div>
                 </div>
               </div>
@@ -749,19 +684,16 @@
           </section>
 
           {#if finishWarning}
-            <div class="rounded-xl border px-3.5 py-2.5 text-[length:var(--text-xs)] leading-relaxed notice-warn notice-warn-text">
+            <div class="wiz-surface px-4 py-3 text-[length:var(--text-xs)] notice-warn notice-warn-text">
               {finishWarning}
             </div>
           {/if}
 
           {#if !finishError}
-            <label
-              class="card flex cursor-pointer items-center gap-2.5 px-3.5 py-2.5"
-              style:border-color="var(--border-default)"
-            >
+            <label class="wiz-surface flex cursor-pointer items-center gap-3 px-4 py-3">
               <input type="checkbox" class="cbx" bind:checked={launchAfterInstall} />
-              <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
-                立即启动 Submixr（标准用户权限启动，支持跨所有桌面软件控音）
+              <span class="text-[length:var(--text-sm)] font-medium" style:color="var(--text-primary)">
+                立即启动 Submixr（托盘常驻）
               </span>
             </label>
           {/if}
@@ -770,26 +702,19 @@
     {:else}
       <!-- 卸载模式（3 步） -->
       {#if uninstallStep === 1}
-        <div class="flex flex-col gap-3" data-testid="installer-uninstall-options">
-          <section class="card p-3.5">
-            <div class="text-[length:var(--text-md)] font-semibold" style:color="var(--text-primary)">
-              准备卸载 Submixr {ctx.version}
-            </div>
+        <div class="flex flex-1 flex-col justify-center gap-4" data-testid="installer-uninstall-options">
+          <div class="px-1">
+            <h1 class="wiz-hero-title">卸载 Submixr {ctx.version}</h1>
             <p class="mt-1 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
-              目标安装路径：{ctx.default_install_dir}
+              位置：{ctx.default_install_dir}
             </p>
-          </section>
+          </div>
 
-          <section class="card flex flex-col px-3.5 py-1">
-            <div class="flex items-center justify-between gap-3 border-b py-2.5" style:border-color="var(--border-subtle)">
-              <div>
-                <div class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-                  同时卸载 usbip-win2 虚拟音频驱动
-                </div>
-                <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-                  仅移除本应用并保留驱动时，不会触发 USB 设备断开；卸载驱动则会触发 USB 瞬断一次。
-                </div>
-              </div>
+          <section class="wiz-surface flex flex-col gap-2.5 p-4">
+            <div class="flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5" style:background="var(--installer-surface-soft)">
+              <span class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+                同时卸载 usbip-win2 虚拟音频驱动
+              </span>
               <button
                 type="button"
                 class="swx swx-lg swx-glow"
@@ -804,15 +729,10 @@
               ></button>
             </div>
 
-            <div class="flex items-center justify-between gap-3 py-2.5" style:border-color="var(--border-subtle)">
-              <div>
-                <div class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-                  清除个人配置（路由记忆、均衡器与通道偏好）
-                </div>
-                <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-                  默认保留配置以便重装后延续习惯；开启后将彻底移除 %APPDATA%\Submixr 目录。
-                </div>
-              </div>
+            <div class="flex items-center justify-between gap-3 px-1">
+              <span class="text-[length:var(--text-sm)] font-medium" style:color="var(--text-primary)">
+                清除个人配置（路由记忆与均衡器参数）
+              </span>
               <button
                 type="button"
                 class="swx"
@@ -825,58 +745,52 @@
           </section>
 
           {#if uninstallDriver}
-            <section class="rounded-xl border p-3 notice-warn" data-testid="uninstall-risk-card">
-              <div class="flex items-start gap-2">
-                <UiIcon name="warning" size={16} class="mt-0.5 shrink-0 notice-warn-text" />
-                <div>
-                  <div class="text-[length:var(--text-xs)] font-semibold notice-warn-text">
-                    卸载驱动将导致 USB 设备短暂断开重连
-                  </div>
-                  <p class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-secondary)">
-                    建议在空闲时执行，请勿在语音通话、录制或拷贝文件途中卸载驱动。
-                  </p>
-                </div>
+            <section class="wiz-surface flex flex-col gap-3 p-4 notice-warn" data-testid="uninstall-risk-card">
+              <div class="flex items-center gap-2.5">
+                <UiIcon name="warning" size={18} class="shrink-0 notice-warn-text" />
+                <span class="text-[length:var(--text-sm)] font-semibold notice-warn-text">
+                  卸载驱动会导致 USB 设备短暂重连数秒，请勿在通话或传输中使用
+                </span>
               </div>
 
               <label
-                class="mt-2.5 flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2"
-                style:background="var(--surface-card)"
-                style:border-color={uninstallRiskAck ? "var(--color-accent)" : "var(--border-strong)"}
+                class="flex cursor-pointer items-center gap-3 rounded-xl px-3.5 py-2.5 transition-colors"
+                style:background={uninstallRiskAck ? "var(--color-accent-soft)" : "var(--installer-surface)"}
               >
                 <input type="checkbox" class="cbx" bind:checked={uninstallRiskAck} />
-                <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-                  我确认要一并卸载虚拟音频驱动并知晓 USB 会短暂断开
+                <span class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+                  我确认一并卸载虚拟音频驱动
                 </span>
               </label>
             </section>
           {/if}
 
           {#if submitError}
-            <div class="rounded-lg border px-3 py-2 text-[length:var(--text-xs)] notice-danger notice-danger-text">
+            <div class="rounded-xl px-4 py-2.5 text-[length:var(--text-xs)] notice-danger notice-danger-text">
               {submitError}
             </div>
           {/if}
         </div>
       {:else if uninstallStep === 2}
-        <div class="flex h-full flex-col gap-3">
-          <section class="card p-4">
+        <div class="flex min-h-0 flex-1 flex-col gap-3.5 py-2">
+          <section class="wiz-surface p-5">
             <div class="flex items-center justify-between gap-2">
               <span class="text-[length:var(--text-md)] font-semibold" style:color="var(--text-primary)">
                 {stepTitle}
               </span>
-              <span class="tnum text-[length:var(--text-md)] font-semibold" style:color="var(--color-accent-text)">
+              <span class="tnum text-[length:var(--text-lg)] font-bold" style:color="var(--color-accent-text)">
                 {percent}%
               </span>
             </div>
-            <div class="progress-track mt-3">
+            <div class="progress-track mt-3.5">
               <div class="progress-fill" style:width={`${percent}%`}></div>
             </div>
-            <p class="mt-2.5 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+            <p class="mt-3 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
               {currentMsg}
             </p>
           </section>
-          {#if logs.length > 0 || showLogs}
-            <section class="card min-h-0 flex-1 overflow-y-auto p-3 font-mono text-[11px]" style:color="var(--text-secondary)">
+          {#if logs.length > 0}
+            <section class="wiz-surface min-h-0 flex-1 overflow-y-auto p-4 font-mono text-[12px]" style:color="var(--text-secondary)">
               {#each logs as line, i (i)}
                 <div class="break-all">{line}</div>
               {/each}
@@ -884,17 +798,17 @@
           {/if}
         </div>
       {:else}
-        <div class="flex flex-col gap-3">
-          <section class="card p-4">
-            <h2 class="text-[length:var(--text-lg)] font-semibold" style:color="var(--text-primary)">
+        <div class="flex flex-1 flex-col justify-center gap-4">
+          <section class="wiz-surface p-5">
+            <h2 class="wiz-hero-title">
               {finishError ? "卸载遇到异常" : "Submixr 已卸载"}
             </h2>
-            <p class="mt-1 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+            <p class="mt-1.5 text-[length:var(--text-sm)]" style:color="var(--text-secondary)">
               {finishError ?? currentMsg}
             </p>
           </section>
           {#if finishWarning}
-            <div class="rounded-xl border px-3.5 py-2.5 text-[length:var(--text-xs)] notice-warn notice-warn-text">
+            <div class="wiz-surface px-4 py-3 text-[length:var(--text-xs)] notice-warn notice-warn-text">
               {finishWarning}
             </div>
           {/if}
@@ -903,10 +817,9 @@
     {/if}
   </main>
 
-  <!-- 底部固定操作栏（永远不会掉出视口） -->
+  <!-- 底部无边框悬浮操作栏 -->
   <footer
-    class="flex shrink-0 items-center justify-between gap-3 border-t px-5 py-2.5"
-    style:border-color="var(--border-subtle)"
+    class="relative z-10 flex shrink-0 items-center justify-between gap-3 px-6 py-4"
     data-testid="installer-footer"
   >
     {#if ctx.mode === "install"}
@@ -914,10 +827,10 @@
         <button type="button" class="btn btn-secondary" onclick={() => api.installerClose()}>
           取消
         </button>
-        <div class="flex items-center gap-2.5">
+        <div class="flex items-center gap-3">
           {#if usbBootBlocked}
-            <span class="text-[length:var(--text-2xs)] notice-danger-text">
-              {usbCheckLoading ? "预检中…" : "已阻止 USB 启动系统继续安装"}
+            <span class="text-[length:var(--text-xs)] notice-danger-text">
+              {usbCheckLoading ? "检查中…" : "已阻止 USB 启动安装"}
             </span>
           {/if}
           <button
@@ -927,8 +840,8 @@
             data-testid="installer-next-btn"
             onclick={() => (installStep = 2)}
           >
-            <span>下一步：配置选项</span>
-            <UiIcon name="chevron-right" size={13} />
+            <span>继续</span>
+            <UiIcon name="chevron-right" size={14} />
           </button>
         </div>
       {:else if installStep === 2}
@@ -937,13 +850,13 @@
           class="btn btn-secondary"
           onclick={() => (installStep = 1)}
         >
-          <UiIcon name="arrow-left" size={13} />
-          <span>上一步</span>
+          <UiIcon name="arrow-left" size={14} />
+          <span>返回</span>
         </button>
-        <div class="flex items-center gap-2.5">
+        <div class="flex items-center gap-3">
           {#if installDriver && !riskAcknowledged}
-            <span class="text-[length:var(--text-2xs)] font-medium notice-warn-text">
-              请先勾选上方 USB 断开确认框
+            <span class="text-[length:var(--text-xs)] font-medium notice-warn-text">
+              请先勾选确认上方风险提示
             </span>
           {/if}
           <button
@@ -958,7 +871,7 @@
         </div>
       {:else if installStep === 3}
         <span class="text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
-          请等待安装与驱动部署完成…
+          正在后台部署，请稍候…
         </span>
         <button type="button" class="btn btn-secondary" disabled>
           安装进行中
@@ -979,10 +892,10 @@
         <button type="button" class="btn btn-secondary" onclick={() => api.installerClose()}>
           取消
         </button>
-        <div class="flex items-center gap-2.5">
+        <div class="flex items-center gap-3">
           {#if uninstallDriver && !uninstallRiskAck}
-            <span class="text-[length:var(--text-2xs)] font-medium notice-warn-text">
-              请先勾选 USB 断开确认框
+            <span class="text-[length:var(--text-xs)] font-medium notice-warn-text">
+              请先勾选确认框
             </span>
           {/if}
           <button
@@ -997,7 +910,7 @@
         </div>
       {:else if uninstallStep === 2}
         <span class="text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
-          正在移除文件与系统注册…
+          正在移除文件与系统配置…
         </span>
         <button type="button" class="btn btn-secondary" disabled>
           卸载进行中
@@ -1005,7 +918,7 @@
       {:else}
         <div></div>
         <button type="button" class="btn btn-primary" onclick={() => api.installerClose()}>
-          关闭
+          完成
         </button>
       {/if}
     {/if}
@@ -1013,6 +926,51 @@
 </div>
 
 <style>
+  .wiz-hero-title {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: var(--tracking-tight);
+    line-height: 1.25;
+    color: var(--text-primary);
+  }
+
+  /* 无多层边框嵌套的单层干净悬浮容器，仅靠色值明度与阴影分离背景 */
+  .wiz-surface {
+    border: 1px solid transparent;
+    border-radius: var(--radius-lg);
+    background: var(--installer-surface);
+    box-shadow: var(--installer-shadow);
+    transition: background-color var(--dur-theme) var(--ease-apple);
+  }
+  .wiz-surface.notice-warn {
+    background-color: var(--color-warning-soft);
+  }
+  .wiz-surface.notice-danger {
+    background-color: var(--color-danger-soft);
+  }
+
+  .wiz-soft-box {
+    border-radius: var(--radius-md);
+    background: var(--installer-surface-soft);
+  }
+
+  .wiz-step-dot {
+    display: inline-block;
+    height: 4px;
+    width: 14px;
+    border-radius: var(--radius-pill);
+    background: var(--step-seg-bg);
+    transition: width var(--dur-normal) var(--ease-apple),
+      background-color var(--dur-fast) var(--ease-apple);
+  }
+  .wiz-step-done {
+    background: var(--step-seg-done-bg);
+  }
+  .wiz-step-now {
+    width: 28px;
+    background: var(--color-accent);
+  }
+
   .progress-track {
     height: 8px;
     width: 100%;
@@ -1025,5 +983,11 @@
     border-radius: var(--radius-pill);
     background: linear-gradient(90deg, var(--color-accent-grad-from), var(--color-accent-grad-mid));
     transition: width 220ms var(--ease-apple);
+  }
+
+  @media (prefers-contrast: more) {
+    .wiz-surface {
+      border-color: var(--border-default);
+    }
   }
 </style>

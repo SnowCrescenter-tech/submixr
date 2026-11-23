@@ -44,12 +44,12 @@ CDP_PORT = 9223
 
 SCENARIOS: list[dict] = [
     # Popover (380px)
-    {"id": "dark-popover", "theme": "dark", "w": 380, "h": 420, "q": "?view=popover"},
-    {"id": "light-popover", "theme": "light", "w": 380, "h": 420, "q": "?view=popover"},
-    {"id": "dark-popover-select", "theme": "dark", "w": 380, "h": 440, "q": "?view=popover", "action": "open_select"},
-    {"id": "light-popover-select", "theme": "light", "w": 380, "h": 440, "q": "?view=popover", "action": "open_select"},
-    {"id": "dark-onboarding", "theme": "dark", "w": 380, "h": 460, "q": "?view=popover&onboarding=0"},
-    {"id": "light-onboarding", "theme": "light", "w": 380, "h": 460, "q": "?view=popover&onboarding=0"},
+    {"id": "dark-popover", "theme": "dark", "w": 380, "h": 440, "q": "?view=popover"},
+    {"id": "light-popover", "theme": "light", "w": 380, "h": 440, "q": "?view=popover"},
+    {"id": "dark-popover-select", "theme": "dark", "w": 380, "h": 460, "q": "?view=popover", "action": "open_select"},
+    {"id": "light-popover-select", "theme": "light", "w": 380, "h": 460, "q": "?view=popover", "action": "open_select"},
+    {"id": "dark-onboarding", "theme": "dark", "w": 380, "h": 480, "q": "?view=popover&onboarding=0"},
+    {"id": "light-onboarding", "theme": "light", "w": 380, "h": 480, "q": "?view=popover&onboarding=0"},
     # Workspace Apps / 多媒体控制 (780x560)
     {"id": "dark-apps-list", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list"},
     {"id": "light-apps-list", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list"},
@@ -60,21 +60,23 @@ SCENARIOS: list[dict] = [
     {"id": "dark-app-detail", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&detail=Discord.exe"},
     {"id": "light-app-detail-fallback", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&scenario=fallback&detail=cloudmusic.exe"},
     # Workspace Settings (780x560)
+    {"id": "dark-settings-general", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=general"},
+    {"id": "light-settings-general", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=general"},
     {"id": "dark-settings-denoise", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=denoise"},
     {"id": "light-settings-denoise", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=denoise"},
     {"id": "dark-settings-engine", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=engine"},
     {"id": "light-settings-appearance", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=appearance"},
     # Accessibility
-    {"id": "a11y-reduced-motion", "theme": "dark", "w": 380, "h": 420, "q": "?view=popover", "rm": True},
-    {"id": "a11y-reduced-transparency", "theme": "light", "w": 380, "h": 420, "q": "?view=popover", "rt": True},
+    {"id": "a11y-reduced-motion", "theme": "dark", "w": 380, "h": 440, "q": "?view=popover", "rm": True},
+    {"id": "a11y-reduced-transparency", "theme": "light", "w": 380, "h": 440, "q": "?view=popover", "rt": True},
     {"id": "a11y-high-contrast", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list", "hc": True},
-    # Installer / Uninstaller Wizard (680x520)
-    {"id": "dark-installer-welcome", "theme": "dark", "w": 680, "h": 520, "q": "?view=installer&mode=install&step=1&theme=dark"},
-    {"id": "light-installer-welcome", "theme": "light", "w": 680, "h": 520, "q": "?view=installer&mode=install&step=1&theme=light"},
-    {"id": "dark-installer-options", "theme": "dark", "w": 680, "h": 520, "q": "?view=installer&mode=install&step=2&theme=dark"},
-    {"id": "light-installer-options", "theme": "light", "w": 680, "h": 520, "q": "?view=installer&mode=install&step=2&theme=light"},
-    {"id": "dark-installer-progress", "theme": "dark", "w": 680, "h": 520, "q": "?view=installer&mode=install&step=3&theme=dark"},
-    {"id": "light-installer-uninstall", "theme": "light", "w": 680, "h": 520, "q": "?view=installer&mode=uninstall&step=1&theme=light", "action": "toggle_uninstall_driver"},
+    # Installer / Uninstaller Wizard (720x540, 无毛玻璃 + SVG 动画背景)
+    {"id": "dark-installer-welcome", "theme": "dark", "w": 720, "h": 540, "q": "?view=installer&mode=install&step=1&theme=dark"},
+    {"id": "light-installer-welcome", "theme": "light", "w": 720, "h": 540, "q": "?view=installer&mode=install&step=1&theme=light"},
+    {"id": "dark-installer-options", "theme": "dark", "w": 720, "h": 540, "q": "?view=installer&mode=install&step=2&theme=dark"},
+    {"id": "light-installer-options", "theme": "light", "w": 720, "h": 540, "q": "?view=installer&mode=install&step=2&theme=light"},
+    {"id": "dark-installer-progress", "theme": "dark", "w": 720, "h": 540, "q": "?view=installer&mode=install&step=3&theme=dark"},
+    {"id": "light-installer-uninstall", "theme": "light", "w": 720, "h": 540, "q": "?view=installer&mode=uninstall&step=1&theme=light", "action": "toggle_uninstall_driver"},
 ]
 
 
@@ -226,7 +228,7 @@ JS_ASSERT_TEMPLATE = """
     errors.push(`托盘底部不应含 FPS/帧数文案，实际为: ${footer.innerText}`);
   }
 
-  // 4. 单层玻璃 / reduced-transparency 验证
+  // 4. 单层玻璃 / 安装向导无毛玻璃 / reduced-transparency 验证
   const visibleBlurEls = [];
   for (const el of document.querySelectorAll('*')) {
     const st = getComputedStyle(el);
@@ -238,9 +240,10 @@ JS_ASSERT_TEMPLATE = """
       visibleBlurEls.push(el.className || el.tagName);
     }
   }
-  if (sc.rt) {
+  const isInstaller = sc.id.includes('installer');
+  if (sc.rt || isInstaller) {
     if (visibleBlurEls.length !== 0) {
-      errors.push(`reduced-transparency 模式下仍存在 backdropFilter: ${visibleBlurEls.join(', ')}`);
+      errors.push(`${isInstaller ? '安装向导已禁用毛玻璃，' : 'reduced-transparency 模式下'}不应存在 backdropFilter: ${visibleBlurEls.join(', ')}`);
     }
   } else {
     if (visibleBlurEls.length !== 1) {
@@ -401,6 +404,25 @@ JS_ASSERT_TEMPLATE = """
     for (const v of ['default', 'dark', 'light']) {
       if (!document.querySelector(`[data-testid="settings-icon-${v}"]`)) {
         errors.push(`设置外观页缺少品牌主图标选项 settings-icon-${v}`);
+      }
+    }
+  }
+  if (sc.id.endsWith('-settings-general')) {
+    for (const tid of ['settings-startup-card', 'switch-autostart', 'switch-autostart-admin', 'settings-hotkeys-card']) {
+      if (!document.querySelector(`[data-testid="${tid}"]`)) {
+        errors.push(`设置常规页缺少核心控件 [data-testid="${tid}"]`);
+      }
+    }
+  }
+  if (isInstaller) {
+    const bgEl = document.querySelector('[data-testid="installer-svg-backdrop"]');
+    const bgSvg = bgEl?.querySelector('svg');
+    if (!bgEl || !bgSvg) {
+      errors.push('向导页缺少简约 SVG 动画背景 [data-testid="installer-svg-backdrop"]');
+    } else {
+      const br = bgEl.getBoundingClientRect();
+      if (br.width < sc.w - 4 || br.height < sc.h - 4) {
+        errors.push(`向导 SVG 背景未铺满窗体: ${br.width.toFixed(0)}x${br.height.toFixed(0)} vs ${sc.w}x${sc.h}`);
       }
     }
   }
@@ -570,6 +592,44 @@ def main() -> int:
             shot_path = out_dir / f"{sc['id']}.png"
             nbytes = cdp.shot(shot_path)
             print(f"    SAVED {shot_path.name} ({nbytes / 1024:.1f} KB)")
+
+            # 对基础托盘卡片执行切换非默认设备前后的按钮与卡片等高验证（零跳变硬断言）
+            if sc["id"] in ("dark-popover", "light-popover"):
+                jump = cdp.eval_js(
+                    """
+                    (async () => {
+                      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+                      const btnBefore = document.querySelector('[data-testid="btn-set-default-out"]');
+                      const cardBefore = document.querySelector('[data-testid="popover-output-card"]');
+                      const hBtn1 = btnBefore ? btnBefore.getBoundingClientRect().height : 0;
+                      const hCard1 = cardBefore ? cardBefore.getBoundingClientRect().height : 0;
+                      const txt1 = btnBefore ? btnBefore.innerText.trim() : '';
+                      document.querySelector('[data-testid="output-device-select-trigger"]')?.click();
+                      await sleep(80);
+                      document.querySelector('[data-testid="output-device-select-opt-1"]')?.click();
+                      await sleep(120);
+                      const btnAfter = document.querySelector('[data-testid="btn-set-default-out"]');
+                      const cardAfter = document.querySelector('[data-testid="popover-output-card"]');
+                      const hBtn2 = btnAfter ? btnAfter.getBoundingClientRect().height : 0;
+                      const hCard2 = cardAfter ? cardAfter.getBoundingClientRect().height : 0;
+                      const txt2 = btnAfter ? btnAfter.innerText.trim() : '';
+                      return { hBtn1, hBtn2, hCard1, hCard2, txt1, txt2 };
+                    })()
+                    """
+                )
+                if (
+                    not jump
+                    or abs(jump["hBtn1"] - jump["hBtn2"]) > 0.5
+                    or abs(jump["hCard1"] - jump["hCard2"]) > 0.5
+                    or jump["txt1"] == jump["txt2"]
+                ):
+                    msg = f"切换默认设备时高度或状态文本异常: {jump}"
+                    print(f"    FAIL {msg}")
+                    failures.append(f"{sc['id']}-height-jump: {msg}")
+                else:
+                    print(
+                        f"    PASS 切换设备高度锁定（{jump['txt1']}->{jump['txt2']}，按钮 {jump['hBtn1']:.1f}px->{jump['hBtn2']:.1f}px，卡片 {jump['hCard1']:.1f}px->{jump['hCard2']:.1f}px）"
+                    )
 
     finally:
         if cdp:

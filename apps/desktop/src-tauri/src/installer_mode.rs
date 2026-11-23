@@ -55,8 +55,8 @@ use crate::window;
 
 const UNINSTALL_REG_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Submixr";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const INSTALLER_WIN_W: f64 = 680.0;
-const INSTALLER_WIN_H: f64 = 520.0;
+const INSTALLER_WIN_W: f64 = 720.0;
+const INSTALLER_WIN_H: f64 = 540.0;
 
 /// 安装/卸载 CLI 运行形态。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -909,6 +909,7 @@ fn execute_uninstall(
     emit_progress(app, "running", 72, "正在移除快捷方式与注册表", "清理开始菜单、公共桌面快捷方式与程序列表项…", None, None);
     remove_shortcuts();
     delete_uninstall_registry();
+    crate::system_startup::cleanup_autostart_on_uninstall();
 
     if req.purge_config {
         emit_progress(app, "running", 84, "正在清理用户配置", "清除路由记忆、均衡器设定与日志目录…", None, None);

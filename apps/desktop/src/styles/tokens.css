@@ -78,6 +78,14 @@
   --surface-chip-neutral: rgb(255 255 255 / 0.09);
   --surface-audit-backdrop: #18181b;
 
+  /* 安装/卸载向导专用无毛玻璃表面层 */
+  --installer-bg: #0c0e14;
+  --installer-surface: rgb(22 25 35 / 0.88);
+  --installer-surface-soft: rgb(255 255 255 / 0.055);
+  --installer-surface-hover: rgb(255 255 255 / 0.095);
+  --installer-border: rgb(255 255 255 / 0.11);
+  --installer-shadow: 0 12px 32px -12px rgb(0 0 0 / 0.55);
+
   /* 响度融合音量条轨道与音量填充色 */
   --msl-track-bg: rgb(255 255 255 / 0.11);
   --msl-vol-bg: rgb(0 122 255 / 0.28);
@@ -153,13 +161,13 @@
   --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     monospace;
 
-  /* 字号阶梯（密集桌面工具浮窗尺度） */
-  --text-2xs: 9.5px;
-  --text-xs: 10.5px;
-  --text-sm: 11.5px;
-  --text-base: 13px;
-  --text-md: 15px;
-  --text-lg: 18px;
+  /* 字号阶梯（清晰舒适的桌面工具可读尺度） */
+  --text-2xs: 11px;
+  --text-xs: 12.5px;
+  --text-sm: 13.5px;
+  --text-base: 14.5px;
+  --text-md: 16.5px;
+  --text-lg: 20px;
 
   /* 字距（Apple §15：大字号收紧，正文近 0，微标签略放宽） */
   --tracking-tight: -0.02em;
@@ -255,6 +263,14 @@
   --surface-chip-neutral: rgb(15 23 42 / 0.065);
   --surface-audit-backdrop: #f1f3f7;
 
+  /* 安装/卸载向导专用无毛玻璃表面层 */
+  --installer-bg: #f5f7fb;
+  --installer-surface: rgb(255 255 255 / 0.92);
+  --installer-surface-soft: rgb(15 23 42 / 0.045);
+  --installer-surface-hover: rgb(15 23 42 / 0.08);
+  --installer-border: rgb(15 23 42 / 0.09);
+  --installer-shadow: 0 10px 28px -12px rgb(15 23 42 / 0.12);
+
   /* 响度融合音量条轨道与音量填充色 */
   --msl-track-bg: rgb(15 23 42 / 0.10);
   --msl-vol-bg: rgb(0 102 214 / 0.24);
@@ -311,6 +327,7 @@
     --surface-card: #1c1c21;
     --surface-card-hover: #24242a;
     --surface-float: #202026;
+    --installer-surface: #161923;
   }
 
   :root[data-theme="light"] {
@@ -319,6 +336,7 @@
     --surface-card: #ffffff;
     --surface-card-hover: #ffffff;
     --surface-float: #ffffff;
+    --installer-surface: #ffffff;
   }
 }
 
@@ -328,6 +346,7 @@
   --surface-card: #1c1c21;
   --surface-card-hover: #24242a;
   --surface-float: #202026;
+  --installer-surface: #161923;
 }
 
 :root[data-theme="light"][data-reduced-transparency="true"] {
@@ -336,6 +355,7 @@
   --surface-card: #ffffff;
   --surface-card-hover: #ffffff;
   --surface-float: #ffffff;
+  --installer-surface: #ffffff;
 }
 
 /* =============================================================================

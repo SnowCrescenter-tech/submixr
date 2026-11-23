@@ -228,7 +228,7 @@
       <input
         bind:value={query}
         type="text"
-        placeholder="搜索应用名称或当前输出设备…"
+        placeholder="搜索应用或设备…"
         class="inpx inpx-search"
         aria-label="搜索音频应用"
         data-testid="apps-search-input"
@@ -262,16 +262,16 @@
           >
             <div class="flex items-center justify-between px-3 py-2">
               <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-secondary)">
-                设备与声学配方
+                设备配方
               </span>
               {#if !savingFormOpen}
                 <button
                   type="button"
-                  class="btn btn-ghost btn-sm h-5 px-1.5 text-[var(--color-accent-text)]"
+                  class="btn btn-ghost btn-sm h-6 px-2 text-[var(--color-accent-text)]"
                   onclick={startSaveProfile}
                 >
                   <UiIcon name="plus" size={10} />
-                  <span>存当前</span>
+                  <span>保存当前</span>
                 </button>
               {/if}
             </div>
@@ -432,14 +432,14 @@
     <div class="card flex flex-1 flex-col items-center justify-center p-6 text-center" data-testid="apps-empty-state">
       <HarmonicGlyph size={56} class="text-[var(--text-tertiary)]" />
       <p class="mt-3 text-[length:var(--text-base)] font-medium" style:color="var(--text-primary)">
-        {query.trim() ? "没有匹配当前搜索词的应用" : "当前暂无活跃的音频应用"}
+        {query.trim() ? "没有匹配的应用" : "暂无活跃音频应用"}
       </p>
-      <p class="mt-1 max-w-sm text-[length:var(--text-xs)] leading-relaxed" style:color="var(--text-tertiary)">
-        任意播放器、浏览器或语音软件开始出声后，会自动出现在此处供你独立指定输出设备与音量。
+      <p class="mt-1 text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
+        应用播放声音后将自动显示在此处
       </p>
       <button type="button" class="btn btn-secondary mt-3" onclick={onRefresh}>
         <UiIcon name="refresh" size={12} />
-        <span>立即扫描会话</span>
+        <span>刷新列表</span>
       </button>
     </div>
   {:else if viewMode === "list"}
@@ -519,7 +519,7 @@
               />
             </div>
 
-            <span class="tnum w-8 shrink-0 text-right text-[length:var(--text-xs)] font-medium" style:color="var(--text-secondary)">
+            <span class="tnum w-10 shrink-0 text-right text-[length:var(--text-xs)] font-medium" style:color="var(--text-secondary)">
               {app.session_muted ? "0%" : `${Math.round(app.session_volume * 100)}%`}
             </span>
           </div>
@@ -566,8 +566,8 @@
                 {/if}
               </div>
 
-              <span class="text-[length:var(--text-2xs)] font-medium" style:color="var(--color-accent-text)">
-                配置输出
+              <span style:color="var(--text-tertiary)" aria-hidden="true">
+                <UiIcon name="chevron-right" size={14} />
               </span>
             </div>
 
@@ -607,7 +607,7 @@
               />
             </div>
 
-            <span class="tnum w-8 shrink-0 text-right text-[length:var(--text-2xs)] font-medium" style:color="var(--text-secondary)">
+            <span class="tnum w-10 shrink-0 text-right text-[length:var(--text-2xs)] font-medium" style:color="var(--text-secondary)">
               {app.session_muted ? "0%" : `${Math.round(app.session_volume * 100)}%`}
             </span>
           </div>
