@@ -31,9 +31,9 @@
 //! 把原因告知 UI，由 UI 明确提示用户 —— **绝不静默失败**
 //! （PRD 铁律：功能不可用必须告诉用户原因）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use submixr_audio::registry::DeviceRegistry;
@@ -306,11 +306,12 @@ pub fn start_with_latency(cable_count: usize, port: u16, latency_ms: u32) -> Vir
     // 用独立线程而不是阻塞 `setup`：attach 要 1–3 秒/条，
     // 阻塞会让窗口与托盘迟迟不出现，首帧指标直接崩掉。
     let attach_status = Arc::clone(&status);
+    let attach_shutdown = Arc::clone(&shutdown);
     let cables = cable_count;
     let attach_thread = std::thread::Builder::new()
         .name("submixr-virt-attach".into())
         .spawn(move || {
-            match attach_all_with_retry(port, cables) {
+            match attach_all_with_retry(port, cables, &attach_shutdown) {
                 Ok(n) => {
                     set_status(
                         &attach_status,
@@ -322,13 +323,15 @@ pub fn start_with_latency(cable_count: usize, port: u16, latency_ms: u32) -> Vir
                     eprintln!("[virt] ✅ 虚拟音频已就绪：{n} 条线缆，端口 {port}");
                 }
                 Err(e) => {
-                    set_status(
-                        &attach_status,
-                        VirtualAudioStatus::AttachFailed {
-                            reason: e.clone(),
-                        },
-                    );
-                    eprintln!("[virt] ⚠️ 挂载失败：{e}");
+                    if !attach_shutdown.load(Ordering::Relaxed) {
+                        set_status(
+                            &attach_status,
+                            VirtualAudioStatus::AttachFailed {
+                                reason: e.clone(),
+                            },
+                        );
+                        eprintln!("[virt] ⚠️ 挂载失败：{e}");
+                    }
                 }
             }
         })
@@ -350,13 +353,61 @@ fn set_status(slot: &Arc<std::sync::Mutex<VirtualAudioStatus>>, s: VirtualAudioS
     }
 }
 
-/// 轮询等待 TCP 端口可连。
-///
-/// **不能只 `sleep`**：端口就绪时间受调度影响，sleep 短了会失败、
-/// sleep 长了拖慢启动。这里用「重试 + 短间隔」精确等待。
-fn wait_port_ready(port: u16, timeout: Duration) -> bool {
+/// 屏蔽 Windows 子进程系统级错误模态框（例如缺 DLL / 坏镜像时的反复弹窗），
+/// 令系统将加载器异常直接转化为进程退出码回传给应用层。
+fn suppress_windows_error_dialogs() {
+    #[cfg(windows)]
+    {
+        static INIT: Once = Once::new();
+        INIT.call_once(|| {
+            use windows::Win32::System::Diagnostics::Debug::{
+                SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
+                SEM_NOOPENFILEERRORBOX,
+            };
+            unsafe {
+                let _ = SetErrorMode(
+                    SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX,
+                );
+            }
+        });
+    }
+}
+
+/// 判断 `usbip.exe` 所在目录是否同时备齐运行时所需的 `libusbip.dll` 与 `resources.dll`。
+#[must_use]
+fn is_usbip_dir_complete(exe_path: &Path) -> bool {
+    exe_path.is_file()
+        && exe_path.parent().is_some_and(|dir| {
+            dir.join("libusbip.dll").is_file() && dir.join("resources.dll").is_file()
+        })
+}
+
+/// 识别无法通过重试恢复的 Windows 动态加载/进程启动故障码，避免死循环弹窗或空等。
+#[must_use]
+fn fatal_loader_exit_reason(code: Option<i32>) -> Option<&'static str> {
+    const STATUS_DLL_NOT_FOUND: i32 = 0xC000_0135u32 as i32;
+    const STATUS_INVALID_IMAGE_FORMAT: i32 = 0xC000_007Bu32 as i32;
+    const STATUS_DLL_INIT_FAILED: i32 = 0xC000_0142u32 as i32;
+
+    match code {
+        Some(STATUS_DLL_NOT_FOUND) => Some(
+            "usbip.exe 缺少运行时依赖库（libusbip.dll 或系统运行库），请重新运行安装程序完整部署驱动文件",
+        ),
+        Some(STATUS_INVALID_IMAGE_FORMAT) => {
+            Some("usbip.exe 或关联 DLL 镜像损坏或架构不匹配（0xC000007B）")
+        }
+        Some(STATUS_DLL_INIT_FAILED) => Some("usbip.exe 动态链接库初始化失败（0xC0000142）"),
+        _ => None,
+    }
+}
+
+/// 轮询等待 TCP 端口可连（可被退出信号及时中断）。
+fn wait_port_ready_until(port: u16, timeout: Duration, shutdown: &AtomicBool) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
+        if shutdown.load(Ordering::Relaxed) {
+            return false;
+        }
         if std::net::TcpStream::connect_timeout(
             &format!("127.0.0.1:{port}").parse().unwrap_or_else(|_| {
                 unreachable!("127.0.0.1:{port} 必须能解析")
@@ -372,77 +423,95 @@ fn wait_port_ready(port: u16, timeout: Duration) -> bool {
     false
 }
 
-/// 定位 `usbip.exe`。
-///
-/// 查找顺序：
-/// 1. `%ProgramFiles%\USBip\usbip.exe`（usbip-win2 安装器放这里）
-/// 2. 安装目录下 `driver\usbip.exe`（我们安装器内嵌的副本）
-/// 3. `PATH` 里找
-///
-/// 用安装目录的副本优先于 PATH，避免用户装了别家版本导致协议不匹配。
-#[must_use]
-pub fn find_usbip_exe() -> Option<PathBuf> {
-    // 1. 安装目录下的副本（最可信：与驱动同版本）
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let p = dir.join("driver").join("usbip.exe");
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    // 2. usbip-win2 官方安装位置
-    if let Ok(pf) = std::env::var("ProgramFiles") {
-        let p = PathBuf::from(pf).join("USBip").join("usbip.exe");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    // 3. PATH
-    if let Ok(path) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path) {
-            let p = dir.join("usbip.exe");
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
+/// 轮询等待 TCP 端口可连（供测试或无取消句柄场景调用）。
+#[cfg(test)]
+fn wait_port_ready(port: u16, timeout: Duration) -> bool {
+    wait_port_ready_until(port, timeout, &AtomicBool::new(false))
 }
 
-/// 带重试的挂载。
+/// 定位 `usbip.exe`：优先选择与同目录 `libusbip.dll` 配套的完整部署目录。
 ///
-/// # 为什么要重试而不是「等一下再试」
-///
-/// `usbip attach` 分两步：先连 TCP 发 `OP_REQ_DEVLIST` 拿设备列表，再发
-/// `OP_REQ_IMPORT` 真正导入。若此时服务端**尚未进入 accept 循环**
-/// （socket 已 bind+listen，连接被内核 backlog 接住），第一条请求就会
-/// 等到超时 —— 表现为「连接被拒绝」或长时间无响应。
-///
-/// 用固定 `sleep` 等是不稳的（机器负载不同，等 200ms 可能够、可能不够）。
-/// 这里改成**最多重试若干次**，一旦成功立即返回，失败也只在真正失败时才报错。
-fn attach_all_with_retry(port: u16, cables: usize) -> Result<usize, String> {
+/// 查找顺序：
+/// 1. 当前可执行文件同级 `driver\usbip.exe`（安装包随附）
+/// 2. `%ProgramFiles%\USBip\usbip.exe`
+/// 3. `PATH` 中任意命中的副本
+#[must_use]
+pub fn find_usbip_exe() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("driver").join("usbip.exe"));
+        }
+    }
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        candidates.push(PathBuf::from(pf).join("USBip").join("usbip.exe"));
+    }
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path) {
+            candidates.push(dir.join("usbip.exe"));
+        }
+    }
+
+    if let Some(complete) = candidates.iter().find(|p| is_usbip_dir_complete(p)) {
+        return Some(complete.clone());
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+enum AttachAttemptError {
+    Retryable(String),
+    Fatal(String),
+}
+
+/// 可响应关闭信号的分片休眠，避免退出时 `Drop` 长时间卡死等待重试。
+fn sleep_interruptible(total: Duration, shutdown: &AtomicBool) -> bool {
+    let deadline = Instant::now() + total;
+    while Instant::now() < deadline {
+        if shutdown.load(Ordering::Relaxed) {
+            return false;
+        }
+        let remain = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remain.min(Duration::from_millis(50)));
+    }
+    !shutdown.load(Ordering::Relaxed)
+}
+
+/// 带重试与致命加载故障短路的挂载。
+fn attach_all_with_retry(
+    port: u16,
+    cables: usize,
+    shutdown: &AtomicBool,
+) -> Result<usize, String> {
     const MAX_ATTEMPTS: usize = 12;
     const RETRY_DELAY: Duration = Duration::from_millis(400);
 
     // 先等端口可连（serve 线程可能还没起来）
-    if !wait_port_ready(port, Duration::from_secs(8)) {
+    if !wait_port_ready_until(port, Duration::from_secs(8), shutdown) {
+        if shutdown.load(Ordering::Relaxed) {
+            return Err("服务正在关闭".into());
+        }
         return Err(format!("服务端端口 {port} 始终未就绪"));
     }
 
     let mut last = String::new();
     for attempt in 1..=MAX_ATTEMPTS {
-        match attach_all(port, cables) {
+        if shutdown.load(Ordering::Relaxed) {
+            return Err("服务正在关闭".into());
+        }
+        match attach_all(port, cables, shutdown) {
             Ok(n) => {
                 if attempt > 1 {
                     eprintln!("[virt] 第 {attempt} 次尝试挂载成功");
                 }
                 return Ok(n);
             }
-            Err(e) => {
+            Err(AttachAttemptError::Fatal(reason)) => {
+                return Err(reason);
+            }
+            Err(AttachAttemptError::Retryable(e)) => {
                 last = e;
-                if attempt < MAX_ATTEMPTS {
-                    std::thread::sleep(RETRY_DELAY);
+                if attempt < MAX_ATTEMPTS && !sleep_interruptible(RETRY_DELAY, shutdown) {
+                    return Err("服务正在关闭".into());
                 }
             }
         }
@@ -452,18 +521,40 @@ fn attach_all_with_retry(port: u16, cables: usize) -> Result<usize, String> {
 
 /// 挂载全部虚拟线缆。
 ///
-/// 返回成功挂载的条数。`usbip attach` 是幂等的：
-/// 已挂载的会返回非零但不需要报错，所以逐条尝试并统计。
-fn attach_all(port: u16, cables: usize) -> Result<usize, String> {
-    let exe = find_usbip_exe().ok_or_else(|| "找不到 usbip.exe".to_string())?;
+/// 返回成功挂载的条数；若命中缺少 DLL 等不可恢复加载错误立即向上返回 `Fatal`。
+fn attach_all(
+    port: u16,
+    cables: usize,
+    shutdown: &AtomicBool,
+) -> Result<usize, AttachAttemptError> {
+    let exe = find_usbip_exe()
+        .ok_or_else(|| AttachAttemptError::Fatal("找不到 usbip.exe".to_string()))?;
+
+    // 在拉起子进程前抑制操作系统模态错误弹窗，避免坏环境连环弹窗阻塞
+    suppress_windows_error_dialogs();
 
     let mut ok = 0usize;
     let mut last_err = String::new();
     for n in 1..=cables {
+        if shutdown.load(Ordering::Relaxed) {
+            return Err(AttachAttemptError::Fatal("服务正在关闭".into()));
+        }
         let bus_id = format!("1-{n}");
         let mut cmd = std::process::Command::new(&exe);
         // `--tcp-port` 必须显式传：默认值就是 3240，但我们可能换了端口
-        cmd.args(["--tcp-port", &port.to_string(), "attach", "-r", "127.0.0.1", "-b", &bus_id]);
+        cmd.args([
+            "--tcp-port",
+            &port.to_string(),
+            "attach",
+            "-r",
+            "127.0.0.1",
+            "-b",
+            &bus_id,
+        ]);
+        // 确保 `usbip.exe` 优先从其所在目录解析 `libusbip.dll`
+        if let Some(dir) = exe.parent() {
+            cmd.current_dir(dir);
+        }
         // 不要弹黑框
         #[cfg(windows)]
         {
@@ -473,12 +564,24 @@ fn attach_all(port: u16, cables: usize) -> Result<usize, String> {
         }
         match cmd.output() {
             Ok(out) => {
+                if let Some(fatal) = fatal_loader_exit_reason(out.status.code()) {
+                    return Err(AttachAttemptError::Fatal(format!(
+                        "{fatal}（路径：{}）",
+                        exe.display()
+                    )));
+                }
                 let text = format!(
                     "{}{}",
                     String::from_utf8_lossy(&out.stdout),
                     String::from_utf8_lossy(&out.stderr)
                 );
                 let lower = text.to_lowercase();
+                if lower.contains("can't load") && lower.contains(".dll") {
+                    return Err(AttachAttemptError::Fatal(format!(
+                        "usbip.exe 缺少配套运行时库（{}）",
+                        text.trim()
+                    )));
+                }
                 // 成功标志；已被占用（重复 attach）也当成功
                 if lower.contains("successfully attached")
                     || lower.contains("already")
@@ -500,9 +603,9 @@ fn attach_all(port: u16, cables: usize) -> Result<usize, String> {
     if ok > 0 {
         Ok(ok)
     } else if last_err.is_empty() {
-        Err("没有任何线缆被挂载".into())
+        Err(AttachAttemptError::Retryable("没有任何线缆被挂载".into()))
     } else {
-        Err(last_err)
+        Err(AttachAttemptError::Retryable(last_err))
     }
 }
 
@@ -600,5 +703,36 @@ mod tests {
             "超时必须生效，实际等了 {:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn fatal_loader_exit_codes_short_circuit_retries() {
+        assert!(fatal_loader_exit_reason(Some(0xC000_0135u32 as i32)).is_some());
+        assert!(fatal_loader_exit_reason(Some(0xC000_007Bu32 as i32)).is_some());
+        assert!(fatal_loader_exit_reason(Some(0xC000_0142u32 as i32)).is_some());
+        assert_eq!(fatal_loader_exit_reason(Some(0)), None);
+        assert_eq!(fatal_loader_exit_reason(Some(1)), None);
+        assert_eq!(fatal_loader_exit_reason(None), None);
+    }
+
+    #[test]
+    fn usbip_dir_completeness_requires_runtime_dlls() {
+        let dir = std::env::temp_dir().join(format!(
+            "submixr-usbip-check-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("usbip.exe");
+        std::fs::write(&exe, b"stub").unwrap();
+        assert!(!is_usbip_dir_complete(&exe), "缺少 libusbip.dll 与 resources.dll 时必须判为不完整");
+
+        std::fs::write(dir.join("libusbip.dll"), b"stub").unwrap();
+        assert!(!is_usbip_dir_complete(&exe), "仅补齐 libusbip.dll 但缺 resources.dll 时仍应判为不完整");
+
+        std::fs::write(dir.join("resources.dll"), b"stub").unwrap();
+        assert!(is_usbip_dir_complete(&exe), "同时补齐 libusbip.dll 与 resources.dll 后应判为完整");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

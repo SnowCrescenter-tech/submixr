@@ -78,7 +78,7 @@ if (-not (Test-Path $DriverDir)) {
     Exit-WithCode 1
 }
 
-# 最小文件集（7 个）
+# 最小文件集（9 个）
 $RequiredFiles = @(
     'usbip2_ude.sys',
     'usbip2_ude.inf',
@@ -86,7 +86,9 @@ $RequiredFiles = @(
     'usbip2_filter.sys',
     'usbip2_filter.inf',
     'usbip2_filter.cat',
-    'usbip.exe'
+    'usbip.exe',
+    'libusbip.dll',
+    'resources.dll'
 )
 
 function Write-Step2 { param([string]$m) Write-Host "`n>>> $m" -ForegroundColor Cyan }
@@ -196,7 +198,7 @@ if ($missing.Count -gt 0) {
     Write-Bad2 "缺少文件：$($missing -join ', ')"
     Exit-WithCode 1
 }
-Write-Ok2 "7 个文件齐全"
+Write-Ok2 "9 个文件齐全"
 
 # 逐个核对 SHA256SUMS.txt
 $sumFile = Join-Path $DriverDir 'SHA256SUMS.txt'
@@ -391,14 +393,16 @@ if (-not (Install-DriverPackage -InfPath (Join-Path $DriverDir 'usbip2_ude.inf')
     Exit-WithCode 1
 }
 
-# ── 复制 usbip.exe 到安装目录（客户端工具，供诊断/手动 attach）──
-Write-Step2 '部署 usbip.exe（客户端诊断工具）'
+# ── 复制 usbip.exe 与运行时依赖 libusbip.dll / resources.dll 到安装目录（供挂载与诊断）──
+Write-Step2 '部署 usbip.exe 与运行时依赖库'
 $usbipDir = Join-Path $env:ProgramFiles 'USBip'
 if (-not (Test-Path $usbipDir)) {
     New-Item -ItemType Directory -Force -Path $usbipDir | Out-Null
 }
 Copy-Item (Join-Path $DriverDir 'usbip.exe') (Join-Path $usbipDir 'usbip.exe') -Force
-Write-Ok2 "usbip.exe → $usbipDir"
+Copy-Item (Join-Path $DriverDir 'libusbip.dll') (Join-Path $usbipDir 'libusbip.dll') -Force
+Copy-Item (Join-Path $DriverDir 'resources.dll') (Join-Path $usbipDir 'resources.dll') -Force
+Write-Ok2 "usbip.exe + libusbip.dll + resources.dll → $usbipDir"
 
 # ── 验证驱动已注册 ──
 Write-Step2 '验证驱动注册状态'

@@ -1064,6 +1064,8 @@ fn has_full_driver_payload(dir: &Path) -> bool {
         "usbip2_filter.inf",
         "usbip2_filter.cat",
         "usbip.exe",
+        "libusbip.dll",
+        "resources.dll",
     ];
     dir.is_dir() && REQ.iter().all(|f| dir.join(f).is_file())
 }

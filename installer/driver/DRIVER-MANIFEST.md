@@ -23,6 +23,8 @@ BSD-2-Clause 要求再分发时保留上述版权声明（安装器许可页已�
 | `usbip2_filter.inf` | 2051 | `B7FE01B04793D2F83CF3407601F2C835F1A10C2618E32A52C8FDEF1DA6B79BFF` | 驱动安装信息 |
 | `usbip2_filter.cat` | 11425 | `F259D60BDB5AD9D7A976418BFC9156B788DFCEC9B67C8D05D036EB03FB18FFE1` | 驱动目录签名（Catalog） |
 | `usbip.exe` | 1399544 | `817DA219FA153B4B37C3BC1AA8FCC63F33E046188C57CC3DD2C60A6EF0883C56` | USB/IP 客户端工具（诊断用） |
+| `libusbip.dll` | 368128 | `F123EF5D288B817A890CBE39A3C2D212B3D8B1765C691C8703CCB76C7337986C` | usbip.exe 运行时依赖库（BSD-2-Clause） |
+| `resources.dll` | 3584 | `4BFC862E5891D9B4C12A8EBD43D3BA871EBF94B65F7A00C22527C905949E0FFF` | usbip.exe 本地化资源库（BSD-2-Clause） |
 
 ## 来源路径（本机）
 
@@ -33,6 +35,8 @@ BSD-2-Clause 要求再分发时保留上述版权声明（安装器许可页已�
 - `usbip2_filter.inf` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_filter.inf_amd64_2af67c4689565fb6\usbip2_filter.inf`
 - `usbip2_filter.cat` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_filter.inf_amd64_2af67c4689565fb6\usbip2_filter.cat`
 - `usbip.exe` ← `C:\Program Files\USBip\usbip.exe`
+- `libusbip.dll` ← `C:\Program Files\USBip\libusbip.dll`
+- `resources.dll` ← `C:\Program Files\USBip\resources.dll`
 
 ## 签名验证
 
