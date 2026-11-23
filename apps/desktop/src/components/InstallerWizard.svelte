@@ -13,6 +13,7 @@
   import type {
     InstallerContext,
     InstallerProgressEvent,
+    InstallerProgressSnapshot,
     RestorePointResult,
     UsbBootCheck,
   } from "../lib/api";
@@ -76,6 +77,7 @@
   let finalDriverInstalled = $state(false);
   let submitError = $state<string | null>(null);
   let logBoxEl: HTMLDivElement | undefined = $state();
+  let lastProgressSeq = 0;
 
   const isRunning = $derived(
     (ctx.mode === "install" && installStep === 3) ||
@@ -96,6 +98,12 @@
     return subscribeBrandIcon((v) => (brandIcon = v));
   });
 
+  function scrollLogToBottom() {
+    void tick().then(() => {
+      if (logBoxEl) logBoxEl.scrollTop = logBoxEl.scrollHeight;
+    });
+  }
+
   function pushProgressEvent(ev: InstallerProgressEvent) {
     percent = ev.percent;
     stepTitle = ev.step_title;
@@ -107,10 +115,8 @@
       finishWarning = ev.warning;
     }
     if (ev.message && ev.kind !== "done") {
-      logs = [...logs.slice(-140), `[${ev.percent}%] ${ev.message}`];
-      void tick().then(() => {
-        if (logBoxEl) logBoxEl.scrollTop = logBoxEl.scrollHeight;
-      });
+      logs = [...logs.slice(-199), `[${ev.percent}%] ${ev.message}`];
+      scrollLogToBottom();
     }
     if (ev.kind === "done") {
       if (ctx.mode === "install") installStep = 4;
@@ -121,6 +127,53 @@
       else uninstallStep = 3;
     }
   }
+
+  function applyProgressSnapshot(snap: InstallerProgressSnapshot) {
+    if (snap.kind === "idle" || snap.seq <= lastProgressSeq) return;
+    lastProgressSeq = snap.seq;
+    percent = snap.percent;
+    stepTitle = snap.step_title;
+    currentMsg = snap.message;
+    if (snap.driver_installed !== null) {
+      finalDriverInstalled = snap.driver_installed;
+    }
+    if (snap.warning) {
+      finishWarning = snap.warning;
+    }
+    if (snap.logs.length > 0 && snap.logs.length >= logs.length) {
+      logs = snap.logs;
+      scrollLogToBottom();
+    }
+    if (snap.kind === "done") {
+      if (ctx.mode === "install") installStep = 4;
+      else uninstallStep = 3;
+    } else if (snap.kind === "error") {
+      finishError = snap.message;
+      if (ctx.mode === "install") installStep = 4;
+      else uninstallStep = 3;
+    }
+  }
+
+  // 双保险轮询兜底：即便事件信道在极端环境被延迟/阻断，也能每 350ms 从后端同步最新进度与日志
+  $effect(() => {
+    if (BROWSER_MOCK || !isRunning) return;
+    let alive = true;
+    const poll = () => {
+      if (!alive) return;
+      api
+        .installerGetProgress()
+        .then((snap) => {
+          if (alive) applyProgressSnapshot(snap);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 350);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  });
 
   onMount(() => {
     const sp =
@@ -185,7 +238,9 @@
         pushProgressEvent(ev.payload);
       })
         .then((fn) => (unlisten = fn))
-        .catch(() => {});
+        .catch((err) => {
+          console.warn("[installer] 实时事件监听初始化失败，自动切入状态轮询：", err);
+        });
     }
     return () => unlisten?.();
   });
@@ -229,6 +284,7 @@
     finishError = null;
     finishWarning = null;
     logs = [];
+    lastProgressSeq = 0;
     percent = 4;
     stepTitle = "正在初始化安装任务";
     currentMsg = "校验目标路径与权限状态…";
@@ -254,6 +310,7 @@
     finishError = null;
     finishWarning = null;
     logs = [];
+    lastProgressSeq = 0;
     percent = 6;
     stepTitle = "正在初始化卸载任务";
     currentMsg = "准备停止运行实例…";

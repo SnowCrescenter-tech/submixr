@@ -187,6 +187,17 @@ export interface InstallerProgressEvent {
   warning: string | null;
 }
 
+export interface InstallerProgressSnapshot {
+  seq: number;
+  kind: "idle" | "running" | "log" | "done" | "error";
+  percent: number;
+  step_title: string;
+  message: string;
+  driver_installed: boolean | null;
+  warning: string | null;
+  logs: string[];
+}
+
 // ---- 调用 ----
 
 export const api = {
@@ -286,6 +297,8 @@ export const api = {
     invoke<void>("installer_start_install", { request }),
   installerStartUninstall: (request: UninstallRequest) =>
     invoke<void>("installer_start_uninstall", { request }),
+  installerGetProgress: () =>
+    invoke<InstallerProgressSnapshot>("installer_get_progress"),
   installerLaunchAppAndExit: (launch: boolean) =>
     invoke<void>("installer_launch_app_and_exit", { launch }),
   installerClose: () => invoke<void>("installer_close"),

@@ -14,6 +14,7 @@ import type {
   DspSettings,
   EndpointItem,
   InstallerContext,
+  InstallerProgressSnapshot,
   MatrixStatus,
   PerfReport,
   PhysicalDevice,
@@ -857,6 +858,19 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "installer_close":
     case "installer_minimize":
       return as(undefined);
+    case "installer_get_progress": {
+      const snap: InstallerProgressSnapshot = {
+        seq: 0,
+        kind: "idle",
+        percent: 0,
+        step_title: "",
+        message: "",
+        driver_installed: null,
+        warning: null,
+        logs: [],
+      };
+      return as(snap);
+    }
 
     default:
       console.warn(`[mock] 未实现: ${cmd}`);

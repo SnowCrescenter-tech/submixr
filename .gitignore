@@ -1,6 +1,7 @@
 # ---- 构建产物 ----
 /target/
 /apps/desktop/src-tauri/target/
+/apps/desktop/src-tauri/gen/
 /apps/desktop/dist/
 # CI 前端构建的独立输出目录（见 scripts/ci.ps1 文件头）。
 # 刻意与 dist/ 分开：dist/ 是出包时被 tauri-build 嵌进 exe 的那份，

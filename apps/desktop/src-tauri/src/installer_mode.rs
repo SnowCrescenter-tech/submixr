@@ -160,6 +160,80 @@ pub struct InstallerProgressEvent {
     pub warning: Option<String>,
 }
 
+/// 安装/卸载进度与日志状态快照（供前端主动轮询兜底，与事件推送 100% 同源）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct InstallerProgressSnapshot {
+    pub seq: u64,
+    /// `"idle"` | `"running"` | `"log"` | `"done"` | `"error"`
+    pub kind: String,
+    pub percent: u8,
+    pub step_title: String,
+    pub message: String,
+    pub driver_installed: Option<bool>,
+    pub warning: Option<String>,
+    pub logs: Vec<String>,
+}
+
+const MAX_PROGRESS_LOG_LINES: usize = 200;
+
+impl InstallerProgressSnapshot {
+    #[must_use]
+    pub fn idle() -> Self {
+        Self {
+            seq: 0,
+            kind: "idle".to_string(),
+            percent: 0,
+            step_title: String::new(),
+            message: String::new(),
+            driver_installed: None,
+            warning: None,
+            logs: Vec::new(),
+        }
+    }
+
+    /// 重置为任务初始运行态（清空上一轮历史日志，序号从 1 起算）。
+    pub fn begin_task(&mut self, percent: u8, step_title: &str, message: &str) {
+        self.seq = 1;
+        self.kind = "running".to_string();
+        self.percent = percent;
+        self.step_title = step_title.to_string();
+        self.message = message.to_string();
+        self.driver_installed = None;
+        self.warning = None;
+        self.logs.clear();
+    }
+
+    /// 写入一条进度更新并维护递增序列号与有界日志缓存。
+    pub fn record(
+        &mut self,
+        kind: &str,
+        percent: u8,
+        step_title: &str,
+        message: &str,
+        driver_installed: Option<bool>,
+        warning: Option<String>,
+    ) {
+        self.seq = self.seq.saturating_add(1);
+        self.kind = kind.to_string();
+        self.percent = percent;
+        self.step_title = step_title.to_string();
+        self.message = message.to_string();
+        if driver_installed.is_some() {
+            self.driver_installed = driver_installed;
+        }
+        if warning.is_some() {
+            self.warning = warning;
+        }
+        if !message.is_empty() && kind != "done" {
+            self.logs.push(format!("[{percent}%] {message}"));
+            if self.logs.len() > MAX_PROGRESS_LOG_LINES {
+                let overflow = self.logs.len() - MAX_PROGRESS_LOG_LINES;
+                self.logs.drain(..overflow);
+            }
+        }
+    }
+}
+
 /// 纯校验：检查安装请求是否合法并满足 USB 瞬断确认硬约束。
 pub fn validate_install_request(req: &InstallRequestDto) -> Result<PathBuf, String> {
     let trimmed = req.install_dir.trim();
@@ -198,6 +272,7 @@ struct WizardState {
     install_dir: PathBuf,
     busy: AtomicBool,
     final_install_dir: Mutex<PathBuf>,
+    progress: Mutex<InstallerProgressSnapshot>,
 }
 
 /// 向导入口：分发卸载自举或启动单窗体 WebView2 安装/卸载 UI。
@@ -231,6 +306,7 @@ pub fn run(cli: InstallerCli) {
         install_dir: default_dir.clone(),
         busy: AtomicBool::new(false),
         final_install_dir: Mutex::new(default_dir),
+        progress: Mutex::new(InstallerProgressSnapshot::idle()),
     });
 
     let mut ctx = tauri::generate_context!();
@@ -246,6 +322,7 @@ pub fn run(cli: InstallerCli) {
             installer_create_restore_point,
             installer_start_install,
             installer_start_uninstall,
+            installer_get_progress,
             installer_launch_app_and_exit,
             installer_close,
             installer_minimize,
@@ -493,6 +570,11 @@ fn installer_start_install(
         return Err("缺少安装包释放源目录，无法继续安装".into());
     };
     *state.final_install_dir.lock().unwrap() = target_dir.clone();
+    state
+        .progress
+        .lock()
+        .unwrap()
+        .begin_task(5, "正在初始化安装任务", "校验目标路径与权限状态…");
 
     let st = Arc::clone(&state);
     let version = state.version.clone();
@@ -522,6 +604,11 @@ fn installer_start_uninstall(
     if state.busy.swap(true, Ordering::SeqCst) {
         return Err("卸载正在进行中，请勿重复操作".into());
     }
+    state
+        .progress
+        .lock()
+        .unwrap()
+        .begin_task(6, "正在初始化卸载任务", "准备停止运行实例…");
     let st = Arc::clone(&state);
     let install_dir = state.install_dir.clone();
     std::thread::Builder::new()
@@ -538,6 +625,11 @@ fn installer_start_uninstall(
             format!("启动卸载后台线程失败：{e}")
         })?;
     Ok(())
+}
+
+#[tauri::command]
+fn installer_get_progress(state: tauri::State<'_, Arc<WizardState>>) -> InstallerProgressSnapshot {
+    state.progress.lock().unwrap().clone()
 }
 
 #[tauri::command]
@@ -594,6 +686,11 @@ fn emit_progress(
     driver_installed: Option<bool>,
     warning: Option<String>,
 ) {
+    if let Some(st) = app.try_state::<Arc<WizardState>>() {
+        if let Ok(mut guard) = st.progress.lock() {
+            guard.record(kind, percent, step_title, message, driver_installed, warning.clone());
+        }
+    }
     let _ = app.emit(
         "installer-progress",
         InstallerProgressEvent {
@@ -1449,5 +1546,46 @@ mod tests {
             format_uninstall_string(&p),
             "\"C:\\Program Files\\Submixr\\submixr-desktop.exe\" --uninstall-mode"
         );
+    }
+
+    #[test]
+    fn progress_snapshot_records_logs_and_caps_history() {
+        let mut snap = InstallerProgressSnapshot::idle();
+        assert_eq!(snap.seq, 0);
+        assert_eq!(snap.kind, "idle");
+
+        snap.begin_task(5, "初始化", "校验路径");
+        assert_eq!(snap.seq, 1);
+        assert_eq!(snap.kind, "running");
+        assert!(snap.logs.is_empty());
+
+        for i in 0..210 {
+            snap.record(
+                "log",
+                50,
+                "执行中",
+                &format!("步骤日志 #{i}"),
+                None,
+                None,
+            );
+        }
+        assert_eq!(snap.seq, 211);
+        assert_eq!(snap.logs.len(), MAX_PROGRESS_LOG_LINES);
+        assert_eq!(snap.logs.first().unwrap(), "[50%] 步骤日志 #10");
+        assert_eq!(snap.logs.last().unwrap(), "[50%] 步骤日志 #209");
+
+        snap.record(
+            "done",
+            100,
+            "安装已完成",
+            "Submixr 已成功安装并就绪。",
+            Some(true),
+            Some("测试提示".into()),
+        );
+        assert_eq!(snap.seq, 212);
+        assert_eq!(snap.kind, "done");
+        assert_eq!(snap.driver_installed, Some(true));
+        assert_eq!(snap.warning.as_deref(), Some("测试提示"));
+        assert_eq!(snap.logs.len(), MAX_PROGRESS_LOG_LINES);
     }
 }
