@@ -25,7 +25,7 @@ use submixr_audio::{TimerResolutionGuard, DRIFT_OBSERVE_INTERVAL_MS, SAMPLE_RATE
 use submixr_virt::uac1::Device;
 use submixr_virt::usbip::SharedDevice;
 
-use crate::audio_engine::{
+use crate::audio_common::{
     explain_audio_error, format_is_supported_for_render, is_target_endpoint, BranchState,
     DELAY_LIMIT_MS,
 };

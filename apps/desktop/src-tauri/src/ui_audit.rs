@@ -140,7 +140,7 @@ pub fn enter(app: &AppHandle, cfg: &UiAuditConfig) {
     //
     // 所以审查模式下把窗口底层涂成与当前主题匹配的隔离不透明底色（并同步设 data-audit 属性），
     // 内容区圆角与内部布局完全不变。
-    let fallback_bg = if crate::apps_use_light_theme() {
+    let fallback_bg = if crate::theme::apps_use_light_theme() {
         "#f5f5f7"
     } else {
         "#18181b"

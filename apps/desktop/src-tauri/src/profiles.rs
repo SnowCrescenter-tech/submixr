@@ -28,10 +28,7 @@ use submixr_audio::profile::{builtin_presets, Profile};
 
 /// 用户保存的配方目录：`%APPDATA%\Submixr\profiles\`。
 pub fn profiles_dir() -> PathBuf {
-    match std::env::var("APPDATA") {
-        Ok(d) if !d.is_empty() => PathBuf::from(d).join("Submixr").join("profiles"),
-        _ => PathBuf::from("profiles"),
-    }
+    crate::storage::config_dir().join("profiles")
 }
 
 /// 配方摘要（镜像前端 `ProfileSummary`）。

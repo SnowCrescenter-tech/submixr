@@ -220,9 +220,7 @@ impl AppSettings {
 /// 返回配置目录 `%APPDATA%\Submixr`。
 #[must_use]
 pub fn config_dir() -> PathBuf {
-    std::env::var("APPDATA")
-        .map(|d| PathBuf::from(d).join("Submixr"))
-        .unwrap_or_else(|_| PathBuf::from("."))
+    crate::storage::config_dir()
 }
 
 /// 默认设置文件路径。
@@ -261,24 +259,9 @@ pub fn load_settings() -> AppSettings {
 
 /// 将设置原子写入指定路径（写临时文件后 rename，避免崩在半截）。
 pub fn save_settings_to(path: &Path, settings: &AppSettings) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
-    }
     let mut clean = settings.clone();
     clean.sanitize();
-    let json = serde_json::to_string_pretty(&clean)
-        .map_err(|e| format!("序列化设置失败：{e}"))?;
-
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| format!("写临时设置文件失败：{e}"))?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(path);
-        std::fs::rename(&tmp, path).map_err(|e2| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("替换设置文件失败：{e} / {e2}")
-        })?;
-    }
-    Ok(())
+    crate::storage::write_json_atomic(path, &clean, "设置")
 }
 
 /// 保存到默认路径（失败仅记日志不崩溃）。

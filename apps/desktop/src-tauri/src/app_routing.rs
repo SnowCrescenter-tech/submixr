@@ -256,25 +256,11 @@ impl AppRouteManager {
 
     /// 原子保存路由配置到指定路径。
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建路由目录失败：{e}"))?;
-        }
         let payload = PersistedRoutesFile {
             schema_version: default_schema_version(),
             routes: self.routes.values().cloned().collect(),
         };
-        let json = serde_json::to_string_pretty(&payload)
-            .map_err(|e| format!("序列化应用路由失败：{e}"))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json).map_err(|e| format!("写临时路由文件失败：{e}"))?;
-        if let Err(e) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(path);
-            std::fs::rename(&tmp, path).map_err(|e2| {
-                let _ = std::fs::remove_file(&tmp);
-                format!("替换路由文件失败：{e} / {e2}")
-            })?;
-        }
-        Ok(())
+        crate::storage::write_json_atomic(path, &payload, "应用路由")
     }
 
     /// 查找一个尚未被其他应用占用的虚拟线缆槽位。

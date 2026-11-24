@@ -631,35 +631,7 @@ fn rc_of(v: u32) -> windows::Win32::Foundation::WIN32_ERROR {
 
 /// 取某 pid 的 exe 全路径。
 fn exe_path_for_pid(pid: u32) -> Option<String> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-
-    if pid == 0 {
-        return None;
-    }
-
-    // SAFETY: 句柄在函数末尾关闭。
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 1024];
-        let mut size = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_FORMAT(0),
-            windows::core::PWSTR(buf.as_mut_ptr()),
-            &mut size,
-        )
-        .is_ok();
-        let _ = CloseHandle(handle);
-
-        if !ok || size == 0 {
-            return None;
-        }
-        Some(String::from_utf16_lossy(&buf[..size as usize]))
-    }
+    crate::platform::process::exe_path_for_pid(pid)
 }
 
 /// 注册表里的值（SWD 路径）是否指向目标端点。

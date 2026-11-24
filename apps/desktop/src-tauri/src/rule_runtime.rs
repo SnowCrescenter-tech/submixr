@@ -58,26 +58,12 @@ pub struct DuckingRecord {
 impl DuckingRecord {
     /// 落盘路径 `%APPDATA%\Submixr\active_ducking.json`。
     pub fn default_path() -> PathBuf {
-        match std::env::var("APPDATA") {
-            Ok(dir) if !dir.is_empty() => {
-                PathBuf::from(dir).join("Submixr").join("active_ducking.json")
-            }
-            _ => PathBuf::from("active_ducking.json"),
-        }
+        crate::storage::config_dir().join("active_ducking.json")
     }
 
     /// 原子写盘（写 tmp → rename，与 `route_store` 同一纪律）。
     pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("建目录失败：{e}"))?;
-            }
-        }
-        let json = serde_json::to_string_pretty(self).map_err(|e| format!("序列化失败：{e}"))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, &json).map_err(|e| format!("写临时文件失败：{e}"))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("替换失败：{e}"))?;
-        Ok(())
+        crate::storage::write_json_atomic(path, self, "Ducking 快照")
     }
 
     /// 读盘（不存在或损坏都返回 `None`，绝不阻断启动）。
@@ -734,41 +720,12 @@ impl RuleRuntime {
 
 /// 从 pid 取 exe 名（供 `rule_exec` 复用）。
 pub fn exe_name_of_pid(pid: u32) -> Option<String> {
-    exe_name_for_pid(pid)
+    crate::platform::process::exe_name_for_pid(pid)
 }
 
 /// 从 pid 取 exe 名。
 fn exe_name_for_pid(pid: u32) -> Option<String> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-
-    if pid == 0 {
-        return None;
-    }
-
-    // SAFETY: 句柄在函数末尾关闭。
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 512];
-        let mut size = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_FORMAT(0),
-            windows::core::PWSTR(buf.as_mut_ptr()),
-            &mut size,
-        )
-        .is_ok();
-        let _ = CloseHandle(handle);
-
-        if !ok || size == 0 {
-            return None;
-        }
-        let path = String::from_utf16_lossy(&buf[..size as usize]);
-        path.rsplit(['\\', '/']).next().map(|s| s.to_ascii_lowercase())
-    }
+    crate::platform::process::exe_name_for_pid(pid)
 }
 
 #[cfg(test)]

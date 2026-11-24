@@ -1,0 +1,197 @@
+//! 会话子系统纯数据快照、线程命令与跨线程控制句柄（全部 `Send + Sync`，绝不含 COM 指针）。
+
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::runtime_util::lock_unpoison;
+
+use super::proc_lookup::exe_name_from_pid;
+
+/// 音量斜坡时长（消除爆音，15 ms）。
+pub const RAMP_MS: u64 = 15;
+/// 会话 Inactive 后的宽限期（15 秒，期间仍显示滑块）。
+pub const INACTIVE_GRACE: Duration = Duration::from_secs(15);
+/// 浮窗可见态电平采样周期（50 ms / 20 Hz）。
+pub const METER_TICK_MS: u64 = 50;
+
+/// 会话活跃生命周期状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum SessionState {
+    /// 正在发声。
+    Active,
+    /// 静默但处于 15s 宽限期内。
+    GracePeriod,
+    /// 超过宽限期不再展示。
+    Expired,
+}
+
+/// 同一 `.exe` 聚合后的一行应用会话状态。
+#[derive(Debug, Clone, Serialize)]
+pub struct AggregatedApp {
+    /// 可执行文件名（如 `Spotify.exe`）。
+    pub exe_name: String,
+    /// 可执行文件完整路径（用于提取真实图标；无权限时 `None`）。
+    pub exe_path: Option<String>,
+    /// 进程名是否可读取。
+    pub exe_readable: bool,
+    /// 代表该应用的主会话 hash。
+    pub primary_hash: u32,
+    /// 主会话进程 ID（读不到时为 0）。
+    pub pid: u32,
+    /// 同 exe 下所有活跃会话去重后的进程 ID 列表。
+    pub pids: Vec<u32>,
+    /// 主会话当前音量 `0.0..=1.0`。
+    pub volume: f32,
+    /// 主会话当前静音状态。
+    pub muted: bool,
+    /// 子会话个数。
+    pub session_count: usize,
+    /// 聚合活跃态。
+    pub state: SessionState,
+    /// 所有子会话 hash。
+    pub child_hashes: Vec<u32>,
+    /// 各子会话音量（与 `child_hashes` 一一对应）。
+    pub child_volumes: Vec<f32>,
+    /// 该 exe 所有子会话瞬时峰值最大值（`0.0..=1.0`）。
+    pub peak: f32,
+}
+
+/// 单次电平采样结果（纯数据快照）。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MeterSample {
+    /// 输出端点峰值。
+    pub output_peak: f32,
+    /// 麦克风端点峰值。
+    pub mic_peak: f32,
+    /// 各会话峰值：`(primary_hash, peak)`。
+    pub sessions: Vec<(u32, f32)>,
+}
+
+/// 会话管理器发布的线程安全全量快照。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SessionSnapshot {
+    /// 聚合后的应用行列表。
+    pub apps: Vec<AggregatedApp>,
+    /// 上次全量刷新时刻（进程启动以来的毫秒数）。
+    pub last_refresh_ms: u64,
+    /// 首次枚举是否成功。
+    pub ok: bool,
+    /// 上一次全量 WASAPI 枚举耗时（微秒）。
+    pub last_refresh_us: u64,
+    /// 初始化/枚举错误信息。
+    pub error: Option<String>,
+    /// 最近一帧电平采样。
+    pub meters: MeterSample,
+}
+
+impl SessionSnapshot {
+    /// 当前正在发声的应用个数。
+    pub fn active_count(&self) -> usize {
+        self.apps
+            .iter()
+            .filter(|a| a.state == SessionState::Active)
+            .count()
+    }
+}
+
+/// 发往专属 COM 会话线程的消息命令。
+#[derive(Debug)]
+pub enum SessionCmd {
+    /// 全量重新枚举音频会话。
+    Refresh,
+    /// 设置某会话音量（带斜坡）。
+    SetVolume {
+        /// 会话 hash。
+        hash: u32,
+        /// 目标音量 `0.0..=1.0`。
+        volume: f32,
+    },
+    /// 设置某会话静音状态（带斜坡）。
+    SetMute {
+        /// 会话 hash。
+        hash: u32,
+        /// 是否静音。
+        mute: bool,
+    },
+    /// 切换可见/隐藏刷新节流节奏。
+    SetFastPoll {
+        /// `true` 表示可见态快速采样。
+        fast: bool,
+    },
+    /// 采一帧缓存电平（热路径，不做重枚举）。
+    MeterTick,
+    /// 切换系统输出/输入电平采集的焦点物理端点。
+    SetMeterFocus {
+        /// 焦点输出端点 ID。
+        output_id: Option<String>,
+        /// 焦点输入端点 ID。
+        input_id: Option<String>,
+    },
+}
+
+/// 提供给 UI/规则等跨线程调用方的安全句柄。
+#[derive(Clone)]
+pub struct SessionHandle {
+    pub(super) tx: Sender<SessionCmd>,
+    pub(super) snap: Arc<Mutex<SessionSnapshot>>,
+}
+
+impl SessionHandle {
+    /// 获取当前快照克隆。
+    pub fn snapshot(&self) -> SessionSnapshot {
+        lock_unpoison(&self.snap).clone()
+    }
+
+    /// 由 PID 查询可执行文件名（OpenProcess + NtQuerySystemInformation 两级兜底）。
+    pub fn exe_name_for_pid(&self, pid: u32) -> Option<String> {
+        exe_name_from_pid(pid)
+    }
+
+    /// 请求全量刷新音频会话。
+    pub fn refresh(&self) {
+        let _ = self.tx.send(SessionCmd::Refresh);
+    }
+
+    /// 设置指定会话音量。
+    pub fn set_volume(&self, hash: u32, volume: f32) {
+        let _ = self.tx.send(SessionCmd::SetVolume {
+            hash,
+            volume: volume.clamp(0.0, 1.0),
+        });
+    }
+
+    /// 设置指定会话静音状态。
+    pub fn set_mute(&self, hash: u32, mute: bool) {
+        let _ = self.tx.send(SessionCmd::SetMute { hash, mute });
+    }
+
+    /// 切换前台快速采样开关。
+    pub fn set_fast_poll(&self, fast: bool) {
+        let _ = self.tx.send(SessionCmd::SetFastPoll { fast });
+    }
+
+    /// 请求采一帧电平。
+    pub fn meter_tick(&self) {
+        let _ = self.tx.send(SessionCmd::MeterTick);
+    }
+
+    /// 更新输出/麦克风电平监控目标物理设备。
+    pub fn set_meter_focus(&self, output_id: Option<String>, input_id: Option<String>) {
+        let _ = self
+            .tx
+            .send(SessionCmd::SetMeterFocus { output_id, input_id });
+    }
+
+    /// 当前活跃应用数。
+    pub fn active_count(&self) -> usize {
+        lock_unpoison(&self.snap).active_count()
+    }
+
+    /// 最近一帧电平采样。
+    pub fn meters(&self) -> MeterSample {
+        lock_unpoison(&self.snap).meters.clone()
+    }
+}

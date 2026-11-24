@@ -1,0 +1,145 @@
+use super::*;
+
+#[test]
+fn smoother_attack_is_immediate() {
+    let mut s = PeakSmoother::new(PEAK_DECAY);
+    assert_eq!(s.update(0.8), 0.8);
+    assert_eq!(s.value(), 0.8);
+}
+
+#[test]
+fn smoother_decay_is_per_frame_multiplier() {
+    let mut s = PeakSmoother::new(0.85);
+    assert_eq!(s.update(1.0), 1.0);
+    assert!((s.update(0.0) - 0.85).abs() < 1e-6);
+    assert!((s.update(0.0) - 0.7225).abs() < 1e-6);
+    let mut prev = 0.7225;
+    for _ in 0..200 {
+        let v = s.update(0.0);
+        assert!(v <= prev, "衰减必须单调：{v} > {prev}");
+        assert!(v >= 0.0, "不能为负：{v}");
+        prev = v;
+    }
+}
+
+#[test]
+fn smoother_follows_real_signal_down() {
+    let mut s = PeakSmoother::new(0.85);
+    assert_eq!(s.update(1.0), 1.0);
+    assert!((s.update(0.2) - 0.85).abs() < 1e-6);
+    assert!((s.update(0.2) - 0.7225).abs() < 1e-6);
+
+    let mut v = 0.7225f32;
+    let mut frames = 2;
+    while v > 0.2 + 1e-6 {
+        v = s.update(0.2);
+        frames += 1;
+        assert!(frames < 1000, "必须收敛");
+    }
+    assert!((v - 0.2).abs() < 1e-6, "最终必须精确等于真实值，实得 {v}");
+    assert!((8..=12).contains(&frames), "收敛帧数应约 8 帧，实得 {frames}");
+}
+
+#[test]
+fn smoother_clamps_to_unit_range() {
+    for raw in [-5.0f32, -0.1, 1.5, 1e9, f32::INFINITY] {
+        let mut s = PeakSmoother::new(0.85);
+        let v = s.update(raw);
+        assert!((0.0..=1.0).contains(&v), "raw={raw} -> {v} 越界");
+    }
+}
+
+#[test]
+fn smoother_treats_nan_as_zero() {
+    let mut s = PeakSmoother::new(0.85);
+    s.update(0.5);
+    let v = s.update(f32::NAN);
+    assert!(v.is_finite(), "NaN 必须被挡掉：{v}");
+    assert!((0.0..=1.0).contains(&v));
+}
+
+#[test]
+fn smoother_decay_zero_kills_hold() {
+    let mut s = PeakSmoother::new(0.0);
+    assert_eq!(s.update(0.9), 0.9);
+    assert_eq!(s.update(0.0), 0.0);
+}
+
+#[test]
+fn smoothers_are_per_hash_independent() {
+    let mut col = PeakSmoothers::new(0.85);
+    assert_eq!(col.session(1, 0.9), 0.9);
+    assert_eq!(col.session(2, 0.1), 0.1, "不同 hash 不能互相影响");
+    assert_eq!(col.output(0.5), 0.5);
+    assert_eq!(col.mic(0.25), 0.25);
+    assert_eq!(col.output(0.5), 0.5, "端点通道与会话通道互不影响");
+}
+
+#[test]
+fn smoothers_prune_drops_dead_slots() {
+    let mut col = PeakSmoothers::new(0.85);
+    for h in 1..=10u32 {
+        col.session(h, 0.5);
+    }
+    assert_eq!(col.by_hash.len(), 10);
+    col.prune(&[1, 2, 3]);
+    assert_eq!(col.by_hash.len(), 3, "只保留还活着的会话槽位");
+    assert!(col.by_hash.contains_key(&1));
+    assert!(!col.by_hash.contains_key(&9));
+}
+
+#[test]
+fn smoothers_prune_never_grows() {
+    let mut col = PeakSmoothers::new(0.85);
+    col.session(1, 0.5);
+    col.prune(&[1, 2, 3, 4]);
+    assert_eq!(col.by_hash.len(), 1);
+}
+
+#[test]
+fn aggregate_peak_is_max_over_children() {
+    let children = [0.0f32, 0.42, 0.13];
+    let got = children.iter().copied().fold(0.0f32, f32::max);
+    assert!((got - 0.42).abs() < 1e-6);
+    assert!(got > 0.001, "主会话 0 但子会话有声 -> 必须报出峰值");
+}
+
+#[test]
+fn aggregate_peak_empty_group_is_zero() {
+    let children: [f32; 0] = [];
+    assert_eq!(children.iter().copied().fold(0.0f32, f32::max), 0.0);
+}
+
+#[test]
+fn snapshot_default_has_zero_meters() {
+    let s = SessionSnapshot::default();
+    assert_eq!(s.meters.output_peak, 0.0);
+    assert_eq!(s.meters.mic_peak, 0.0);
+    assert!(s.meters.sessions.is_empty());
+}
+
+#[test]
+fn meter_sample_is_send_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<MeterSample>();
+    assert_send_sync::<SessionSnapshot>();
+    assert_send_sync::<AggregatedApp>();
+    assert_send_sync::<PeakSmoother>();
+    assert_send_sync::<PeakSmoothers>();
+}
+
+#[test]
+#[ignore = "需要真机正在播放声音；用 --ignored 手动跑"]
+fn dump_meters_nonzero() {
+    let out = dump_meters(3);
+    println!("{out}");
+    assert!(out.contains("[结论]"), "必须有结论行");
+}
+
+#[test]
+#[ignore = "需要真机 WASAPI 会话；用 --ignored 手动跑"]
+fn bench_meter_hot_path() {
+    let out = bench_meter(2000);
+    println!("{out}");
+    assert!(out.contains("sample_meters"), "必须有采样耗时行");
+}

@@ -81,6 +81,8 @@ use submixr_virt::usbip::SharedDevice;
 
 use crate::device_events::DeviceEventListener;
 
+pub use crate::audio_common::*;
+
 // ===========================================================================
 // 用户勾选的持久化（2026-11-21 补的坑：重启后勾选丢失）
 // ===========================================================================
@@ -240,10 +242,17 @@ pub fn resolve_saved_targets(saved: &[PersistedTarget]) -> (Vec<BranchTarget>, V
 ///
 /// 8 条覆盖「耳机 + 音箱 + HDMI + 若干虚拟设备」的实际用法；
 /// 真正的选择权在 UI 的勾选列表（`set_targets`），上限只是兜底。
+/// 最多同时打开几条物理输出分支。
+///
+/// # 为什么必须有上限
+///
+/// 每次分支 = 一条独立 WASAPI 渲染客户端 + 一个线程。本机实测
+/// 活跃渲染端点可达 30+（虚拟声卡/Voicemeeter/串流软件都会注册端点），
+/// 全开会把 CPU 与句柄打爆，而且用户根本没期望声音出现在那些地方。
+///
+/// 8 条覆盖「耳机 + 音箱 + HDMI + 若干虚拟设备」的实际用法；
+/// 真正的选择权在 UI 的勾选列表（`set_targets`），上限只是兜底。
 pub const MAX_BRANCHES: usize = 8;
-
-/// 延迟补偿的对称上限（毫秒，PRD §5.5）。
-pub const DELAY_LIMIT_MS: i32 = 100;
 
 /// Q16 定点增益的 1.0。
 const GAIN_UNITY_Q16: u32 = 65_536;
@@ -260,93 +269,7 @@ const MONITOR_TICK: Duration = Duration::from_millis(DRIFT_OBSERVE_INTERVAL_MS);
 const MONITOR_SLICE: Duration = Duration::from_millis(20);
 
 /// 失败分支的**兜底重试间隔**（事件驱动之外的保险丝）。
-///
-/// # 为什么必须存在这个兜底（2026-11-21 审计抓到的真回归）
-///
-/// 纯事件驱动的 `maybe_reconnect_on_device_change` 只在收到
-/// `IMMNotificationClient` 回调时才重连。但**最常见的恢复场景不发事件**：
-///
-/// | 场景 | 发设备事件吗 |
-/// |---|---|
-/// | 插上/拔掉耳机（USB） | ✅ 发 |
-/// | 用户改系统默认输出 | ✅ 发 |
-/// | **关掉占着设备的 OBS / 独占程序** | ❌ **不发** |
-/// | 驱动从挂起恢复 | ❌ 通常不发 |
-///
-/// 后两行里设备**变得可用了**，但我们收不到通知 → 分支永久停在 Failed。
-/// 第一版实现漏了这个，比旧的 30s 自愈**更差**（旧代码注释明确写着
-/// 冷却期正是为 OBS 独占设计的）。
-///
-/// # 为什么是 5s 而不是旧的 30s
-///
-/// 5s 已经比旧实现快 6 倍。再短的话，若设备被长期独占（用户就是要它一直开着
-/// OBS），我们会持续每 N 秒重建一轮 —— 5s 一轮的代价（每轮 4 次退避重试后放弃）
-/// 在 CPU 上是可忽略的，用户等 5 秒也符合"关掉占用程序后几秒内恢复"的预期。
-///
-/// **只在有 Failed 分支时才会走到这里**；无失败分支时零成本。
 const FAILED_RETRY_INTERVAL: Duration = Duration::from_secs(5);
-
-// ---------------------------------------------------------------------------
-// 目标设备选择
-// ---------------------------------------------------------------------------
-
-/// 判断一个 WASAPI 端点友好名是否属于**我们自己的虚拟设备**。
-///
-/// # 为什么不能只调 `branding::is_our_device`
-///
-/// [`branding::is_our_device`] 判据是 `name.starts_with(DEVICE_PREFIX)`，
-/// 它匹配的是**产品名**（`Submixr Virtual Audio 01`）。
-///
-/// 但 WASAPI 的 `PKEY_Device_FriendlyName` 不是产品名，而是
-/// `"{端点类型} ({产品名})"` 的形式 —— 本机真机实测：
-///
-/// ```text
-/// 扬声器 (Submixr Virtual Audio 01)   ← 前缀是"扬声器"，不是"Submixr"
-/// 麦克风 (Submixr Virtual Audio 01)
-/// 扬声器 (Submixr Virtual Audio 02)
-/// ```
-///
-/// 所以**只调 `is_our_device` 会恒返回 false，防自激振荡的检查会静默失效** ——
-/// 虚拟线缆会被当成普通物理设备接进 fanout，读到自己的输出又写回自己，
-/// 音量无限累积。（铁律 17：注释里写了 ≠ 代码里做了。）
-///
-/// # 实现已上移到 crate
-///
-/// 判据本身（整体前缀 + 遍历所有括号段）现在住在
-/// [`submixr_virt::branding::is_our_endpoint_name`] —— 设备名相关判断的
-/// **单一事实来源**（铁律 19）。这里只做转调，不再重复实现：
-/// 否则将来 UI 侧与音频侧会各写一份、各错一次。
-///
-/// 本函数保留是为了让 `audio_engine` 的调用点读起来自解释，
-/// 并作为该 crate 函数在此模块的文档锚点。
-#[must_use]
-pub fn is_our_endpoint_name(display_name: &str) -> bool {
-    branding::is_our_endpoint_name(display_name)
-}
-
-/// 这个端点能否作为 fanout 的分支目标（**不看格式**，只看身份）。
-///
-/// 排除自有虚拟设备是**硬约束**：虚拟线缆 → 虚拟线缆 = 自激振荡。
-#[must_use]
-pub fn is_target_endpoint(display_name: &str) -> bool {
-    !is_our_endpoint_name(display_name)
-}
-
-/// 该端点的混音格式能否被 `PcmConverter` 从音源格式**直接**转换。
-///
-/// 采样率或声道数不同需要重采样（不在实时线程做，P0-A 未实现），
-/// 所以这类端点必须跳过 —— 否则 `FanoutEngine::start()` 会因为
-/// `PcmConverter::new` 报错而**整个引擎起不来**（一条坏端点拖垮全局）。
-#[must_use]
-pub fn format_is_directly_convertible(fmt: AudioFormat) -> bool {
-    fmt.sample_rate == SAMPLE_RATE && fmt.channels == CHANNELS
-}
-
-/// 该端点的原生混音格式能否经由 WASAPI `AUTOCONVERTPCM` 自动适配后参与渲染。
-#[must_use]
-pub fn format_is_supported_for_render(fmt: AudioFormat) -> bool {
-    fmt.is_nyquist_ok() && fmt.channels >= 1
-}
 
 /// 一个分支的目标描述（纯数据，可跨线程、可序列化比较）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -852,95 +775,6 @@ impl FillState {
 /// 这是**正常的世界状态**，但当时引擎仍然打印「✅ 8 条分支」——
 /// **谎报**：用户以为 8 路都在响，实际只有 7 路。UI 也完全看不到哪条死了。
 ///
-/// 所以状态必须显式化，并且**可重试**（设备占用是暂时的，
-/// 用户关掉 OBS 后应该能恢复，不必重启整个程序）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BranchState {
-    /// 已配置，渲染线程尚未确认可用。
-    Starting,
-    /// 渲染线程已启动并成功 `Initialize`，数据在流。
-    Running,
-    /// 启动失败。`reason` 是给人看的原因（含 HRESULT 与解释）。
-    Failed {
-        /// 失败原因（可直接展示）。
-        reason: String,
-        /// 已尝试次数（含首次）。
-        attempts: u32,
-    },
-    /// 被主动停止（引擎重建 / 关闭）。
-    Stopped,
-}
-
-impl BranchState {
-    /// 是否算"就绪"（真正的数据面通路）。
-    #[must_use]
-    pub fn is_ready(&self) -> bool {
-        matches!(self, Self::Running)
-    }
-
-    /// 是否处于失败态（UI 应显示错误 + 重试按钮）。
-    #[must_use]
-    pub fn is_failed(&self) -> bool {
-        matches!(self, Self::Failed { .. })
-    }
-
-    /// 给 UI 的机器可读状态名。
-    #[must_use]
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Starting => "starting",
-            Self::Running => "running",
-            Self::Failed { .. } => "failed",
-            Self::Stopped => "stopped",
-        }
-    }
-
-    /// 失败原因（非失败态返回 `None`）。
-    #[must_use]
-    pub fn reason(&self) -> Option<&str> {
-        match self {
-            Self::Failed { reason, .. } => Some(reason),
-            _ => None,
-        }
-    }
-}
-
-/// 把 WASAPI HRESULT 翻译成**用户能懂 + 能行动**的原因。
-///
-/// # 为什么不能只显示 HRESULT
-///
-/// `0x8889000A` 对用户毫无意义。而它的实际含义
-/// （`AUDCLNT_E_DEVICE_IN_USE`）直接给出了可执行动作：
-/// 「关掉占用它的程序」。这正是本项目一贯的要求 ——
-/// 不可用必须说清原因，且原因要能指导用户排查。
-#[must_use]
-pub fn explain_audio_error(err: &submixr_audio::AudioError) -> String {
-    use submixr_audio::AudioError;
-    match err {
-        AudioError::Wasapi { context, code } => {
-            // AUDCLNT_E_* 家族：0x8889xxxx
-            let detail = match *code as u32 {
-                0x8889_000A => {
-                    "该设备被其它程序独占（AUDCLNT_E_DEVICE_IN_USE）。\
-                     常见于 VB-Audio 虚拟线缆 / Voicemeeter 被 OBS、Voicemeeter 或其它\
-                     录音软件占用。关掉占用它的程序后点「重试」。"
-                }
-                0x8889_0001 => "该设备不支持当前格式（AUDCLNT_E_UNSUPPORTED_FORMAT）",
-                0x8889_0004 => {
-                    "设备已被系统移除或禁用（AUDCLNT_E_DEVICE_INVALIDATED）"
-                }
-                0x8889_0007 => {
-                    "初始化被拒绝（AUDCLNT_E_EXCLUSIVE_MODE_ONLY / 共享模式不可用）"
-                }
-                0x8889_0008 => "音频引擎未运行（AUDCLNT_E_SERVICE_NOT_RUNNING）",
-                _ => "WASAPI 调用失败",
-            };
-            format!("{detail}（{context} → 0x{code:08X}）")
-        }
-        other => other.to_string(),
-    }
-}
-
 /// 分支启动失败后的**退避重试**计划（毫秒）。
 const BRANCH_RETRY_DELAYS_MS: &[u64] = &[0, 1_000, 2_000, 4_000];
 

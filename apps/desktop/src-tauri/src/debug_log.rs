@@ -104,7 +104,7 @@ fn ring_buffer() -> &'static Mutex<VecDeque<BufferedEntry>> {
 /// 返回日志目录 `%APPDATA%\Submixr\logs`。
 #[must_use]
 pub fn log_dir() -> PathBuf {
-    crate::app_settings::config_dir().join("logs")
+    crate::storage::config_dir().join("logs")
 }
 
 /// 调试日志当前状态摘要（供前端展示）。
@@ -126,30 +126,9 @@ pub struct DebugLogInfoDto {
     pub total_bytes: u64,
 }
 
-/// 通过 Win32 `GetLocalTime` 读取本地精确时间（无外部时间库依赖）。
-#[cfg(windows)]
+/// 读取本地精确时间（统一委派平台层实现）。
 fn local_date_and_timestamp() -> (String, String, String) {
-    use windows::Win32::System::SystemInformation::GetLocalTime;
-    let st = unsafe { GetLocalTime() };
-    let date = format!("{:04}{:02}{:02}", st.wYear, st.wMonth, st.wDay);
-    let compact = format!(
-        "{:04}{:02}{:02}-{:02}{:02}{:02}",
-        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
-    );
-    let ts = format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
-        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds
-    );
-    (date, ts, compact)
-}
-
-#[cfg(not(windows))]
-fn local_date_and_timestamp() -> (String, String, String) {
-    (
-        "19700101".to_string(),
-        "1970-01-01 00:00:00.000".to_string(),
-        "19700101-000000".to_string(),
-    )
+    crate::platform::time::local_date_and_timestamp()
 }
 
 /// 构造当前日期对应的主日志文件路径。

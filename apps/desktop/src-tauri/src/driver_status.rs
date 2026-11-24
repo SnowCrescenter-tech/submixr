@@ -21,9 +21,9 @@ pub const GUID_DEVINTERFACE_USBIP_VHCI: windows::core::GUID =
     windows::core::GUID::from_u128(0xb4030c06_dc5f_4fcc_87eb_e5515a0935c0);
 
 /// 安装器写入的注册表位置。
-const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Submixr\0";
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Submixr";
 /// 安装器维护的标记名。
-const VALUE_NAME: &str = "USBIP_INSTALLED\0";
+const VALUE_NAME: &str = "USBIP_INSTALLED";
 
 /// 驱动可能所在的位置（同时兼容 INF 导入的 DriverStore 与旧式直拷路径）。
 const DRIVER_CANDIDATES: &[&str] = &[
@@ -104,38 +104,14 @@ pub fn detect_driver_installed() -> bool {
 pub fn write_installer_flag(installed: bool) {
     #[cfg(windows)]
     {
-        use windows::core::PCWSTR;
-        use windows::Win32::Foundation::ERROR_SUCCESS;
-        use windows::Win32::System::Registry::{
-            RegCloseKey, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
-            KEY_WOW64_64KEY, KEY_WRITE, REG_DWORD,
-        };
-
-        let subkey: Vec<u16> = UNINSTALL_KEY.encode_utf16().collect();
-        let value: Vec<u16> = VALUE_NAME.encode_utf16().collect();
-        let data: u32 = if installed { 1 } else { 0 };
-        let bytes = data.to_le_bytes();
-
-        unsafe {
-            let mut hkey = HKEY::default();
-            if RegOpenKeyExW(
-                HKEY_LOCAL_MACHINE,
-                PCWSTR(subkey.as_ptr()),
-                None,
-                KEY_WRITE | KEY_WOW64_64KEY,
-                &mut hkey,
-            ) == ERROR_SUCCESS
-            {
-                let _ = RegSetValueExW(
-                    hkey,
-                    PCWSTR(value.as_ptr()),
-                    None,
-                    REG_DWORD,
-                    Some(&bytes),
-                );
-                let _ = RegCloseKey(hkey);
-            }
-        }
+        use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+        crate::platform::registry::set_reg_dword_existing(
+            HKEY_LOCAL_MACHINE,
+            UNINSTALL_KEY,
+            VALUE_NAME,
+            u32::from(installed),
+            true,
+        );
     }
     #[cfg(not(windows))]
     {
@@ -180,18 +156,6 @@ pub fn is_usbip_dir_complete(exe_path: &Path) -> bool {
 /// 查找完整可执行的本地驱动修复脚本及其全部 10 项驱动载荷目录 `(script_path, driver_dir)`。
 #[must_use]
 pub fn find_repair_driver_payload() -> Option<(PathBuf, PathBuf)> {
-    const REQUIRED_PAYLOAD: &[&str] = &[
-        "usbip2_ude.sys",
-        "usbip2_ude.inf",
-        "usbip2_ude.cat",
-        "usbip2_filter.sys",
-        "usbip2_filter.inf",
-        "usbip2_filter.cat",
-        "usbip.exe",
-        "libusbip.dll",
-        "resources.dll",
-        "devnode.exe",
-    ];
     let mut dirs = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(p) = exe.parent() {
@@ -203,7 +167,7 @@ pub fn find_repair_driver_payload() -> Option<(PathBuf, PathBuf)> {
     }
     for d in dirs {
         let script = d.join("Install-Driver.ps1");
-        if script.is_file() && REQUIRED_PAYLOAD.iter().all(|f| d.join(f).is_file()) {
+        if script.is_file() && crate::driver_repair::has_full_driver_payload(&d) {
             return Some((script, d));
         }
     }
@@ -276,7 +240,7 @@ fn probe_vhci_open(path: &str) -> Result<(), u32> {
         FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
 
-    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let wide = crate::platform::win_str::to_wide(path);
     unsafe {
         match CreateFileW(
             PCWSTR(wide.as_ptr()),
@@ -542,40 +506,21 @@ pub fn probe_driver_health() -> DriverHealthDto {
     dto
 }
 
-fn check_service_key_exists(service_key_with_nul: &str) -> bool {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
-    };
-
-    let subkey: Vec<u16> = service_key_with_nul.encode_utf16().collect();
-
-    unsafe {
-        let mut hkey = HKEY::default();
-        let rc = RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(subkey.as_ptr()),
-            None,
-            KEY_READ,
-            &mut hkey,
-        );
-        if rc != ERROR_SUCCESS {
-            return false;
-        }
-        let _ = RegCloseKey(hkey);
-        true
-    }
+fn check_service_key_exists(service_key: &str) -> bool {
+    crate::platform::registry::reg_key_exists(
+        windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+        service_key,
+    )
 }
 
 /// 查 `usbip2_ude` 驱动服务是否已在系统注册。
 fn driver_service_registered() -> bool {
-    check_service_key_exists("SYSTEM\\CurrentControlSet\\Services\\usbip2_ude\0")
+    check_service_key_exists(r"SYSTEM\CurrentControlSet\Services\usbip2_ude")
 }
 
 /// 查 `usbip2_filter` USB 上层过滤器服务是否已在系统注册。
 fn filter_service_registered() -> bool {
-    check_service_key_exists("SYSTEM\\CurrentControlSet\\Services\\usbip2_filter\0")
+    check_service_key_exists(r"SYSTEM\CurrentControlSet\Services\usbip2_filter")
 }
 
 /// 查驱动文件是否存在（含 DriverStore 路径）。
@@ -603,47 +548,13 @@ fn driver_file_exists() -> bool {
 
 /// 读安装器写的注册表标记。读不到返回 `None`。
 fn read_installer_flag() -> Option<bool> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
-        KEY_WOW64_64KEY, REG_DWORD,
-    };
-
-    let subkey: Vec<u16> = UNINSTALL_KEY.encode_utf16().collect();
-    let value: Vec<u16> = VALUE_NAME.encode_utf16().collect();
-
-    unsafe {
-        let mut hkey = HKEY::default();
-        let rc = RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(subkey.as_ptr()),
-            None,
-            KEY_READ | KEY_WOW64_64KEY,
-            &mut hkey,
-        );
-        if rc != ERROR_SUCCESS {
-            return None;
-        }
-
-        let mut data: u32 = 0;
-        let mut len = std::mem::size_of::<u32>() as u32;
-        let mut ty = REG_DWORD;
-        let rc = RegQueryValueExW(
-            hkey,
-            PCWSTR(value.as_ptr()),
-            None,
-            Some(&mut ty),
-            Some(&mut data as *mut u32 as *mut u8),
-            Some(&mut len),
-        );
-        let _ = RegCloseKey(hkey);
-
-        if rc != ERROR_SUCCESS {
-            return None;
-        }
-        Some(data != 0)
-    }
+    crate::platform::registry::query_reg_dword_ex(
+        windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+        UNINSTALL_KEY,
+        VALUE_NAME,
+        true,
+    )
+    .map(|data| data != 0)
 }
 
 #[cfg(test)]

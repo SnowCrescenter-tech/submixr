@@ -28,9 +28,11 @@ mod app_icon;
 mod app_routing;
 mod app_settings;
 mod art_tokens;
+mod audio_common;
 mod audio_engine;
 mod debug_log;
 mod device_events;
+mod driver_repair;
 mod driver_status;
 mod hotkeys;
 mod installer_mode;
@@ -39,14 +41,18 @@ mod system_audio;
 mod system_startup;
 mod ipc;
 mod matrix_engine;
+mod platform;
 mod policy;
 mod profiles;
 mod rule_exec;
 mod rule_runtime;
 mod rules;
+mod runtime_util;
 mod device_memory;
 mod router;
 mod session;
+mod storage;
+mod theme;
 mod ui_audit;
 mod window;
 
@@ -2513,7 +2519,7 @@ async fn repair_virtual_driver(
         };
         let dir_str = driver_dir.to_string_lossy().into_owned();
         let (code, output) =
-            system_startup::run_elevated_powershell_script(&script, &["-DriverDir", &dir_str])?;
+            driver_repair::run_elevated_powershell_script(&script, &["-DriverDir", &dir_str])?;
         match code {
             0 => {
                 driver_status::write_installer_flag(true);
@@ -3258,7 +3264,8 @@ fn load_tray_icon_for(
 
 /// 启动初期构建默认托盘图标（待机态）。
 fn make_icon() -> tauri::image::Image<'static> {
-    let theme = art_tokens::TaskbarTheme::from_system_uses_light(system_uses_light_theme());
+    let theme =
+        art_tokens::TaskbarTheme::from_system_uses_light(theme::system_uses_light_theme());
     load_tray_icon_for(art_tokens::TrayState::Idle, theme)
 }
 
@@ -3308,7 +3315,8 @@ fn compute_tray_state(state: &Arc<AppState>) -> art_tokens::TrayState {
 pub(crate) fn sync_tray_icon(app: &tauri::AppHandle) {
     let st = app.state::<Arc<AppState>>();
     let next_state = compute_tray_state(&st);
-    let next_theme = art_tokens::TaskbarTheme::from_system_uses_light(system_uses_light_theme());
+    let next_theme =
+        art_tokens::TaskbarTheme::from_system_uses_light(theme::system_uses_light_theme());
     {
         let mut cache = st.tray_cache.lock().unwrap();
         if *cache == Some((next_state, next_theme)) {
@@ -3342,68 +3350,10 @@ pub(crate) fn sync_tray_icon(app: &tauri::AppHandle) {
 ///
 /// * `SystemUsesLightTheme`：任务栏浅/深色（供托盘图标选择白/深墨图标）
 /// * `AppsUseLightTheme`：应用界面浅/深色（供前端自动匹配双色主题）
-fn read_personalize_light_flag(value_name: &str, default_light: bool) -> bool {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
-    };
-
-    const SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0";
-    let subkey: Vec<u16> = SUBKEY.encode_utf16().collect();
-    let value: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
-
-    // SAFETY: 句柄在函数末尾关闭；所有缓冲区栈上分配。
-    unsafe {
-        let mut hkey = HKEY::default();
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
-            None,
-            KEY_READ,
-            &mut hkey,
-        ) != ERROR_SUCCESS
-        {
-            return default_light;
-        }
-
-        let mut data: u32 = 0;
-        let mut len = std::mem::size_of::<u32>() as u32;
-        let mut ty = REG_DWORD;
-        let rc = RegQueryValueExW(
-            hkey,
-            PCWSTR(value.as_ptr()),
-            None,
-            Some(&mut ty),
-            Some(&mut data as *mut u32 as *mut u8),
-            Some(&mut len),
-        );
-        let _ = RegCloseKey(hkey);
-
-        if rc != ERROR_SUCCESS {
-            return default_light;
-        }
-        data == 1
-    }
-}
-
-/// 系统是否使用浅色任务栏（真 = 浅色）。
-///
-/// 读 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme`。
-/// 任何读取失败都返回 `false`（用白色图标），因为 Windows 11 默认是深色任务栏。
-fn system_uses_light_theme() -> bool {
-    read_personalize_light_flag("SystemUsesLightTheme", false)
-}
-
-/// Windows 应用默认主题是否为浅色（读 `AppsUseLightTheme`，不可与 `SystemUsesLightTheme` 混用）。
-pub(crate) fn apps_use_light_theme() -> bool {
-    read_personalize_light_flag("AppsUseLightTheme", false)
-}
-
 /// 返回当前 Windows 应用主题（`"light"` 或 `"dark"`）供前端自动主题初始化使用。
 #[tauri::command]
 fn get_system_theme() -> &'static str {
-    if apps_use_light_theme() {
+    if theme::apps_use_light_theme() {
         "light"
     } else {
         "dark"
@@ -3852,7 +3802,7 @@ fn main() {
             sync_tray_icon(&handle);
 
             // ---- 浮窗 & 工作区窗口初始设置（挂载 Win32 无边框样式守卫 + 系统材质 + 单一原生圆角） ----
-            let initial_is_dark = !apps_use_light_theme();
+            let initial_is_dark = !theme::apps_use_light_theme();
             if let Some(w) = app.get_webview_window("popover") {
                 window::lock_resizable(&w);
                 window::install_frameless_chrome_guard(&w, window::WindowRole::Popover);
