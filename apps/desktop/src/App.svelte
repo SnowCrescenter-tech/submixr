@@ -6,8 +6,8 @@
    * - `?view=workspace&tab=apps|settings`：独立 780x560 可调节工作区窗口（应用声音设置 / 详细设置）
    */
   import { onMount } from "svelte";
-  import { listen } from "@tauri-apps/api/event";
   import { api, BROWSER_MOCK } from "./lib/api";
+  import { subscribeTauriEvents } from "./lib/tauri-events";
   import { ensureLoop } from "./lib/ticker";
   import { hydrateGlassOpacity, initTheme } from "./lib/theme";
   import InstallerWizard from "./components/InstallerWizard.svelte";
@@ -106,19 +106,17 @@
         .catch(() => {});
     }
 
-    let unlisten: (() => void) | undefined;
-    if (!BROWSER_MOCK) {
-      listen<string>("workspace-tab", (ev) => {
-        workspaceTab = ev.payload === "settings" ? "settings" : "apps";
-      })
-        .then((fn) => {
-          unlisten = fn;
-        })
-        .catch(() => {});
-    }
+    const offTab = subscribeTauriEvents([
+      [
+        "workspace-tab",
+        (payload) => {
+          workspaceTab = payload === "settings" ? "settings" : "apps";
+        },
+      ],
+    ]);
 
     return () => {
-      unlisten?.();
+      offTab();
       window.removeEventListener("error", onWindowError);
       window.removeEventListener("unhandledrejection", onUnhandledRejection);
     };

@@ -1,0 +1,346 @@
+/**
+ * 浏览器调试 Mock 状态仓库、URL 参数注入与场景钩子注册。
+ */
+import type {
+  AppRow,
+  AppSettings,
+  AppTargetStatus,
+  DebugLogInfo,
+  DspSettings,
+  HotkeyStatus,
+  PerfReport,
+  ProfileSummary,
+  RouteSupport,
+  StartupStatus,
+  SystemAudioSupport,
+  WindowFrameInfo,
+} from "../api/types";
+import {
+  buildInitialApps,
+  type InternalApp,
+  MOCK_PHYS_DEVICES,
+  PHYS_A_ID,
+  PHYS_B_ID,
+  PHYS_C_ID,
+  PHYS_D_ID,
+} from "./fixtures/devices";
+
+export const UNHANDLED = Symbol("UNHANDLED");
+
+interface MockWindowHooks {
+  __mockCalls?: Array<{ cmd: string; args: unknown }>;
+  __mockAppsEmpty?: (empty: boolean) => void;
+  __mockOnboardingOverride?: (completed: boolean) => void;
+  __mockSetScenario?: (name: "normal" | "fallback" | "empty") => void;
+}
+
+export const mockStore = {
+  defaultOutId: PHYS_A_ID,
+  defaultInId: "{0.0.1.00000000}.{mic-usb}",
+  endpointVols: new Map<string, number>([
+    [PHYS_A_ID, 0.78],
+    [PHYS_B_ID, 0.85],
+    [PHYS_C_ID, 0.72],
+    [PHYS_D_ID, 0.65],
+    ["{0.0.1.00000000}.{mic-usb}", 0.9],
+    ["{0.0.1.00000000}.{mic-array}", 0.75],
+  ]),
+  endpointMutes: new Map<string, boolean>(),
+  apps: buildInitialApps() as InternalApp[],
+  emptyOverride: false,
+  workspaceTab: "apps" as "apps" | "settings",
+  mockUdeMissingScenario: false,
+  mockInstallerMode: "install" as "install" | "uninstall",
+  mockUsbBootState: "ok" as "ok" | "usb_boot" | "unknown",
+  mockInstallerDriverInstalled: false,
+  mockThemeParam: null as "light" | "dark" | null,
+  frameSeq: 0,
+  calls: [] as Array<{ cmd: string; args: unknown }>,
+  audioEngineTargets: [0, 1] as number[],
+  dsp: {
+    denoise_enabled: true,
+    denoise_mix: 85,
+    vad_threshold: 0.35,
+    max_attenuation_db: 24.0,
+    eq_enabled: true,
+    preamp_db: 1.5,
+    band_gains: [3, 2, 0.5, 0, -1, -1.5, 0, 1.5, 2.5, 3.5],
+    band_freqs: [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
+  } as DspSettings,
+  settings: {
+    onboarding_completed: true,
+    apps_view_mode: "list",
+    virtual_cable_count: 4,
+    buffer_profile: "balanced",
+    denoise_enabled: true,
+    denoise_mix: 85,
+    denoise_vad_threshold: 0.35,
+    denoise_max_attenuation_db: 24.0,
+    eq_enabled: true,
+    preamp_db: 1.5,
+    band_gains: [3, 2, 0.5, 0, -1, -1.5, 0, 1.5, 2.5, 3.5],
+    startup_delay_secs: 0,
+    hotkey_mic_mute: "",
+    hotkey_out_mute: "",
+    glass_opacity: 0.78,
+    debug_logging: false,
+    debug_log_level: "info",
+  } as AppSettings,
+  debugLog: {
+    enabled: false,
+    level: "info",
+    buffered_count: 14,
+    log_dir: "C:\\Users\\Demo\\AppData\\Roaming\\Submixr\\logs",
+    current_file: "C:\\Users\\Demo\\AppData\\Roaming\\Submixr\\logs\\submixr-20261124.log",
+    file_count: 0,
+    total_bytes: 0,
+  } as DebugLogInfo,
+  frameInfo: {
+    native_rounded: false,
+    native_backdrop: false,
+    backdrop: "solid",
+    os_build: 0,
+  } as WindowFrameInfo,
+  startup: {
+    is_elevated: false,
+    autostart_enabled: false,
+    run_as_admin: false,
+    delay_secs: 0,
+    backend: "none",
+    exe_path: "C:\\Program Files\\Submixr\\submixr-desktop.exe",
+  } as StartupStatus,
+  hotkeys: {
+    mic_mute: "",
+    out_mute: "",
+    mic_registered: false,
+    out_registered: false,
+    mic_error: null,
+    out_error: null,
+  } as HotkeyStatus,
+  perf: {
+    cold_start_ms: 96,
+    warm_show_us: 38,
+    drawer_expanded: false,
+    popover_state: "collapsed",
+    telemetry: { frames_sent: 609, frames_taken: 609, frames_overwritten: 0 },
+    onboarding_ms: 6.2,
+    onboarding_done: true,
+    onboarding_step: "Done",
+  } as PerfReport,
+  routeSupport: {
+    available: true,
+    iid: "ab3d4648-e242-459f-b02f-541c70306324",
+    variant: "24H2+",
+    reason: null,
+    usbip_driver_installed: true,
+  } as RouteSupport,
+  sysAudio: { available: true, reason: null } as SystemAudioSupport,
+  profiles: [
+    { name: "默认（推荐）", is_builtin: true, description: "4 条虚拟多路通道，均衡器关闭", rule_count: 0, branch_count: 2, denoise_mix: 0 },
+    { name: "音乐高保真", is_builtin: true, description: "关闭降噪，轻度EQ增强声场", rule_count: 0, branch_count: 2, denoise_mix: 0 },
+    { name: "语音会议", is_builtin: true, description: "开启 AI 降噪 85%，清晰人声", rule_count: 1, branch_count: 1, denoise_mix: 85 },
+    { name: "直播分轨", is_builtin: true, description: "3 路独立设备分发", rule_count: 2, branch_count: 3, denoise_mix: 60 },
+    { name: "深夜影院", is_builtin: false, description: "用户保存配方", rule_count: 1, branch_count: 2, denoise_mix: 50 },
+  ] as ProfileSummary[],
+};
+
+export function resolveAppRow(a: InternalApp): AppRow {
+  const defPhys =
+    MOCK_PHYS_DEVICES.find((d) => d.endpoint_id === mockStore.defaultOutId) ?? MOCK_PHYS_DEVICES[0];
+  if (a.desired.length === 0) {
+    return {
+      hash: a.hash,
+      exe_name: a.exe_name,
+      display_name: a.display_name,
+      exe_readable: true,
+      exe_path: a.exe_path,
+      icon_data_url: a.icon_data_url,
+      session_count: a.session_count,
+      pid: a.pid,
+      routed_endpoint_id: null,
+      active: a.active,
+      session_volume: a.session_volume,
+      session_muted: a.session_muted,
+      multi_out: false,
+      route_mode: "default",
+      assigned_cable: null,
+      active_labels: [defPhys.friendly_name],
+      offline_labels: [],
+      effective_targets: [
+        {
+          endpoint_id: defPhys.endpoint_id,
+          label: defPhys.friendly_name,
+          gain: 1.0,
+          delay_ms: 0,
+          online: true,
+          is_fallback: false,
+        },
+      ],
+      desired_targets: [],
+      degraded: false,
+      notice: null,
+      branch_gains: [],
+    };
+  }
+
+  const effective_targets: AppTargetStatus[] = [];
+  const offline_labels: string[] = [];
+  const desired_targets: AppTargetStatus[] = [];
+
+  for (const t of a.desired) {
+    const dev = MOCK_PHYS_DEVICES.find((d) => d.endpoint_id === t.endpoint_id);
+    const isOnline = !!dev && dev.online && !t.forceOffline;
+    desired_targets.push({
+      endpoint_id: t.endpoint_id,
+      label: t.label,
+      gain: t.gain,
+      delay_ms: t.delay_ms,
+      online: isOnline,
+      is_fallback: false,
+    });
+    if (isOnline && dev) {
+      effective_targets.push({
+        endpoint_id: dev.endpoint_id,
+        label: dev.friendly_name,
+        gain: t.gain,
+        delay_ms: t.delay_ms,
+        online: true,
+        is_fallback: false,
+      });
+    } else {
+      offline_labels.push(t.label);
+    }
+  }
+
+  if (effective_targets.length === 0) {
+    return {
+      hash: a.hash,
+      exe_name: a.exe_name,
+      display_name: a.display_name,
+      exe_readable: true,
+      exe_path: a.exe_path,
+      icon_data_url: a.icon_data_url,
+      session_count: a.session_count,
+      pid: a.pid,
+      routed_endpoint_id: null,
+      active: a.active,
+      session_volume: a.session_volume,
+      session_muted: a.session_muted,
+      multi_out: desired_targets.length >= 2,
+      route_mode: "fallback",
+      assigned_cable: a.assigned_cable,
+      active_labels: [defPhys.friendly_name],
+      offline_labels,
+      effective_targets: [
+        {
+          endpoint_id: defPhys.endpoint_id,
+          label: defPhys.friendly_name,
+          gain: 1.0,
+          delay_ms: 0,
+          online: true,
+          is_fallback: true,
+        },
+      ],
+      desired_targets,
+      degraded: true,
+      notice: `目标设备（${offline_labels.join("、")}）均已断开，已自动回退到默认设备「${defPhys.friendly_name}」；任一设备重连后自动恢复`,
+      branch_gains: [],
+    };
+  }
+
+  const degraded = offline_labels.length > 0;
+  const notice = degraded
+    ? `设备「${offline_labels.join("、")}」已断开，当前输出至「${effective_targets.map((e) => e.label).join("、")}」；重连后自动恢复`
+    : null;
+
+  return {
+    hash: a.hash,
+    exe_name: a.exe_name,
+    display_name: a.display_name,
+    exe_readable: true,
+    exe_path: a.exe_path,
+    icon_data_url: a.icon_data_url,
+    session_count: a.session_count,
+    pid: a.pid,
+    routed_endpoint_id: effective_targets[0]?.endpoint_id ?? null,
+    active: a.active,
+    session_volume: a.session_volume,
+    session_muted: a.session_muted,
+    multi_out: desired_targets.length >= 2 || effective_targets.length >= 2,
+    route_mode: a.desired.length >= 2 ? "multi" : "single",
+    assigned_cable: a.assigned_cable,
+    active_labels: effective_targets.map((e) => e.label),
+    offline_labels,
+    effective_targets,
+    desired_targets,
+    degraded,
+    notice,
+    branch_gains: effective_targets.map((t, index) => ({
+      index,
+      label: t.label,
+      ratio: t.gain,
+      effective: t.gain * a.session_volume,
+      delay_ms: t.delay_ms,
+    })),
+  };
+}
+
+export function initMockBrowserEnvironment() {
+  if (typeof window === "undefined") return;
+  const winHooks = window as unknown as MockWindowHooks;
+  winHooks.__mockCalls = mockStore.calls;
+  winHooks.__mockAppsEmpty = (empty: boolean) => {
+    mockStore.emptyOverride = empty;
+  };
+  winHooks.__mockOnboardingOverride = (completed: boolean) => {
+    mockStore.settings.onboarding_completed = completed;
+    mockStore.perf.onboarding_done = completed;
+  };
+  winHooks.__mockSetScenario = (name: "normal" | "fallback" | "empty") => {
+    mockStore.apps = buildInitialApps();
+    mockStore.emptyOverride = name === "empty";
+    if (name === "fallback") {
+      const cm = mockStore.apps.find((a) => a.exe_name === "cloudmusic.exe");
+      if (cm) {
+        cm.assigned_cable = 3;
+        cm.desired = [
+          { endpoint_id: PHYS_B_ID, label: "有线头戴耳机 B (USB-C DAC Audio)", gain: 1.0, delay_ms: 0, forceOffline: true },
+          { endpoint_id: PHYS_C_ID, label: "无线蓝牙耳机 C (WH-1000XM5 Stereo)", gain: 0.9, delay_ms: 0, forceOffline: true },
+        ];
+      }
+    }
+  };
+
+  const sp = new URLSearchParams(window.location.search);
+  if (sp.get("onboarding") === "0") {
+    mockStore.settings.onboarding_completed = false;
+    mockStore.perf.onboarding_done = false;
+  }
+  const av = sp.get("appsView");
+  if (av === "grid" || av === "list") {
+    mockStore.settings.apps_view_mode = av;
+  }
+  const sc = sp.get("scenario");
+  if (sc === "fallback" || sc === "empty") {
+    winHooks.__mockSetScenario?.(sc);
+  } else if (sc === "ude_missing") {
+    mockStore.mockUdeMissingScenario = true;
+  }
+  const m = sp.get("mode");
+  if (m === "install" || m === "uninstall") {
+    mockStore.mockInstallerMode = m;
+    if (m === "uninstall") {
+      mockStore.mockInstallerDriverInstalled = true;
+    }
+  }
+  const usb = sp.get("usbBoot");
+  if (usb === "ok" || usb === "usb_boot" || usb === "unknown") {
+    mockStore.mockUsbBootState = usb;
+  }
+  const drv = sp.get("driver");
+  if (drv === "0") mockStore.mockInstallerDriverInstalled = false;
+  if (drv === "1") mockStore.mockInstallerDriverInstalled = true;
+  const th = sp.get("theme");
+  if (th === "light" || th === "dark") mockStore.mockThemeParam = th;
+  if (sp.get("elevated") === "1") mockStore.startup.is_elevated = true;
+}

@@ -7,8 +7,7 @@
    * - 设置（AI 降噪模型与 VAD 门控参数 / 10 段均衡器 / 延迟缓冲与虚拟通道上限 / 外观品牌图标）
    */
   import { onMount } from "svelte";
-  import { listen } from "@tauri-apps/api/event";
-  import { api, BROWSER_MOCK } from "../lib/api";
+  import { api } from "../lib/api";
   import type {
     AppRow,
     AppSettings,
@@ -16,6 +15,7 @@
     PhysicalDevice,
     VirtualAudioStatus,
   } from "../lib/api";
+  import { subscribeTauriEvents } from "../lib/tauri-events";
   import { gatedInterval, onVisibilityChange, visible } from "../lib/ticker";
   import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
   import {
@@ -137,32 +137,28 @@
 
     let dirtyRoutes = false;
     let dirtySettings = false;
-    let unlistenRoutes: (() => void) | undefined;
-    let unlistenSettings: (() => void) | undefined;
-    if (!BROWSER_MOCK) {
-      listen("routes-updated", () => {
-        if (!visible()) {
-          dirtyRoutes = true;
-          return;
-        }
-        void refreshData(false);
-      })
-        .then((fn) => {
-          unlistenRoutes = fn;
-        })
-        .catch(() => {});
-      listen("settings-updated", () => {
-        if (!visible()) {
-          dirtySettings = true;
-          return;
-        }
-        void api.getAppSettings().then((s) => (appSettings = s)).catch(() => {});
-      })
-        .then((fn) => {
-          unlistenSettings = fn;
-        })
-        .catch(() => {});
-    }
+    const offEvents = subscribeTauriEvents([
+      [
+        "routes-updated",
+        () => {
+          if (!visible()) {
+            dirtyRoutes = true;
+            return;
+          }
+          void refreshData(false);
+        },
+      ],
+      [
+        "settings-updated",
+        () => {
+          if (!visible()) {
+            dirtySettings = true;
+            return;
+          }
+          void api.getAppSettings().then((s) => (appSettings = s)).catch(() => {});
+        },
+      ],
+    ]);
 
     const offVis = onVisibilityChange((v) => {
       if (!v) return;
@@ -178,8 +174,7 @@
 
     return () => {
       offVis();
-      unlistenRoutes?.();
-      unlistenSettings?.();
+      offEvents();
     };
   });
 

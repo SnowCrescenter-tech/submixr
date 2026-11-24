@@ -1,0 +1,169 @@
+/**
+ * Mock IPC：DSP 降噪/均衡器、设备配方、首次引导与自制安装/卸载向导处理器。
+ */
+import type {
+  InstallerContext,
+  InstallerProgressSnapshot,
+  RestorePointResult,
+  UsbBootCheck,
+} from "../../api/types";
+import { mockStore, UNHANDLED } from "../state";
+
+export function handleDspProfilesAndInstallerMock(
+  cmd: string,
+  args?: Record<string, unknown>,
+): unknown {
+  switch (cmd) {
+    case "get_dsp_settings":
+      return { ...mockStore.dsp };
+    case "set_denoise":
+      mockStore.dsp.denoise_enabled = Boolean(args?.enabled);
+      mockStore.dsp.denoise_mix = Math.max(0, Math.min(100, Number(args?.mix ?? 100)));
+      mockStore.settings.denoise_enabled = mockStore.dsp.denoise_enabled;
+      mockStore.settings.denoise_mix = mockStore.dsp.denoise_mix;
+      return { ...mockStore.dsp };
+    case "set_denoise_advanced":
+      mockStore.dsp.vad_threshold = Math.max(0, Math.min(0.95, Number(args?.vadThreshold ?? 0)));
+      mockStore.dsp.max_attenuation_db = Math.max(
+        0,
+        Math.min(40, Number(args?.maxAttenuationDb ?? 24)),
+      );
+      mockStore.settings.denoise_vad_threshold = mockStore.dsp.vad_threshold;
+      mockStore.settings.denoise_max_attenuation_db = mockStore.dsp.max_attenuation_db;
+      return { ...mockStore.dsp };
+    case "set_eq_enabled":
+      mockStore.dsp.eq_enabled = Boolean(args?.enabled);
+      mockStore.dsp.preamp_db = Number(args?.preampDb ?? 0);
+      return { ...mockStore.dsp };
+    case "set_eq_band":
+      mockStore.dsp.band_gains[Number(args?.index ?? 0)] = Number(args?.gainDb ?? 0);
+      return { ...mockStore.dsp };
+    case "set_eq_bands":
+      mockStore.dsp.band_gains = [...((args?.gains as number[]) ?? mockStore.dsp.band_gains)];
+      return { ...mockStore.dsp };
+    case "load_eqapo_config":
+      return [];
+    case "get_mic_chain_status":
+      return {
+        running: mockStore.dsp.denoise_enabled || mockStore.dsp.eq_enabled,
+        reason: null,
+        endpoint_id: mockStore.defaultInId,
+        captured_frames: 48200,
+        written_bytes: 192800,
+        denoise_frames: mockStore.dsp.denoise_enabled ? 48200 : 0,
+        dropped_frames: 0,
+        denoise_enabled: mockStore.dsp.denoise_enabled,
+        denoise_mix: mockStore.dsp.denoise_enabled ? mockStore.dsp.denoise_mix : 0,
+        last_vad: mockStore.dsp.denoise_enabled ? 0.74 : 0.0,
+      };
+
+    case "onboarding_completed":
+      return mockStore.settings.onboarding_completed;
+    case "onboarding_begin":
+    case "onboarding_step":
+      return undefined;
+    case "onboarding_finish":
+    case "skip_onboarding":
+      mockStore.settings.onboarding_completed = true;
+      mockStore.perf.onboarding_done = true;
+      return cmd === "skip_onboarding" ? true : 6.2;
+    case "reset_onboarding":
+      mockStore.settings.onboarding_completed = false;
+      mockStore.perf.onboarding_done = false;
+      return true;
+
+    case "list_profiles":
+      return [...mockStore.profiles];
+    case "apply_profile":
+      return `配方「${args?.name}」已应用：参数已同步并读回确认`;
+    case "save_profile": {
+      const name = String(args?.name ?? "").trim();
+      if (name && !mockStore.profiles.some((p) => p.name === name)) {
+        mockStore.profiles.push({
+          name,
+          is_builtin: false,
+          description: "用户保存配方",
+          rule_count: 1,
+          branch_count: 2,
+          denoise_mix: mockStore.dsp.denoise_mix,
+        });
+      }
+      return name;
+    }
+    case "delete_profile":
+      mockStore.profiles = mockStore.profiles.filter(
+        (p) => p.name !== args?.name || p.is_builtin,
+      );
+      return undefined;
+
+    case "installer_get_context": {
+      const ctx: InstallerContext = {
+        mode: mockStore.mockInstallerMode,
+        version: "0.1.0",
+        default_install_dir: "C:\\Program Files\\Submixr",
+        existing_install_dir:
+          mockStore.mockInstallerMode === "uninstall" ? "C:\\Program Files\\Submixr" : null,
+        existing_version: mockStore.mockInstallerMode === "uninstall" ? "0.1.0" : null,
+        driver_payload_available: true,
+        driver_installed: mockStore.mockInstallerDriverInstalled,
+        is_admin: true,
+      };
+      return ctx;
+    }
+    case "installer_check_usb_boot": {
+      const check: UsbBootCheck =
+        mockStore.mockUsbBootState === "usb_boot"
+          ? {
+              status: "usb_boot",
+              exit_code: 1,
+              summary: "检测到当前系统正从 USB 外置磁盘启动，禁止安装虚拟驱动以防系统失联。",
+              details: ["SystemDisk: BusType=USB, MediaType=External"],
+            }
+          : mockStore.mockUsbBootState === "unknown"
+            ? {
+                status: "unknown",
+                exit_code: 2,
+                summary: "无法读取启动磁盘总线类型，出于安全原则默认中止安装。",
+                details: ["Get-Disk 调用返回非预期状态"],
+              }
+            : {
+                status: "ok",
+                exit_code: 0,
+                summary: "已确认为内置固定硬盘启动（NVMe / SATA），可安全安装虚拟音频驱动。",
+                details: ["SystemDisk: BusType=NVMe, IsSystem=True, IsBoot=True"],
+              };
+      return check;
+    }
+    case "installer_pick_directory":
+      return String(args?.initialDir ?? "C:\\Program Files\\Submixr");
+    case "installer_create_restore_point": {
+      const res: RestorePointResult = {
+        ok: true,
+        message: "已创建系统还原点：Submixr 虚拟音频驱动安装前",
+      };
+      return res;
+    }
+    case "installer_start_install":
+    case "installer_start_uninstall":
+    case "installer_open_log_dir":
+    case "installer_launch_app_and_exit":
+    case "installer_close":
+    case "installer_minimize":
+      return undefined;
+    case "installer_get_progress": {
+      const snap: InstallerProgressSnapshot = {
+        seq: 0,
+        kind: "idle",
+        percent: 0,
+        step_title: "",
+        message: "",
+        driver_installed: null,
+        warning: null,
+        logs: [],
+      };
+      return snap;
+    }
+    default:
+      return UNHANDLED;
+  }
+}

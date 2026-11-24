@@ -1,0 +1,184 @@
+/**
+ * Mock IPC：应用会话列表、Per-App 自定义多设备路由与数据面分支控制处理器。
+ */
+import type { AudioEngineStatus, RouteResult } from "../../api/types";
+import { MOCK_PHYS_DEVICES } from "../fixtures/devices";
+import { mockStore, resolveAppRow, UNHANDLED } from "../state";
+
+export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): unknown {
+  switch (cmd) {
+    case "list_devices":
+    case "list_devices_cached":
+      return MOCK_PHYS_DEVICES.map((d, index) => ({
+        index,
+        label: d.friendly_name,
+        endpoint_id: d.endpoint_id,
+        online: d.online,
+      }));
+    case "enumerate_outputs":
+      return MOCK_PHYS_DEVICES.map((d) => ({
+        endpoint_id: d.endpoint_id,
+        friendly_name: d.friendly_name,
+        format: d.format,
+      }));
+    case "list_apps":
+      return mockStore.emptyOverride ? [] : mockStore.apps.map(resolveAppRow);
+    case "set_session_volume": {
+      const a = mockStore.apps.find((x) => x.hash === args?.hash);
+      if (a) a.session_volume = Math.max(0, Math.min(1, Number(args?.volume ?? 1)));
+      return true;
+    }
+    case "set_session_mute": {
+      const a = mockStore.apps.find((x) => x.hash === args?.hash);
+      if (a) a.session_muted = Boolean(args?.mute);
+      return true;
+    }
+    case "set_app_custom_route": {
+      const exeName = String(args?.exeName ?? "").toLowerCase();
+      const ids = (args?.endpointIds as string[]) ?? [];
+      const app = mockStore.apps.find((x) => x.exe_name.toLowerCase() === exeName);
+      if (!app) return null;
+      if (ids.length === 0) {
+        app.desired = [];
+        app.assigned_cable = null;
+      } else {
+        const prevMap = new Map(app.desired.map((t) => [t.endpoint_id, t]));
+        app.desired = ids.map((id) => {
+          const prev = prevMap.get(id);
+          const phys = MOCK_PHYS_DEVICES.find((d) => d.endpoint_id === id);
+          return {
+            endpoint_id: id,
+            label: prev?.label ?? phys?.friendly_name ?? id,
+            gain: prev?.gain ?? 1.0,
+            delay_ms: prev?.delay_ms ?? 0,
+            forceOffline: prev?.forceOffline,
+          };
+        });
+        if (ids.length >= 2 && app.assigned_cable === null) {
+          app.assigned_cable = 3;
+        }
+      }
+      return resolveAppRow(app);
+    }
+    case "set_app_target_gain": {
+      const exeName = String(args?.exeName ?? "").toLowerCase();
+      const epId = String(args?.endpointId ?? "");
+      const gain = Math.max(0, Math.min(1, Number(args?.gain ?? 1)));
+      const app = mockStore.apps.find((x) => x.exe_name.toLowerCase() === exeName);
+      const t = app?.desired.find((x) => x.endpoint_id === epId);
+      if (t) t.gain = gain;
+      return Boolean(t);
+    }
+    case "set_app_target_delay": {
+      const exeName = String(args?.exeName ?? "").toLowerCase();
+      const epId = String(args?.endpointId ?? "");
+      const delay = Math.max(-100, Math.min(100, Number(args?.delayMs ?? 0)));
+      const app = mockStore.apps.find((x) => x.exe_name.toLowerCase() === exeName);
+      const t = app?.desired.find((x) => x.endpoint_id === epId);
+      if (t) t.delay_ms = delay;
+      return Boolean(t);
+    }
+    case "reset_app_route": {
+      const exeName = String(args?.exeName ?? "").toLowerCase();
+      const app = mockStore.apps.find((x) => x.exe_name.toLowerCase() === exeName);
+      if (app) {
+        app.desired = [];
+        app.assigned_cable = null;
+      }
+      return true;
+    }
+    case "clear_all_custom_routes":
+      for (const a of mockStore.apps) {
+        a.desired = [];
+        a.assigned_cable = null;
+      }
+      return true;
+    case "refresh_sessions":
+      return mockStore.emptyOverride ? 0 : mockStore.apps.length;
+    case "probe_route_support":
+      return mockStore.routeSupport;
+    case "route_app":
+      return {
+        ok: true,
+        degraded: false,
+        endpoint_id: String(args?.endpointId ?? ""),
+        wanted_label: null,
+        notice: "已更新定向策略",
+      } satisfies RouteResult;
+    case "restore_app_routing":
+    case "clear_all_routing":
+    case "set_branch_ratio":
+    case "set_branch_delay":
+    case "set_app_branches":
+    case "remember_app_route":
+      return true;
+    case "get_app_route":
+      return null;
+    case "list_route_memory":
+      return [];
+    case "effective_gain":
+      return 1.0;
+    case "enable_multi_out": {
+      const indices = (args?.deviceIndices as number[]) ?? [];
+      return indices
+        .map((idx) => MOCK_PHYS_DEVICES[idx]?.friendly_name)
+        .filter((name): name is string => Boolean(name));
+    }
+    case "set_audio_targets": {
+      mockStore.audioEngineTargets = ((args?.deviceIndices as number[]) ?? []).filter(
+        (i) => i >= 0 && i < MOCK_PHYS_DEVICES.length,
+      );
+      return true;
+    }
+    case "get_audio_engine_status": {
+      const branches = mockStore.audioEngineTargets.map((idx, branchIdx) => {
+        const dev = MOCK_PHYS_DEVICES[idx] ?? MOCK_PHYS_DEVICES[0];
+        return {
+          index: branchIdx,
+          label: dev.friendly_name,
+          endpoint_id: dev.endpoint_id,
+          state: "running" as const,
+          error: null,
+          attempts: 1,
+          is_default_derived: false,
+          format: dev.format,
+          fill_ratio: 0.5,
+          underflows: 0,
+          overflows: 0,
+          written_bytes: 192000,
+          consumed_bytes: 192000,
+          gain: 1.0,
+          delay_ms: 0,
+          capacity_bytes: 38400,
+          buffer_latency_ms: 70,
+          running: true,
+        };
+      });
+      return {
+        running: !mockStore.mockUdeMissingScenario && branches.length > 0,
+        available: !mockStore.mockUdeMissingScenario,
+        reason: mockStore.mockUdeMissingScenario ? "虚拟音频驱动未就绪" : null,
+        source_label: "Submixr Virtual Audio 01",
+        source_active: true,
+        source_buffered: 3840,
+        source_bytes_read: 576000,
+        source_underruns: 0,
+        uptime_secs: 42,
+        branches,
+        ready_branches: branches.length,
+        failed_branches: 0,
+        default_source: "system_default",
+        notice: null,
+        drift_ratios: branches.map(() => 1.0),
+        excluded_own: 1,
+        unsupported_format: 0,
+        over_capacity: 0,
+      } satisfies AudioEngineStatus;
+    }
+    case "restart_audio_engine":
+    case "retry_failed_branches":
+      return 0;
+    default:
+      return UNHANDLED;
+  }
+}

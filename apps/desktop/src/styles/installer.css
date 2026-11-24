@@ -1,0 +1,65 @@
+/* 安装 / 卸载向导共用表面、进度条与步骤圆点样式（无额外 backdrop-filter）。 */
+
+.wiz-hero-title {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: var(--tracking-tight);
+  line-height: 1.25;
+  color: var(--text-primary);
+}
+
+.wiz-surface {
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  background: var(--installer-surface);
+  box-shadow: var(--installer-shadow);
+  transition: background-color var(--dur-theme) var(--ease-apple);
+}
+.wiz-surface.notice-warn {
+  background-color: var(--color-warning-soft);
+}
+.wiz-surface.notice-danger {
+  background-color: var(--color-danger-soft);
+}
+
+.wiz-soft-box {
+  border-radius: var(--radius-md);
+  background: var(--installer-surface-soft);
+}
+
+.wiz-step-dot {
+  display: inline-block;
+  height: 4px;
+  width: 14px;
+  border-radius: var(--radius-pill);
+  background: var(--step-seg-bg);
+  transition: width var(--dur-normal) var(--ease-apple),
+    background-color var(--dur-fast) var(--ease-apple);
+}
+.wiz-step-done {
+  background: var(--step-seg-done-bg);
+}
+.wiz-step-now {
+  width: 28px;
+  background: var(--color-accent);
+}
+
+.progress-track {
+  height: 8px;
+  width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--control-range-track);
+}
+.progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, var(--color-accent-grad-from), var(--color-accent-grad-mid));
+  transition: width 220ms var(--ease-apple);
+}
+
+@media (prefers-contrast: more) {
+  .wiz-surface {
+    border-color: var(--border-default);
+  }
+}

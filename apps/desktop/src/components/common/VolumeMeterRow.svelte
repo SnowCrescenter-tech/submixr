@@ -1,0 +1,89 @@
+<script lang="ts">
+  /**
+   * 静音按钮 + 响度融合滑块 + 百分比数值标准控制行。
+   */
+  import MeterSlider from "../MeterSlider.svelte";
+  import UiIcon from "../icons/UiIcon.svelte";
+
+  interface Props {
+    source: "output" | "mic" | { session: number };
+    value: number;
+    muted: boolean;
+    disabled?: boolean;
+    tone?: "output" | "mic";
+    iconKind?: "volume" | "mic";
+    compact?: boolean;
+    small?: boolean;
+    mutedLabel?: string;
+    labelSecondary?: boolean;
+    ariaLabel: string;
+    testId?: string;
+    muteTitle?: string;
+    muteAriaLabel: string;
+    onToggleMute: (e: MouseEvent) => void;
+    onInput: (value: number) => void;
+    onCommit?: (value: number) => void;
+  }
+
+  let {
+    source,
+    value,
+    muted,
+    disabled = false,
+    tone = "output",
+    iconKind = "volume",
+    compact = false,
+    small = false,
+    mutedLabel = "静音",
+    labelSecondary = false,
+    ariaLabel,
+    testId,
+    muteTitle,
+    muteAriaLabel,
+    onToggleMute,
+    onInput,
+    onCommit,
+  }: Props = $props();
+
+  const iconName = $derived(
+    iconKind === "mic" ? (muted ? "mic-off" : "mic-on") : muted ? "volume-off" : "volume-on",
+  );
+</script>
+
+<div class="flex items-center {small ? 'gap-1.5' : 'gap-2'}">
+  <button
+    type="button"
+    class="btn btn-secondary btn-icon {small ? 'h-6 w-6' : 'h-7 w-7'}"
+    class:mute-active={muted}
+    onclick={onToggleMute}
+    {disabled}
+    title={muteTitle}
+    aria-label={muteAriaLabel}
+  >
+    <UiIcon name={iconName} size={small ? 12 : 13} />
+  </button>
+
+  <div class="min-w-0 flex-1">
+    <MeterSlider
+      {source}
+      {value}
+      {muted}
+      {disabled}
+      {tone}
+      {compact}
+      {ariaLabel}
+      {testId}
+      {onInput}
+      {onCommit}
+    />
+  </div>
+
+  <span
+    class="tnum w-10 shrink-0 text-right font-{labelSecondary ? 'medium' : 'semibold'} {small
+      ? 'text-[length:var(--text-2xs)]'
+      : 'text-[length:var(--text-xs)]'}"
+    style:color={labelSecondary ? "var(--text-secondary)" : "var(--text-primary)"}
+  >
+    {muted ? mutedLabel : `${Math.round(value * 100)}%`}
+  </span>
+</div>

@@ -660,6 +660,40 @@
     border-color var(--dur-fast) var(--ease-apple);
 }
 
+.mute-active {
+  background: var(--color-danger-soft);
+  border-color: var(--border-danger);
+  color: var(--color-danger-text);
+}
+
+.option-card {
+  padding: 10px 12px;
+  border: 1.5px solid transparent;
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-apple),
+    border-color var(--dur-fast) var(--ease-apple),
+    box-shadow var(--dur-fast) var(--ease-apple);
+}
+.option-card:hover:not(:disabled) {
+  background: var(--surface-inset-hover);
+  border-color: var(--border-default);
+}
+.option-card-active {
+  background: var(--selected-surface);
+  border-color: var(--selected-border);
+  box-shadow: var(--shadow-accent-glow);
+  color: var(--color-accent-text);
+}
+
+.option-pill-on {
+  background: var(--seg-active-bg);
+  color: var(--seg-active-text);
+  box-shadow: var(--seg-active-shadow);
+}
+
 /* ==========================================================================
  * H. 无障碍：减弱动效 与 增强对比度（仅高对比度模式下补回显式结构框线）
  * ========================================================================== */
@@ -674,6 +708,10 @@
   .btn-secondary,
   .inpx {
     border-color: var(--border-default) !important;
+  }
+  .option-card-active,
+  .option-pill-on {
+    border-color: var(--color-accent);
   }
 }
 

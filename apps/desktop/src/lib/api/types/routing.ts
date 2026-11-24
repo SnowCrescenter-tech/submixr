@@ -1,0 +1,145 @@
+/**
+ * 应用会话、物理端点、Per-App 多设备路由与旧版数据面 DTO 类型定义。
+ */
+
+export interface OutputDevice {
+  endpoint_id: string;
+  friendly_name: string;
+  format: string;
+}
+
+export interface DeviceOption {
+  index: number;
+  label: string;
+  endpoint_id: string;
+  online: boolean;
+}
+
+export interface BranchGain {
+  index: number;
+  label: string;
+  ratio: number;
+  /** 实际生效响度 = 会话音量 × 分路增益 */
+  effective: number;
+  delay_ms: number;
+}
+
+export interface AppTargetStatus {
+  endpoint_id: string;
+  label: string;
+  gain: number;
+  delay_ms: number;
+  online: boolean;
+  is_fallback: boolean;
+}
+
+export interface AppRow {
+  hash: number;
+  exe_name: string;
+  display_name: string;
+  exe_readable: boolean;
+  exe_path: string | null;
+  icon_data_url: string | null;
+  session_count: number;
+  /** 主会话进程 ID；0 表示管理员权限受限无法读取 */
+  pid: number;
+  /** 该应用当前实际绑定的端点 ID（null 表示跟随系统默认） */
+  routed_endpoint_id: string | null;
+  active: boolean;
+  session_volume: number;
+  session_muted: boolean;
+  multi_out: boolean;
+  route_mode: "default" | "single" | "multi" | "fallback";
+  assigned_cable: number | null;
+  active_labels: string[];
+  offline_labels: string[];
+  effective_targets: AppTargetStatus[];
+  desired_targets: AppTargetStatus[];
+  degraded: boolean;
+  notice: string | null;
+  branch_gains: BranchGain[];
+}
+
+export interface PhysicalDevice {
+  endpoint_id: string;
+  friendly_name: string;
+  format: string;
+  container_id: string;
+  is_default: boolean;
+}
+
+export interface EndpointItem {
+  endpoint_id: string;
+  friendly_name: string;
+}
+
+export interface SystemAudioSupport {
+  available: boolean;
+  reason: string | null;
+}
+
+export interface RouteResult {
+  ok: boolean;
+  degraded: boolean;
+  endpoint_id: string;
+  wanted_label: string | null;
+  notice: string;
+}
+
+export interface RouteSupport {
+  available: boolean;
+  iid: string | null;
+  variant: string | null;
+  reason: string | null;
+  usbip_driver_installed: boolean;
+}
+
+export interface AppRouteInfo {
+  exe_name: string;
+  endpoint_id: string;
+  endpoint_label: string;
+  online: boolean;
+  degraded: boolean;
+}
+
+export interface AudioBranchStatus {
+  index: number;
+  label: string;
+  endpoint_id: string;
+  state: "starting" | "running" | "failed" | "stopped";
+  error: string | null;
+  attempts: number;
+  is_default_derived: boolean;
+  format: string;
+  fill_ratio: number;
+  underflows: number;
+  overflows: number;
+  written_bytes: number;
+  consumed_bytes: number;
+  gain: number;
+  delay_ms: number;
+  capacity_bytes: number;
+  buffer_latency_ms: number;
+  running: boolean;
+}
+
+export interface AudioEngineStatus {
+  running: boolean;
+  available: boolean;
+  reason: string | null;
+  source_label: string;
+  source_active: boolean;
+  source_buffered: number;
+  source_bytes_read: number;
+  source_underruns: number;
+  uptime_secs: number;
+  branches: AudioBranchStatus[];
+  ready_branches: number;
+  failed_branches: number;
+  default_source: "system_default" | "fallback_own_device" | "fallback_no_default" | "none";
+  notice: string | null;
+  drift_ratios: number[];
+  excluded_own: number;
+  unsupported_format: number;
+  over_capacity: number;
+}
