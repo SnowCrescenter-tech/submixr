@@ -100,7 +100,7 @@
     const failed = matrixStatus?.outputs.some((o) => o.state === "failed");
     if (failed) {
       return {
-        label: `部分设备自愈恢复中 · 默认 ${defShort}`,
+        label: `部分设备正在重连 · 默认 ${defShort}`,
         tone: "warn" as const,
         kind: "heal" as const,
       };

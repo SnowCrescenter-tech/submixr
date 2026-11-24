@@ -517,15 +517,142 @@ fn run_elevated_startup_helper(
     Ok(())
 }
 
-fn quote_ps_arg(arg: &str) -> String {
-    if arg.contains([' ', '\t', '"']) {
-        format!("\"{}\"", arg.replace('"', "\\\""))
+/// 按 Win32 `CommandLineToArgvW` 规则转义单个命令行参数（正确处理空格、引号及尾随反斜杠）。
+#[must_use]
+pub fn quote_ps_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\r', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 4);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+/// 剥离 `[yyyy-mm-dd HH:MM:SS.fff][LEVEL]` 前缀，便于提炼给人读的错误摘要。
+fn strip_driver_log_prefix(line: &str) -> &str {
+    let s = line.trim();
+    if let Some(after_ts) = s.strip_prefix('[') {
+        if let Some(idx1) = after_ts.find("][") {
+            let rest = &after_ts[idx1 + 2..];
+            if let Some(idx2) = rest.find(']') {
+                return rest[idx2 + 1..].trim();
+            }
+        }
+    }
+    s
+}
+
+/// 从驱动脚本 UTF-8 日志与备用输出中提炼简洁的故障摘要，并将全量输出写入调试日志系统。
+#[must_use]
+pub fn summarize_driver_script_log(log_text: &str, fallback_output: &str) -> String {
+    let source = if !log_text.trim().is_empty() {
+        log_text
     } else {
-        arg.to_string()
+        fallback_output
+    };
+    let mut error_lines: Vec<String> = Vec::new();
+    let mut tail_lines: Vec<String> = Vec::new();
+
+    for raw in source.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.contains("[EXIT]") {
+            continue;
+        }
+        let clean = strip_driver_log_prefix(trimmed)
+            .trim_start_matches("!!")
+            .trim()
+            .to_string();
+        if clean.is_empty() {
+            continue;
+        }
+        let is_err = trimmed.contains("[ERROR]")
+            || trimmed.contains("[STACK]")
+            || trimmed.starts_with("!!")
+            || clean.contains("失败")
+            || clean.contains("异常")
+            || clean.contains("缺少")
+            || clean.contains("PropertyNotFound")
+            || clean.contains("ERR:");
+        if is_err {
+            error_lines.push(clean.clone());
+        }
+        tail_lines.push(clean);
+    }
+
+    let picked: Vec<String> = if !error_lines.is_empty() {
+        error_lines
+            .into_iter()
+            .rev()
+            .take(3)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect()
+    } else {
+        tail_lines
+            .into_iter()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect()
+    };
+
+    let joined = picked.join("；");
+    const MAX_CHARS: usize = 300;
+    if joined.chars().count() > MAX_CHARS {
+        let cut: String = joined.chars().take(MAX_CHARS).collect();
+        format!("{cut}…")
+    } else {
+        joined
     }
 }
 
-/// 在管理员权限上下文中执行 64 位 PowerShell 脚本（支持配合 `-ExitCodeFile` 精准回传脚本退出码）。
+fn flush_script_log_to_debug_log(log_text: &str, fallback_output: &str) {
+    let source = if !log_text.trim().is_empty() {
+        log_text
+    } else {
+        fallback_output
+    };
+    for raw in source.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.contains("[ERROR]") || trimmed.contains("[STACK]") || trimmed.starts_with("!!") {
+            crate::debug_log::warn("driver-script", trimmed);
+        } else {
+            crate::debug_log::info("driver-script", trimmed);
+        }
+    }
+}
+
+/// 在管理员权限上下文中执行 64 位 PowerShell 脚本，配合 `-ExitCodeFile` 与 `-LogFile` 完整回传退出码与执行日志。
 pub fn run_elevated_powershell_script(
     script: &Path,
     extra_args: &[&str],
@@ -538,15 +665,18 @@ pub fn run_elevated_powershell_script(
         PathBuf::from("powershell.exe")
     };
 
-    let exit_file = std::env::temp_dir().join(format!(
-        "submixr-ps-exit-{}-{}.txt",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let exit_file = std::env::temp_dir().join(format!("submixr-ps-exit-{pid}-{stamp}.txt"));
+    let log_file = std::env::temp_dir().join(format!("submixr-ps-log-{pid}-{stamp}.log"));
     let _ = std::fs::remove_file(&exit_file);
+    let _ = std::fs::remove_file(&log_file);
+
+    let exit_str = exit_file.to_string_lossy().into_owned();
+    let log_str = log_file.to_string_lossy().into_owned();
 
     if is_process_elevated() {
         crate::debug_log::info(
@@ -557,23 +687,33 @@ pub fn run_elevated_powershell_script(
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(script)
             .args(extra_args)
-            .args(["-ExitCodeFile", &exit_file.to_string_lossy()])
+            .args(["-ExitCodeFile", &exit_str, "-LogFile", &log_str])
             .creation_flags(CREATE_NO_WINDOW);
         let out = cmd.output().map_err(|e| format!("启动 PowerShell 失败：{e}"))?;
-        let text = format!(
+        let raw_fallback = format!(
             "{}\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .trim()
-        .to_string();
+            crate::installer_mode::decode_console_bytes(&out.stdout),
+            crate::installer_mode::decode_console_bytes(&out.stderr)
+        );
+        let log_text = std::fs::read_to_string(&log_file).unwrap_or_default();
         let file_code = std::fs::read_to_string(&exit_file)
             .ok()
             .and_then(|s| s.trim().parse::<i32>().ok());
         let _ = std::fs::remove_file(&exit_file);
-        let code = file_code.unwrap_or_else(|| out.status.code().unwrap_or(1));
-        crate::debug_log::info("driver", format!("修复脚本执行结束：exit={code} 输出={text}"));
-        return Ok((code, text));
+        let _ = std::fs::remove_file(&log_file);
+
+        flush_script_log_to_debug_log(&log_text, &raw_fallback);
+        let proc_code = out.status.code().unwrap_or(1);
+        let final_code = file_code.unwrap_or(proc_code);
+        if file_code.is_none() && final_code != 0 {
+            crate::debug_log::warn(
+                "driver",
+                format!("脚本未写入 ExitCodeFile，直接按进程退出码 {proc_code} 处理（可能被策略阻断或异常中止）"),
+            );
+        }
+        let summary = summarize_driver_script_log(&log_text, &raw_fallback);
+        crate::debug_log::info("driver", format!("修复脚本执行结束：exit={final_code} 摘要={summary}"));
+        return Ok((final_code, summary));
     }
 
     let mut arg_parts = vec![
@@ -587,7 +727,9 @@ pub fn run_elevated_powershell_script(
         arg_parts.push(quote_ps_arg(a));
     }
     arg_parts.push("-ExitCodeFile".to_string());
-    arg_parts.push(quote_ps_arg(&exit_file.to_string_lossy()));
+    arg_parts.push(quote_ps_arg(&exit_str));
+    arg_parts.push("-LogFile".to_string());
+    arg_parts.push(quote_ps_arg(&log_str));
     let params = arg_parts.join(" ");
 
     crate::debug_log::info(
@@ -615,6 +757,7 @@ pub fn run_elevated_powershell_script(
         if ShellExecuteExW(&mut sei).is_err() {
             let err = GetLastError();
             let _ = std::fs::remove_file(&exit_file);
+            let _ = std::fs::remove_file(&log_file);
             if err == ERROR_CANCELLED {
                 crate::debug_log::warn("driver", "用户取消 UAC 授权，放弃驱动节点修复");
                 return Err("已取消管理员权限授权，未执行驱动修复".into());
@@ -630,6 +773,7 @@ pub fn run_elevated_powershell_script(
             let _ = CloseHandle(sei.hProcess);
             if wait_res != WAIT_OBJECT_0 {
                 let _ = std::fs::remove_file(&exit_file);
+                let _ = std::fs::remove_file(&log_file);
                 crate::debug_log::error("driver", "等待驱动修复脚本结束超时（180s）");
                 return Err("等待驱动修复完成超时（180 秒）".into());
             }
@@ -637,13 +781,27 @@ pub fn run_elevated_powershell_script(
         code_u32 as i32
     };
 
+    let log_text = std::fs::read_to_string(&log_file).unwrap_or_default();
     let file_code = std::fs::read_to_string(&exit_file)
         .ok()
         .and_then(|s| s.trim().parse::<i32>().ok());
     let _ = std::fs::remove_file(&exit_file);
+    let _ = std::fs::remove_file(&log_file);
+
+    flush_script_log_to_debug_log(&log_text, "");
     let final_code = file_code.unwrap_or(proc_exit);
-    crate::debug_log::info("driver", format!("UAC 驱动修复脚本完成：exit={final_code}"));
-    Ok((final_code, String::new()))
+    if file_code.is_none() && final_code != 0 {
+        crate::debug_log::warn(
+            "driver",
+            format!("UAC 脚本未写入 ExitCodeFile（proc_exit={proc_exit}），请排查系统策略或安全拦截"),
+        );
+    }
+    let summary = summarize_driver_script_log(&log_text, "");
+    crate::debug_log::info(
+        "driver",
+        format!("UAC 驱动修复脚本完成：exit={final_code} 摘要={summary}"),
+    );
+    Ok((final_code, summary))
 }
 
 /// 获取真实实时系统自启动与权限状态快照。
@@ -931,5 +1089,34 @@ mod tests {
         assert_eq!(parsed.delay_secs, 30);
         assert_eq!(parsed.user_sid.as_deref(), Some("S-1-5-21-99"));
         assert_eq!(parsed.exe_path, PathBuf::from(r"C:\Submixr\submixr-desktop.exe"));
+    }
+
+    #[test]
+    fn quote_ps_arg_handles_spaces_quotes_and_trailing_backslashes() {
+        assert_eq!(quote_ps_arg(r"C:\Submixr\driver"), r"C:\Submixr\driver");
+        assert_eq!(
+            quote_ps_arg(r"C:\Program Files\Submixr\driver"),
+            r#""C:\Program Files\Submixr\driver""#
+        );
+        assert_eq!(
+            quote_ps_arg(r"C:\Program Files\Submixr\driver\"),
+            r#""C:\Program Files\Submixr\driver\\""#
+        );
+        assert_eq!(
+            quote_ps_arg(r#"bad "arg" here"#),
+            r#""bad \"arg\" here""#
+        );
+    }
+
+    #[test]
+    fn summarize_driver_script_log_prefers_errors() {
+        let log = "\
+[2026-11-24 14:00:00.000][STEP] 部署驱动包\n\
+[2026-11-24 14:00:00.500][OK] usbip2_filter 已安装\n\
+[2026-11-24 14:00:01.000][ERROR] Install-Driver.ps1 第 724 行发生异常：找不到属性 InstanceId\n\
+[2026-11-24 14:00:01.005][EXIT] 脚本结束，退出码=1\n";
+        let sum = summarize_driver_script_log(log, "");
+        assert!(sum.contains("找不到属性 InstanceId"));
+        assert!(!sum.contains("[EXIT]"));
     }
 }

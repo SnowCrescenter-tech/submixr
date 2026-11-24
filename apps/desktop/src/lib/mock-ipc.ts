@@ -406,6 +406,7 @@ let mockUdeMissingScenario = false;
 
 const MOCK_FRAME_INFO: WindowFrameInfo = {
   native_rounded: false,
+  native_backdrop: false,
   backdrop: "solid",
   os_build: 0,
 };
@@ -773,10 +774,11 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return as(
         mockUdeMissingScenario
           ? ({
-              state: "ude_node_missing",
+              state: "driver_missing",
               healthy: false,
               installer_flag: true,
-              service_registered: true,
+              service_registered: false,
+              filter_service_registered: true,
               driver_files_present: true,
               vhci_interface_present: false,
               vhci_interface_path: null,
@@ -787,9 +789,9 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
               usbip_exe_path: "C:\\Program Files\\Submixr\\driver\\usbip.exe",
               usbip_tools_complete: true,
               devnode_available: true,
-              summary: "驱动包已导入，但缺少 ROOT\\USBIP_WIN2\\UDE 虚拟主机控制器节点",
+              summary: "虚拟音频组件未完成安装",
               detail:
-                "service_registered=true, driver_files_present=true, installer_flag=Some(true)，但未枚举到在线 VHCI 接口",
+                "driver_files_present=true, service_registered=false, filter_service_registered=true, installer_flag=Some(true)（仅驱动包暂存在 DriverStore，尚未注册内核服务并创建虚拟设备节点）",
               repairable: true,
             } satisfies DriverHealth)
           : ({
@@ -797,6 +799,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
               healthy: true,
               installer_flag: true,
               service_registered: true,
+              filter_service_registered: true,
               driver_files_present: true,
               vhci_interface_present: true,
               vhci_interface_path: "\\\\?\\ROOT#USB#0001#{b4030c06-dc5f-4fcc-87eb-e5515a0935c0}",
@@ -807,8 +810,8 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
               usbip_exe_path: "C:\\Program Files\\Submixr\\driver\\usbip.exe",
               usbip_tools_complete: true,
               devnode_available: true,
-              summary: "虚拟音频驱动与 UDE 设备节点健康就绪",
-              detail: "VHCI 接口在线且可读，VC++ 运行库与 usbip 工具链完整",
+              summary: "虚拟音频组件运行正常",
+              detail: "VHCI 接口在线且可读写，VC++ 运行库与配套工具完整",
               repairable: false,
             } satisfies DriverHealth),
       );
@@ -986,12 +989,12 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return as(
         mockUdeMissingScenario
           ? ({
-              status: "ude_node_missing",
+              status: "driver_missing",
               available: false,
               message:
-                "驱动包已导入系统，但缺少虚拟主机控制器设备节点（ROOT\\USBIP_WIN2\\UDE），单设备定向与均衡器不受影响。请点击「一键修复驱动节点」自动补建，或重新运行新版安装程序。",
+                "虚拟音频组件尚未完成安装，单设备切换、应用音量与均衡器不受影响。请点击「一键修复」或重新运行安装程序启用多设备支持。",
               detail:
-                "service_registered=true, driver_files_present=true, installer_flag=Some(true)，但未枚举到在线 VHCI 接口",
+                "driver_files_present=true, service_registered=false, filter_service_registered=true, installer_flag=Some(true)（仅驱动包暂存在 DriverStore，尚未注册内核服务并创建虚拟设备节点）",
               repairable: true,
               cable_count: 0,
               max_cables: MOCK_SETTINGS.virtual_cable_count,
@@ -1001,7 +1004,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           : ({
               status: "ready",
               available: true,
-              message: "虚拟音频已就绪",
+              message: "虚拟音频组件运行正常",
               detail: null,
               repairable: false,
               cable_count: 2,
@@ -1062,6 +1065,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     }
     case "installer_start_install":
     case "installer_start_uninstall":
+    case "installer_open_log_dir":
     case "installer_launch_app_and_exit":
     case "installer_close":
     case "installer_minimize":

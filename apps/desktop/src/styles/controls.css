@@ -358,6 +358,67 @@
   color: var(--text-secondary);
 }
 
+.chip-info {
+  background: var(--color-info-soft);
+  color: var(--color-info-text);
+}
+
+.disclosure-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--surface-inset);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-apple),
+    color var(--dur-fast) var(--ease-apple);
+}
+
+.disclosure-btn:hover {
+  background: var(--surface-inset-hover);
+  color: var(--text-primary);
+}
+
+.alert-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.alert-banner-info {
+  background: var(--color-info-soft);
+  color: var(--color-info-text);
+}
+
+.alert-banner-ok {
+  background: var(--color-success-soft);
+  color: var(--color-success-text);
+}
+
+.alert-banner-warn {
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+}
+
+.alert-banner-danger {
+  background: var(--color-danger-soft);
+  color: var(--color-danger-text);
+}
+
 /* ==========================================================================
  * F. 自定义无溢出下拉选择组件（SelectMenu，彻底取代原生 <select>）
  * ========================================================================== */

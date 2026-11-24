@@ -732,37 +732,61 @@ pub fn compute_expanded_position(
     (nx, ny)
 }
 
-/// 窗口原生装饰与材质状态（透传给前端决定是否让位 Win11 单一原生圆角）。
+/// 窗口原生背景材质偏好。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackdropKind {
+    /// 纯净无模糊背景（例如安装向导 SVG 背景）
+    None,
+    /// Win11 原生云母 Mica（仅采样桌面壁纸，适合可拖动大窗且拖动满帧不卡顿）
+    Mica,
+    /// 亚克力实时高斯模糊（适合紧凑固定托盘浮窗，不拖动时零卡顿）
+    Acrylic,
+}
+
+/// 窗口原生装饰与材质状态（透传给前端决定是否让位 Win11 单一原生圆角并关闭重复 CSS 模糊）。
 #[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
 pub struct WindowFrameInfoDto {
     /// 是否启用了 Windows 11 原生 DWM 圆角（开启后前端须取消 CSS 重复外圆角与外边框）
     pub native_rounded: bool,
-    /// 当前材质策略标识：`"win11_acrylic"` | `"win10_acrylic"` | `"solid_round"` | `"solid"`
+    /// 是否已开启系统 DWM 原生材质模糊（开启后前端可关闭重复的 `backdrop-filter` 释放 GPU）
+    pub native_backdrop: bool,
+    /// 当前材质策略标识：`"win11_mica"` | `"win11_acrylic"` | `"win10_acrylic"` | `"solid_round"` | `"solid"`
     pub backdrop: String,
     /// 检测到的真实 Windows Build 号（如 22631 / 26100）
     pub os_build: u32,
 }
 
-/// 纯策略函数：根据 Windows Build 号与是否启用毛玻璃决定 DWM 材质与圆角策略。
+/// 纯策略函数：根据 Windows Build 号与目标材质类型决定 `(mode, native_rounded, native_backdrop)`。
 #[must_use]
-pub fn resolve_backdrop_strategy(build: u32, enable_acrylic: bool) -> (&'static str, bool) {
+pub fn resolve_backdrop_strategy(build: u32, kind: BackdropKind) -> (&'static str, bool, bool) {
     let native_rounded = build >= 22_000;
-    let mode = if !enable_acrylic {
-        if native_rounded {
-            "solid_round"
-        } else {
-            "solid"
+    match kind {
+        BackdropKind::None => (
+            if native_rounded { "solid_round" } else { "solid" },
+            native_rounded,
+            false,
+        ),
+        BackdropKind::Mica => {
+            if build >= 22_621 {
+                ("win11_mica", true, true)
+            } else if native_rounded {
+                ("solid_round", true, false)
+            } else {
+                ("solid", false, false)
+            }
         }
-    } else if build >= 22_621 {
-        "win11_acrylic"
-    } else if build >= 17_763 {
-        "win10_acrylic"
-    } else if native_rounded {
-        "solid_round"
-    } else {
-        "solid"
-    };
-    (mode, native_rounded)
+        BackdropKind::Acrylic => {
+            if build >= 22_621 {
+                ("win11_acrylic", true, true)
+            } else if build >= 17_763 {
+                ("win10_acrylic", native_rounded, true)
+            } else if native_rounded {
+                ("solid_round", true, false)
+            } else {
+                ("solid", false, false)
+            }
+        }
+    }
 }
 
 /// 通过 `ntdll!RtlGetVersion` 读取不被兼容模式伪造的真实 Windows Build 号。
@@ -771,7 +795,6 @@ pub fn resolve_backdrop_strategy(build: u32, enable_acrylic: bool) -> (&'static 
 pub fn windows_build_number() -> u32 {
     static BUILD_CACHE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *BUILD_CACHE.get_or_init(|| {
-        use std::ffi::c_void;
         use windows::core::{s, w};
         use windows::Win32::System::LibraryLoader::{
             GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
@@ -817,11 +840,12 @@ pub fn windows_build_number() -> u32 {
 
 /// 返回当前系统原生窗口框能力摘要。
 #[must_use]
-pub fn current_frame_info(enable_acrylic: bool) -> WindowFrameInfoDto {
+pub fn current_frame_info(kind: BackdropKind) -> WindowFrameInfoDto {
     let build = windows_build_number();
-    let (mode, native_rounded) = resolve_backdrop_strategy(build, enable_acrylic);
+    let (mode, native_rounded, native_backdrop) = resolve_backdrop_strategy(build, kind);
     WindowFrameInfoDto {
         native_rounded,
+        native_backdrop,
         backdrop: mode.to_string(),
         os_build: build,
     }
@@ -883,14 +907,15 @@ fn apply_legacy_acrylic(hwnd: windows::Win32::Foundation::HWND, is_dark: bool) -
     }
 }
 
-/// 为指定窗口配置原生 DWM Acrylic 真毛玻璃与 Windows 11 单一原生圆角（消除 CSS 与 DWM 双圆角）。
+/// 为指定窗口配置原生 DWM 材质（Mica / Acrylic）与 Windows 11 单一原生圆角（消除 CSS 与 DWM 双圆角及拖动卡顿）。
 pub fn apply_window_backdrop(
     w: &WebviewWindow,
-    enable_acrylic: bool,
+    kind: BackdropKind,
     is_dark: bool,
 ) -> WindowFrameInfoDto {
     let build = windows_build_number();
-    let (strategy, native_rounded) = resolve_backdrop_strategy(build, enable_acrylic);
+    let (strategy, native_rounded, mut final_native_backdrop) =
+        resolve_backdrop_strategy(build, kind);
     let mut final_mode = strategy.to_string();
 
     #[cfg(windows)]
@@ -901,13 +926,35 @@ pub fn apply_window_backdrop(
             DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
             DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
             DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_ENABLE, DWM_BLURBEHIND, DWM_SYSTEMBACKDROP_TYPE,
-            DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND,
+            DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
+            DWMWCP_ROUND,
         };
         use windows::Win32::UI::Controls::MARGINS;
 
         unsafe {
-            // 清除 tao 为 transparent:true 设置的空 BlurBehind 区域，避免压住 Win11 系统毛玻璃渲染
-            if enable_acrylic {
+            // 同步 DWM 沉浸深/浅色标志
+            let dark_val = BOOL::from(is_dark);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark_val as *const BOOL).cast(),
+                std::mem::size_of::<BOOL>() as u32,
+            );
+
+            // 锁定 Win11 系统原生单一 8px 抗锯齿圆角（前端 `[data-native-frame="true"]` 将移除重复 CSS 圆角/外框）
+            if native_rounded {
+                let corner_pref = DWMWCP_ROUND;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&corner_pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                    std::mem::size_of_val(&corner_pref) as u32,
+                );
+                let _ = w.eval("document.documentElement.dataset.nativeFrame='true';");
+            }
+
+            if final_native_backdrop {
+                // 清除 tao 默认的空 BlurBehind 区域，再全帧扩展 DWM（tauri.conf 已关闭 shadow=false 故零缩进不生重影按钮）
                 let bb = DWM_BLURBEHIND {
                     dwFlags: DWM_BB_ENABLE,
                     fEnable: FALSE,
@@ -922,53 +969,50 @@ pub fn apply_window_backdrop(
                     cyBottomHeight: -1,
                 };
                 let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-            }
 
-            // 同步 DWM 沉浸深/浅色标志
-            let dark_val = BOOL::from(is_dark);
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&dark_val as *const BOOL).cast(),
-                std::mem::size_of::<BOOL>() as u32,
-            );
-
-            // 锁定 Win11 系统原生单一 8px 抗锯齿圆角（frontend `[data-native-frame="true"]` 将移除重复 CSS 圆角）
-            if native_rounded {
-                let corner_pref = DWMWCP_ROUND;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_WINDOW_CORNER_PREFERENCE,
-                    (&corner_pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
-                    std::mem::size_of_val(&corner_pref) as u32,
-                );
-                let _ = w.eval("document.documentElement.dataset.nativeFrame='true';");
-            }
-
-            if enable_acrylic {
-                if build >= 22_621 {
-                    let backdrop_type = DWMSBT_TRANSIENTWINDOW;
-                    let res = DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_SYSTEMBACKDROP_TYPE,
-                        (&backdrop_type as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
-                        std::mem::size_of_val(&backdrop_type) as u32,
-                    );
-                    if let Err(e) = res {
-                        crate::debug_log::warn(
-                            "dwm",
-                            format!("DWMWA_SYSTEMBACKDROP_TYPE 失败（build={build}）：{e}，降级 SetWindowCompositionAttribute"),
-                        );
-                        if apply_legacy_acrylic(hwnd, is_dark) {
-                            final_mode = "win10_acrylic".to_string();
+                match kind {
+                    BackdropKind::Mica => {
+                        let backdrop_type = DWMSBT_MAINWINDOW;
+                        if let Err(e) = DwmSetWindowAttribute(
+                            hwnd,
+                            DWMWA_SYSTEMBACKDROP_TYPE,
+                            (&backdrop_type as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+                            std::mem::size_of_val(&backdrop_type) as u32,
+                        ) {
+                            crate::debug_log::warn(
+                                "dwm",
+                                format!("DWMWA_SYSTEMBACKDROP_TYPE(Mica) 失败（build={build}）：{e}"),
+                            );
+                            final_native_backdrop = false;
+                            final_mode = if native_rounded { "solid_round" } else { "solid" }.to_string();
                         }
                     }
-                } else if !apply_legacy_acrylic(hwnd, is_dark) {
-                    final_mode = if native_rounded {
-                        "solid_round".to_string()
-                    } else {
-                        "solid".to_string()
-                    };
+                    BackdropKind::Acrylic => {
+                        if build >= 22_621 {
+                            let backdrop_type = DWMSBT_TRANSIENTWINDOW;
+                            if let Err(e) = DwmSetWindowAttribute(
+                                hwnd,
+                                DWMWA_SYSTEMBACKDROP_TYPE,
+                                (&backdrop_type as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+                                std::mem::size_of_val(&backdrop_type) as u32,
+                            ) {
+                                crate::debug_log::warn(
+                                    "dwm",
+                                    format!("DWMWA_SYSTEMBACKDROP_TYPE(Acrylic) 失败（build={build}）：{e}，降级 SetWindowCompositionAttribute"),
+                                );
+                                if apply_legacy_acrylic(hwnd, is_dark) {
+                                    final_mode = "win10_acrylic".to_string();
+                                } else {
+                                    final_native_backdrop = false;
+                                    final_mode = if native_rounded { "solid_round" } else { "solid" }.to_string();
+                                }
+                            }
+                        } else if !apply_legacy_acrylic(hwnd, is_dark) {
+                            final_native_backdrop = false;
+                            final_mode = if native_rounded { "solid_round" } else { "solid" }.to_string();
+                        }
+                    }
+                    BackdropKind::None => {}
                 }
             } else if build >= 22_621 {
                 let backdrop_none = DWMSBT_NONE;
@@ -980,23 +1024,29 @@ pub fn apply_window_backdrop(
                 );
             }
         }
+        let _ = w.eval(format!(
+            "document.documentElement.dataset.nativeBackdrop='{}';",
+            if final_native_backdrop { "true" } else { "false" }
+        ));
     }
 
     crate::debug_log::info(
         "dwm",
         format!(
-            "窗口={} os_build={} acrylic={} is_dark={} native_rounded={} mode={}",
+            "窗口={} os_build={} kind={:?} is_dark={} native_rounded={} native_backdrop={} mode={}",
             w.label(),
             build,
-            enable_acrylic,
+            kind,
             is_dark,
             native_rounded,
+            final_native_backdrop,
             final_mode
         ),
     );
 
     WindowFrameInfoDto {
         native_rounded,
+        native_backdrop: final_native_backdrop,
         backdrop: final_mode,
         os_build: build,
     }
@@ -1111,13 +1161,38 @@ mod tests {
 
     #[test]
     fn backdrop_strategy_matches_os_build_tiers() {
-        assert_eq!(resolve_backdrop_strategy(19_045, true), ("win10_acrylic", false));
-        assert_eq!(resolve_backdrop_strategy(19_045, false), ("solid", false));
-        assert_eq!(resolve_backdrop_strategy(22_000, true), ("win10_acrylic", true));
-        assert_eq!(resolve_backdrop_strategy(22_000, false), ("solid_round", true));
-        assert_eq!(resolve_backdrop_strategy(22_621, true), ("win11_acrylic", true));
-        assert_eq!(resolve_backdrop_strategy(26_100, true), ("win11_acrylic", true));
-        assert_eq!(resolve_backdrop_strategy(26_100, false), ("solid_round", true));
+        assert_eq!(
+            resolve_backdrop_strategy(19_045, super::BackdropKind::Acrylic),
+            ("win10_acrylic", false, true)
+        );
+        assert_eq!(
+            resolve_backdrop_strategy(19_045, super::BackdropKind::Mica),
+            ("solid", false, false)
+        );
+        assert_eq!(
+            resolve_backdrop_strategy(19_045, super::BackdropKind::None),
+            ("solid", false, false)
+        );
+        assert_eq!(
+            resolve_backdrop_strategy(22_000, super::BackdropKind::Acrylic),
+            ("win10_acrylic", true, true)
+        );
+        assert_eq!(
+            resolve_backdrop_strategy(22_000, super::BackdropKind::Mica),
+            ("solid_round", true, false)
+        );
+        assert_eq!(
+            resolve_backdrop_strategy(22_621, super::BackdropKind::Acrylic),
+            ("win11_acrylic", true, true)
+        );
+        assert_eq!(
+            resolve_backdrop_strategy(22_621, super::BackdropKind::Mica),
+            ("win11_mica", true, true)
+        );
+        assert_eq!(
+            resolve_backdrop_strategy(26_100, super::BackdropKind::None),
+            ("solid_round", true, false)
+        );
         #[cfg(windows)]
         assert!(windows_build_number() >= 17_763, "真实 Windows 环境应能读取到 Build 号");
     }

@@ -132,6 +132,7 @@ export interface AppSettings {
 
 export interface WindowFrameInfo {
   native_rounded: boolean;
+  native_backdrop: boolean;
   backdrop: string;
   os_build: number;
 }
@@ -157,6 +158,7 @@ export interface DriverHealth {
   healthy: boolean;
   installer_flag: boolean | null;
   service_registered: boolean;
+  filter_service_registered: boolean;
   driver_files_present: boolean;
   vhci_interface_present: boolean;
   vhci_interface_path: string | null;
@@ -404,6 +406,7 @@ export const api = {
     invoke<void>("installer_start_uninstall", { request }),
   installerGetProgress: () =>
     invoke<InstallerProgressSnapshot>("installer_get_progress"),
+  installerOpenLogDir: () => invoke<void>("installer_open_log_dir"),
   installerLaunchAppAndExit: (launch: boolean) =>
     invoke<void>("installer_launch_app_and_exit", { launch }),
   installerClose: () => invoke<void>("installer_close"),

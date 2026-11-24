@@ -160,8 +160,9 @@
     };
   });
 
-  // 20Hz 电平采样
+  // 20Hz 电平采样（仅在多媒体控制页启用，设置页与拖动时零高频 IPC 负担）
   $effect(() => {
+    if (activeTab !== "apps") return;
     return gatedInterval(async () => {
       try {
         ingestMeterFrame(await api.pollMeter());
@@ -171,8 +172,9 @@
     }, POLL_MS);
   });
 
-  // 2s 低频应用列表/热插拔增量对齐
+  // 2s 低频应用列表/热插拔增量对齐（仅在多媒体控制页运行）
   $effect(() => {
+    if (activeTab !== "apps") return;
     return gatedInterval(async () => {
       try {
         const [appList, mx] = await Promise.all([api.listApps(), api.getMatrixStatus()]);

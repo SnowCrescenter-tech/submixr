@@ -55,6 +55,7 @@
           if (info.native_rounded) {
             document.documentElement.dataset.nativeFrame = "true";
           }
+          document.documentElement.dataset.nativeBackdrop = info.native_backdrop ? "true" : "false";
         })
         .catch(() => {});
 
@@ -125,8 +126,7 @@
 </script>
 
 <div
-  class="app-shell flex h-screen w-full overflow-hidden border transition-[background-color,color,border-color]
-         duration-[200ms] ease-out"
+  class="app-shell flex h-screen w-full overflow-hidden border"
   data-view={view}
 >
   {#if view === "workspace"}
@@ -164,6 +164,12 @@
     border-radius: 0;
     border-width: 0;
     box-shadow: none;
+  }
+
+  /* 当系统原生 Mica/Acrylic 材质生效时，取消 WebView2 顶层 CSS 重复全屏模糊，彻底解放拖动与 GPU 合成 */
+  :global(:root[data-native-backdrop="true"]) .app-shell {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 
   /* 安装/卸载向导不使用毛玻璃，改用纯净底色搭配简约品牌 SVG 动画背景 */

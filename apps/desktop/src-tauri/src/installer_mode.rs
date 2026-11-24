@@ -324,6 +324,7 @@ pub fn run(cli: InstallerCli) {
             installer_start_install,
             installer_start_uninstall,
             installer_get_progress,
+            installer_open_log_dir,
             installer_launch_app_and_exit,
             installer_close,
             installer_minimize,
@@ -334,6 +335,8 @@ pub fn run(cli: InstallerCli) {
                 .title("Submixr 安装向导")
                 .inner_size(INSTALLER_WIN_W, INSTALLER_WIN_H)
                 .decorations(false)
+                .shadow(false)
+                .maximizable(false)
                 .transparent(true)
                 .resizable(false)
                 .visible(false)
@@ -357,7 +360,7 @@ pub fn run(cli: InstallerCli) {
             let _ = win.set_size(tauri::PhysicalSize::new(cw as u32, ch as u32));
             let _ = win.set_position(tauri::PhysicalPosition::new(cx, cy));
             // 向导保持无毛玻璃 SVG 背景，但显式启用 Win11 单一原生圆角消除双圆角
-            let _ = window::apply_window_backdrop(&win, false, !crate::apps_use_light_theme());
+            let _ = window::apply_window_backdrop(&win, window::BackdropKind::None, !crate::apps_use_light_theme());
             let _ = win.show();
             let _ = win.set_focus();
             Ok(())
@@ -455,7 +458,7 @@ fn get_system_theme() -> &'static str {
 
 #[tauri::command]
 fn get_window_frame_info() -> window::WindowFrameInfoDto {
-    window::current_frame_info(false)
+    window::current_frame_info(window::BackdropKind::None)
 }
 
 #[tauri::command]
@@ -681,6 +684,34 @@ fn installer_minimize(app: tauri::AppHandle) {
     }
 }
 
+#[tauri::command]
+fn installer_open_log_dir() -> Result<(), String> {
+    let primary = std::env::var("ProgramData")
+        .map(|pd| PathBuf::from(pd).join("Submixr").join("logs"))
+        .ok();
+    let fallback = crate::debug_log::log_dir();
+    let dir = match primary {
+        Some(p) if p.is_dir() => p,
+        Some(p) => {
+            if std::fs::create_dir_all(&p).is_ok() {
+                p
+            } else {
+                fallback
+            }
+        }
+        None => fallback,
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        let _ = Command::new("explorer.exe")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("打开日志目录失败：{e}"))?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // 核心安装与卸载流程（纯后台线程）
 // ---------------------------------------------------------------------------
@@ -853,8 +884,8 @@ fn execute_install(
             app,
             "running",
             68,
-            "正在安装虚拟音频驱动",
-            "即将校验微软 WHQL 数字签名并通过 pnputil 安装 usbip-win2（USB 设备将短暂断开）…",
+            "正在部署虚拟音频驱动",
+            "即将校验微软数字签名并配置虚拟音频驱动（USB 设备将短暂重连）…",
             None,
             None,
         );
@@ -867,55 +898,86 @@ fn execute_install(
         };
 
         if !chosen_script.exists() {
-            warning_msg = Some("安装源缺少 Install-Driver.ps1，虚拟音频驱动未安装（单设备控音仍可用）。".into());
+            final_driver_ok = false;
+            let _ = write_uninstall_registry(target_dir, version, size_kb, false);
+            warning_msg = Some("安装源缺少驱动部署脚本，虚拟音频驱动未安装（单设备控音仍可用）。".into());
         } else {
             match run_powershell_streaming(
                 app,
                 72,
-                "正在安装虚拟音频驱动",
+                "正在部署虚拟音频驱动",
                 &chosen_script,
                 &["-DriverDir", &dst_driver.to_string_lossy()],
             ) {
-                Ok(0) => {
-                    final_driver_ok = true;
-                    let _ = write_uninstall_registry(target_dir, version, size_kb, true);
-                    emit_progress(
-                        app,
-                        "log",
-                        96,
-                        "正在安装虚拟音频驱动",
-                        "虚拟音频驱动安装与 UDE 节点连通性自检全部通过，USB 设备已恢复就绪。",
-                        Some(true),
-                        None,
-                    );
-                }
-                Ok(3) => {
-                    final_driver_ok = driver_status::detect_driver_installed();
+                Ok((0, _)) => {
+                    let health = driver_status::probe_driver_health();
+                    final_driver_ok = health.service_registered && health.vhci_interface_present;
                     let _ = write_uninstall_registry(target_dir, version, size_kb, final_driver_ok);
-                    let msg = "虚拟音频驱动包已导入，但系统缺少或过旧的 Microsoft Visual C++ Redistributable (x64) 运行库，usbip.exe 无法启动。请安装最新版 VC++ x64 运行库后重启 Submixr。".to_string();
+                    if final_driver_ok {
+                        emit_progress(
+                            app,
+                            "log",
+                            96,
+                            "正在部署虚拟音频驱动",
+                            "虚拟音频驱动与系统自检全部通过，USB 设备已恢复就绪。",
+                            Some(true),
+                            None,
+                        );
+                    } else {
+                        let msg = format!(
+                            "驱动部署脚本已执行，但在线设备接口尚未就绪（{}）。可尝试重启电脑或在设置中点击「一键修复」。",
+                            health.summary
+                        );
+                        warning_msg = Some(msg.clone());
+                        emit_progress(app, "log", 94, "正在部署虚拟音频驱动", &msg, Some(false), None);
+                    }
+                }
+                Ok((3, _)) => {
+                    final_driver_ok = false;
+                    let _ = write_uninstall_registry(target_dir, version, size_kb, false);
+                    let msg = "虚拟音频驱动包已写入系统，但缺少最新版 Microsoft Visual C++ Redistributable (x64) 运行库。请安装微软官方 VC++ x64 运行库后在 Submixr 设置中重试。".to_string();
                     warning_msg = Some(msg.clone());
-                    emit_progress(app, "log", 94, "正在安装虚拟音频驱动", &msg, Some(final_driver_ok), None);
+                    emit_progress(app, "log", 94, "正在部署虚拟音频驱动", &msg, Some(false), None);
                 }
-                Ok(4) => {
-                    final_driver_ok = driver_status::detect_driver_installed();
-                    let _ = write_uninstall_registry(target_dir, version, size_kb, final_driver_ok);
-                    let msg = "虚拟音频驱动包已导入，但 UDE 虚拟主机控制器节点创建或自检未通过（详情见安装日志）；可在重启电脑后于 Submixr 设置中点击「一键修复驱动节点」完成初始化。".to_string();
-                    warning_msg = Some(msg.clone());
-                    emit_progress(app, "log", 94, "正在安装虚拟音频驱动", &msg, Some(final_driver_ok), None);
-                }
-                Ok(code) => {
-                    final_driver_ok = driver_status::detect_driver_installed();
-                    let _ = write_uninstall_registry(target_dir, version, size_kb, final_driver_ok);
+                Ok((4, summary)) => {
+                    final_driver_ok = false;
+                    let _ = write_uninstall_registry(target_dir, version, size_kb, false);
+                    let reason = summary
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| format!("原因：{s}"))
+                        .unwrap_or_else(|| "请展开下方安装日志查看明细。".to_string());
                     let msg = format!(
-                        "驱动安装脚本返回退出码 {code}（日志位于 C:\\ProgramData\\Submixr\\logs\\），单应用控制与默认设备切换仍可用；多设备同播与虚拟麦降噪暂不可用。"
+                        "虚拟音频驱动节点自检未通过（{reason}）。您仍可使用单设备音控，或重启后在设置中点击「一键修复」。"
                     );
                     warning_msg = Some(msg.clone());
-                    emit_progress(app, "log", 94, "正在安装虚拟音频驱动", &msg, Some(final_driver_ok), None);
+                    emit_progress(app, "log", 94, "正在部署虚拟音频驱动", &msg, Some(false), None);
+                }
+                Ok((5, _)) => {
+                    final_driver_ok = false;
+                    let _ = write_uninstall_registry(target_dir, version, size_kb, false);
+                    let msg = "虚拟音频驱动已完成部署，需要重启电脑以激活虚拟音频通道（单设备音量与切换当前可直接使用）。".to_string();
+                    warning_msg = Some(msg.clone());
+                    emit_progress(app, "log", 95, "正在部署虚拟音频驱动", &msg, Some(false), None);
+                }
+                Ok((code, summary)) => {
+                    final_driver_ok = false;
+                    let _ = write_uninstall_registry(target_dir, version, size_kb, false);
+                    let reason = summary
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| format!("：{s}"))
+                        .unwrap_or_else(|| "（请点击下方「查看安装日志」或「打开日志文件夹」排查）".to_string());
+                    let msg = format!(
+                        "虚拟音频驱动未能完成安装（错误码 {code}）{reason}。单应用控音与默认设备切换不受影响。"
+                    );
+                    warning_msg = Some(msg.clone());
+                    emit_progress(app, "log", 94, "正在部署虚拟音频驱动", &msg, Some(false), None);
                 }
                 Err(e) => {
-                    let msg = format!("执行驱动安装脚本出错：{e}");
+                    final_driver_ok = false;
+                    let _ = write_uninstall_registry(target_dir, version, size_kb, false);
+                    let msg = format!("启动驱动部署任务失败：{e}");
                     warning_msg = Some(msg.clone());
-                    emit_progress(app, "log", 94, "正在安装虚拟音频驱动", &msg, Some(final_driver_ok), None);
+                    emit_progress(app, "log", 94, "正在部署虚拟音频驱动", &msg, Some(false), None);
                 }
             }
         }
@@ -958,7 +1020,7 @@ fn execute_uninstall(
             "running",
             32,
             "正在卸载虚拟音频驱动",
-            "将短暂重启 USB 3.0 Hub 并卸载 usbip-win2 驱动包…",
+            "正在断开虚拟音频通道并从系统卸载驱动组件（USB 设备将短暂重连）…",
             None,
             None,
         );
@@ -972,11 +1034,15 @@ fn execute_uninstall(
                 &ps,
                 &["-Uninstall", "-DriverDir", &drv_dir.to_string_lossy()],
             ) {
-                Ok(0) => {
+                Ok((0, _)) => {
                     emit_progress(app, "log", 60, "正在卸载虚拟音频驱动", "已卸载 Submixr 关联虚拟音频驱动。", None, None);
                 }
-                Ok(code) => {
-                    warning_msg = Some(format!("驱动卸载脚本退出码 {code}，可在设备管理器进一步确认。"));
+                Ok((code, summary)) => {
+                    let tail = summary
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| format!("（{s}）"))
+                        .unwrap_or_default();
+                    warning_msg = Some(format!("驱动卸载返回状态码 {code}{tail}，可在设备管理器或日志中确认。"));
                 }
                 Err(e) => {
                     warning_msg = Some(format!("驱动卸载执行异常：{e}"));
@@ -1091,17 +1157,104 @@ fn run_usb_boot_guard_script(script_path: &Path) -> UsbBootCheckDto {
     }
 }
 
+/// 按指定 Windows 代码页把字节解码为字符串。
+#[cfg(windows)]
+#[must_use]
+pub fn decode_with_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
+    use windows::Win32::Globalization::{MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    let _ = i32::try_from(bytes.len()).ok()?;
+    let flags = MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0);
+    unsafe {
+        let needed = MultiByteToWideChar(codepage, flags, bytes, None);
+        if needed <= 0 {
+            return None;
+        }
+        let mut wide = vec![0u16; needed as usize];
+        let written = MultiByteToWideChar(codepage, flags, bytes, Some(&mut wide));
+        if written <= 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&wide[..written as usize]))
+    }
+}
+
+/// 优先按 UTF-8 解码原生控制台输出；若含中文 OEM/ANSI（如 CP936 GBK）字节则自动通过 Win32 API 还原，
+/// 杜绝 `BufRead::lines()` 在遇到非 UTF-8 字节时中断并丢弃全部后续错误日志。
+#[must_use]
+pub fn decode_console_bytes(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return utf8.to_string();
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::{CP_ACP, CP_OEMCP};
+        if let Some(s) = decode_with_codepage(bytes, CP_OEMCP) {
+            return s;
+        }
+        if let Some(s) = decode_with_codepage(bytes, CP_ACP) {
+            return s;
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn read_console_lines<R: std::io::Read, F>(stream: R, mut on_line: F)
+where
+    F: FnMut(&str),
+{
+    let mut reader = BufReader::new(stream);
+    let mut buf = Vec::with_capacity(512);
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                while buf.last().is_some_and(|&b| b == b'\r' || b == b'\n') {
+                    buf.pop();
+                }
+                let decoded = decode_console_bytes(&buf);
+                let t = decoded.trim();
+                if !t.is_empty() {
+                    on_line(t);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 fn run_powershell_streaming(
     app: &tauri::AppHandle,
     base_pct: u8,
     step_title: &str,
     script: &Path,
     extra_args: &[&str],
-) -> Result<i32, String> {
+) -> Result<(i32, Option<String>), String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let exit_file = std::env::temp_dir().join(format!("submixr-inst-exit-{pid}-{stamp}.txt"));
+    let log_file = std::env::temp_dir().join(format!("submixr-inst-log-{pid}-{stamp}.log"));
+    let _ = std::fs::remove_file(&exit_file);
+    let _ = std::fs::remove_file(&log_file);
+
+    let exit_str = exit_file.to_string_lossy().into_owned();
+    let log_str = log_file.to_string_lossy().into_owned();
+
     let mut cmd = Command::new(resolve_64bit_powershell());
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(script)
         .args(extra_args)
+        .args(["-ExitCodeFile", &exit_str, "-LogFile", &log_str])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW);
@@ -1110,37 +1263,66 @@ fn run_powershell_streaming(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
+    let captured_err = Arc::new(Mutex::new(Vec::<String>::new()));
+    let captured_out = Arc::new(Mutex::new(Vec::<String>::new()));
+
     let app_err = app.clone();
     let title_err = step_title.to_string();
+    let cap_err_clone = Arc::clone(&captured_err);
     let err_handle = stderr.map(|s| {
         std::thread::spawn(move || {
-            let reader = BufReader::new(s);
-            for line in reader.lines().map_while(Result::ok) {
-                let t = line.trim();
-                if !t.is_empty() {
-                    emit_progress(&app_err, "log", base_pct + 8, &title_err, t, None, None);
+            read_console_lines(s, |line| {
+                if let Ok(mut g) = cap_err_clone.lock() {
+                    g.push(line.to_string());
                 }
-            }
+                emit_progress(&app_err, "log", base_pct + 8, &title_err, line, None, None);
+            });
         })
     });
 
     let mut cur_pct = base_pct;
     if let Some(out) = stdout {
-        let reader = BufReader::new(out);
-        for line in reader.lines().map_while(Result::ok) {
-            let t = line.trim();
-            if !t.is_empty() {
-                cur_pct = (cur_pct + 2).min(95);
-                emit_progress(app, "log", cur_pct, step_title, t, None, None);
+        read_console_lines(out, |line| {
+            if let Ok(mut g) = captured_out.lock() {
+                g.push(line.to_string());
             }
-        }
+            cur_pct = (cur_pct + 2).min(95);
+            emit_progress(app, "log", cur_pct, step_title, line, None, None);
+        });
     }
     if let Some(h) = err_handle {
         let _ = h.join();
     }
 
     let status = child.wait().map_err(|e| format!("等待驱动脚本结束失败：{e}"))?;
-    Ok(status.code().unwrap_or(1))
+    let proc_code = status.code().unwrap_or(1);
+    let file_code = std::fs::read_to_string(&exit_file)
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok());
+    let log_text = std::fs::read_to_string(&log_file).unwrap_or_default();
+    let _ = std::fs::remove_file(&exit_file);
+    let _ = std::fs::remove_file(&log_file);
+
+    let final_code = file_code.unwrap_or(proc_code);
+    if !log_text.trim().is_empty() {
+        append_installer_log_line("log", base_pct + 10, "驱动脚本文本摘要", &log_text);
+    }
+
+    let summary = if final_code == 0 {
+        None
+    } else {
+        let mut fb_parts = Vec::new();
+        if let Ok(g) = captured_out.lock() {
+            fb_parts.extend(g.iter().cloned());
+        }
+        if let Ok(g) = captured_err.lock() {
+            fb_parts.extend(g.iter().cloned());
+        }
+        let s = crate::system_startup::summarize_driver_script_log(&log_text, &fb_parts.join("\n"));
+        if s.is_empty() { None } else { Some(s) }
+    };
+
+    Ok((final_code, summary))
 }
 
 fn has_full_driver_payload(dir: &Path) -> bool {
@@ -1678,5 +1860,28 @@ mod tests {
         assert_eq!(snap.driver_installed, Some(true));
         assert_eq!(snap.warning.as_deref(), Some("测试提示"));
         assert_eq!(snap.logs.len(), MAX_PROGRESS_LOG_LINES);
+    }
+
+    #[test]
+    fn decode_console_preserves_utf8_and_gbk_bytes_without_dropping() {
+        let utf8 = "正常中文提示 line2".as_bytes();
+        assert_eq!(decode_console_bytes(utf8), "正常中文提示 line2");
+
+        // GBK/CP936 编码的 "找不到" 接 ASCII ": InstanceId"
+        let gbk = [0xD5u8, 0xD2, 0xB2, 0xBB, 0xB5, 0xBD, b':', b' ', b'I', b'D'];
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                decode_with_codepage(&gbk, 936).as_deref(),
+                Some("找不到: ID")
+            );
+            let decoded = decode_console_bytes(&gbk);
+            assert!(decoded.ends_with(": ID"), "绝不能因前段非 UTF-8 字节丢失后续信息");
+        }
+        let cursor = std::io::Cursor::new(b"\xd5\xd2\nnext_line\n".to_vec());
+        let mut lines = Vec::new();
+        read_console_lines(cursor, |l| lines.push(l.to_string()));
+        assert_eq!(lines.len(), 2, "遇到非 UTF-8 行后不得终止后续管道行读取");
+        assert_eq!(lines[1], "next_line");
     }
 }

@@ -597,7 +597,13 @@ fn set_app_custom_route(
                 "route",
                 format!("应用 {exe_name} 启用多设备输出失败（虚拟音频不可用）：{reason}"),
             );
-            return Err(format!("多设备同时输出依赖虚拟音频驱动，当前不可用：{reason}"));
+            let friendly = state
+                .virt_audio
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|v| v.status().user_message().to_string()))
+                .unwrap_or_else(|| "多设备同时输出暂不可用，请先修复或启用虚拟音频组件".into());
+            return Err(friendly);
         }
     }
 
@@ -893,10 +899,18 @@ fn play_volume_preview_tone(endpoint_id: Option<String>) -> Result<bool, String>
     res
 }
 
-/// 查询当前系统的原生窗口圆角与毛玻璃材质能力。
+fn backdrop_kind_for_label(label: &str) -> window::BackdropKind {
+    match label {
+        "workspace" => window::BackdropKind::Mica,
+        "popover" => window::BackdropKind::Acrylic,
+        _ => window::BackdropKind::None,
+    }
+}
+
+/// 查询当前系统的原生窗口圆角与毛玻璃材质能力（按窗口类别分发 Mica/Acrylic）。
 #[tauri::command]
-fn get_window_frame_info() -> window::WindowFrameInfoDto {
-    window::current_frame_info(true)
+fn get_window_frame_info(window: tauri::WebviewWindow) -> window::WindowFrameInfoDto {
+    window::current_frame_info(backdrop_kind_for_label(window.label()))
 }
 
 /// 同步托盘浮窗与独立工作区的 DWM 深/浅沉浸材质与原生圆角（前端切换主题时调用）。
@@ -906,10 +920,10 @@ fn sync_window_backdrop(
     theme: String,
 ) -> Result<window::WindowFrameInfoDto, String> {
     let is_dark = !theme.eq_ignore_ascii_case("light");
-    let mut last_info = window::current_frame_info(true);
+    let mut last_info = window::current_frame_info(window::BackdropKind::Acrylic);
     for label in ["popover", "workspace"] {
         if let Some(w) = app.get_webview_window(label) {
-            last_info = window::apply_window_backdrop(&w, true, is_dark);
+            last_info = window::apply_window_backdrop(&w, backdrop_kind_for_label(label), is_dark);
         }
     }
     Ok(last_info)
@@ -983,7 +997,7 @@ fn build_diagnostic_snapshot_text(state: &Arc<AppState>) -> String {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "<unknown>".into());
     let elevated = system_startup::is_process_elevated();
-    let frame = window::current_frame_info(true);
+    let frame = window::current_frame_info(window::BackdropKind::Mica);
     let startup = system_startup::get_startup_status();
 
     out.push_str(&format!(
@@ -1873,7 +1887,7 @@ fn restart_audio_engine(
             .unwrap_or_else(|| "虚拟音频未初始化".into());
         debug_log::warn("engine", format!("重连数据面失败（虚拟音频未就绪）：{detail_hint}"));
         sync_tray_icon(&app);
-        return Err(format!("虚拟音频子系统未就绪，无法启动数据面：{detail_hint}"));
+        return Err("多设备引擎尚未就绪，请先修复或启用虚拟音频组件".into());
     };
     let buffer_ms = state.settings.lock().unwrap().buffer_ms();
     state.matrix_engine.start_with_registry(registry, buffer_ms);
@@ -2337,22 +2351,41 @@ async fn repair_virtual_driver(
             system_startup::run_elevated_powershell_script(&script, &["-DriverDir", &dir_str])?;
         match code {
             0 => {
+                driver_status::write_installer_flag(true);
                 std::thread::sleep(Duration::from_millis(600));
                 Ok(restart_virtual_audio_blocking(&app, &st))
             }
-            3 => Err(
-                "驱动包已部署，但系统缺少最新版 Microsoft Visual C++ Redistributable (x64) 运行库（usbip.exe 无法加载）。请安装 VC++ x64 运行库后点击「重试挂载」。".into()
-            ),
-            4 => Err(
-                "已执行 UDE 虚拟主机控制器节点修复脚本，但端到端连通性自检仍未通过（退出码 4）。请点击「导出诊断报告」排查或重启电脑后重试。".into()
-            ),
-            _ => {
+            3 => {
+                driver_status::write_installer_flag(false);
+                Err(
+                    "虚拟音频组件已写入，但系统缺少最新版 Microsoft Visual C++ Redistributable (x64) 运行库。请安装 VC++ x64 运行库后点击「重新检查」。".into()
+                )
+            }
+            4 => {
+                driver_status::write_installer_flag(false);
                 let tail = if output.trim().is_empty() {
                     String::new()
                 } else {
-                    format!("：{}", output.trim())
+                    format!("（{}）", output.trim())
                 };
-                Err(format!("驱动修复脚本返回退出码 {code}{tail}"))
+                Err(format!(
+                    "驱动节点修复未通过自检{tail}。请查看「技术详情」并导出诊断报告，或重启电脑后重试。"
+                ))
+            }
+            5 => {
+                driver_status::write_installer_flag(false);
+                Err(
+                    "虚拟音频驱动已完成部署，需要重启电脑使其生效。重启后再使用多设备输出即可。".into()
+                )
+            }
+            _ => {
+                driver_status::write_installer_flag(false);
+                let tail = if output.trim().is_empty() {
+                    "请点击「导出诊断报告」查看底层日志".to_string()
+                } else {
+                    output.trim().to_string()
+                };
+                Err(format!("修复未能完成（状态码 {code}）：{tail}"))
             }
         }
     })
@@ -3379,7 +3412,7 @@ fn main() {
     let loaded_settings = app_settings::load_settings();
     debug_log::init_from_settings(loaded_settings.debug_logging, &loaded_settings.debug_log_level);
     {
-        let frame = window::current_frame_info(true);
+        let frame = window::current_frame_info(window::BackdropKind::Mica);
         let exe_s = std::env::current_exe()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "<unknown>".into());
@@ -3635,16 +3668,16 @@ fn main() {
             }
             sync_tray_icon(&handle);
 
-            // ---- 浮窗 & 工作区窗口初始设置（真 Acrylic 毛玻璃 + Win11 单一原生圆角） ----
+            // ---- 浮窗 & 工作区窗口初始设置（小浮窗 Acrylic / 可拖动工作区 Mica + Win11 单一原生圆角） ----
             let initial_is_dark = !apps_use_light_theme();
             if let Some(w) = app.get_webview_window("popover") {
                 window::lock_resizable(&w);
                 window::install_animation(&w, &wm);
-                let _ = window::apply_window_backdrop(&w, true, initial_is_dark);
+                let _ = window::apply_window_backdrop(&w, window::BackdropKind::Acrylic, initial_is_dark);
             }
             if let Some(w) = app.get_webview_window("workspace") {
                 window::install_workspace_animation(&w, &wm);
-                let _ = window::apply_window_backdrop(&w, true, initial_is_dark);
+                let _ = window::apply_window_backdrop(&w, window::BackdropKind::Mica, initial_is_dark);
             }
 
             // ---- 虚拟音频子系统（方案 B：最少常驻 1 条，按需热挂载/宽限卸载） ----

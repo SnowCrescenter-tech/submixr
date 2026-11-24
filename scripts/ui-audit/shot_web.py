@@ -1,11 +1,11 @@
 """
 Submixr 自动化界面截图与 DOM 无回归审计工具（CDP 方式）。
 
-覆盖三视图全场景状态矩阵（27 组），输出至 `out/ui-browser/`：
+覆盖三视图全场景状态矩阵（33 组），输出至 `out/ui-browser/`：
 - 极简托盘浮窗 (380x420 / 380x440)：dark/light-popover, select 展开, onboarding
 - 独立工作区（多媒体控制 & 设置, 780x560）：dark/light apps 列表胶囊 / 网格卡片 / 设备配方浮层 / 详情多设备与热插拔回退 / settings 降噪-引擎-外观
 - 无障碍模拟 (3 组)：a11y-reduced-motion, a11y-reduced-transparency, a11y-high-contrast
-- 现代自制向导 (680x520, 6 组)：dark/light welcome, dark/light options(含 USB 风险框一屏可见性校验), dark progress, light uninstall
+- 现代自制向导 (720x540, 7 组)：dark/light welcome, dark/light options(含 USB 风险框一屏可见性校验), dark progress, dark done-warn(完成告警折叠日志与重试), light uninstall
 
 核心硬门禁断言（任一不达标即以非零退出码返回）：
 1. 零原生 `<select>` 断言（必须全部使用主题适配的 `SelectMenu`）
@@ -79,6 +79,7 @@ SCENARIOS: list[dict] = [
     {"id": "dark-installer-options", "theme": "dark", "w": 720, "h": 540, "q": "?view=installer&mode=install&step=2&theme=dark"},
     {"id": "light-installer-options", "theme": "light", "w": 720, "h": 540, "q": "?view=installer&mode=install&step=2&theme=light"},
     {"id": "dark-installer-progress", "theme": "dark", "w": 720, "h": 540, "q": "?view=installer&mode=install&step=3&theme=dark"},
+    {"id": "dark-installer-done-warn", "theme": "dark", "w": 720, "h": 540, "q": "?view=installer&mode=install&step=4&mockWarn=1&theme=dark", "action": "expand_installer_logs"},
     {"id": "light-installer-uninstall", "theme": "light", "w": 720, "h": 540, "q": "?view=installer&mode=uninstall&step=1&theme=light", "action": "toggle_uninstall_driver"},
 ]
 
@@ -424,10 +425,22 @@ JS_ASSERT_TEMPLATE = """
       errors.push('应用详情页热插拔回退提示横幅缺失');
     }
     if (sc.id.includes('ude-missing')) {
-      for (const tid of ['detail-virtual-banner', 'detail-repair-driver-btn', 'detail-retry-virt-btn', 'detail-export-diag-btn']) {
-        if (!document.querySelector(`[data-testid="${tid}"]`)) {
-          errors.push(`UDE 节点缺失诊断页缺少控件 [data-testid="${tid}"]`);
+      const vb = document.querySelector('[data-testid="detail-virtual-banner"]');
+      const repairBtn = document.querySelector('[data-testid="detail-repair-driver-btn"]');
+      if (!vb || !repairBtn) {
+        errors.push('UDE 节点缺失诊断页缺少精简告警条或「一键修复」按钮');
+      } else {
+        const vbBtns = vb.querySelectorAll('button').length;
+        if (vbBtns > 2) {
+          errors.push(`详情页驱动告警条按钮过多（应不超过 2 枚）: 实际=${vbBtns}`);
         }
+        const vbTxt = vb.innerText || '';
+        if (/ROOT\\USBIP|VHCI|service_registered/i.test(vbTxt)) {
+          errors.push(`详情页驱动告警条不应直露底层技术名词: ${vbTxt}`);
+        }
+      }
+      if (document.querySelector('[data-testid="detail-export-diag-btn"]')) {
+        errors.push('详情页告警条不应平铺「导出诊断报告」按钮');
       }
     }
   }
@@ -449,9 +462,19 @@ JS_ASSERT_TEMPLATE = """
     }
   }
   if (sc.id.endsWith('-settings-engine')) {
-    for (const tid of ['settings-driver-health-card', 'driver-health-chips']) {
-      if (!document.querySelector(`[data-testid="${tid}"]`)) {
-        errors.push(`设置引擎页缺少驱动健康面板或状态胶囊 [data-testid="${tid}"]`);
+    const drvCard = document.querySelector('[data-testid="settings-driver-health-card"]');
+    const badge = document.querySelector('[data-testid="driver-status-badge"]');
+    const toggleBtn = document.querySelector('[data-testid="btn-toggle-driver-details"]');
+    const exportBtn = document.querySelector('[data-testid="btn-export-driver-diag"]');
+    if (!drvCard || !badge || !toggleBtn || !exportBtn) {
+      errors.push('设置引擎页缺少多设备音频驱动卡、状态胶囊或技术详情折叠按钮');
+    } else {
+      if (document.querySelector('[data-testid="driver-health-chips"]') || document.querySelector('[data-testid="driver-health-detail"]')) {
+        errors.push('设置引擎页技术详情与底层诊断芯片默认应处于折叠隐藏状态');
+      }
+      const cardTxt = drvCard.innerText || '';
+      if (/ROOT\\USBIP|VHCI|service_registered/i.test(cardTxt)) {
+        errors.push(`设置引擎页默认卡片不应露出底层黑话: ${cardTxt}`);
       }
     }
   }
@@ -493,6 +516,25 @@ JS_ASSERT_TEMPLATE = """
   if (sc.id.endsWith('-installer-progress')) {
     if (!document.querySelector('[data-testid="installer-step-progress"]')) {
       errors.push('安装进度页 [data-testid="installer-step-progress"] 未渲染');
+    }
+  }
+  if (sc.id.endsWith('-installer-done-warn')) {
+    for (const tid of [
+      'installer-step-done',
+      'installer-done-driver-status',
+      'installer-done-warning',
+      'installer-done-toggle-logs',
+      'installer-done-open-log-dir',
+      'installer-done-retry-btn',
+      'installer-done-logs',
+    ]) {
+      if (!document.querySelector(`[data-testid="${tid}"]`)) {
+        errors.push(`安装完成告警页缺少控件 [data-testid="${tid}"]`);
+      }
+    }
+    const drvTxt = document.querySelector('[data-testid="installer-done-driver-status"]')?.innerText?.trim() || '';
+    if (drvTxt !== '未安装') {
+      errors.push(`驱动失败场景完成页驱动状态应为「未安装」，实际=${drvTxt}`);
     }
   }
   if (sc.id.endsWith('-installer-uninstall')) {
@@ -621,6 +663,9 @@ def main() -> int:
             elif sc.get("action") == "toggle_uninstall_driver":
                 cdp.eval_js("document.querySelector('[data-testid=\"uninstall-driver-switch\"]')?.click()")
                 time.sleep(0.25)
+            elif sc.get("action") == "expand_installer_logs":
+                cdp.eval_js("document.querySelector('[data-testid=\"installer-done-toggle-logs\"]')?.click()")
+                time.sleep(0.25)
 
             check = cdp.eval_js(JS_ASSERT_TEMPLATE % json.dumps(sc))
             if not check or not check.get("ok"):
@@ -671,6 +716,29 @@ def main() -> int:
                     print(
                         f"    PASS 切换设备高度锁定（{jump['txt1']}->{jump['txt2']}，按钮 {jump['hBtn1']:.1f}px->{jump['hBtn2']:.1f}px，卡片 {jump['hCard1']:.1f}px->{jump['hCard2']:.1f}px）"
                     )
+
+            # 对设置引擎页补充点击「技术详情」折叠展开的交互验证
+            if sc["id"] in ("dark-settings-engine", "light-settings-engine"):
+                expand = cdp.eval_js(
+                    """
+                    (async () => {
+                      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+                      const btn = document.querySelector('[data-testid="btn-toggle-driver-details"]');
+                      if (!btn) return { ok: false, reason: '缺少 btn-toggle-driver-details' };
+                      btn.click();
+                      await sleep(100);
+                      const hasPanel = Boolean(document.querySelector('[data-testid="driver-tech-details"]'));
+                      const hasChips = Boolean(document.querySelector('[data-testid="driver-health-chips"]'));
+                      return { ok: hasPanel && hasChips, hasPanel, hasChips };
+                    })()
+                    """
+                )
+                if not expand or not expand.get("ok"):
+                    msg = f"设置引擎页展开技术详情失败: {expand}"
+                    print(f"    FAIL {msg}")
+                    failures.append(f"{sc['id']}-expand-details: {msg}")
+                else:
+                    print("    PASS 设置引擎页点击展开技术详情（已显现 4 项驱动健康标签）")
 
     finally:
         if cdp:

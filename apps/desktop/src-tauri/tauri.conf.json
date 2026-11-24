@@ -11,6 +11,7 @@
         "title": "Submixr",
         "width": 380, "height": 380,
         "visible": false, "decorations": false,
+        "shadow": false,
         "alwaysOnTop": true, "skipTaskbar": true,
         "resizable": false, "transparent": true,
         "url": "index.html?view=popover"
@@ -21,6 +22,7 @@
         "width": 780, "height": 560,
         "minWidth": 640, "minHeight": 460,
         "visible": false, "decorations": false,
+        "shadow": false, "maximizable": false,
         "alwaysOnTop": false, "skipTaskbar": false,
         "resizable": true, "transparent": true,
         "url": "index.html?view=workspace"

@@ -73,6 +73,7 @@ pub struct DriverHealthDto {
     pub healthy: bool,
     pub installer_flag: Option<bool>,
     pub service_registered: bool,
+    pub filter_service_registered: bool,
     pub driver_files_present: bool,
     pub vhci_interface_present: bool,
     pub vhci_interface_path: Option<String>,
@@ -88,23 +89,58 @@ pub struct DriverHealthDto {
     pub repairable: bool,
 }
 
-/// 轻量驱动包安装标志查询（进程内缓存，仅用于安装器判断与旧兼容接口）。
+/// 轻量驱动实时就绪判断（不缓存、不信任孤立注册表标记或仅 DriverStore 暂存文件）：
+/// 必须实际检测到 `usbip2_ude` 服务已注册且至少存在一个在线 VHCI 接口。
 pub fn usbip_driver_installed() -> bool {
     *CACHED.get_or_init(detect_driver_installed)
 }
 
-/// 实际检测驱动包是否已部署到系统（不走缓存；标记 0 时不短路实物证据）。
+/// 实际检测虚拟音频驱动是否真正安装就绪（服务已注册且设备接口在线）。
 pub fn detect_driver_installed() -> bool {
-    if read_installer_flag() == Some(true) {
-        return true;
+    driver_service_registered() && !enumerate_present_vhci_interfaces().is_empty()
+}
+
+/// 同步更新控制面板 64 位卸载注册表项中的 `USBIP_INSTALLED` 标记（仅写入，缺失父键则安全跳过）。
+pub fn write_installer_flag(installed: bool) {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
+            KEY_WOW64_64KEY, KEY_WRITE, REG_DWORD,
+        };
+
+        let subkey: Vec<u16> = UNINSTALL_KEY.encode_utf16().collect();
+        let value: Vec<u16> = VALUE_NAME.encode_utf16().collect();
+        let data: u32 = if installed { 1 } else { 0 };
+        let bytes = data.to_le_bytes();
+
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(subkey.as_ptr()),
+                None,
+                KEY_WRITE | KEY_WOW64_64KEY,
+                &mut hkey,
+            ) == ERROR_SUCCESS
+            {
+                let _ = RegSetValueExW(
+                    hkey,
+                    PCWSTR(value.as_ptr()),
+                    None,
+                    REG_DWORD,
+                    Some(&bytes),
+                );
+                let _ = RegCloseKey(hkey);
+            }
+        }
     }
-    if driver_service_registered() {
-        return true;
+    #[cfg(not(windows))]
+    {
+        let _ = installed;
     }
-    if !enumerate_present_vhci_interfaces().is_empty() {
-        return true;
-    }
-    driver_file_exists()
 }
 
 /// 定位 `usbip.exe`：优先选择同目录完整配套 `libusbip.dll` + `resources.dll` 的副本。
@@ -141,9 +177,21 @@ pub fn is_usbip_dir_complete(exe_path: &Path) -> bool {
         })
 }
 
-/// 查找可执行的本地驱动修复脚本及其驱动载荷目录 `(script_path, driver_dir)`。
+/// 查找完整可执行的本地驱动修复脚本及其全部 10 项驱动载荷目录 `(script_path, driver_dir)`。
 #[must_use]
 pub fn find_repair_driver_payload() -> Option<(PathBuf, PathBuf)> {
+    const REQUIRED_PAYLOAD: &[&str] = &[
+        "usbip2_ude.sys",
+        "usbip2_ude.inf",
+        "usbip2_ude.cat",
+        "usbip2_filter.sys",
+        "usbip2_filter.inf",
+        "usbip2_filter.cat",
+        "usbip.exe",
+        "libusbip.dll",
+        "resources.dll",
+        "devnode.exe",
+    ];
     let mut dirs = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(p) = exe.parent() {
@@ -155,7 +203,7 @@ pub fn find_repair_driver_payload() -> Option<(PathBuf, PathBuf)> {
     }
     for d in dirs {
         let script = d.join("Install-Driver.ps1");
-        if script.is_file() && d.join("usbip2_ude.inf").is_file() && d.join("usbip2_filter.inf").is_file() {
+        if script.is_file() && REQUIRED_PAYLOAD.iter().all(|f| d.join(f).is_file()) {
             return Some((script, d));
         }
     }
@@ -303,22 +351,22 @@ pub fn check_vc_runtime_dlls() -> Vec<String> {
 /// 纯分类逻辑：根据逐项底层证据判定驱动真实健康状态。
 #[must_use]
 pub fn classify_driver_health(
-    installer_flag: Option<bool>,
+    _installer_flag: Option<bool>,
     service_registered: bool,
-    driver_files_present: bool,
+    _driver_files_present: bool,
     vhci_interface_present: bool,
     vhci_accessible: bool,
-    vhci_open_error_code: Option<u32>,
+    _vhci_open_error_code: Option<u32>,
     vc_dlls_missing: bool,
     usbip_tools_complete: bool,
 ) -> DriverHealthState {
     if !vhci_interface_present {
-        if !service_registered && !driver_files_present && installer_flag != Some(true) {
+        if !service_registered {
             return DriverHealthState::DriverMissing;
         }
         return DriverHealthState::UdeNodeMissing;
     }
-    if !vhci_accessible && vhci_open_error_code == Some(5) {
+    if !vhci_accessible {
         return DriverHealthState::VhciAccessDenied;
     }
     if vc_dlls_missing {
@@ -335,6 +383,7 @@ pub fn classify_driver_health(
 pub fn probe_driver_health() -> DriverHealthDto {
     let installer_flag = read_installer_flag();
     let service_registered = driver_service_registered();
+    let filter_service_registered = filter_service_registered();
     let driver_files_present = driver_file_exists();
     let vhci_paths = enumerate_present_vhci_interfaces();
     let vhci_interface_present = !vhci_paths.is_empty();
@@ -375,44 +424,71 @@ pub fn probe_driver_health() -> DriverHealthDto {
     );
 
     let repair_payload_exists = find_repair_driver_payload().is_some();
+    let vc_hint = if vc_runtime_ok {
+        String::new()
+    } else {
+        format!("；另缺失 VC++ 运行库：{}", missing_vc_dlls.join(", "))
+    };
 
     let (summary, detail, repairable) = match state_enum {
         DriverHealthState::Healthy => (
-            "虚拟音频驱动与 UDE 设备节点健康就绪".to_string(),
+            "虚拟音频组件运行正常".to_string(),
             format!(
-                "VHCI 接口已在线且可读（{}），VC++ 运行库与 usbip 工具链完整",
+                "VHCI 接口在线且可读写（{}），VC++ 运行库与配套工具完整",
                 vhci_interface_path.as_deref().unwrap_or("ROOT\\USBIP_WIN2\\UDE")
             ),
             false,
         ),
-        DriverHealthState::DriverMissing => (
-            "未检测到虚拟音频驱动".to_string(),
-            "DriverStore 与系统服务中均未发现 usbip2_ude 驱动包".to_string(),
-            repair_payload_exists,
-        ),
+        DriverHealthState::DriverMissing => {
+            if driver_files_present {
+                (
+                    "虚拟音频组件未完成安装".to_string(),
+                    format!(
+                        "driver_files_present=true, service_registered=false, filter_service_registered={filter_service_registered}, installer_flag={installer_flag:?}（仅驱动包暂存在 DriverStore，尚未注册内核服务并创建虚拟设备节点{vc_hint}）"
+                    ),
+                    repair_payload_exists,
+                )
+            } else {
+                (
+                    "尚未安装虚拟音频组件".to_string(),
+                    format!(
+                        "DriverStore 与系统服务中均未发现 usbip2_ude 驱动包（filter_svc={filter_service_registered}{vc_hint}）"
+                    ),
+                    repair_payload_exists,
+                )
+            }
+        }
         DriverHealthState::UdeNodeMissing => (
-            "驱动包已导入，但缺少 ROOT\\USBIP_WIN2\\UDE 虚拟主机控制器节点".to_string(),
+            "虚拟音频组件需要修复".to_string(),
             format!(
-                "service_registered={service_registered}, driver_files_present={driver_files_present}, installer_flag={installer_flag:?}，但未枚举到在线 VHCI 接口"
+                "service_registered={service_registered}, filter_service_registered={filter_service_registered}, driver_files_present={driver_files_present}, installer_flag={installer_flag:?}，但未枚举到在线 VHCI 接口{vc_hint}"
             ),
             repair_payload_exists,
         ),
-        DriverHealthState::VhciAccessDenied => (
-            "系统策略拒绝访问虚拟 USB 总线接口（ERROR_ACCESS_DENIED）".to_string(),
-            format!(
-                "接口 {} 返回 Win32 错误码 {:?}，可尝试以管理员身份运行或检查安全软件拦截",
-                vhci_interface_path.as_deref().unwrap_or("<unknown>"),
-                vhci_open_error_code
-            ),
-            false,
-        ),
+        DriverHealthState::VhciAccessDenied => {
+            let is_perm_denied = vhci_open_error_code == Some(5);
+            (
+                if is_perm_denied {
+                    "系统策略拦截了虚拟音频访问".to_string()
+                } else {
+                    "虚拟音频接口暂时无法连接".to_string()
+                },
+                format!(
+                    "接口 {} 打开失败（Win32 错误码 {:?}{}）",
+                    vhci_interface_path.as_deref().unwrap_or("<unknown>"),
+                    vhci_open_error_code,
+                    if is_perm_denied { "，拒绝访问" } else { "" }
+                ),
+                !is_perm_denied && repair_payload_exists,
+            )
+        }
         DriverHealthState::VcRuntimeMissing => (
-            "系统缺少新版 Microsoft Visual C++ Redistributable (x64) 运行库".to_string(),
+            "系统缺少新版 VC++ (x64) 运行库".to_string(),
             format!("缺失或不兼容运行库：{}", missing_vc_dlls.join(", ")),
             false,
         ),
         DriverHealthState::UsbipToolsMissing => (
-            "缺少完整的 usbip.exe 或配套 libusbip.dll / resources.dll".to_string(),
+            "虚拟音频控制工具组件不完整".to_string(),
             format!(
                 "当前定位路径：{}",
                 usbip_exe_path.as_deref().unwrap_or("<未找到 usbip.exe>")
@@ -426,6 +502,7 @@ pub fn probe_driver_health() -> DriverHealthDto {
         healthy: state_enum == DriverHealthState::Healthy,
         installer_flag,
         service_registered,
+        filter_service_registered,
         driver_files_present,
         vhci_interface_present,
         vhci_interface_path,
@@ -442,10 +519,11 @@ pub fn probe_driver_health() -> DriverHealthDto {
     };
 
     let log_msg = format!(
-        "驱动自检 state={} healthy={} svc={} files={} vhci_present={} vhci_ok={} err={:?} vc_ok={} tools_ok={} devnode={} ({})",
+        "驱动自检 state={} healthy={} svc={} filter_svc={} files={} vhci_present={} vhci_ok={} err={:?} vc_ok={} tools_ok={} devnode={} ({})",
         dto.state,
         dto.healthy,
         dto.service_registered,
+        dto.filter_service_registered,
         dto.driver_files_present,
         dto.vhci_interface_present,
         dto.vhci_accessible,
@@ -464,16 +542,14 @@ pub fn probe_driver_health() -> DriverHealthDto {
     dto
 }
 
-/// 查驱动服务是否已在系统注册。
-fn driver_service_registered() -> bool {
+fn check_service_key_exists(service_key_with_nul: &str) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
     };
 
-    const SERVICE_KEY: &str = "SYSTEM\\CurrentControlSet\\Services\\usbip2_ude\0";
-    let subkey: Vec<u16> = SERVICE_KEY.encode_utf16().collect();
+    let subkey: Vec<u16> = service_key_with_nul.encode_utf16().collect();
 
     unsafe {
         let mut hkey = HKEY::default();
@@ -490,6 +566,16 @@ fn driver_service_registered() -> bool {
         let _ = RegCloseKey(hkey);
         true
     }
+}
+
+/// 查 `usbip2_ude` 驱动服务是否已在系统注册。
+fn driver_service_registered() -> bool {
+    check_service_key_exists("SYSTEM\\CurrentControlSet\\Services\\usbip2_ude\0")
+}
+
+/// 查 `usbip2_filter` USB 上层过滤器服务是否已在系统注册。
+fn filter_service_registered() -> bool {
+    check_service_key_exists("SYSTEM\\CurrentControlSet\\Services\\usbip2_filter\0")
 }
 
 /// 查驱动文件是否存在（含 DriverStore 路径）。
@@ -589,16 +675,22 @@ mod tests {
             classify_driver_health(None, false, false, false, false, None, false, true),
             DriverHealthState::DriverMissing
         );
+        // 仅 DriverStore 有文件或陈旧注册表标记=true，但服务未注册且无接口时，必须判为 DriverMissing（而非误判已部署）
+        assert_eq!(
+            classify_driver_health(Some(true), false, true, false, false, None, false, true),
+            DriverHealthState::DriverMissing
+        );
         assert_eq!(
             classify_driver_health(Some(true), true, true, false, false, None, false, true),
             DriverHealthState::UdeNodeMissing
         );
         assert_eq!(
-            classify_driver_health(None, false, true, false, false, None, false, true),
-            DriverHealthState::UdeNodeMissing
-        );
-        assert_eq!(
             classify_driver_health(Some(true), true, true, true, false, Some(5), false, true),
+            DriverHealthState::VhciAccessDenied
+        );
+        // 非 5 错误码导致接口不可打开时，同样不得误报 Healthy
+        assert_eq!(
+            classify_driver_health(Some(true), true, true, true, false, Some(31), false, true),
             DriverHealthState::VhciAccessDenied
         );
         assert_eq!(
@@ -616,14 +708,13 @@ mod tests {
     }
 
     #[test]
-    fn detection_finds_driver_on_this_machine_if_present() {
-        let service_exists = driver_service_registered();
-        if service_exists {
-            assert!(
-                detect_driver_installed(),
-                "本机存在 usbip2_ude 服务注册项，检测函数却返回 false"
-            );
-        }
+    fn detection_matches_service_and_live_vhci_interface() {
+        let expected = driver_service_registered() && !enumerate_present_vhci_interfaces().is_empty();
+        assert_eq!(
+            detect_driver_installed(),
+            expected,
+            "detect_driver_installed 必须同时核验服务注册项与在线 VHCI 接口，不得仅凭孤立标记判断"
+        );
     }
 
     #[test]
@@ -637,17 +728,5 @@ mod tests {
             assert!(report.vhci_accessible, "标准权限应能打开本机 VHCI 接口");
             assert!(report.vc_runtime_ok, "开发机应已具备完整 VC++ 14.5x 运行库");
         }
-    }
-
-    #[test]
-    fn installer_flag_zero_must_not_override_hardware_evidence() {
-        let flag = read_installer_flag();
-        if flag == Some(true) {
-            assert!(detect_driver_installed(), "标记为 1 时必须判定为已安装");
-            return;
-        }
-        let has_evidence =
-            driver_service_registered() || !enumerate_present_vhci_interfaces().is_empty() || driver_file_exists();
-        assert_eq!(detect_driver_installed(), has_evidence);
     }
 }

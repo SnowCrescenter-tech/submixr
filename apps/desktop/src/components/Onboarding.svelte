@@ -189,9 +189,9 @@
           class="rounded-lg px-2.5 py-2 text-[length:var(--text-2xs)] leading-relaxed {virtStatus?.available ? 'notice-ok notice-ok-text' : 'notice-warn notice-warn-text'}"
         >
           {#if virtStatus?.available}
-            多设备矩阵通道已就绪（{virtStatus.cable_count} 条独立通道），进入「多媒体控制」即可勾选组合。
+            多设备输出已就绪，进入「多媒体控制」即可为单个应用勾选多台输出设备。
           {:else}
-            {virtStatus?.message ?? "虚拟多路驱动未就绪；单设备切换与默认回退仍完整可用。"}
+            当前可直接使用单设备控音，稍后可在设置中一键启用多设备支持。
           {/if}
         </div>
       </div>

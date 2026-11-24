@@ -194,7 +194,7 @@
     </p>
   {:else if !settings}
     <p class="px-1 py-2 text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
-      未连接到 DSP 后端
+      降噪服务暂未就绪
     </p>
   {:else}
     <!-- AI 降噪与 VAD 门控高级设置卡片 -->
@@ -203,11 +203,10 @@
         <div class="flex min-w-0 items-center gap-2">
           <UiIcon name="sparkles" size={14} class="text-[var(--color-accent-text)]" />
           <span class="dsp-card-title">AI 降噪</span>
-          <span class="chip chip-neutral">RNNoise 48kHz</span>
           {#if settings.denoise_enabled}
             <span class="chip chip-success">运行中</span>
           {:else}
-            <span class="chip chip-neutral">旁路</span>
+            <span class="chip chip-neutral">已关闭</span>
           {/if}
         </div>
         <button
@@ -336,7 +335,7 @@
           {#if settings.eq_enabled}
             <span class="chip chip-success">已开启</span>
           {:else}
-            <span class="chip chip-neutral">旁路</span>
+            <span class="chip chip-neutral">已关闭</span>
           {/if}
         </div>
         <button

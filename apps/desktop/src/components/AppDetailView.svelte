@@ -157,7 +157,14 @@
       await api.setAppCustomRoute(app.exe_name, app.pid, [...next]);
       onChanged();
     } catch (e) {
-      routeError = String(e);
+      const msg = String(e);
+      const isVirtualBannerActive = Boolean(
+        virtualStatus && !virtualStatus.available && virtualStatus.status !== "starting",
+      );
+      const isVirtualDriverErr = /虚拟|驱动|多设备|UDE|VHCI|usbip/i.test(msg);
+      if (!(isVirtualBannerActive && isVirtualDriverErr)) {
+        routeError = msg;
+      }
     } finally {
       busy = false;
     }
@@ -244,7 +251,7 @@
           {/if}
         </div>
         <div class="tnum text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          {app.exe_name} · PID {app.pid > 0 ? app.pid : "受保护（管理员权限）"}
+          {app.exe_name}
         </div>
       </div>
     </div>
@@ -286,18 +293,17 @@
 
     {#if virtualStatus && !virtualStatus.available && virtualStatus.status !== "starting"}
       <div
-        class="flex flex-col gap-2 rounded-lg px-3 py-2.5 text-[length:var(--text-xs)] leading-relaxed notice-danger notice-danger-text"
+        class="flex flex-wrap items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-[length:var(--text-xs)] leading-relaxed notice-danger notice-danger-text"
         data-testid="detail-virtual-banner"
       >
-        <div>
-          多设备同时输出依赖虚拟音频驱动：{virtualStatus.message}
-        </div>
-        {#if virtualStatus.detail}
-          <div class="font-mono text-[length:var(--text-2xs)] break-all opacity-90">
-            底层诊断：{virtualStatus.detail}
-          </div>
-        {/if}
-        <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+        <span class="min-w-0 flex-1">
+          {virtualStatus.status === "vc_runtime_missing"
+            ? "缺少运行库组件，多设备同播暂不可用；单设备切换不受影响。"
+            : virtualStatus.status === "vhci_access_denied"
+              ? "当前权限受限，多设备同播暂不可用；单设备切换不受影响。"
+              : "多设备音频驱动未就绪，单设备切换不受影响。"}
+        </span>
+        <div class="flex shrink-0 items-center gap-1.5">
           {#if virtualStatus.repairable}
             <button
               type="button"
@@ -306,28 +312,21 @@
               data-testid="detail-repair-driver-btn"
               onclick={handleRepairDriver}
             >
-              {virtBusy ? "修复中…" : "一键修复驱动节点"}
+              {virtBusy ? "修复中…" : "一键修复"}
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              disabled={virtBusy}
+              data-testid="detail-retry-virt-btn"
+              onclick={handleRetryVirt}
+            >
+              重试连接
             </button>
           {/if}
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm"
-            disabled={virtBusy}
-            data-testid="detail-retry-virt-btn"
-            onclick={handleRetryVirt}
-          >
-            重试挂载
-          </button>
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm"
-            data-testid="detail-export-diag-btn"
-            onclick={handleExportDiag}
-          >
-            导出诊断报告
-          </button>
           <button type="button" class="btn btn-secondary btn-sm" onclick={onGoEngineSettings}>
-            驱动设置
+            前往设置
           </button>
         </div>
       </div>
@@ -349,7 +348,7 @@
             </button>
           {:else if virtualStatus?.repairable}
             <button type="button" class="btn btn-primary btn-sm" disabled={virtBusy} onclick={handleRepairDriver}>
-              {virtBusy ? "修复中…" : "一键修复驱动节点"}
+              {virtBusy ? "修复中…" : "一键修复"}
             </button>
           {/if}
         </div>
@@ -399,7 +398,7 @@
           输出设备
         </h3>
 
-        {#if matrixStatus}
+        {#if virtualStatus?.available && matrixStatus}
           <span class="tnum chip chip-neutral">
             通道 {matrixStatus.active_cables} / {matrixStatus.total_cables}
           </span>

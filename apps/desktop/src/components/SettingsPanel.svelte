@@ -55,10 +55,18 @@
   }: Props = $props();
 
   let section = $state<SettingsSection>("general");
+  let showDriverDetails = $state(false);
 
   $effect(() => {
     section = initialSection;
+    statusNotice = null;
   });
+
+  type NoticeKind = "info" | "ok" | "warn" | "danger";
+  interface StatusNotice {
+    kind: NoticeKind;
+    text: string;
+  }
 
   let themePref = $state<ThemePreference>("auto");
   let resolvedTheme = $state<ResolvedTheme>("dark");
@@ -77,7 +85,7 @@
   let debugBusy = $state(false);
   let driverHealth = $state<DriverHealth | null>(null);
   let virtBusy = $state(false);
-  let virtActionMsg = $state<string | null>(null);
+  let virtActionMsg = $state<{ kind: NoticeKind; text: string } | null>(null);
 
   const DEBUG_LEVELS: Array<{ id: DebugLogLevel; label: string }> = [
     { id: "error", label: "ERROR" },
@@ -88,8 +96,42 @@
   ];
 
   let engineBusy = $state(false);
-  let statusNotice = $state<string | null>(null);
+  let statusNotice = $state<StatusNotice | null>(null);
   let confirmClearAll = $state(false);
+  let noticeTimer: number | undefined;
+
+  function clearNotice() {
+    if (noticeTimer !== undefined) {
+      window.clearTimeout(noticeTimer);
+      noticeTimer = undefined;
+    }
+    statusNotice = null;
+  }
+
+  function showNotice(kind: NoticeKind, text: string) {
+    if (noticeTimer !== undefined) {
+      window.clearTimeout(noticeTimer);
+      noticeTimer = undefined;
+    }
+    statusNotice = { kind, text };
+    if (kind === "ok" || kind === "info") {
+      noticeTimer = window.setTimeout(() => {
+        statusNotice = null;
+        noticeTimer = undefined;
+      }, 4500);
+    }
+  }
+
+  function selectSection(next: SettingsSection) {
+    section = next;
+    clearNotice();
+  }
+
+  $effect(() => {
+    return () => {
+      if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
+    };
+  });
 
   $effect(() => {
     return subscribeTheme((resolved, pref) => {
@@ -142,9 +184,9 @@
       const info = await api.setDebugLogging(next);
       debugLogInfo = info;
       onSettingsUpdated({ ...settings, debug_logging: info.enabled });
-      statusNotice = info.enabled ? "已开启调试日志并补刷近期启动现场" : "已关闭调试日志记录";
+      showNotice("ok", info.enabled ? "已开启调试日志记录" : "已关闭调试日志记录");
     } catch (e) {
-      statusNotice = String(e);
+      showNotice("danger", String(e));
     } finally {
       debugBusy = false;
     }
@@ -157,9 +199,9 @@
       const info = await api.setDebugLogLevel(level);
       debugLogInfo = info;
       onSettingsUpdated({ ...settings, debug_log_level: info.level });
-      statusNotice = `日志记录级别已切换为 ${info.level.toUpperCase()}`;
+      showNotice("ok", `日志级别已切换为 ${info.level.toUpperCase()}`);
     } catch (e) {
-      statusNotice = String(e);
+      showNotice("danger", String(e));
     } finally {
       debugBusy = false;
     }
@@ -171,9 +213,9 @@
     try {
       const path = await api.exportDiagnosticReport();
       const fileName = path.split(/[\\/]/).pop() ?? path;
-      statusNotice = `已导出诊断报告：${fileName}`;
+      showNotice("ok", `已导出诊断报告：${fileName}`);
     } catch (e) {
-      statusNotice = String(e);
+      showNotice("danger", String(e));
     } finally {
       debugBusy = false;
     }
@@ -187,9 +229,11 @@
       const next = await api.retryVirtualAudio();
       driverHealth = await api.getDriverHealth().catch(() => driverHealth);
       onRefreshEngine();
-      virtActionMsg = next.available ? "虚拟音频通道已挂载就绪" : next.message;
+      virtActionMsg = next.available
+        ? { kind: "ok", text: "多设备音频驱动已重新连接" }
+        : { kind: "warn", text: next.message };
     } catch (e) {
-      virtActionMsg = String(e);
+      virtActionMsg = { kind: "danger", text: String(e) };
     } finally {
       virtBusy = false;
     }
@@ -203,10 +247,12 @@
       const next = await api.repairVirtualDriver();
       driverHealth = await api.getDriverHealth().catch(() => driverHealth);
       onRefreshEngine();
-      virtActionMsg = next.available ? "驱动与 UDE 设备节点已修复并挂载就绪" : next.message;
+      virtActionMsg = next.available
+        ? { kind: "ok", text: "多设备音频驱动已修复并恢复可用" }
+        : { kind: "warn", text: next.message };
     } catch (e) {
       driverHealth = await api.getDriverHealth().catch(() => driverHealth);
-      virtActionMsg = String(e);
+      virtActionMsg = { kind: "danger", text: String(e) };
     } finally {
       virtBusy = false;
     }
@@ -217,9 +263,9 @@
     debugBusy = true;
     try {
       debugLogInfo = await api.clearDebugLogs();
-      statusNotice = "已清空历史调试日志";
+      showNotice("ok", "已清空历史调试日志");
     } catch (e) {
-      statusNotice = String(e);
+      showNotice("danger", String(e));
     } finally {
       debugBusy = false;
     }
@@ -227,7 +273,7 @@
 
   function handleOpenLogDir() {
     void api.openDebugLogDir().catch((e) => {
-      statusNotice = String(e);
+      showNotice("danger", String(e));
     });
   }
 
@@ -305,17 +351,20 @@
     if (startupBusy) return;
     startupBusy = true;
     startupError = null;
-    statusNotice = null;
+    clearNotice();
     try {
       const next = await api.setStartupConfig(enabled, runAsAdmin, delaySecs);
       startupStatus = next;
       onSettingsUpdated({ ...settings, startup_delay_secs: next.delay_secs });
       if (!next.autostart_enabled) {
-        statusNotice = "已关闭开机自启动";
+        showNotice("ok", "已关闭开机自启动");
       } else if (next.run_as_admin) {
-        statusNotice = `已开启管理员免 UAC 自启（延迟 ${next.delay_secs} 秒）`;
+        showNotice("ok", `已开启管理员权限开机自启（延迟 ${next.delay_secs} 秒）`);
       } else {
-        statusNotice = next.delay_secs > 0 ? `已开启开机自启（延迟 ${next.delay_secs} 秒）` : "已开启开机自启动";
+        showNotice(
+          "ok",
+          next.delay_secs > 0 ? `已开启开机自启（延迟 ${next.delay_secs} 秒）` : "已开启开机自启动",
+        );
       }
     } catch (e) {
       startupError = String(e);
@@ -365,17 +414,19 @@
     cableCount: number,
   ) {
     engineBusy = true;
-    statusNotice = null;
+    clearNotice();
     try {
       const next = await api.setEngineSettings(bufferProfile, cableCount);
       onSettingsUpdated(next);
       onRefreshEngine();
-      statusNotice =
+      showNotice(
+        "ok",
         cableCount !== settings.virtual_cable_count
-          ? `动态通道上限已即时更新为 ${cableCount} 条`
-          : `缓冲策略已更新为 ${next.buffer_profile === "low" ? 80 : next.buffer_profile === "stable" ? 250 : 140} ms`;
+          ? `多设备通道上限已更新为 ${cableCount} 条`
+          : `缓冲策略已更新为 ${next.buffer_profile === "low" ? 80 : next.buffer_profile === "stable" ? 250 : 140} ms`,
+      );
     } catch (e) {
-      statusNotice = String(e);
+      showNotice("danger", String(e));
     } finally {
       engineBusy = false;
     }
@@ -383,13 +434,13 @@
 
   async function handleRestartEngine() {
     engineBusy = true;
-    statusNotice = null;
+    clearNotice();
     try {
       const n = await api.restartAudioEngine();
       onRefreshEngine();
-      statusNotice = `已重连 ${n} 台物理输出`;
+      showNotice("ok", `已刷新连接 ${n} 台物理输出`);
     } catch (e) {
-      statusNotice = String(e);
+      showNotice("danger", String(e));
     } finally {
       engineBusy = false;
     }
@@ -397,13 +448,17 @@
 
   async function handleRetryFailed() {
     engineBusy = true;
-    statusNotice = null;
+    clearNotice();
     try {
       const left = await api.retryFailedBranches();
       onRefreshEngine();
-      statusNotice = left === 0 ? "异常分支已全部恢复" : `仍有 ${left} 台设备被系统占用`;
+      if (left === 0) {
+        showNotice("ok", "异常输出设备已恢复");
+      } else {
+        showNotice("warn", `仍有 ${left} 台设备暂不可用`);
+      }
     } catch (e) {
-      statusNotice = String(e);
+      showNotice("danger", String(e));
     } finally {
       engineBusy = false;
     }
@@ -411,20 +466,76 @@
 
   async function handleResetOnboarding() {
     await api.resetOnboarding();
-    statusNotice = "下次打开托盘面板将展示首次引导";
+    showNotice("ok", "下次打开托盘面板将展示首次引导");
   }
 
   async function handleClearAllRoutes() {
     await api.clearAllCustomRoutes();
     confirmClearAll = false;
     onRefreshEngine();
-    statusNotice = "已恢复全部应用为系统默认输出";
+    showNotice("ok", "已恢复全部应用为系统默认输出");
   }
+
+  const isDriverHealthy = $derived(Boolean(virtualStatus?.available || driverHealth?.healthy));
+
+  const driverBadge = $derived.by(() => {
+    if (isDriverHealthy) return { cls: "chip-success", text: "运行正常" };
+    if (virtualStatus?.status === "starting") return { cls: "chip-info", text: "正在启动" };
+    if (
+      virtualStatus?.status === "vc_runtime_missing" ||
+      driverHealth?.state === "vc_runtime_missing"
+    ) {
+      return { cls: "chip-danger", text: "缺少运行库" };
+    }
+    if (
+      virtualStatus?.status === "vhci_access_denied" ||
+      driverHealth?.state === "vhci_access_denied"
+    ) {
+      return { cls: "chip-warning", text: "需要管理员权限" };
+    }
+    return { cls: "chip-warning", text: "需要修复" };
+  });
+
+  const driverFriendlyDesc = $derived.by(() => {
+    if (isDriverHealthy) {
+      return "支持将单个应用的声音同时发送到多台输出设备。";
+    }
+    if (virtualStatus?.status === "starting") {
+      return "正在初始化多设备音频支持，请稍候…";
+    }
+    if (
+      virtualStatus?.status === "vc_runtime_missing" ||
+      driverHealth?.state === "vc_runtime_missing"
+    ) {
+      return "系统缺少必需的运行库组件，补充安装后即可启用多设备输出；单设备控音不受影响。";
+    }
+    if (
+      virtualStatus?.status === "vhci_access_denied" ||
+      driverHealth?.state === "vhci_access_denied"
+    ) {
+      return "当前权限无法访问多设备驱动，请以管理员身份运行或点击「一键修复」重试。";
+    }
+    if (
+      virtualStatus?.status === "driver_missing" ||
+      virtualStatus?.status === "ude_node_missing" ||
+      virtualStatus?.status === "usbip_tools_missing" ||
+      driverHealth?.state === "driver_missing" ||
+      driverHealth?.state === "ude_node_missing" ||
+      driverHealth?.state === "usbip_tools_missing"
+    ) {
+      return "多设备音频驱动未就绪，单设备切换与音量控制不受影响。";
+    }
+    return virtualStatus?.message || "多设备输出暂不可用，单设备切换与音量控制不受影响。";
+  });
+
+  const failedOutputs = $derived(
+    (matrixStatus?.outputs ?? []).filter((out) => out.state === "failed"),
+  );
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="settings-panel">
   <!-- 设置二级导航胶囊 -->
-  <div class="flex flex-wrap items-center justify-between gap-2">
+  <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
     <div class="seg-ctrl" role="tablist" aria-label="设置分类">
       <button
         type="button"
@@ -433,7 +544,7 @@
         class="seg-btn"
         class:seg-btn-active={section === "general"}
         data-testid="settings-tab-general"
-        onclick={() => (section = "general")}
+        onclick={() => selectSection("general")}
       >
         <UiIcon name="sliders-h" size={13} />
         <span>常规</span>
@@ -445,7 +556,7 @@
         class="seg-btn"
         class:seg-btn-active={section === "denoise"}
         data-testid="settings-tab-denoise"
-        onclick={() => (section = "denoise")}
+        onclick={() => selectSection("denoise")}
       >
         <UiIcon name="sparkles" size={13} />
         <span>降噪与均衡器</span>
@@ -457,7 +568,7 @@
         class="seg-btn"
         class:seg-btn-active={section === "engine"}
         data-testid="settings-tab-engine"
-        onclick={() => (section = "engine")}
+        onclick={() => selectSection("engine")}
       >
         <UiIcon name="cpu" size={13} />
         <span>性能与通道</span>
@@ -469,17 +580,31 @@
         class="seg-btn"
         class:seg-btn-active={section === "appearance"}
         data-testid="settings-tab-appearance"
-        onclick={() => (section = "appearance")}
+        onclick={() => selectSection("appearance")}
       >
         <UiIcon name="sun" size={13} />
         <span>外观</span>
       </button>
     </div>
-
-    {#if statusNotice}
-      <span class="chip chip-info">{statusNotice}</span>
-    {/if}
   </div>
+
+  {#if statusNotice}
+    <div
+      class="shrink-0 alert-banner alert-banner-{statusNotice.kind}"
+      role="status"
+      data-testid="settings-status-notice"
+    >
+      <span class="min-w-0 flex-1">{statusNotice.text}</span>
+      <button
+        type="button"
+        class="btn btn-ghost btn-icon h-5 w-5 shrink-0 opacity-75 hover:opacity-100"
+        aria-label="关闭提示"
+        onclick={clearNotice}
+      >
+        <UiIcon name="close" size={12} />
+      </button>
+    </div>
+  {/if}
 
   <!-- 设置主体 -->
   <div class="min-h-0 flex-1 overflow-y-auto pr-1">
@@ -560,14 +685,14 @@
             </div>
           {/if}
 
-          <!-- 管理员启动授权（免 UAC 计划任务） -->
+          <!-- 管理员启动授权（任务计划程序） -->
           <div class="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5" style:background="var(--surface-inset)">
             <div class="min-w-0">
               <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
-                以管理员权限开机自启（免 UAC）
+                以管理员权限开机自启
               </div>
               <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-                允许直接切换以管理员运行的软件音频输出
+                允许直接控制以管理员身份运行的应用声音
               </div>
             </div>
             <button
@@ -704,11 +829,11 @@
             style:background="var(--surface-inset)"
           >
             <span
-              class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-2xs)]"
+              class="min-w-0 flex-1 truncate text-[length:var(--text-2xs)]"
               style:color="var(--text-tertiary)"
               title={debugLogInfo?.log_dir ?? ""}
             >
-              {debugLogInfo?.log_dir ?? "%APPDATA%\\Submixr\\logs"}
+              日志文件：{debugLogInfo?.file_count ?? 0} 个{debugLogInfo && debugLogInfo.total_bytes > 0 ? ` · ${formatBytes(debugLogInfo.total_bytes)}` : ""}
             </span>
             <div class="flex shrink-0 items-center gap-1.5">
               <button
@@ -723,6 +848,7 @@
               <button
                 type="button"
                 class="btn btn-secondary btn-sm"
+                title={debugLogInfo?.log_dir ?? "打开日志文件夹"}
                 data-testid="btn-open-log-dir"
                 onclick={handleOpenLogDir}
               >
@@ -812,26 +938,21 @@
           </div>
         </section>
 
-        <!-- 动态虚拟通道上限（方案 B：最少常驻 1 条，按需热挂载/闲置自动卸载） -->
+        <!-- 多设备通道上限 -->
         <section class="card flex flex-wrap items-center justify-between gap-3 p-4">
           <div class="flex flex-col gap-1">
             <div class="flex items-center gap-2">
               <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-                动态虚拟通道上限
+                多设备通道上限
               </h3>
-              {#if virtualStatus}
-                <span class="tnum chip chip-accent">
-                  已挂载 {virtualStatus.cable_count} / 上限 {settings.virtual_cable_count} 条
-                </span>
-              {/if}
               {#if matrixStatus}
                 <span class="tnum chip chip-neutral">
-                  多路占用 {matrixStatus.active_cables} 条
+                  已用 {matrixStatus.active_cables} / {settings.virtual_cable_count} 路
                 </span>
               {/if}
             </div>
             <p class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-              最少常驻 1 条供 AI 降噪麦就绪，其余多设备槽位按需热挂载、闲置 15 秒自动卸载
+              按需自动分配多路输出通道，闲置后自动释放
             </p>
           </div>
 
@@ -840,37 +961,43 @@
               options={CABLE_OPTIONS}
               value={String(settings.virtual_cable_count)}
               disabled={engineBusy}
-              ariaLabel="选择动态虚拟通道上限"
+              ariaLabel="选择多设备通道上限"
               testId="settings-cable-count-select"
               onSelect={(v) => saveEngineConfig(settings.buffer_profile, Number(v))}
             />
           </div>
         </section>
 
-        <!-- 驱动与矩阵状态 -->
+        <!-- 多设备音频驱动 -->
         <section class="card p-4" data-testid="settings-driver-health-card">
-          <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-start justify-between gap-3">
             <div class="min-w-0 flex-1">
-              <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-                引擎与驱动状态
-              </h3>
-              <p class="mt-0.5 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
-                {virtualStatus?.message ?? driverHealth?.summary ?? "正在读取虚拟驱动状态"}
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+                  多设备音频驱动
+                </h3>
+                <span class="chip {driverBadge.cls}" data-testid="driver-status-badge">
+                  {driverBadge.text}
+                </span>
+              </div>
+              <p class="mt-1 text-[length:var(--text-xs)] leading-relaxed" style:color="var(--text-secondary)">
+                {driverFriendlyDesc}
               </p>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5">
-              {#if (virtualStatus && !virtualStatus.available) && (virtualStatus.repairable || driverHealth?.repairable)}
-                <button
-                  type="button"
-                  class="btn btn-primary btn-sm"
-                  disabled={virtBusy || engineBusy}
-                  data-testid="btn-repair-driver"
-                  onclick={handleRepairVirtualDriver}
-                >
-                  {virtBusy ? "修复中…" : "一键修复驱动节点"}
-                </button>
-              {/if}
+
+            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
               {#if virtualStatus && !virtualStatus.available}
+                {#if virtualStatus.repairable || driverHealth?.repairable}
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm"
+                    disabled={virtBusy || engineBusy}
+                    data-testid="btn-repair-driver"
+                    onclick={handleRepairVirtualDriver}
+                  >
+                    {virtBusy ? "修复中…" : "一键修复"}
+                  </button>
+                {/if}
                 <button
                   type="button"
                   class="btn btn-secondary btn-sm"
@@ -878,80 +1005,165 @@
                   data-testid="btn-retry-virt"
                   onclick={handleRetryVirtualAudio}
                 >
-                  重试挂载
+                  重试连接
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm"
+                  disabled={engineBusy || virtBusy}
+                  onclick={handleRestartEngine}
+                >
+                  <UiIcon name="refresh" size={12} />
+                  <span>刷新状态</span>
                 </button>
               {/if}
-              <button type="button" class="btn btn-secondary btn-sm" disabled={engineBusy} onclick={handleRetryFailed}>
-                重试异常
-              </button>
-              <button type="button" class="btn btn-secondary btn-sm" disabled={engineBusy} onclick={handleRestartEngine}>
-                <UiIcon name="refresh" size={12} />
-                <span>重新检测</span>
-              </button>
             </div>
           </div>
 
-          {#if driverHealth}
-            <div class="mt-2.5 flex flex-wrap items-center gap-1.5" data-testid="driver-health-chips">
-              <span class="chip {driverHealth.driver_files_present || driverHealth.service_registered ? 'chip-success' : 'chip-danger'}">
-                驱动包：{driverHealth.driver_files_present || driverHealth.service_registered ? "已部署" : "缺失"}
-              </span>
-              <span class="chip {driverHealth.vhci_interface_present ? 'chip-success' : 'chip-danger'}">
-                UDE 控制器：{driverHealth.vhci_interface_present ? "在线" : "节点缺失"}
-              </span>
-              <span class="chip {driverHealth.vhci_accessible ? 'chip-success' : driverHealth.vhci_interface_present ? 'chip-warning' : 'chip-neutral'}">
-                总线权限：{driverHealth.vhci_accessible ? "可读写" : driverHealth.vhci_open_error_code ? `受限 (${driverHealth.vhci_open_error_code})` : "未连接"}
-              </span>
-              <span class="chip {driverHealth.vc_runtime_ok ? 'chip-success' : 'chip-danger'}">
-                VC++ 运行库：{driverHealth.vc_runtime_ok ? "完整" : "缺依赖"}
-              </span>
-            </div>
-          {/if}
-
-          {#if (virtualStatus && !virtualStatus.available && virtualStatus.detail) || (driverHealth && !driverHealth.healthy && driverHealth.detail)}
-            <div
-              class="mt-2 rounded-lg px-3 py-2 font-mono text-[length:var(--text-2xs)] break-all"
-              style:background="var(--surface-inset)"
-              style:color="var(--text-secondary)"
-              data-testid="driver-health-detail"
-            >
-              {virtualStatus?.detail ?? driverHealth?.detail}
-            </div>
-          {/if}
-
           {#if virtActionMsg}
-            <div class="mt-2 rounded-lg px-3 py-1.5 text-[length:var(--text-xs)] notice-warn notice-warn-text">
-              {virtActionMsg}
+            <div class="mt-3 alert-banner alert-banner-{virtActionMsg.kind}">
+              <span class="min-w-0 flex-1">{virtActionMsg.text}</span>
+              <button
+                type="button"
+                class="btn btn-ghost btn-icon h-5 w-5 shrink-0 opacity-75 hover:opacity-100"
+                aria-label="关闭驱动操作提示"
+                onclick={() => (virtActionMsg = null)}
+              >
+                <UiIcon name="close" size={12} />
+              </button>
             </div>
           {/if}
 
-          {#if matrixStatus && matrixStatus.outputs.length > 0}
+          {#if failedOutputs.length > 0}
             <div class="mt-3 flex flex-col gap-1.5">
-              {#each matrixStatus.outputs as out (out.endpoint_id)}
-                <div
-                  class="flex items-center justify-between gap-2 rounded-lg px-3 py-2"
-                  style:background="var(--surface-inset)"
-                >
-                  <div class="min-w-0">
-                    <div class="truncate text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
-                      {out.label}
-                    </div>
-                    <div class="tnum text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-                      {out.feed_count} 路 · 水位 {Math.round(out.fill_ratio * 100)}% · 延迟 {out.buffer_latency_ms.toFixed(0)} ms
-                    </div>
-                  </div>
-                  <span
-                    class="chip {out.state === 'running' ? 'chip-success' : out.state === 'failed' ? 'chip-danger' : 'chip-neutral'}"
-                  >
-                    {out.state === "running" ? "正常" : out.state === "failed" ? "失败" : out.state}
+              {#each failedOutputs as out (out.endpoint_id)}
+                <div class="alert-banner alert-banner-warn items-center">
+                  <span class="min-w-0 flex-1 truncate">
+                    输出设备「{out.label}」暂时无响应
                   </span>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm shrink-0"
+                    disabled={engineBusy}
+                    onclick={handleRetryFailed}
+                  >
+                    重试
+                  </button>
                 </div>
               {/each}
             </div>
-          {:else}
-            <p class="mt-2.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-              当前无活跃的多设备输出通道
-            </p>
+          {/if}
+
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="disclosure-btn"
+              aria-expanded={showDriverDetails}
+              data-testid="btn-toggle-driver-details"
+              onclick={() => (showDriverDetails = !showDriverDetails)}
+            >
+              <UiIcon name={showDriverDetails ? "chevron-up" : "chevron-down"} size={12} />
+              <span>{showDriverDetails ? "收起技术详情" : "技术详情"}</span>
+            </button>
+            <button
+              type="button"
+              class="disclosure-btn"
+              disabled={debugBusy}
+              data-testid="btn-export-driver-diag"
+              onclick={handleExportDiagReport}
+            >
+              <span>导出诊断报告</span>
+            </button>
+          </div>
+
+          {#if showDriverDetails}
+            <div class="mt-3 flex flex-col gap-2.5" data-testid="driver-tech-details">
+              {#if driverHealth}
+                <div class="flex flex-wrap items-center gap-1.5" data-testid="driver-health-chips">
+                  <span
+                    class="chip {driverHealth.service_registered
+                      ? 'chip-success'
+                      : driverHealth.driver_files_present
+                        ? 'chip-warning'
+                        : 'chip-danger'}"
+                  >
+                    驱动包：{driverHealth.service_registered
+                      ? "已注册"
+                      : driverHealth.driver_files_present
+                        ? "仅暂存"
+                        : "缺失"}
+                  </span>
+                  <span class="chip {driverHealth.vhci_interface_present ? 'chip-success' : 'chip-danger'}">
+                    UDE 控制器：{driverHealth.vhci_interface_present ? "在线" : "节点缺失"}
+                  </span>
+                  <span
+                    class="chip {driverHealth.vhci_accessible
+                      ? 'chip-success'
+                      : driverHealth.vhci_interface_present
+                        ? 'chip-warning'
+                        : 'chip-neutral'}"
+                  >
+                    总线权限：{driverHealth.vhci_accessible
+                      ? "可读写"
+                      : driverHealth.vhci_open_error_code
+                        ? `受限 (${driverHealth.vhci_open_error_code})`
+                        : "未连接"}
+                  </span>
+                  <span class="chip {driverHealth.vc_runtime_ok ? 'chip-success' : 'chip-danger'}">
+                    VC++ 运行库：{driverHealth.vc_runtime_ok ? "完整" : "缺依赖"}
+                  </span>
+                </div>
+              {/if}
+
+              {#if (virtualStatus && !virtualStatus.available && virtualStatus.detail) || (driverHealth && !driverHealth.healthy && driverHealth.detail)}
+                <div
+                  class="rounded-lg px-3 py-2 font-mono text-[length:var(--text-2xs)] whitespace-pre-wrap break-all"
+                  style:background="var(--surface-inset)"
+                  style:color="var(--text-secondary)"
+                  data-testid="driver-health-detail"
+                >
+                  {virtualStatus?.detail ?? driverHealth?.detail}
+                </div>
+              {/if}
+
+              {#if matrixStatus && matrixStatus.outputs.length > 0}
+                <div class="flex flex-col gap-1.5">
+                  {#each matrixStatus.outputs as out (out.endpoint_id)}
+                    <div
+                      class="flex items-center justify-between gap-2 rounded-lg px-3 py-2"
+                      style:background="var(--surface-inset)"
+                    >
+                      <div class="min-w-0">
+                        <div class="truncate text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
+                          {out.label}
+                        </div>
+                        <div class="tnum text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+                          {out.feed_count} 路 · 水位 {Math.round(out.fill_ratio * 100)}% · 延迟 {out.buffer_latency_ms.toFixed(0)} ms
+                        </div>
+                      </div>
+                      <div class="flex shrink-0 items-center gap-1.5">
+                        {#if out.state === "failed"}
+                          <button
+                            type="button"
+                            class="btn btn-secondary btn-sm"
+                            disabled={engineBusy}
+                            onclick={handleRetryFailed}
+                          >
+                            重试
+                          </button>
+                        {/if}
+                        <span
+                          class="chip {out.state === 'running' ? 'chip-success' : out.state === 'failed' ? 'chip-danger' : 'chip-neutral'}"
+                        >
+                          {out.state === "running" ? "正常" : out.state === "failed" ? "异常" : out.state}
+                        </span>
+                      </div>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
           {/if}
         </section>
       </div>
