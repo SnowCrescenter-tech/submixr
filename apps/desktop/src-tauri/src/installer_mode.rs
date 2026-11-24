@@ -316,6 +316,7 @@ pub fn run(cli: InstallerCli) {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             get_system_theme,
+            get_window_frame_info,
             installer_get_context,
             installer_check_usb_boot,
             installer_pick_directory,
@@ -355,6 +356,8 @@ pub fn run(cli: InstallerCli) {
             let (cx, cy, cw, ch) = window::compute_workspace_centered(wa, desired_pw, desired_ph, margin_px);
             let _ = win.set_size(tauri::PhysicalSize::new(cw as u32, ch as u32));
             let _ = win.set_position(tauri::PhysicalPosition::new(cx, cy));
+            // 向导保持无毛玻璃 SVG 背景，但显式启用 Win11 单一原生圆角消除双圆角
+            let _ = window::apply_window_backdrop(&win, false, !crate::apps_use_light_theme());
             let _ = win.show();
             let _ = win.set_focus();
             Ok(())
@@ -448,6 +451,11 @@ fn get_system_theme() -> &'static str {
     } else {
         "dark"
     }
+}
+
+#[tauri::command]
+fn get_window_frame_info() -> window::WindowFrameInfoDto {
+    window::current_frame_info(false)
 }
 
 #[tauri::command]

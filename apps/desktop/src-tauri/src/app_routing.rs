@@ -295,6 +295,15 @@ impl AppRouteManager {
             .len()
     }
 
+    /// 收集当前所有需要保持挂载的虚拟线缆槽位索引集合。
+    #[must_use]
+    pub fn required_cables(&self) -> std::collections::BTreeSet<usize> {
+        self.routes
+            .values()
+            .filter_map(|r| r.assigned_cable)
+            .collect()
+    }
+
     /// 获取某应用的原始自定义记录。
     #[must_use]
     pub fn get(&self, exe_name: &str) -> Option<&AppCustomRoute> {

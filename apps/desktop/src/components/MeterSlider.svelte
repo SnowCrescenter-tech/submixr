@@ -21,6 +21,7 @@
     ariaLabel: string;
     testId?: string;
     onInput: (value: number) => void;
+    onCommit?: (value: number) => void;
   }
 
   let {
@@ -34,6 +35,7 @@
     ariaLabel,
     testId,
     onInput,
+    onCommit,
   }: Props = $props();
 
   const effectiveValue = $derived(
@@ -95,6 +97,12 @@
     const v = Number((e.currentTarget as HTMLInputElement).value);
     onInput(v);
   }
+
+  function handleRangeCommit(e: Event) {
+    e.stopPropagation();
+    const v = Number((e.currentTarget as HTMLInputElement).value);
+    onCommit?.(v);
+  }
 </script>
 
 <div
@@ -130,6 +138,7 @@
     aria-label={ariaLabel}
     class="msl-input"
     oninput={handleRangeInput}
+    onchange={handleRangeCommit}
     onclick={(e) => e.stopPropagation()}
     onpointerdown={(e) => e.stopPropagation()}
   />

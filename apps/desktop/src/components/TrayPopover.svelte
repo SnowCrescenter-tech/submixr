@@ -55,6 +55,7 @@
   let rootPanelEl: HTMLElement | undefined = $state();
   let headerEl: HTMLElement | undefined = $state();
   let mainEl: HTMLElement | undefined = $state();
+  let contentEl: HTMLElement | undefined = $state();
   let footerEl: HTMLElement | undefined = $state();
 
   function shortDeviceName(full: string): string {
@@ -121,19 +122,19 @@
   async function syncPopoverHeight() {
     await tick();
     if (!rootPanelEl || BROWSER_MOCK) return;
-    let needed = 440;
+    let needed = 380;
     if (showOnboarding) {
       needed = Math.max(410, rootPanelEl.scrollHeight + 8);
-    } else if (headerEl && mainEl && footerEl) {
-      // 将卡片内容自然高度 + 上下边距完整计入窗口尺寸，常规态杜绝垂直滚动条
+    } else if (headerEl && contentEl && footerEl) {
+      // 测量非弹性 contentEl 的自然内容高度 + 头部 + 底栏 + 容器上下边距(24)与双gap(20)
       const h =
         headerEl.offsetHeight +
-        mainEl.scrollHeight +
+        contentEl.offsetHeight +
         footerEl.offsetHeight +
-        38;
+        44;
       needed = Math.ceil(h);
     }
-    const target = Math.max(360, Math.min(560, needed));
+    const target = Math.max(280, Math.min(560, needed));
     void api.setPopoverHeight(target);
   }
 
@@ -142,7 +143,9 @@
     const ro = new ResizeObserver(() => {
       void syncPopoverHeight();
     });
-    if (mainEl) ro.observe(mainEl);
+    if (contentEl) ro.observe(contentEl);
+    if (headerEl) ro.observe(headerEl);
+    if (footerEl) ro.observe(footerEl);
     return () => ro.disconnect();
   });
 
@@ -318,6 +321,21 @@
     }, 80);
   }
 
+  async function onOutVolCommit(v: number) {
+    outVolume = v;
+    pendingOutVol = v;
+    clearTimeout(outVolTimer);
+    if (!selectedOutId) return;
+    try {
+      outVolume = await api.setEndpointVolume(selectedOutId, v);
+    } catch (err) {
+      actionError = String(err);
+    }
+    if (!outMuted && v > 0.005) {
+      void api.playVolumePreviewTone(selectedOutId).catch(() => {});
+    }
+  }
+
   async function onToggleOutMute() {
     if (!selectedOutId || busy) return;
     busy = true;
@@ -385,7 +403,7 @@
 
 <div
   bind:this={rootPanelEl}
-  class="flex h-full w-full flex-col justify-between px-3.5 py-3 select-none"
+  class="flex h-full w-full flex-col gap-2.5 px-3.5 py-3 select-none"
   data-testid="main-panel"
 >
   {#if showOnboarding}
@@ -401,33 +419,37 @@
       }}
     />
   {:else}
-    <!-- 顶部极简状态栏：只留当前系统输出状态摘要（全局主题由「设置」统一控制） -->
+    <!-- 顶部极简全宽状态栏：不再缩在左上角，无分流时舒展居中，有分流时左右呼应 -->
     <header
       bind:this={headerEl}
-      class="flex items-center justify-between gap-2 pb-2"
+      class="flex w-full shrink-0 items-center"
       data-testid="popover-status-bar"
     >
       <div
-        class="inline-flex min-w-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[length:var(--text-xs)] font-medium
+        class="flex w-full min-w-0 items-center gap-2 rounded-full px-3 py-1.5 text-[length:var(--text-xs)] font-medium
+          {customAppCount > 0 ? 'justify-between' : 'justify-center'}
           {traySummary.tone === 'active'
             ? 'notice-ok notice-ok-text'
             : traySummary.tone === 'warn'
               ? 'notice-warn notice-warn-text'
               : 'chip-neutral'}"
       >
-        <StatusBadgeIcon status={traySummary.kind} size={10} class="shrink-0" />
-        <span class="truncate">{traySummary.label}</span>
-      </div>
+        <div class="flex min-w-0 items-center gap-1.5">
+          <StatusBadgeIcon status={traySummary.kind} size={11} class="shrink-0" />
+          <span class="truncate">{traySummary.label}</span>
+        </div>
 
-      {#if customAppCount > 0}
-        <span class="tnum shrink-0 chip chip-accent">
-          {customAppCount} 路分流
-        </span>
-      {/if}
+        {#if customAppCount > 0}
+          <span class="tnum shrink-0 chip chip-accent">
+            {customAppCount} 路分流
+          </span>
+        {/if}
+      </div>
     </header>
 
-    <!-- 核心双设备卡：无多余嵌套硬边框，仅靠明度对比分层；响度融合入滑块 -->
-    <main bind:this={mainEl} class="flex flex-1 flex-col gap-2.5 overflow-y-auto">
+    <!-- 核心双设备卡：contentEl 不使用 flex-1，让测高与实际内容严丝合缝 -->
+    <main bind:this={mainEl} class="min-h-0 flex-1 overflow-y-auto">
+      <div bind:this={contentEl} class="flex flex-col gap-2.5">
       {#if sysAudio && !sysAudio.available && sysAudio.reason}
         <div
           class="rounded-lg px-2.5 py-1.5 text-[length:var(--text-2xs)] leading-snug notice-warn notice-warn-text"
@@ -498,6 +520,7 @@
               ariaLabel="设备输出音量与实时响度"
               testId="meter-slider-output"
               onInput={onOutVolChange}
+              onCommit={onOutVolCommit}
             />
           </div>
 
@@ -599,12 +622,13 @@
           </button>
         </div>
       {/if}
+      </div>
     </main>
 
-    <!-- 底部栏：左“设置”，右“多媒体控制”（移除生硬分割线） -->
+    <!-- 底部栏：左“设置”，右“多媒体控制” -->
     <footer
       bind:this={footerEl}
-      class="mt-2.5 flex items-center justify-between gap-2 pt-0.5"
+      class="flex shrink-0 items-center justify-between gap-2"
       data-testid="popover-footer"
     >
       <button

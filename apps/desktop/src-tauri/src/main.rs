@@ -29,6 +29,7 @@ mod app_routing;
 mod app_settings;
 mod art_tokens;
 mod audio_engine;
+mod debug_log;
 mod device_events;
 mod driver_status;
 mod hotkeys;
@@ -846,8 +847,110 @@ fn set_engine_settings(
         let mut mgr = state.app_routes.lock().unwrap();
         mgr.set_cable_limit(snapshot.virtual_cable_count);
     }
+    reconcile_routes_inner(&state, false);
+    debug_log::info(
+        "engine",
+        format!(
+            "引擎设置已更新：缓冲 {}ms，动态通道上限 {}",
+            snapshot.buffer_ms(),
+            snapshot.virtual_cable_count
+        ),
+    );
     let _ = app.emit("settings-updated", ());
     Ok(snapshot)
+}
+
+/// 播放音量调节完成测试提示音（优先走指定输出设备，支持非默认设备独立试听）。
+#[tauri::command]
+fn play_volume_preview_tone(endpoint_id: Option<String>) -> Result<bool, String> {
+    system_audio::play_volume_preview_tone(endpoint_id.as_deref())
+}
+
+/// 查询当前系统的原生窗口圆角与毛玻璃材质能力。
+#[tauri::command]
+fn get_window_frame_info() -> window::WindowFrameInfoDto {
+    window::current_frame_info(true)
+}
+
+/// 同步托盘浮窗与独立工作区的 DWM 深/浅沉浸材质与原生圆角（前端切换主题时调用）。
+#[tauri::command]
+fn sync_window_backdrop(
+    app: tauri::AppHandle,
+    theme: String,
+) -> Result<window::WindowFrameInfoDto, String> {
+    let is_dark = !theme.eq_ignore_ascii_case("light");
+    let mut last_info = window::current_frame_info(true);
+    for label in ["popover", "workspace"] {
+        if let Some(w) = app.get_webview_window(label) {
+            last_info = window::apply_window_backdrop(&w, true, is_dark);
+        }
+    }
+    Ok(last_info)
+}
+
+/// 调节并持久化毛玻璃背景不透明度（0.35..=0.95）。
+#[tauri::command]
+fn set_glass_opacity(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    opacity: f32,
+) -> Result<app_settings::AppSettings, String> {
+    let snapshot = {
+        let mut cfg = state.settings.lock().unwrap();
+        cfg.glass_opacity = opacity;
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+        cfg.clone()
+    };
+    let _ = app.emit("settings-updated", ());
+    Ok(snapshot)
+}
+
+/// 读取当前调试日志开关与文件大小统计。
+#[tauri::command]
+fn get_debug_log_info() -> debug_log::DebugLogInfoDto {
+    debug_log::get_info()
+}
+
+/// 开启或关闭底层运行调试日志落盘，并同步持久化至配置。
+#[tauri::command]
+fn set_debug_logging(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<debug_log::DebugLogInfoDto, String> {
+    {
+        let mut cfg = state.settings.lock().unwrap();
+        cfg.debug_logging = enabled;
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+    }
+    debug_log::set_enabled(enabled);
+    let _ = app.emit("settings-updated", ());
+    Ok(debug_log::get_info())
+}
+
+/// 用系统文件管理器打开调试日志目录。
+#[tauri::command]
+fn open_debug_log_dir() -> Result<(), String> {
+    debug_log::open_log_dir()
+}
+
+/// 清空全部已落盘调试日志文件。
+#[tauri::command]
+fn clear_debug_logs() -> Result<debug_log::DebugLogInfoDto, String> {
+    debug_log::clear_logs()
+}
+
+/// 接收前端关键错误并追加到调试日志中（仅调试开关开启时落盘）。
+#[tauri::command]
+fn append_frontend_log(level: String, module: String, message: String) {
+    let safe_level = match level.to_ascii_uppercase().as_str() {
+        "ERROR" => "ERROR",
+        "WARN" => "WARN",
+        _ => "INFO",
+    };
+    debug_log::log_line(safe_level, &format!("ui/{module}"), &message);
 }
 
 /// 读取 N×M 矩阵引擎实时状态与线缆池占用。
@@ -1211,6 +1314,18 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
 
     // 下发到 N×M 矩阵混音引擎（只增删变化设备，未变动设备零断音）
     state.matrix_engine.apply_plan(plan, &all_render_eps);
+
+    // 同步动态虚拟通道槽位需求（方案 B：最少常驻 1-1，其余多设备槽位按需热挂载，闲置 15s 后自动卸载）
+    let required_cables = {
+        let mut set = state.app_routes.lock().unwrap().required_cables();
+        set.insert(0);
+        set
+    };
+    if let Ok(guard) = state.virt_audio.lock() {
+        if let Some(sub) = guard.as_ref() {
+            sub.sync_needed_cables(required_cables);
+        }
+    }
 
     // 对需要变更的进程应用 Windows AudioPolicy（不在锁内做 COM 调用）
     let mut updates: Vec<(u32, Option<String>)> = Vec::new();
@@ -1838,6 +1953,7 @@ pub struct SystemAudioSupport {
 /// * `message`  —— 人可读，**必须说清原因和影响范围**
 #[tauri::command]
 fn get_virtual_audio_status(state: tauri::State<'_, Arc<AppState>>) -> VirtualAudioStatusDto {
+    let max_cables = state.settings.lock().map(|s| s.virtual_cable_count).unwrap_or(4);
     let guard = state.virt_audio.lock();
     let Ok(g) = guard else {
         return VirtualAudioStatusDto {
@@ -1845,6 +1961,8 @@ fn get_virtual_audio_status(state: tauri::State<'_, Arc<AppState>>) -> VirtualAu
             available: false,
             message: "虚拟音频状态读取失败".into(),
             cable_count: 0,
+            max_cables,
+            dynamic_mode: true,
             port: 0,
         };
     };
@@ -1854,6 +1972,8 @@ fn get_virtual_audio_status(state: tauri::State<'_, Arc<AppState>>) -> VirtualAu
             available: false,
             message: "虚拟音频尚未启动".into(),
             cable_count: 0,
+            max_cables,
+            dynamic_mode: true,
             port: 0,
         },
         Some(subsystem) => {
@@ -1872,6 +1992,8 @@ fn get_virtual_audio_status(state: tauri::State<'_, Arc<AppState>>) -> VirtualAu
                 available: st.is_available(),
                 message: st.user_message().into(),
                 cable_count: cables,
+                max_cables,
+                dynamic_mode: true,
                 port,
             }
         }
@@ -1888,8 +2010,12 @@ pub struct VirtualAudioStatusDto {
     pub available: bool,
     /// 给用户看的说明（不可用时必须说清原因与影响范围）
     pub message: String,
-    /// 已挂载的线缆条数（仅 ready 时非零）
+    /// 当前已向 Windows 动态挂载的线缆条数（方案 B 最少 1 条）
     pub cable_count: usize,
+    /// 用户设定的动态扩展线缆数量上限
+    pub max_cables: usize,
+    /// 是否启用方案 B 按需动态伸缩模式
+    pub dynamic_mode: bool,
     /// 服务端端口（仅 ready 时非零）
     pub port: u16,
 }
@@ -2874,8 +3000,9 @@ fn main() {
         ))
     };
 
-    // 加载持久化全局设置、Per-App 自定义路由表与首次引导完成标志
+    // 加载持久化全局设置、调试日志开关、Per-App 自定义路由表与首次引导完成标志
     let loaded_settings = app_settings::load_settings();
+    debug_log::init_from_settings(loaded_settings.debug_logging);
     let initial_cable_limit = loaded_settings.virtual_cable_count;
     let initial_buffer_ms = loaded_settings.buffer_ms();
     let initial_onboarding_done = loaded_settings.onboarding_completed;
@@ -2898,6 +3025,15 @@ fn main() {
             set_meter_focus,
             toggle_drawer,
             get_system_theme,
+            get_window_frame_info,
+            sync_window_backdrop,
+            set_glass_opacity,
+            get_debug_log_info,
+            set_debug_logging,
+            open_debug_log_dir,
+            clear_debug_logs,
+            append_frontend_log,
+            play_volume_preview_tone,
             list_devices,
             list_devices_cached,
             list_physical_outputs,
@@ -3048,7 +3184,14 @@ fn main() {
                         window::hide_popover(app);
                         window::hide_workspace(app);
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        if let Ok(g) = app.state::<Arc<AppState>>().virt_audio.lock() {
+                            if let Some(sub) = g.as_ref() {
+                                sub.detach_all_on_exit();
+                            }
+                        }
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -3091,22 +3234,41 @@ fn main() {
             }
             sync_tray_icon(&handle);
 
-            // ---- 浮窗 & 工作区窗口初始设置 ----
+            // ---- 浮窗 & 工作区窗口初始设置（真 Acrylic 毛玻璃 + Win11 单一原生圆角） ----
+            let initial_is_dark = !apps_use_light_theme();
             if let Some(w) = app.get_webview_window("popover") {
                 window::lock_resizable(&w);
                 window::install_animation(&w, &wm);
+                let _ = window::apply_window_backdrop(&w, true, initial_is_dark);
             }
             if let Some(w) = app.get_webview_window("workspace") {
                 window::install_workspace_animation(&w, &wm);
+                let _ = window::apply_window_backdrop(&w, true, initial_is_dark);
             }
 
-            // ---- 虚拟音频子系统 ----
+            // ---- 虚拟音频子系统（方案 B：最少常驻 1 条，按需热挂载/宽限卸载） ----
             {
                 let st: Arc<AppState> = Arc::clone(&app.state::<Arc<AppState>>());
-                let subsystem = virtual_audio::start_with_latency(
-                    initial_cable_limit,
+                let initial_cables = {
+                    let mut set = st.app_routes.lock().unwrap().required_cables();
+                    set.insert(0);
+                    set
+                };
+                let st_topo = Arc::clone(&st);
+                let h_topo = handle.clone();
+                let topo_cb: virtual_audio::TopologyCallback = Arc::new(move || {
+                    // 等 Windows UDE 驱动完成新建/卸载音频端点的 WASAPI 注册
+                    std::thread::sleep(Duration::from_millis(1200));
+                    reconcile_routes_inner(&st_topo, true);
+                    let _ = h_topo.emit("routes-updated", ());
+                    sync_tray_icon(&h_topo);
+                });
+                let subsystem = virtual_audio::start_dynamic(
+                    app_settings::MAX_CABLE_COUNT,
+                    initial_cables,
                     virtual_audio::DEFAULT_PORT,
                     initial_buffer_ms,
+                    Some(topo_cb),
                 );
                 let status = subsystem.status();
                 eprintln!("[virt] 启动结果：{status:?}");
@@ -3399,6 +3561,13 @@ fn main() {
             }
             RunEvent::ExitRequested { .. } => {
                 // 托盘常驻：关窗不退出
+            }
+            RunEvent::Exit => {
+                if let Ok(g) = app.state::<Arc<AppState>>().virt_audio.lock() {
+                    if let Some(sub) = g.as_ref() {
+                        sub.detach_all_on_exit();
+                    }
+                }
             }
             _ => {}
         });

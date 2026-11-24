@@ -31,19 +31,23 @@
 //! 把原因告知 UI，由 UI 明确提示用户 —— **绝不静默失败**
 //! （PRD 铁律：功能不可用必须告诉用户原因）。
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use submixr_audio::registry::DeviceRegistry;
 use submixr_virt::usbip::{Server, ServerConfig};
 
-/// 默认虚拟线缆条数。
-///
-/// 4 条用于支持多组并发自定义多设备应用路由（如 App1→{A,B}、App2→{B,C}、App3→{B,C,D} 并行互不干扰）；
-/// 可在设置面板中调整为 2..=12 条，单一物理设备直连不占用线缆槽位。
+/// 默认逻辑线缆槽位池上限（仅未挂载状态时对 Windows 不可见）。
 pub const DEFAULT_CABLE_COUNT: usize = 4;
+
+/// 方案 B 最少常驻虚拟线缆数量：保留线缆 1 (`1-1`) 常驻，保障降噪虚拟麦始终可见且首路多设备零等待。
+pub const MIN_RESIDENT_CABLES: usize = 1;
+
+/// 动态通道闲置宽限期（秒）：索引 >= 1 的扩展槽位不再被多设备规则占用后等待 15 秒再热卸载。
+pub const IDLE_DETACH_GRACE: Duration = Duration::from_secs(15);
 
 /// 服务端默认监听端口（USB/IP 标准端口）。
 ///
@@ -119,12 +123,24 @@ impl VirtualAudioStatus {
     }
 }
 
+struct DynamicPoolState {
+    pool_capacity: usize,
+    desired_cables: BTreeSet<usize>,
+    attached_cables: BTreeSet<usize>,
+    pending_detach: HashMap<usize, Instant>,
+    port_map: HashMap<String, u32>,
+}
+
+/// 拓扑变化通知回调（热挂载或热卸载后触发 WASAPI 重枚举与矩阵绑定）。
+pub type TopologyCallback = Arc<dyn Fn() + Send + Sync>;
+
 /// 已启动的虚拟音频子系统句柄。
 ///
-/// 持有它就代表子系统在运行；`Drop` 时通知后台线程退出。
+/// 持有它就代表子系统在运行；支持按方案 B 对线缆槽位执行运行时热挂载/热卸载，
+/// `Drop` 与主动退出时先卸载本机挂载的虚拟设备再通知后台线程收敛。
 pub struct VirtualAudioSubsystem {
     /// 当前状态（后台线程会更新）
-    status: Arc<std::sync::Mutex<VirtualAudioStatus>>,
+    status: Arc<Mutex<VirtualAudioStatus>>,
     /// 关闭信号
     shutdown: Arc<AtomicBool>,
     /// 设备注册表（fanout / DSP 要用它拿共享实例）。
@@ -132,9 +148,17 @@ pub struct VirtualAudioSubsystem {
     /// `None` 表示驱动缺失、设备未创建 —— 此时虚拟音频不可用，
     /// 调用方必须先查 [`Self::status`]。
     registry: Option<Arc<DeviceRegistry>>,
+    /// 动态线缆池状态（受 Mutex + Condvar 驱动）
+    pool_state: Arc<(Mutex<DynamicPoolState>, Condvar)>,
+    /// 当前实际挂载的虚拟设备条数
+    attached_count: Arc<AtomicUsize>,
+    /// 服务端端口
+    port: u16,
+    /// 确保程序退出清理仅执行一次
+    cleaned_on_exit: AtomicBool,
     /// 服务端线程句柄
     server_thread: Option<std::thread::JoinHandle<()>>,
-    /// 挂载线程句柄
+    /// 挂载与热伸缩管理线程句柄
     attach_thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -159,17 +183,88 @@ impl VirtualAudioSubsystem {
         self.registry.as_ref().map(Arc::clone)
     }
 
+    /// 当前已向 Windows 挂载的虚拟设备数量。
+    #[must_use]
+    pub fn attached_count(&self) -> usize {
+        self.attached_count.load(Ordering::Relaxed)
+    }
+
+    /// 更新当前业务期望激活的虚拟线缆槽位集合（自动强制包含线缆 0 即 `1-1`）。
+    ///
+    /// - 新增所需槽位会立刻在后台热挂载（`usbip attach`）
+    /// - 不再占用的扩展槽位（`idx >= 1`）在经历 [`IDLE_DETACH_GRACE`] 后自动热卸载（`usbip detach`）
+    pub fn sync_needed_cables(&self, mut needed: BTreeSet<usize>) {
+        if let Ok((ref lock, ref cv)) = Ok::<_, ()>(&*self.pool_state) {
+            if let Ok(mut guard) = lock.lock() {
+                if guard.pool_capacity > 0 {
+                    needed.insert(0);
+                }
+                needed.retain(|&idx| idx < guard.pool_capacity);
+                if guard.desired_cables != needed {
+                    crate::debug_log::info(
+                        "virt",
+                        format!("同步动态虚拟通道需求集合：{needed:?}"),
+                    );
+                    guard.desired_cables = needed;
+                    cv.notify_all();
+                }
+            }
+        }
+    }
+
+    /// 程序退出前主动卸载所有由本进程挂载到 127.0.0.1 的虚拟设备，避免遗留幽灵/失联设备。
+    pub fn detach_all_on_exit(&self) {
+        if self.cleaned_on_exit.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.shutdown.store(true, Ordering::SeqCst);
+        let (_, ref cv) = *self.pool_state;
+        cv.notify_all();
+
+        let (port_map, attached_snapshot): (HashMap<String, u32>, BTreeSet<usize>) =
+            match self.pool_state.0.lock() {
+                Ok(g) => (g.port_map.clone(), g.attached_cables.clone()),
+                Err(p) => {
+                    let g = p.into_inner();
+                    (g.port_map.clone(), g.attached_cables.clone())
+                }
+            };
+
+        if attached_snapshot.is_empty() && port_map.is_empty() {
+            return;
+        }
+        if let Some(exe) = find_usbip_exe() {
+            let live_map = query_live_port_map(&exe);
+            let merged = if live_map.is_empty() {
+                port_map
+            } else {
+                live_map
+            };
+            for (bus_id, port_num) in merged {
+                if is_submixr_local_bus_id(&bus_id, self.pool_state.0.lock().map(|g| g.pool_capacity).unwrap_or(12)) {
+                    let _ = run_usbip_detach_port(&exe, port_num);
+                    crate::debug_log::info(
+                        "virt",
+                        format!("退出清理：已卸载虚拟通道 {bus_id} (port {port_num})"),
+                    );
+                }
+            }
+            self.attached_count.store(0, Ordering::Relaxed);
+        }
+    }
+
     /// 主动停止（幂等）。
     pub fn stop(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        self.pool_state.1.notify_all();
     }
 }
 
 impl Drop for VirtualAudioSubsystem {
     fn drop(&mut self) {
-        self.stop();
+        self.detach_all_on_exit();
         if let Some(h) = self.server_thread.take() {
-            // 不无限等：服务端的 accept 循环有 200ms 轮询，最多等 1 秒
+            // 不无限等：服务端的 accept 循环有轮询退避，很快退出
             let _ = h.join();
         }
         if let Some(h) = self.attach_thread.take() {
@@ -178,42 +273,73 @@ impl Drop for VirtualAudioSubsystem {
     }
 }
 
-/// 启动虚拟音频子系统（使用默认环形缓冲延迟）。
-///
-/// **永不返回 Err** —— 失败时返回一个状态为失败但仍在的句柄，
-/// 让 UI 能显示原因，也让程序继续运行。
-///
-/// # 参数
-///
-/// * `cable_count` —— 虚拟线缆条数（1..=30）
-/// * `port` —— 服务端监听端口，一般用 [`DEFAULT_PORT`]
+/// 启动虚拟音频子系统（兼容旧签名：使用动态模式并在初始挂载指定槽位 0..cable_count）。
 #[must_use]
 pub fn start(cable_count: usize, port: u16) -> VirtualAudioSubsystem {
     start_with_latency(cable_count, port, DEFAULT_LATENCY_MS)
 }
 
-/// 启动虚拟音频子系统（支持指定环形缓冲时长 `latency_ms`）。
+/// 启动虚拟音频子系统（兼容旧签名：初始挂载 0..cable_count）。
 #[must_use]
 pub fn start_with_latency(cable_count: usize, port: u16, latency_ms: u32) -> VirtualAudioSubsystem {
-    let status = Arc::new(std::sync::Mutex::new(VirtualAudioStatus::Starting));
+    let initial: BTreeSet<usize> = (0..cable_count).collect();
+    start_dynamic(cable_count, initial, port, latency_ms, None)
+}
+
+/// 按方案 B 启动动态虚拟音频子系统。
+///
+/// * `pool_capacity` —— 内存槽位容量上限（未挂载的槽位对 Windows 完全不可见、零 CPU）
+/// * `initial_cables` —— 启动即需挂载的槽位（自动确保包含 `0`，保障 AI 降噪麦常驻可见）
+/// * `port` —— USB/IP 监听端口（默认 [`DEFAULT_PORT`]）
+/// * `latency_ms` —— 环形缓冲深度
+/// * `on_topology_changed` —— 新增/卸载通道后回调通知主控刷新 WASAPI 与矩阵绑定
+#[must_use]
+pub fn start_dynamic(
+    pool_capacity: usize,
+    initial_cables: BTreeSet<usize>,
+    port: u16,
+    latency_ms: u32,
+    on_topology_changed: Option<TopologyCallback>,
+) -> VirtualAudioSubsystem {
+    let status = Arc::new(Mutex::new(VirtualAudioStatus::Starting));
     let shutdown = Arc::new(AtomicBool::new(false));
     let clamped_latency = latency_ms.clamp(20, 1000);
+    let safe_capacity = pool_capacity.clamp(MIN_RESIDENT_CABLES, submixr_virt::MAX_CABLE_COUNT);
+    let mut normalized_init = initial_cables;
+    normalized_init.insert(0);
+    normalized_init.retain(|&idx| idx < safe_capacity);
+
+    let pool_state = Arc::new((
+        Mutex::new(DynamicPoolState {
+            pool_capacity: safe_capacity,
+            desired_cables: normalized_init.clone(),
+            attached_cables: BTreeSet::new(),
+            pending_detach: HashMap::new(),
+            port_map: HashMap::new(),
+        }),
+        Condvar::new(),
+    ));
+    let attached_count = Arc::new(AtomicUsize::new(0));
 
     // ---- 第 1 步：驱动检测 ----
-    // 放在最前面：没装驱动就没必要建设备、占端口。
     if !crate::driver_status::usbip_driver_installed() {
         set_status(&status, VirtualAudioStatus::DriverMissing);
+        crate::debug_log::warn("virt", "未检测到 usbip2_ude 驱动，虚拟音频降级不可用");
         return VirtualAudioSubsystem {
             status,
             shutdown,
             registry: None,
+            pool_state,
+            attached_count,
+            port,
+            cleaned_on_exit: AtomicBool::new(false),
             server_thread: None,
             attach_thread: None,
         };
     }
 
-    // ---- 第 2 步：建注册表（全进程唯一一次 Device::new）----
-    let registry = match DeviceRegistry::new(cable_count, clamped_latency) {
+    // ---- 第 2 步：建逻辑注册表（全进程唯一一次 Device::new；未 attach 的槽位系统不可见） ----
+    let registry = match DeviceRegistry::new(safe_capacity, clamped_latency) {
         Ok(r) => Some(Arc::new(r)),
         Err(e) => {
             set_status(
@@ -222,10 +348,15 @@ pub fn start_with_latency(cable_count: usize, port: u16, latency_ms: u32) -> Vir
                     reason: format!("创建设备失败：{e}"),
                 },
             );
+            crate::debug_log::error("virt", format!("创建虚拟设备池失败：{e}"));
             return VirtualAudioSubsystem {
                 status,
                 shutdown,
                 registry: None,
+                pool_state,
+                attached_count,
+                port,
+                cleaned_on_exit: AtomicBool::new(false),
                 server_thread: None,
                 attach_thread: None,
             };
@@ -233,8 +364,6 @@ pub fn start_with_latency(cable_count: usize, port: u16, latency_ms: u32) -> Vir
     };
 
     // ---- 第 3 步：服务端 ----
-    // 走到这里 registry 必定是 Some（上一段 match 的 Ok 分支已经构造好）；
-    // 用 `as_ref().expect` 而不是 unwrap，是为了万一将来改动顺序能立刻暴露。
     let devices = registry
         .as_ref()
         .expect("上一步已确认注册表构造成功")
@@ -253,6 +382,10 @@ pub fn start_with_latency(cable_count: usize, port: u16, latency_ms: u32) -> Vir
                 status,
                 shutdown,
                 registry,
+                pool_state,
+                attached_count,
+                port,
+                cleaned_on_exit: AtomicBool::new(false),
                 server_thread: None,
                 attach_thread: None,
             };
@@ -265,32 +398,28 @@ pub fn start_with_latency(cable_count: usize, port: u16, latency_ms: u32) -> Vir
                 reason: format!("绑定 127.0.0.1:{port} 失败：{e}"),
             },
         );
+        crate::debug_log::error("virt", format!("绑定 USB/IP 端口 {port} 失败：{e}"));
         return VirtualAudioSubsystem {
             status,
             shutdown,
             registry,
+            pool_state,
+            attached_count,
+            port,
+            cleaned_on_exit: AtomicBool::new(false),
             server_thread: None,
             attach_thread: None,
         };
     }
 
-    // ---- 第 4 步：serve 线程（后台，阻塞直到 shutdown）----
-    //
-    // ★ 时序坑（实测）：**必须让 serve 先进入 accept 循环，再 attach**。
-    //
-    //   `bind()` 只创建并绑定 socket，**没有进入 accept**。
-    //   此时 TCP 连接会被内核 backlog 接住（`connect` 立即成功），
-    //   但服务端不会处理 `OP_REQ_DEVLIST` → `usbip attach` 等到超时 → 挂载失败。
-    //
-    //   单靠「端口可连」无法区分「已 accept」和「仅在 backlog」，
-    //   所以 attach 侧带**重试**（见 [`attach_all_with_retry`]）。
+    // ---- 第 4 步：serve 线程 ----
     let st = Arc::clone(&status);
     let sd = Arc::clone(&shutdown);
     let server_thread = std::thread::Builder::new()
         .name("submixr-virt".into())
         .spawn(move || {
             if let Err(e) = server.serve(sd) {
-                eprintln!("[virt] ⚠️ 服务端退出：{e}");
+                crate::debug_log::error("virt", format!("USB/IP 服务端异常退出：{e}"));
                 set_status(
                     &st,
                     VirtualAudioStatus::ServerFailed {
@@ -301,39 +430,23 @@ pub fn start_with_latency(cable_count: usize, port: u16, latency_ms: u32) -> Vir
         })
         .ok();
 
-    // ---- 第 5 步：attach 线程（等 serve 起来后挂载）----
-    //
-    // 用独立线程而不是阻塞 `setup`：attach 要 1–3 秒/条，
-    // 阻塞会让窗口与托盘迟迟不出现，首帧指标直接崩掉。
-    let attach_status = Arc::clone(&status);
-    let attach_shutdown = Arc::clone(&shutdown);
-    let cables = cable_count;
+    // ---- 第 5 步：动态挂载/卸载管理线程 ----
+    let mgr_status = Arc::clone(&status);
+    let mgr_shutdown = Arc::clone(&shutdown);
+    let mgr_pool = Arc::clone(&pool_state);
+    let mgr_count = Arc::clone(&attached_count);
     let attach_thread = std::thread::Builder::new()
-        .name("submixr-virt-attach".into())
+        .name("submixr-virt-mgr".into())
         .spawn(move || {
-            match attach_all_with_retry(port, cables, &attach_shutdown) {
-                Ok(n) => {
-                    set_status(
-                        &attach_status,
-                        VirtualAudioStatus::Ready {
-                            cables: n,
-                            port,
-                        },
-                    );
-                    eprintln!("[virt] ✅ 虚拟音频已就绪：{n} 条线缆，端口 {port}");
-                }
-                Err(e) => {
-                    if !attach_shutdown.load(Ordering::Relaxed) {
-                        set_status(
-                            &attach_status,
-                            VirtualAudioStatus::AttachFailed {
-                                reason: e.clone(),
-                            },
-                        );
-                        eprintln!("[virt] ⚠️ 挂载失败：{e}");
-                    }
-                }
-            }
+            dynamic_pool_manager_loop(
+                port,
+                normalized_init,
+                mgr_status,
+                mgr_shutdown,
+                mgr_pool,
+                mgr_count,
+                on_topology_changed,
+            );
         })
         .ok();
 
@@ -341,6 +454,10 @@ pub fn start_with_latency(cable_count: usize, port: u16, latency_ms: u32) -> Vir
         status,
         shutdown,
         registry,
+        pool_state,
+        attached_count,
+        port,
+        cleaned_on_exit: AtomicBool::new(false),
         server_thread,
         attach_thread,
     }
@@ -476,72 +593,187 @@ fn sleep_interruptible(total: Duration, shutdown: &AtomicBool) -> bool {
     !shutdown.load(Ordering::Relaxed)
 }
 
-/// 带重试与致命加载故障短路的挂载。
-fn attach_all_with_retry(
-    port: u16,
-    cables: usize,
-    shutdown: &AtomicBool,
-) -> Result<usize, String> {
-    const MAX_ATTEMPTS: usize = 12;
-    const RETRY_DELAY: Duration = Duration::from_millis(400);
-
-    // 先等端口可连（serve 线程可能还没起来）
-    if !wait_port_ready_until(port, Duration::from_secs(8), shutdown) {
-        if shutdown.load(Ordering::Relaxed) {
-            return Err("服务正在关闭".into());
-        }
-        return Err(format!("服务端端口 {port} 始终未就绪"));
-    }
-
-    let mut last = String::new();
-    for attempt in 1..=MAX_ATTEMPTS {
-        if shutdown.load(Ordering::Relaxed) {
-            return Err("服务正在关闭".into());
-        }
-        match attach_all(port, cables, shutdown) {
-            Ok(n) => {
-                if attempt > 1 {
-                    eprintln!("[virt] 第 {attempt} 次尝试挂载成功");
-                }
-                return Ok(n);
-            }
-            Err(AttachAttemptError::Fatal(reason)) => {
-                return Err(reason);
-            }
-            Err(AttachAttemptError::Retryable(e)) => {
-                last = e;
-                if attempt < MAX_ATTEMPTS && !sleep_interruptible(RETRY_DELAY, shutdown) {
-                    return Err("服务正在关闭".into());
-                }
-            }
-        }
-    }
-    Err(format!("重试 {MAX_ATTEMPTS} 次仍失败：{last}"))
+/// 判断 `bus_id` 是否属于 Submixr 本机通道槽位（形如 `1-1`..`1-N`）。
+#[must_use]
+fn is_submixr_local_bus_id(bus_id: &str, pool_capacity: usize) -> bool {
+    let Some(rest) = bus_id.strip_prefix("1-") else {
+        return false;
+    };
+    let Ok(n) = rest.parse::<usize>() else {
+        return false;
+    };
+    n >= 1 && n <= pool_capacity
 }
 
-/// 挂载全部虚拟线缆。
+/// 从 `usbip attach` 输出中提取新分配的本机端口号（如 `successfully attached to port 2.` -> `Some(2)`）。
+#[must_use]
+pub fn parse_attached_port(output: &str) -> Option<u32> {
+    let lower = output.to_ascii_lowercase();
+    let idx = lower.find("port ")?;
+    let tail = &lower[idx + 5..];
+    let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<u32>().ok()
+    }
+}
+
+/// 解析 `usbip.exe port` 输出，仅提取指向本机 `127.0.0.1` 的 `bus_id -> port` 映射，避免误删用户其他 USB/IP 连接。
+#[must_use]
+pub fn parse_usbip_port_map(output: &str) -> HashMap<String, u32> {
+    let mut map = HashMap::new();
+    let mut current_port: Option<u32> = None;
+
+    for raw_line in output.lines() {
+        let trimmed = raw_line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+
+        if lower.starts_with("port ") {
+            let digits: String = lower[5..].chars().take_while(|c| c.is_ascii_digit()).collect();
+            current_port = if digits.is_empty() {
+                None
+            } else {
+                digits.parse::<u32>().ok()
+            };
+            continue;
+        }
+
+        if let Some(port_num) = current_port {
+            if let Some(pos) = lower.find("usbip://127.0.0.1") {
+                let tail = &trimmed[pos + "usbip://127.0.0.1".len()..];
+                if let Some(slash) = tail.find('/') {
+                    let bus_part = tail[slash + 1..]
+                        .split(|c: char| c.is_whitespace() || c == ',' || c == ')')
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if !bus_part.is_empty() {
+                        map.insert(bus_part.to_string(), port_num);
+                        current_port = None;
+                    }
+                }
+            }
+        }
+    }
+
+    map
+}
+
+/// 纯函数：依据已挂载集合与需求集合算出本轮应立即 `attach` 与宽限满后应 `detach` 的槽位索引。
 ///
-/// 返回成功挂载的条数；若命中缺少 DLL 等不可恢复加载错误立即向上返回 `Fatal`。
-fn attach_all(
-    port: u16,
-    cables: usize,
-    shutdown: &AtomicBool,
-) -> Result<usize, AttachAttemptError> {
-    let exe = find_usbip_exe()
-        .ok_or_else(|| AttachAttemptError::Fatal("找不到 usbip.exe".to_string()))?;
+/// 硬约束：索引 `0`（即 `1-1`）作为方案 B 常驻基准通道，永不进入 `to_detach`。
+#[must_use]
+pub fn compute_cable_reconcile(
+    attached: &BTreeSet<usize>,
+    needed: &BTreeSet<usize>,
+    pending_detach: &mut HashMap<usize, Instant>,
+    now: Instant,
+    grace: Duration,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut to_attach = Vec::new();
+    let mut to_detach = Vec::new();
 
-    // 在拉起子进程前抑制操作系统模态错误弹窗，避免坏环境连环弹窗阻塞
+    for &idx in needed {
+        pending_detach.remove(&idx);
+        if !attached.contains(&idx) {
+            to_attach.push(idx);
+        }
+    }
+
+    for &idx in attached {
+        if idx == 0 || needed.contains(&idx) {
+            pending_detach.remove(&idx);
+            continue;
+        }
+        let started_at = *pending_detach.entry(idx).or_insert(now);
+        if now.saturating_duration_since(started_at) >= grace {
+            to_detach.push(idx);
+        }
+    }
+
+    for &idx in &to_detach {
+        pending_detach.remove(&idx);
+    }
+    pending_detach.retain(|idx, _| *idx != 0 && attached.contains(idx) && !needed.contains(idx));
+
+    (to_attach, to_detach)
+}
+
+fn configure_usbip_cmd(cmd: &mut std::process::Command, exe: &Path) {
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
+fn query_live_port_map(exe: &Path) -> HashMap<String, u32> {
     suppress_windows_error_dialogs();
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("port");
+    configure_usbip_cmd(&mut cmd, exe);
+    match cmd.output() {
+        Ok(out) => {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            parse_usbip_port_map(&text)
+        }
+        Err(_) => HashMap::new(),
+    }
+}
 
-    let mut ok = 0usize;
+fn run_usbip_detach_port(exe: &Path, port_num: u32) -> Result<(), String> {
+    suppress_windows_error_dialogs();
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["detach", "-p", &port_num.to_string()]);
+    configure_usbip_cmd(&mut cmd, exe);
+    match cmd.output() {
+        Ok(out) => {
+            if let Some(fatal) = fatal_loader_exit_reason(out.status.code()) {
+                return Err(format!("{fatal}（路径：{}）", exe.display()));
+            }
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let lower = text.to_ascii_lowercase();
+            if out.status.success() || lower.contains("detached") || lower.contains("not attached") {
+                Ok(())
+            } else {
+                Err(text.trim().to_string())
+            }
+        }
+        Err(e) => Err(format!("执行 usbip detach 失败：{e}")),
+    }
+}
+
+/// 带重试与致命加载故障短路地挂载单条线缆（`bus_id = "1-{n}"`）。
+fn attach_single_cable_with_retry(
+    exe: &Path,
+    port: u16,
+    cable_idx: usize,
+    shutdown: &AtomicBool,
+    max_attempts: usize,
+) -> Result<Option<u32>, AttachAttemptError> {
+    const RETRY_DELAY: Duration = Duration::from_millis(350);
+    let bus_id = format!("1-{}", cable_idx + 1);
     let mut last_err = String::new();
-    for n in 1..=cables {
+
+    suppress_windows_error_dialogs();
+    for attempt in 1..=max_attempts {
         if shutdown.load(Ordering::Relaxed) {
             return Err(AttachAttemptError::Fatal("服务正在关闭".into()));
         }
-        let bus_id = format!("1-{n}");
-        let mut cmd = std::process::Command::new(&exe);
-        // `--tcp-port` 必须显式传：默认值就是 3240，但我们可能换了端口
+        let mut cmd = std::process::Command::new(exe);
         cmd.args([
             "--tcp-port",
             &port.to_string(),
@@ -551,17 +783,7 @@ fn attach_all(
             "-b",
             &bus_id,
         ]);
-        // 确保 `usbip.exe` 优先从其所在目录解析 `libusbip.dll`
-        if let Some(dir) = exe.parent() {
-            cmd.current_dir(dir);
-        }
-        // 不要弹黑框
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        configure_usbip_cmd(&mut cmd, exe);
         match cmd.output() {
             Ok(out) => {
                 if let Some(fatal) = fatal_loader_exit_reason(out.status.code()) {
@@ -582,30 +804,247 @@ fn attach_all(
                         text.trim()
                     )));
                 }
-                // 成功标志；已被占用（重复 attach）也当成功
                 if lower.contains("successfully attached")
                     || lower.contains("already")
                     || out.status.success()
                 {
-                    ok += 1;
-                    eprintln!("[virt] 已挂载 {bus_id}");
-                } else {
-                    last_err = format!("{bus_id}: {}", text.trim());
-                    eprintln!("[virt] 挂载 {bus_id} 失败：{}", text.trim());
+                    let port_num = parse_attached_port(&text)
+                        .or_else(|| query_live_port_map(exe).get(&bus_id).copied());
+                    crate::debug_log::info(
+                        "virt",
+                        format!("已挂载 {bus_id}（port={port_num:?}，尝试第 {attempt} 次）"),
+                    );
+                    return Ok(port_num);
                 }
+                last_err = format!("{bus_id}: {}", text.trim());
             }
             Err(e) => {
                 last_err = format!("执行 usbip 失败：{e}");
             }
         }
+        if attempt < max_attempts && !sleep_interruptible(RETRY_DELAY, shutdown) {
+            return Err(AttachAttemptError::Fatal("服务正在关闭".into()));
+        }
+    }
+    Err(AttachAttemptError::Retryable(last_err))
+}
+
+fn detach_single_cable(exe: &Path, cable_idx: usize, port_map: &mut HashMap<String, u32>) -> bool {
+    let bus_id = format!("1-{}", cable_idx + 1);
+    let mut live_map = query_live_port_map(exe);
+    let port_opt = live_map.remove(&bus_id).or_else(|| port_map.remove(&bus_id));
+    let Some(port_num) = port_opt else {
+        port_map.remove(&bus_id);
+        return true;
+    };
+    match run_usbip_detach_port(exe, port_num) {
+        Ok(()) => {
+            port_map.remove(&bus_id);
+            crate::debug_log::info(
+                "virt",
+                format!("已按需热卸载闲置虚拟通道 {bus_id} (port {port_num})"),
+            );
+            true
+        }
+        Err(e) => {
+            crate::debug_log::warn("virt", format!("卸载 {bus_id} 失败：{e}"));
+            false
+        }
+    }
+}
+
+/// 方案 B 动态通道管理器主循环：先等待端口就绪并挂载初始必需通道，随后响应需求变更实时热挂载/宽限期后热卸载。
+fn dynamic_pool_manager_loop(
+    port: u16,
+    initial_cables: BTreeSet<usize>,
+    status: Arc<Mutex<VirtualAudioStatus>>,
+    shutdown: Arc<AtomicBool>,
+    pool_state: Arc<(Mutex<DynamicPoolState>, Condvar)>,
+    attached_count: Arc<AtomicUsize>,
+    on_topology_changed: Option<TopologyCallback>,
+) {
+    let Some(exe) = find_usbip_exe() else {
+        set_status(
+            &status,
+            VirtualAudioStatus::AttachFailed {
+                reason: "找不到 usbip.exe".into(),
+            },
+        );
+        return;
+    };
+
+    if !wait_port_ready_until(port, Duration::from_secs(8), &shutdown) {
+        if !shutdown.load(Ordering::Relaxed) {
+            set_status(
+                &status,
+                VirtualAudioStatus::ServerFailed {
+                    reason: format!("服务端端口 {port} 始终未就绪"),
+                },
+            );
+        }
+        return;
     }
 
-    if ok > 0 {
-        Ok(ok)
-    } else if last_err.is_empty() {
-        Err(AttachAttemptError::Retryable("没有任何线缆被挂载".into()))
-    } else {
-        Err(AttachAttemptError::Retryable(last_err))
+    // 清理上一轮异常遗留的死链端口，防止重复占用 bus_id
+    let stale_map = query_live_port_map(&exe);
+    for (bus_id, port_num) in stale_map {
+        if is_submixr_local_bus_id(&bus_id, submixr_virt::MAX_CABLE_COUNT) {
+            let _ = run_usbip_detach_port(&exe, port_num);
+        }
+    }
+
+    // 初始阶段挂载必需通道（最少 1 条 `1-1`）
+    let mut attached_init = BTreeSet::new();
+    let mut port_map_init = HashMap::new();
+    let mut last_err: Option<String> = None;
+
+    for &idx in &initial_cables {
+        if shutdown.load(Ordering::Relaxed) {
+            return;
+        }
+        match attach_single_cable_with_retry(&exe, port, idx, &shutdown, 12) {
+            Ok(p) => {
+                attached_init.insert(idx);
+                if let Some(pn) = p {
+                    port_map_init.insert(format!("1-{}", idx + 1), pn);
+                }
+            }
+            Err(AttachAttemptError::Fatal(reason)) => {
+                set_status(&status, VirtualAudioStatus::AttachFailed { reason: reason.clone() });
+                crate::debug_log::error("virt", format!("虚拟通道启动致命故障：{reason}"));
+                return;
+            }
+            Err(AttachAttemptError::Retryable(e)) => {
+                last_err = Some(e);
+            }
+        }
+    }
+
+    if attached_init.is_empty() {
+        if !shutdown.load(Ordering::Relaxed) {
+            let reason = last_err.unwrap_or_else(|| "未能挂载基础虚拟音频通道".into());
+            set_status(&status, VirtualAudioStatus::AttachFailed { reason: reason.clone() });
+            crate::debug_log::error("virt", format!("初始挂载失败：{reason}"));
+        }
+        return;
+    }
+
+    {
+        let mut g = pool_state.0.lock().unwrap_or_else(|p| p.into_inner());
+        g.attached_cables = attached_init.clone();
+        g.port_map.extend(port_map_init);
+    }
+    attached_count.store(attached_init.len(), Ordering::Relaxed);
+    set_status(
+        &status,
+        VirtualAudioStatus::Ready {
+            cables: attached_init.len(),
+            port,
+        },
+    );
+    eprintln!(
+        "[virt] 动态虚拟音频已就绪：已按需挂载 {} 条通道，端口 {port}",
+        attached_init.len()
+    );
+    crate::debug_log::info(
+        "virt",
+        format!(
+            "初始挂载完成：{} 条活跃 {:?}（池上限 {}）",
+            attached_init.len(),
+            attached_init,
+            pool_state.0.lock().map(|g| g.pool_capacity).unwrap_or(0)
+        ),
+    );
+
+    while !shutdown.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        let (to_attach, to_detach, mut local_port_map, has_pending_detach) = {
+            let mut g = pool_state.0.lock().unwrap_or_else(|p| p.into_inner());
+            let desired = g.desired_cables.clone();
+            let attached = g.attached_cables.clone();
+            let (att, det) = compute_cable_reconcile(
+                &attached,
+                &desired,
+                &mut g.pending_detach,
+                now,
+                IDLE_DETACH_GRACE,
+            );
+            (att, det, g.port_map.clone(), !g.pending_detach.is_empty())
+        };
+
+        let mut topology_dirty = false;
+
+        for idx in to_attach {
+            if shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            match attach_single_cable_with_retry(&exe, port, idx, &shutdown, 6) {
+                Ok(p) => {
+                    let mut g = pool_state.0.lock().unwrap_or_else(|p| p.into_inner());
+                    g.attached_cables.insert(idx);
+                    if let Some(pn) = p {
+                        g.port_map.insert(format!("1-{}", idx + 1), pn);
+                    }
+                    attached_count.store(g.attached_cables.len(), Ordering::Relaxed);
+                    set_status(
+                        &status,
+                        VirtualAudioStatus::Ready {
+                            cables: g.attached_cables.len(),
+                            port,
+                        },
+                    );
+                    topology_dirty = true;
+                }
+                Err(AttachAttemptError::Fatal(reason)) => {
+                    crate::debug_log::error("virt", format!("动态热挂载 1-{} 致命错误：{reason}", idx + 1));
+                    break;
+                }
+                Err(AttachAttemptError::Retryable(e)) => {
+                    crate::debug_log::warn("virt", format!("动态热挂载 1-{} 暂失败：{e}", idx + 1));
+                }
+            }
+        }
+
+        for idx in to_detach {
+            if shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            if detach_single_cable(&exe, idx, &mut local_port_map) {
+                let mut g = pool_state.0.lock().unwrap_or_else(|p| p.into_inner());
+                g.attached_cables.remove(&idx);
+                g.port_map.remove(&format!("1-{}", idx + 1));
+                attached_count.store(g.attached_cables.len(), Ordering::Relaxed);
+                set_status(
+                    &status,
+                    VirtualAudioStatus::Ready {
+                        cables: g.attached_cables.len(),
+                        port,
+                    },
+                );
+                topology_dirty = true;
+            }
+        }
+
+        if topology_dirty {
+            if let Some(cb) = &on_topology_changed {
+                cb();
+            }
+        }
+
+        let wait_dur = if has_pending_detach {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(2)
+        };
+        let guard = pool_state.0.lock().unwrap_or_else(|p| p.into_inner());
+        let (_g, _) = pool_state
+            .1
+            .wait_timeout_while(guard, wait_dur, |g| {
+                !shutdown.load(Ordering::Relaxed)
+                    && g.desired_cables.iter().all(|i| g.attached_cables.contains(i))
+                    && !g.attached_cables.iter().any(|i| *i != 0 && !g.desired_cables.contains(i))
+            })
+            .unwrap_or_else(|p| p.into_inner());
     }
 }
 
@@ -734,5 +1173,55 @@ mod tests {
         assert!(is_usbip_dir_complete(&exe), "同时补齐 libusbip.dll 与 resources.dll 后应判为完整");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_attached_port_extracts_port_number() {
+        assert_eq!(parse_attached_port("successfully attached to port 3."), Some(3));
+        assert_eq!(parse_attached_port("Port 12 attached"), Some(12));
+        assert_eq!(parse_attached_port("no port here"), None);
+    }
+
+    #[test]
+    fn parse_usbip_port_map_filters_only_loopback_127() {
+        let sample = "\
+Imported USB devices
+====================
+Port 01: <Device in Use> at Full Speed(12Mbps)
+       Submixr : Submixr Virtual Audio 01 (1209:534d)
+       usbip://127.0.0.1:3240/1-1
+Port 02: <Device in Use> at High Speed(480Mbps)
+       OtherHost : Remote Drive
+       usbip://192.168.1.50:3240/3-2
+Port 03: <Device in Use> at Full Speed(12Mbps)
+       Submixr : Submixr Virtual Audio 02 (1209:534d)
+       usbip://127.0.0.1:3240/1-2
+";
+        let map = parse_usbip_port_map(sample);
+        assert_eq!(map.get("1-1"), Some(&1));
+        assert_eq!(map.get("1-2"), Some(&3));
+        assert!(!map.contains_key("3-2"), "绝不可误匹配非 127.0.0.1 远程设备");
+    }
+
+    #[test]
+    fn compute_cable_reconcile_keeps_cable_zero_and_respects_grace() {
+        let mut attached = BTreeSet::from([0, 1, 2]);
+        let needed = BTreeSet::from([0, 3]);
+        let mut pending = HashMap::new();
+        let t0 = Instant::now();
+        let grace = Duration::from_secs(15);
+
+        // 第 1 次检查：slot 3 立即 attach；slot 1/2 开始计时暂不 detach
+        let (att1, det1) = compute_cable_reconcile(&attached, &needed, &mut pending, t0, grace);
+        assert_eq!(att1, vec![3]);
+        assert!(det1.is_empty());
+
+        // 模拟 slot 3 已挂载、slot 1 重新变成需要、但经过了 16 秒后只有 slot 2 该卸载，且 slot 0 永不卸载
+        attached.insert(3);
+        let needed2 = BTreeSet::from([1]);
+        let (att2, det2) =
+            compute_cable_reconcile(&attached, &needed2, &mut pending, t0 + Duration::from_secs(16), grace);
+        assert!(att2.is_empty());
+        assert_eq!(det2, vec![2], "slot 0 永不卸载、slot 1 已恢复需求、仅 slot 2 超宽限卸载");
     }
 }

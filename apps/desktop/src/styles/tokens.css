@@ -15,6 +15,7 @@
 
 :root {
   color-scheme: dark;
+  --glass-opacity: 0.78;
 
   /* ---------------------------------------------------------------------
    * 1. 品牌与语义色（深色主题默认基线）
@@ -68,15 +69,22 @@
    * 2. 表面层级（深色基线）—— 通过明度阶梯与轻柔漫射分层，减少硬质边框堆叠
    * ------------------------------------------------------------------ */
 
-  --surface-window: rgb(13 13 16 / 0.90);
-  --surface-drawer: rgb(18 18 22 / 0.72);
-  --surface-card: rgb(28 28 34 / 0.86);
-  --surface-card-hover: rgb(37 37 44 / 0.94);
-  --surface-inset: rgb(255 255 255 / 0.065);
-  --surface-inset-hover: rgb(255 255 255 / 0.11);
-  --surface-float: rgb(30 30 36 / 0.99);
-  --surface-chip-neutral: rgb(255 255 255 / 0.09);
+  --surface-window: rgb(13 13 16 / var(--glass-opacity));
+  --surface-drawer: rgb(18 18 22 / calc(0.08 + var(--glass-opacity) * 0.86));
+  --surface-card: rgb(28 28 34 / calc(0.18 + var(--glass-opacity) * 0.72));
+  --surface-card-hover: rgb(37 37 44 / calc(0.24 + var(--glass-opacity) * 0.72));
+  --surface-inset: rgb(255 255 255 / 0.075);
+  --surface-inset-hover: rgb(255 255 255 / 0.13);
+  --surface-float: rgb(28 28 35 / 0.99);
+  --surface-chip-neutral: rgb(255 255 255 / 0.105);
   --surface-audit-backdrop: #18181b;
+
+  /* 选中项高对比高亮表面（导航分段、选项卡、下拉选中统一令牌） */
+  --seg-active-bg: var(--color-accent-fill);
+  --seg-active-text: var(--text-on-accent);
+  --seg-active-shadow: 0 1px 4px rgb(0 0 0 / 0.34), inset 0 1px 0 rgb(255 255 255 / 0.22);
+  --selected-surface: rgb(0 122 255 / 0.24);
+  --selected-border: rgb(64 176 255 / 0.68);
 
   /* 安装/卸载向导专用无毛玻璃表面层 */
   --installer-bg: #0c0e14;
@@ -130,9 +138,9 @@
    * ------------------------------------------------------------------ */
 
   --text-primary: #f5f5f7;
-  --text-secondary: #c7c7cc;
-  --text-tertiary: #a1a1aa;
-  --text-quaternary: #8e8e98;
+  --text-secondary: #d4d4db;
+  --text-tertiary: #b2b2bc;
+  --text-quaternary: #a6a6b0;
   --text-disabled: #6b6b74;
   --text-on-accent: #ffffff;
 
@@ -229,13 +237,17 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* 浅色小字与图标强调必须用 #005CC4 / #0066D6，避免 #007AFF 压浅底或蓝胶囊对比度不足 */
+  /* 浅色小字与图标强调必须用 #004DA8 / #005AC2，保障可变透明度下仍稳定达标 WCAG AA */
   --color-accent-hover: #0066d6;
   --color-accent-pressed: #0052b3;
-  --color-accent-text: #005ac2;
+  --color-accent-text: #004da8;
 
-  --color-accent-soft: rgb(0 122 255 / 0.12);
-  --color-accent-softer: rgb(0 122 255 / 0.08);
+  --color-accent-soft: rgb(0 122 255 / 0.14);
+  --color-accent-softer: rgb(0 122 255 / 0.09);
+
+  --selected-surface: rgb(0 102 214 / 0.14);
+  --selected-border: rgb(0 102 214 / 0.58);
+  --seg-active-shadow: 0 1px 4px rgb(0 72 156 / 0.25), inset 0 1px 0 rgb(255 255 255 / 0.24);
 
   --color-success-text: #186c2d;
   --color-success-soft: rgb(52 199 89 / 0.15);
@@ -252,15 +264,15 @@
   --color-indigo: #5856d6;
   --color-indigo-soft: rgb(88 86 214 / 0.12);
 
-  /* 高不透明瓷白玻璃表面（>= 0.95），以温润冷灰窗底与纯白卡片拉开自然明度差 */
-  --surface-window: rgb(241 243 247 / 0.96);
-  --surface-drawer: rgb(232 235 241 / 0.86);
-  --surface-card: rgb(255 255 255 / 0.94);
-  --surface-card-hover: rgb(255 255 255 / 0.995);
-  --surface-inset: rgb(15 23 42 / 0.055);
-  --surface-inset-hover: rgb(15 23 42 / 0.095);
+  /* 浅色毛玻璃表面（支持自定义 --glass-opacity，同时叠入纯白卡片层阻断背景穿色保持清晰文字对比度） */
+  --surface-window: rgb(243 245 249 / var(--glass-opacity));
+  --surface-drawer: rgb(232 235 241 / calc(0.14 + var(--glass-opacity) * 0.82));
+  --surface-card: rgb(255 255 255 / calc(0.24 + var(--glass-opacity) * 0.74));
+  --surface-card-hover: rgb(255 255 255 / calc(0.32 + var(--glass-opacity) * 0.67));
+  --surface-inset: rgb(15 23 42 / 0.065);
+  --surface-inset-hover: rgb(15 23 42 / 0.11);
   --surface-float: rgb(255 255 255 / 0.995);
-  --surface-chip-neutral: rgb(15 23 42 / 0.065);
+  --surface-chip-neutral: rgb(15 23 42 / 0.075);
   --surface-audit-backdrop: #f1f3f7;
 
   /* 安装/卸载向导专用无毛玻璃表面层 */
@@ -303,9 +315,9 @@
   --border-danger: rgb(200 40 32 / 0.32);
 
   --text-primary: #1d1d1f;
-  --text-secondary: #48484c;
-  --text-tertiary: #55555b;
-  --text-quaternary: #5c5c62;
+  --text-secondary: #3a3a40;
+  --text-tertiary: #43434a;
+  --text-quaternary: #4b4b52;
   --text-disabled: #76767c;
 
   --shadow-card: 0 1px 2px rgb(15 23 42 / 0.04), 0 4px 12px -4px rgb(15 23 42 / 0.07);

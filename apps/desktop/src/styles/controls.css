@@ -448,7 +448,8 @@
   background: var(--surface-inset-hover);
 }
 .sel-item-active {
-  background: var(--color-accent-soft);
+  background: var(--selected-surface);
+  border-color: var(--selected-border);
   color: var(--color-accent-text);
   font-weight: 600;
 }
@@ -464,10 +465,10 @@
 .seg-ctrl {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
+  gap: 4px;
+  padding: 3px;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--surface-inset);
 }
 
@@ -475,27 +476,37 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 5px 11px;
+  gap: 6px;
+  padding: 6px 15px;
   border: none;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-tertiary);
   font-family: var(--font-sans);
   font-size: var(--text-xs);
   font-weight: 550;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-apple),
     color var(--dur-fast) var(--ease-apple),
+    box-shadow var(--dur-fast) var(--ease-apple),
     transform var(--dur-instant) ease-out;
+}
+.seg-btn-nav {
+  padding: 6px 22px;
+  gap: 7px;
+  font-size: var(--text-sm);
 }
 .seg-btn:hover {
   color: var(--text-primary);
+  background: var(--surface-inset-hover);
 }
-.seg-btn-active {
-  background: var(--surface-card-hover);
-  color: var(--text-primary);
-  box-shadow: var(--shadow-card);
+.seg-btn-active,
+.seg-btn-active:hover {
+  background: var(--seg-active-bg);
+  color: var(--seg-active-text);
+  box-shadow: var(--seg-active-shadow);
+  font-weight: 600;
 }
 
 .app-pill {
@@ -544,8 +555,8 @@
     border-color var(--dur-fast) var(--ease-apple);
 }
 .target-row-selected {
-  border-color: var(--border-info);
-  background: var(--surface-card-hover);
+  border-color: var(--selected-border);
+  background: var(--selected-surface);
 }
 
 .inpx {

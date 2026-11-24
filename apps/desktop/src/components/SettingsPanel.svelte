@@ -5,6 +5,7 @@
   import { api } from "../lib/api";
   import type {
     AppSettings,
+    DebugLogInfo,
     HotkeyStatus,
     MatrixStatus,
     StartupStatus,
@@ -15,6 +16,11 @@
     setThemePreference,
     subscribeBrandIcon,
     setBrandIconPreference,
+    subscribeGlassOpacity,
+    setGlassOpacity,
+    DEFAULT_GLASS_OPACITY,
+    MIN_GLASS_OPACITY,
+    MAX_GLASS_OPACITY,
     type ResolvedTheme,
     type ThemePreference,
     type BrandIconPreference,
@@ -56,14 +62,17 @@
   let resolvedTheme = $state<ResolvedTheme>("dark");
   let brandIconPref = $state<BrandIconPreference>("auto");
   let resolvedBrandIcon = $state<BrandIconVariant>("dark");
+  let glassOpacity = $state<number>(DEFAULT_GLASS_OPACITY);
 
-  // 启动与权限 / 全局快捷键状态
+  // 启动与权限 / 全局快捷键 / 调试日志状态
   let startupStatus = $state<StartupStatus | null>(null);
   let startupBusy = $state(false);
   let startupError = $state<string | null>(null);
   let hotkeyStatus = $state<HotkeyStatus | null>(null);
   let hotkeyBusy = $state(false);
   let hotkeyError = $state<string | null>(null);
+  let debugLogInfo = $state<DebugLogInfo | null>(null);
+  let debugBusy = $state(false);
 
   let engineBusy = $state(false);
   let statusNotice = $state<string | null>(null);
@@ -83,17 +92,78 @@
     });
   });
 
+  $effect(() => {
+    return subscribeGlassOpacity((op) => {
+      glassOpacity = op;
+    });
+  });
+
   async function loadSystemStates() {
     try {
-      const [st, hk] = await Promise.all([
+      const [st, hk, dbg] = await Promise.all([
         api.getStartupStatus().catch(() => null),
         api.getHotkeyStatus().catch(() => null),
+        api.getDebugLogInfo().catch(() => null),
       ]);
       if (st) startupStatus = st;
       if (hk) hotkeyStatus = hk;
+      if (dbg) debugLogInfo = dbg;
     } catch {
       /* ignore */
     }
+  }
+
+  function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  async function handleToggleDebugLogging() {
+    if (debugBusy) return;
+    debugBusy = true;
+    const next = !(debugLogInfo?.enabled ?? settings.debug_logging);
+    try {
+      const info = await api.setDebugLogging(next);
+      debugLogInfo = info;
+      onSettingsUpdated({ ...settings, debug_logging: info.enabled });
+      statusNotice = info.enabled ? "已开启调试日志记录" : "已关闭调试日志记录";
+    } catch (e) {
+      statusNotice = String(e);
+    } finally {
+      debugBusy = false;
+    }
+  }
+
+  async function handleClearDebugLogs() {
+    if (debugBusy) return;
+    debugBusy = true;
+    try {
+      debugLogInfo = await api.clearDebugLogs();
+      statusNotice = "已清空历史调试日志";
+    } catch (e) {
+      statusNotice = String(e);
+    } finally {
+      debugBusy = false;
+    }
+  }
+
+  function handleOpenLogDir() {
+    void api.openDebugLogDir().catch((e) => {
+      statusNotice = String(e);
+    });
+  }
+
+  const GLASS_PRESETS: Array<{ value: number; label: string }> = [
+    { value: 0.55, label: "通透 55%" },
+    { value: 0.78, label: "标准 78%" },
+    { value: 0.92, label: "厚重 92%" },
+  ];
+
+  function handleGlassOpacityChange(next: number) {
+    const clamped = setGlassOpacity(next);
+    glassOpacity = clamped;
+    onSettingsUpdated({ ...settings, glass_opacity: clamped });
   }
 
   $effect(() => {
@@ -222,9 +292,10 @@
     try {
       const next = await api.setEngineSettings(bufferProfile, cableCount);
       onSettingsUpdated(next);
+      onRefreshEngine();
       statusNotice =
-        cableCount !== (virtualStatus?.cable_count ?? cableCount)
-          ? "已保存；通道数变更将在下次启动时生效"
+        cableCount !== settings.virtual_cable_count
+          ? `动态通道上限已即时更新为 ${cableCount} 条`
           : `缓冲策略已更新为 ${next.buffer_profile === "low" ? 80 : next.buffer_profile === "stable" ? 250 : 140} ms`;
     } catch (e) {
       statusNotice = String(e);
@@ -493,7 +564,68 @@
           {/if}
         </section>
 
-        <!-- 卡片 3：重置与清理 -->
+        <!-- 卡片 3：调试日志（默认关闭零写入；开启后持久化前后端底层运行日志） -->
+        <section class="card flex flex-col gap-2.5 p-4" data-testid="settings-debug-log-card">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+                调试日志
+              </h3>
+              {#if debugLogInfo?.enabled ?? settings.debug_logging}
+                <span class="tnum chip chip-success">
+                  记录中{debugLogInfo && debugLogInfo.total_bytes > 0 ? ` · ${formatBytes(debugLogInfo.total_bytes)}` : ""}
+                </span>
+              {:else}
+                <span class="chip chip-neutral">已关闭</span>
+              {/if}
+            </div>
+
+            <button
+              type="button"
+              class="swx swx-lg swx-glow"
+              role="switch"
+              aria-checked={debugLogInfo?.enabled ?? settings.debug_logging}
+              aria-label="开关底层调试日志"
+              disabled={debugBusy}
+              data-testid="switch-debug-logging"
+              onclick={handleToggleDebugLogging}
+            ></button>
+          </div>
+
+          <div
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2"
+            style:background="var(--surface-inset)"
+          >
+            <span
+              class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-2xs)]"
+              style:color="var(--text-tertiary)"
+              title={debugLogInfo?.log_dir ?? ""}
+            >
+              {debugLogInfo?.log_dir ?? "%APPDATA%\\Submixr\\logs"}
+            </span>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                data-testid="btn-open-log-dir"
+                onclick={handleOpenLogDir}
+              >
+                打开日志目录
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                disabled={debugBusy || (debugLogInfo?.file_count ?? 0) === 0}
+                data-testid="btn-clear-logs"
+                onclick={handleClearDebugLogs}
+              >
+                清空日志
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 卡片 4：重置与清理 -->
         <section class="card flex flex-col gap-2 p-4">
           <div class="flex items-center justify-between gap-2">
             <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
@@ -564,17 +696,27 @@
           </div>
         </section>
 
-        <!-- 虚拟通道数量 -->
+        <!-- 动态虚拟通道上限（方案 B：最少常驻 1 条，按需热挂载/闲置自动卸载） -->
         <section class="card flex flex-wrap items-center justify-between gap-3 p-4">
-          <div class="flex items-center gap-2">
-            <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-              虚拟通道数量
-            </h3>
-            {#if matrixStatus}
-              <span class="tnum chip chip-neutral">
-                {matrixStatus.active_cables} / {matrixStatus.total_cables} 占用
-              </span>
-            {/if}
+          <div class="flex flex-col gap-1">
+            <div class="flex items-center gap-2">
+              <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+                动态虚拟通道上限
+              </h3>
+              {#if virtualStatus}
+                <span class="tnum chip chip-accent">
+                  已挂载 {virtualStatus.cable_count} / 上限 {settings.virtual_cable_count} 条
+                </span>
+              {/if}
+              {#if matrixStatus}
+                <span class="tnum chip chip-neutral">
+                  多路占用 {matrixStatus.active_cables} 条
+                </span>
+              {/if}
+            </div>
+            <p class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+              最少常驻 1 条供 AI 降噪麦就绪，其余多设备槽位按需热挂载、闲置 15 秒自动卸载
+            </p>
           </div>
 
           <div class="w-48">
@@ -582,7 +724,7 @@
               options={CABLE_OPTIONS}
               value={String(settings.virtual_cable_count)}
               disabled={engineBusy}
-              ariaLabel="选择虚拟通道数量"
+              ariaLabel="选择动态虚拟通道上限"
               testId="settings-cable-count-select"
               onSelect={(v) => saveEngineConfig(settings.buffer_profile, Number(v))}
             />
@@ -642,9 +784,9 @@
         </section>
       </div>
     {:else}
-      <div class="flex flex-col gap-3" data-testid="settings-appearance-view">
+      <div class="flex flex-col gap-2.5" data-testid="settings-appearance-view">
         <!-- 主题配色模式 -->
-        <section class="card p-4">
+        <section class="card p-3.5">
           <div class="flex items-center justify-between gap-2">
             <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
               主题
@@ -654,11 +796,11 @@
             </span>
           </div>
 
-          <div class="mt-2.5 grid grid-cols-3 gap-2.5">
+          <div class="mt-2 grid grid-cols-3 gap-2">
             {#each THEME_OPTIONS as opt (opt.id)}
               <button
                 type="button"
-                class="option-card flex items-center justify-center py-2.5 text-center"
+                class="option-card flex items-center justify-center py-2 text-center"
                 class:option-card-active={themePref === opt.id}
                 data-testid="settings-theme-{opt.id}"
                 onclick={() => setThemePreference(opt.id)}
@@ -671,8 +813,66 @@
           </div>
         </section>
 
+        <!-- 毛玻璃背景透明度调节（Windows 11 DWM Acrylic 真模糊 + CSS 着色透明度同步） -->
+        <section class="card flex flex-col gap-2.5 p-3.5" data-testid="settings-glass-opacity-card">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+                毛玻璃透明度
+              </h3>
+              <span class="tnum chip chip-accent">
+                {Math.round(glassOpacity * 100)}%
+              </span>
+            </div>
+
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              disabled={Math.abs(glassOpacity - DEFAULT_GLASS_OPACITY) < 0.01}
+              onclick={() => handleGlassOpacityChange(DEFAULT_GLASS_OPACITY)}
+            >
+              恢复默认
+            </button>
+          </div>
+
+          <div class="flex items-center gap-3 rounded-lg px-3 py-2" style:background="var(--surface-inset)">
+            <span class="text-[length:var(--text-2xs)] font-medium" style:color="var(--text-tertiary)">
+              通透
+            </span>
+            <input
+              type="range"
+              min={MIN_GLASS_OPACITY}
+              max={MAX_GLASS_OPACITY}
+              step="0.01"
+              value={glassOpacity}
+              aria-label="调节窗口毛玻璃背景不透明度"
+              class="rng flex-1"
+              data-testid="slider-glass-opacity"
+              oninput={(e) => handleGlassOpacityChange(Number((e.currentTarget as HTMLInputElement).value))}
+            />
+            <span class="text-[length:var(--text-2xs)] font-medium" style:color="var(--text-tertiary)">
+              实底
+            </span>
+          </div>
+
+          <div class="grid grid-cols-3 gap-2">
+            {#each GLASS_PRESETS as preset (preset.value)}
+              <button
+                type="button"
+                class="option-card py-1.5 text-center"
+                class:option-card-active={Math.abs(glassOpacity - preset.value) < 0.015}
+                onclick={() => handleGlassOpacityChange(preset.value)}
+              >
+                <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
+                  {preset.label}
+                </span>
+              </button>
+            {/each}
+          </div>
+        </section>
+
         <!-- 三款主品牌图标切换（仅展示图标与名称，无冗余文字解释） -->
-        <section class="card p-4" data-testid="settings-brand-icons">
+        <section class="card p-3.5" data-testid="settings-brand-icons">
           <div class="flex items-center justify-between gap-2">
             <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
               应用图标
@@ -687,17 +887,17 @@
             </button>
           </div>
 
-          <div class="mt-3 grid grid-cols-3 gap-2.5">
+          <div class="mt-2 grid grid-cols-3 gap-2">
             {#each BRAND_ICONS as icon (icon.id)}
               <button
                 type="button"
-                class="option-card flex flex-col items-center py-3.5 text-center"
+                class="option-card flex flex-col items-center py-2.5 text-center"
                 class:option-card-active={resolvedBrandIcon === icon.id && brandIconPref !== "auto"}
                 data-testid="settings-icon-{icon.id}"
                 onclick={() => setBrandIconPreference(icon.id)}
               >
-                <BrandIcon variant={icon.id} size={48} />
-                <div class="mt-2 text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
+                <BrandIcon variant={icon.id} size={40} />
+                <div class="mt-1.5 text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
                   {icon.title}
                 </div>
               </button>
@@ -712,26 +912,30 @@
 <style>
   .option-card {
     padding: 10px 12px;
-    border: 1px solid transparent;
+    border: 1.5px solid transparent;
     border-radius: var(--radius-md);
     background: var(--surface-inset);
     text-align: left;
     cursor: pointer;
     transition: background-color var(--dur-fast) var(--ease-apple),
-      border-color var(--dur-fast) var(--ease-apple);
+      border-color var(--dur-fast) var(--ease-apple),
+      box-shadow var(--dur-fast) var(--ease-apple);
   }
   .option-card:hover:not(:disabled) {
     background: var(--surface-inset-hover);
-    border-color: transparent;
+    border-color: var(--border-default);
   }
   .option-card-active {
-    background: var(--color-accent-soft);
+    background: var(--selected-surface);
+    border-color: var(--selected-border);
+    box-shadow: var(--shadow-accent-glow);
     color: var(--color-accent-text);
   }
 
   .option-pill-on {
-    background: var(--color-accent-soft);
-    color: var(--color-accent-text);
+    background: var(--seg-active-bg);
+    color: var(--seg-active-text);
+    box-shadow: var(--seg-active-shadow);
   }
 
   @media (prefers-contrast: more) {

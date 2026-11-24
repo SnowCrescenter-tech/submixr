@@ -56,6 +56,8 @@
     startup_delay_secs: 0,
     hotkey_mic_mute: "",
     hotkey_out_mute: "",
+    glass_opacity: 0.78,
+    debug_logging: false,
   });
   let matrixStatus = $state<MatrixStatus | null>(null);
   let virtualStatus = $state<VirtualAudioStatus | null>(null);
@@ -199,46 +201,44 @@
 </script>
 
 <div class="flex h-full w-full flex-col overflow-hidden select-none" data-testid="workspace-window">
-  <!-- 可拖拽无边框顶栏 -->
+  <!-- 可拖拽无边框顶栏（三栏对称确保主导航严格水平居中） -->
   <header
-    class="flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2.5"
+    class="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-b px-4 py-2.5"
     style:border-color="var(--border-subtle)"
     data-tauri-drag-region
   >
-    <div class="flex items-center gap-3" data-tauri-drag-region>
-      <div class="flex items-center gap-2" data-tauri-drag-region>
-        <BrandIcon variant={brandIcon} size={20} />
-        <span class="text-[length:var(--text-base)] font-semibold tracking-tight" style:color="var(--text-primary)">
-          Submixr
-        </span>
-      </div>
-
-      <!-- 主导航分段 -->
-      <nav class="seg-ctrl" aria-label="主工作区导航">
-        <button
-          type="button"
-          class="seg-btn"
-          class:seg-btn-active={activeTab === "apps"}
-          data-testid="ws-nav-apps"
-          onclick={() => handleTabSwitch("apps")}
-        >
-          <UiIcon name="sliders" size={12} />
-          <span>多媒体控制</span>
-        </button>
-        <button
-          type="button"
-          class="seg-btn"
-          class:seg-btn-active={activeTab === "settings"}
-          data-testid="ws-nav-settings"
-          onclick={() => handleTabSwitch("settings")}
-        >
-          <UiIcon name="settings" size={12} />
-          <span>设置</span>
-        </button>
-      </nav>
+    <div class="flex items-center gap-2 justify-self-start" data-tauri-drag-region>
+      <BrandIcon variant={brandIcon} size={20} />
+      <span class="text-[length:var(--text-base)] font-semibold tracking-tight" style:color="var(--text-primary)">
+        Submixr
+      </span>
     </div>
 
-    <div class="flex items-center gap-1">
+    <!-- 主导航分段：居中放置 + 宽裕左右留白呼吸感 + 高对比蓝实底选中高亮 -->
+    <nav class="seg-ctrl justify-self-center" aria-label="主工作区导航" data-testid="ws-top-nav">
+      <button
+        type="button"
+        class="seg-btn seg-btn-nav"
+        class:seg-btn-active={activeTab === "apps"}
+        data-testid="ws-nav-apps"
+        onclick={() => handleTabSwitch("apps")}
+      >
+        <UiIcon name="sliders" size={13} />
+        <span>多媒体控制</span>
+      </button>
+      <button
+        type="button"
+        class="seg-btn seg-btn-nav"
+        class:seg-btn-active={activeTab === "settings"}
+        data-testid="ws-nav-settings"
+        onclick={() => handleTabSwitch("settings")}
+      >
+        <UiIcon name="settings" size={13} />
+        <span>设置</span>
+      </button>
+    </nav>
+
+    <div class="flex items-center gap-1 justify-self-end">
       <button
         type="button"
         class="btn btn-ghost btn-icon h-7 w-7"

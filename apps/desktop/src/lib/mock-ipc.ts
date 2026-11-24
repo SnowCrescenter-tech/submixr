@@ -11,6 +11,7 @@ import type {
   AppRow,
   AppSettings,
   AppTargetStatus,
+  DebugLogInfo,
   DspSettings,
   EndpointItem,
   HotkeyStatus,
@@ -26,6 +27,7 @@ import type {
   StartupStatus,
   SystemAudioSupport,
   UsbBootCheck,
+  WindowFrameInfo,
 } from "./api";
 
 function svgIconDataUrl(bgHex: string, fgHex: string, glyphPath: string): string {
@@ -382,6 +384,22 @@ let MOCK_SETTINGS: AppSettings = {
   startup_delay_secs: 0,
   hotkey_mic_mute: "",
   hotkey_out_mute: "",
+  glass_opacity: 0.78,
+  debug_logging: false,
+};
+
+let MOCK_DEBUG_LOG: DebugLogInfo = {
+  enabled: false,
+  log_dir: "C:\\Users\\Demo\\AppData\\Roaming\\Submixr\\logs",
+  current_file: "C:\\Users\\Demo\\AppData\\Roaming\\Submixr\\logs\\submixr-20261124.log",
+  file_count: 0,
+  total_bytes: 0,
+};
+
+const MOCK_FRAME_INFO: WindowFrameInfo = {
+  native_rounded: false,
+  backdrop: "solid",
+  os_build: 0,
 };
 
 let MOCK_STARTUP: StartupStatus = {
@@ -708,6 +726,35 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       MOCK_SETTINGS.buffer_profile = (args?.bufferProfile as AppSettings["buffer_profile"]) ?? "balanced";
       MOCK_SETTINGS.virtual_cable_count = Math.max(2, Math.min(12, Number(args?.virtualCableCount ?? 4)));
       return as({ ...MOCK_SETTINGS });
+    case "get_window_frame_info":
+    case "sync_window_backdrop":
+      return as({ ...MOCK_FRAME_INFO });
+    case "set_glass_opacity": {
+      const val = Number(args?.opacity ?? 0.78);
+      MOCK_SETTINGS.glass_opacity = Number.isFinite(val) ? Math.max(0.35, Math.min(0.95, val)) : 0.78;
+      return as({ ...MOCK_SETTINGS });
+    }
+    case "get_debug_log_info":
+      return as({ ...MOCK_DEBUG_LOG });
+    case "set_debug_logging": {
+      const enabled = Boolean(args?.enabled);
+      MOCK_SETTINGS.debug_logging = enabled;
+      MOCK_DEBUG_LOG = {
+        ...MOCK_DEBUG_LOG,
+        enabled,
+        file_count: enabled ? Math.max(1, MOCK_DEBUG_LOG.file_count) : MOCK_DEBUG_LOG.file_count,
+        total_bytes: enabled ? Math.max(256, MOCK_DEBUG_LOG.total_bytes) : MOCK_DEBUG_LOG.total_bytes,
+      };
+      return as({ ...MOCK_DEBUG_LOG });
+    }
+    case "open_debug_log_dir":
+    case "append_frontend_log":
+      return as(undefined);
+    case "clear_debug_logs":
+      MOCK_DEBUG_LOG = { ...MOCK_DEBUG_LOG, file_count: 0, total_bytes: 0 };
+      return as({ ...MOCK_DEBUG_LOG });
+    case "play_volume_preview_tone":
+      return as(true);
     case "get_matrix_status": {
       const bufferMs = MOCK_SETTINGS.buffer_profile === "low" ? 80 : MOCK_SETTINGS.buffer_profile === "stable" ? 250 : 140;
       const activeCables = new Set(mockAppsState.map((a) => a.assigned_cable).filter((c) => c !== null)).size;
@@ -861,7 +908,9 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         status: "ready",
         available: true,
         message: "虚拟多路通道已就绪",
-        cable_count: MOCK_SETTINGS.virtual_cable_count,
+        cable_count: 2,
+        max_cables: MOCK_SETTINGS.virtual_cable_count,
+        dynamic_mode: true,
         port: 3240,
       });
     case "restart_audio_engine":

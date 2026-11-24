@@ -44,8 +44,8 @@ CDP_PORT = 9223
 
 SCENARIOS: list[dict] = [
     # Popover (380px)
-    {"id": "dark-popover", "theme": "dark", "w": 380, "h": 440, "q": "?view=popover"},
-    {"id": "light-popover", "theme": "light", "w": 380, "h": 440, "q": "?view=popover"},
+    {"id": "dark-popover", "theme": "dark", "w": 380, "h": 380, "q": "?view=popover"},
+    {"id": "light-popover", "theme": "light", "w": 380, "h": 380, "q": "?view=popover"},
     {"id": "dark-popover-select", "theme": "dark", "w": 380, "h": 460, "q": "?view=popover", "action": "open_select"},
     {"id": "light-popover-select", "theme": "light", "w": 380, "h": 460, "q": "?view=popover", "action": "open_select"},
     {"id": "dark-onboarding", "theme": "dark", "w": 380, "h": 480, "q": "?view=popover&onboarding=0"},
@@ -65,10 +65,11 @@ SCENARIOS: list[dict] = [
     {"id": "dark-settings-denoise", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=denoise"},
     {"id": "light-settings-denoise", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=denoise"},
     {"id": "dark-settings-engine", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=engine"},
+    {"id": "dark-settings-appearance", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=appearance"},
     {"id": "light-settings-appearance", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=appearance"},
     # Accessibility
-    {"id": "a11y-reduced-motion", "theme": "dark", "w": 380, "h": 440, "q": "?view=popover", "rm": True},
-    {"id": "a11y-reduced-transparency", "theme": "light", "w": 380, "h": 440, "q": "?view=popover", "rt": True},
+    {"id": "a11y-reduced-motion", "theme": "dark", "w": 380, "h": 380, "q": "?view=popover", "rm": True},
+    {"id": "a11y-reduced-transparency", "theme": "light", "w": 380, "h": 380, "q": "?view=popover", "rt": True},
     {"id": "a11y-high-contrast", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=list", "hc": True},
     # Installer / Uninstaller Wizard (720x540, 无毛玻璃 + SVG 动画背景)
     {"id": "dark-installer-welcome", "theme": "dark", "w": 720, "h": 540, "q": "?view=installer&mode=install&step=1&theme=dark"},
@@ -379,6 +380,24 @@ JS_ASSERT_TEMPLATE = """
     if (pm && pm.scrollHeight > pm.clientHeight + 1) {
       errors.push(`托盘面板存在垂直滚动条: scrollHeight=${pm.scrollHeight} > clientHeight=${pm.clientHeight}`);
     }
+    if (sc.id === 'dark-popover' || sc.id === 'light-popover') {
+      const micCard = document.querySelector('[data-testid="popover-mic-card"]');
+      if (micCard && pf) {
+        const gap = pf.getBoundingClientRect().top - micCard.getBoundingClientRect().bottom;
+        if (gap > 28) {
+          errors.push(`托盘面板底部出现多余空白: footerTop - micBottom = ${gap.toFixed(1)}px > 28px`);
+        }
+      }
+    }
+  }
+  const wsNav = document.querySelector('[data-testid="ws-top-nav"]');
+  if (wsNav) {
+    const r = wsNav.getBoundingClientRect();
+    const navCx = (r.left + r.right) / 2;
+    const winCx = window.innerWidth / 2;
+    if (Math.abs(navCx - winCx) > 2.5) {
+      errors.push(`工作区顶栏主导航未严格居中: navCenterX=${navCx.toFixed(1)} vs winCenterX=${winCx.toFixed(1)}`);
+    }
   }
   if (sc.id.endsWith('-onboarding')) {
     if (!document.querySelector('[data-testid="onboarding-icon-variants"]')) {
@@ -406,9 +425,12 @@ JS_ASSERT_TEMPLATE = """
         errors.push(`设置外观页缺少品牌主图标选项 settings-icon-${v}`);
       }
     }
+    if (!document.querySelector('[data-testid="settings-glass-opacity-card"]') || !document.querySelector('[data-testid="slider-glass-opacity"]')) {
+      errors.push('设置外观页缺少毛玻璃透明度调节卡或滑块');
+    }
   }
   if (sc.id.endsWith('-settings-general')) {
-    for (const tid of ['settings-startup-card', 'switch-autostart', 'switch-autostart-admin', 'settings-hotkeys-card']) {
+    for (const tid of ['settings-startup-card', 'switch-autostart', 'switch-autostart-admin', 'settings-hotkeys-card', 'settings-debug-log-card', 'switch-debug-logging', 'btn-open-log-dir']) {
       if (!document.querySelector(`[data-testid="${tid}"]`)) {
         errors.push(`设置常规页缺少核心控件 [data-testid="${tid}"]`);
       }

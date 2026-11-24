@@ -34,8 +34,19 @@ fn default_max_attenuation_db() -> f32 {
     24.0
 }
 
+/// 最小玻璃背景不透明度。
+pub const MIN_GLASS_OPACITY: f32 = 0.35;
+/// 最大玻璃背景不透明度。
+pub const MAX_GLASS_OPACITY: f32 = 0.95;
+/// 默认玻璃背景不透明度。
+pub const DEFAULT_GLASS_OPACITY: f32 = 0.78;
+
 fn default_band_gains() -> Vec<f32> {
     vec![0.0; 10]
+}
+
+fn default_glass_opacity() -> f32 {
+    DEFAULT_GLASS_OPACITY
 }
 
 /// 合法化启动延迟（秒）：仅允许 0 / 15 / 30 秒，就近归整。
@@ -93,6 +104,12 @@ pub struct AppSettings {
     /// 全局一键静音主输出快捷键（空串表示关闭）。
     #[serde(default)]
     pub hotkey_out_mute: String,
+    /// 毛玻璃背景不透明度（0.35..=0.95，默认 0.78）。
+    #[serde(default = "default_glass_opacity")]
+    pub glass_opacity: f32,
+    /// 是否开启底层运行调试日志落盘。
+    #[serde(default)]
+    pub debug_logging: bool,
 }
 
 impl Default for AppSettings {
@@ -112,6 +129,8 @@ impl Default for AppSettings {
             startup_delay_secs: 0,
             hotkey_mic_mute: String::new(),
             hotkey_out_mute: String::new(),
+            glass_opacity: default_glass_opacity(),
+            debug_logging: false,
         }
     }
 }
@@ -159,6 +178,11 @@ impl AppSettings {
         self.startup_delay_secs = normalize_delay_secs(self.startup_delay_secs);
         self.hotkey_mic_mute = self.hotkey_mic_mute.trim().to_string();
         self.hotkey_out_mute = self.hotkey_out_mute.trim().to_string();
+        self.glass_opacity = if self.glass_opacity.is_nan() || !self.glass_opacity.is_finite() {
+            DEFAULT_GLASS_OPACITY
+        } else {
+            self.glass_opacity.clamp(MIN_GLASS_OPACITY, MAX_GLASS_OPACITY)
+        };
     }
 
     /// 把缓冲档位名映射到目标缓冲毫秒数。
@@ -261,6 +285,8 @@ mod tests {
             startup_delay_secs: 18,
             hotkey_mic_mute: " Ctrl+Shift+M ".into(),
             hotkey_out_mute: "".into(),
+            glass_opacity: 0.12,
+            debug_logging: true,
         };
         s.sanitize();
         assert_eq!(s.apps_view_mode, "list");
@@ -276,6 +302,12 @@ mod tests {
         assert!((s.band_gains[1] + 24.0).abs() < 1e-6);
         assert_eq!(s.startup_delay_secs, 15);
         assert_eq!(s.hotkey_mic_mute, "Ctrl+Shift+M");
+        assert!((s.glass_opacity - MIN_GLASS_OPACITY).abs() < 1e-6);
+        assert!(s.debug_logging);
+
+        s.glass_opacity = f32::NAN;
+        s.sanitize();
+        assert!((s.glass_opacity - DEFAULT_GLASS_OPACITY).abs() < 1e-6);
     }
 
     #[test]

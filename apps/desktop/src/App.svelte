@@ -9,7 +9,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { api, BROWSER_MOCK } from "./lib/api";
   import { ensureLoop } from "./lib/ticker";
-  import { initTheme } from "./lib/theme";
+  import { hydrateGlassOpacity, initTheme } from "./lib/theme";
   import InstallerWizard from "./components/InstallerWizard.svelte";
   import TrayPopover from "./components/TrayPopover.svelte";
   import WorkspaceWindow from "./components/WorkspaceWindow.svelte";
@@ -47,7 +47,46 @@
   });
 
   onMount(() => {
-    if (view !== "workspace") return;
+    // 识别 Win11 原生 DWM 圆角框并同步持久化毛玻璃透明度 + 全局错误日志转发
+    if (!BROWSER_MOCK) {
+      api
+        .getWindowFrameInfo()
+        .then((info) => {
+          if (info.native_rounded) {
+            document.documentElement.dataset.nativeFrame = "true";
+          }
+        })
+        .catch(() => {});
+
+      if (view !== "installer") {
+        api
+          .getAppSettings()
+          .then((cfg) => {
+            if (typeof cfg.glass_opacity === "number") {
+              hydrateGlassOpacity(cfg.glass_opacity);
+            }
+          })
+          .catch(() => {});
+      }
+    }
+
+    const onWindowError = (ev: ErrorEvent) => {
+      void api.appendFrontendLog("ERROR", view, ev.message || "未捕获脚本错误").catch(() => {});
+    };
+    const onUnhandledRejection = (ev: PromiseRejectionEvent) => {
+      void api
+        .appendFrontendLog("ERROR", view, `UnhandledRejection: ${String(ev.reason)}`)
+        .catch(() => {});
+    };
+    window.addEventListener("error", onWindowError);
+    window.addEventListener("unhandledrejection", onUnhandledRejection);
+
+    if (view !== "workspace") {
+      return () => {
+        window.removeEventListener("error", onWindowError);
+        window.removeEventListener("unhandledrejection", onUnhandledRejection);
+      };
+    }
 
     const w = window as unknown as {
       __setWorkspaceTab?: (tab: string) => void;
@@ -79,6 +118,8 @@
 
     return () => {
       unlisten?.();
+      window.removeEventListener("error", onWindowError);
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
     };
   });
 </script>
@@ -116,6 +157,13 @@
       background-color var(--dur-theme) var(--ease-apple),
       color var(--dur-theme) var(--ease-apple),
       border-color var(--dur-fast) var(--ease-apple);
+  }
+
+  /* Win11 DWM 原生承担唯一 8px 抗锯齿圆角与系统阴影时，撤除前端重复圆角/边线/阴影彻底消除双圆角 */
+  :global(:root[data-native-frame="true"]) .app-shell {
+    border-radius: 0;
+    border-width: 0;
+    box-shadow: none;
   }
 
   /* 安装/卸载向导不使用毛玻璃，改用纯净底色搭配简约品牌 SVG 动画背景 */

@@ -15,18 +15,31 @@ export type BrandIconPreference = "auto" | BrandIconVariant;
 
 const STORAGE_KEY = "submixr.theme.preference";
 const ICON_STORAGE_KEY = "submixr.brand.icon";
+const GLASS_OPACITY_KEY = "submixr.glass.opacity";
 const APPEARANCE_EVENT = "submixr-appearance-changed";
+
+export const DEFAULT_GLASS_OPACITY = 0.78;
+export const MIN_GLASS_OPACITY = 0.35;
+export const MAX_GLASS_OPACITY = 0.95;
 
 interface AppearanceSyncPayload {
   themePref?: ThemePreference;
   iconPref?: BrandIconPreference;
+  glassOpacity?: number;
 }
 
 let currentPref: ThemePreference = "auto";
 let currentResolved: ResolvedTheme = "dark";
 let currentIconPref: BrandIconPreference = "auto";
+let currentGlassOpacity: number = DEFAULT_GLASS_OPACITY;
 const listeners = new Set<(resolved: ResolvedTheme, pref: ThemePreference) => void>();
 const iconListeners = new Set<(resolved: BrandIconVariant, pref: BrandIconPreference) => void>();
+const opacityListeners = new Set<(opacity: number) => void>();
+
+export function clampGlassOpacity(val: number): number {
+  if (!Number.isFinite(val)) return DEFAULT_GLASS_OPACITY;
+  return Math.round(Math.max(MIN_GLASS_OPACITY, Math.min(MAX_GLASS_OPACITY, val)) * 100) / 100;
+}
 
 /** 根据当前主题解析生效的品牌图标变体 */
 export function resolveBrandIcon(
@@ -63,8 +76,49 @@ function notifyBrandIcon(): void {
 function applyResolved(theme: ResolvedTheme): void {
   currentResolved = theme;
   document.documentElement.dataset.theme = theme;
+  if (!BROWSER_MOCK) {
+    void api.syncWindowBackdrop(theme).catch(() => {});
+  }
   notify();
   notifyBrandIcon();
+}
+
+function readStoredGlassOpacity(): number {
+  try {
+    const raw = localStorage.getItem(GLASS_OPACITY_KEY);
+    if (raw !== null) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) return clampGlassOpacity(parsed);
+    }
+  } catch {
+    /* ignore */
+  }
+  return DEFAULT_GLASS_OPACITY;
+}
+
+function saveGlassOpacity(val: number): void {
+  try {
+    localStorage.setItem(GLASS_OPACITY_KEY, val.toFixed(2));
+  } catch {
+    /* ignore */
+  }
+}
+
+function applyGlassOpacityLocally(val: number): number {
+  const clamped = clampGlassOpacity(val);
+  currentGlassOpacity = clamped;
+  saveGlassOpacity(clamped);
+  if (typeof document !== "undefined") {
+    document.documentElement.style.setProperty("--glass-opacity", clamped.toFixed(2));
+  }
+  for (const fn of opacityListeners) {
+    try {
+      fn(clamped);
+    } catch {
+      /* ignore */
+    }
+  }
+  return clamped;
 }
 
 function readStoredPreference(): ThemePreference {
@@ -139,6 +193,7 @@ function broadcastAppearance(): void {
   const payload: AppearanceSyncPayload = {
     themePref: currentPref,
     iconPref: currentIconPref,
+    glassOpacity: currentGlassOpacity,
   };
   void emit(APPEARANCE_EVENT, payload).catch(() => {});
 }
@@ -147,6 +202,7 @@ function broadcastAppearance(): void {
 export function initTheme(): () => void {
   currentPref = readStoredPreference();
   currentIconPref = readStoredIconPreference();
+  applyGlassOpacityLocally(readStoredGlassOpacity());
 
   const refresh = async () => {
     if (currentPref === "auto") {
@@ -179,6 +235,9 @@ export function initTheme(): () => void {
     } else if (ev.key === ICON_STORAGE_KEY) {
       const next = readStoredIconPreference();
       if (next !== currentIconPref) applyIconPreferenceLocally(next);
+    } else if (ev.key === GLASS_OPACITY_KEY) {
+      const next = readStoredGlassOpacity();
+      if (Math.abs(next - currentGlassOpacity) > 0.005) applyGlassOpacityLocally(next);
     }
   };
   if (typeof window !== "undefined") {
@@ -188,12 +247,15 @@ export function initTheme(): () => void {
   let unlistenAppearance: (() => void) | undefined;
   if (!BROWSER_MOCK) {
     void listen<AppearanceSyncPayload>(APPEARANCE_EVENT, (ev) => {
-      const { themePref, iconPref } = ev.payload ?? {};
+      const { themePref, iconPref, glassOpacity } = ev.payload ?? {};
       if (themePref && themePref !== currentPref) {
         void applyPreferenceLocally(themePref);
       }
       if (iconPref && iconPref !== currentIconPref) {
         applyIconPreferenceLocally(iconPref);
+      }
+      if (typeof glassOpacity === "number" && Math.abs(glassOpacity - currentGlassOpacity) > 0.005) {
+        applyGlassOpacityLocally(glassOpacity);
       }
     })
       .then((fn) => {
@@ -202,16 +264,20 @@ export function initTheme(): () => void {
       .catch(() => {});
   }
 
-  // 允许自动化验证脚本直接设置主题与品牌图标偏好或重置 auto
+  // 允许自动化验证脚本直接设置主题、品牌图标与毛玻璃透明度偏好
   const hooks = window as unknown as {
     __setTheme?: (pref: ThemePreference) => Promise<void>;
     __setBrandIcon?: (pref: BrandIconPreference) => BrandIconVariant;
+    __setGlassOpacity?: (val: number) => number;
   };
   hooks.__setTheme = async (pref: ThemePreference) => {
     await setThemePreference(pref);
   };
   hooks.__setBrandIcon = (pref: BrandIconPreference) => {
     return setBrandIconPreference(pref);
+  };
+  hooks.__setGlassOpacity = (val: number) => {
+    return setGlassOpacity(val, false);
   };
 
   return () => {
@@ -270,5 +336,34 @@ export function subscribeBrandIcon(
   cb(resolveBrandIcon(currentIconPref, currentResolved), currentIconPref);
   return () => {
     iconListeners.delete(cb);
+  };
+}
+
+let opacitySaveTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** 设置并实时广播毛玻璃背景不透明度（0.35..=0.95），防抖持久化到后端 */
+export function setGlassOpacity(opacity: number, persist = true): number {
+  const clamped = applyGlassOpacityLocally(opacity);
+  broadcastAppearance();
+  if (persist) {
+    if (opacitySaveTimer) clearTimeout(opacitySaveTimer);
+    opacitySaveTimer = setTimeout(() => {
+      void api.setGlassOpacity(clamped).catch(() => {});
+    }, 120);
+  }
+  return clamped;
+}
+
+/** 仅用宿主持久化配置水合初始毛玻璃透明度（避免循环覆盖） */
+export function hydrateGlassOpacity(opacity: number): number {
+  return applyGlassOpacityLocally(opacity);
+}
+
+/** 订阅当前生效的毛玻璃不透明度 */
+export function subscribeGlassOpacity(cb: (opacity: number) => void): () => void {
+  opacityListeners.add(cb);
+  cb(currentGlassOpacity);
+  return () => {
+    opacityListeners.delete(cb);
   };
 }

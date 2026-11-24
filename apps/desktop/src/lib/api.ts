@@ -123,6 +123,22 @@ export interface AppSettings {
   startup_delay_secs: number;
   hotkey_mic_mute: string;
   hotkey_out_mute: string;
+  glass_opacity: number;
+  debug_logging: boolean;
+}
+
+export interface WindowFrameInfo {
+  native_rounded: boolean;
+  backdrop: string;
+  os_build: number;
+}
+
+export interface DebugLogInfo {
+  enabled: boolean;
+  log_dir: string;
+  current_file: string;
+  file_count: number;
+  total_bytes: number;
 }
 
 export interface StartupStatus {
@@ -245,6 +261,25 @@ export const api = {
   toggleDrawer: () => invoke<boolean>("toggle_drawer"),
   /** 读取操作系统应用主题（AppsUseLightTheme）："light" | "dark" */
   getSystemTheme: () => invoke<"light" | "dark">("get_system_theme"),
+  /** 读取窗口 DWM 原生圆角与毛玻璃材质能力 */
+  getWindowFrameInfo: () => invoke<WindowFrameInfo>("get_window_frame_info"),
+  /** 切换主题时同步 DWM 沉浸色（深色/浅色 Acrylic 背景适配） */
+  syncWindowBackdrop: (theme: "dark" | "light") =>
+    invoke<WindowFrameInfo>("sync_window_backdrop", { theme }),
+  /** 调整并持久化毛玻璃背景不透明度（0.35..=0.95） */
+  setGlassOpacity: (opacity: number) => invoke<AppSettings>("set_glass_opacity", { opacity }),
+
+  /** 调试日志查询、开关、打开目录与清理 */
+  getDebugLogInfo: () => invoke<DebugLogInfo>("get_debug_log_info"),
+  setDebugLogging: (enabled: boolean) => invoke<DebugLogInfo>("set_debug_logging", { enabled }),
+  openDebugLogDir: () => invoke<void>("open_debug_log_dir"),
+  clearDebugLogs: () => invoke<DebugLogInfo>("clear_debug_logs"),
+  appendFrontendLog: (level: "INFO" | "WARN" | "ERROR", module: string, message: string) =>
+    invoke<void>("append_frontend_log", { level, module, message }),
+
+  /** 拖动设备音量滑块结束时播放短促测试反馈音 */
+  playVolumePreviewTone: (endpointId: string | null) =>
+    invoke<boolean>("play_volume_preview_tone", { endpointId }),
 
   /** 枚举全部物理输出设备（已屏蔽 Submixr 自有虚拟设备） */
   listPhysicalOutputs: () => invoke<PhysicalDevice[]>("list_physical_outputs"),
@@ -554,8 +589,12 @@ export interface VirtualAudioStatus {
   available: boolean;
   /** 人话说明（不可用时必须说清原因与影响范围） */
   message: string;
-  /** 已挂载的线缆条数（仅 ready 时非零） */
+  /** 已挂载的线缆条数（方案 B 最少 1 条，按需扩容） */
   cable_count: number;
+  /** 动态通道池上限 */
+  max_cables: number;
+  /** 是否启用按需动态伸缩模式 */
+  dynamic_mode: boolean;
   /** 服务端端口（仅 ready 时非零） */
   port: number;
 }
