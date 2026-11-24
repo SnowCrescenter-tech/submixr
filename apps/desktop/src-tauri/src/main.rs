@@ -574,147 +574,152 @@ fn toggle_drawer(app: tauri::AppHandle) -> bool {
 
 /// 将指定应用自定义输出到任意物理设备组合（空列表 = 恢复跟随系统默认）。
 #[tauri::command]
-fn set_app_custom_route(
+async fn set_app_custom_route(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     exe_name: String,
     pid: Option<u32>,
     endpoint_ids: Vec<String>,
 ) -> Result<Option<AppRow>, String> {
-    if endpoint_ids.len() >= 2 {
-        let virt_err = state
-            .virt_audio
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|v| v.status()))
-            .and_then(|s| {
-                if s.is_failure() {
-                    Some(s.detailed_message())
-                } else {
-                    None
-                }
-            });
-        if let Some(reason) = virt_err {
-            debug_log::warn(
-                "route",
-                format!("应用 {exe_name} 启用多设备输出失败（虚拟音频不可用）：{reason}"),
-            );
-            let friendly = state
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<Option<AppRow>, String> {
+        if endpoint_ids.len() >= 2 {
+            let virt_err = st
                 .virt_audio
                 .lock()
                 .ok()
-                .and_then(|g| g.as_ref().map(|v| v.status().user_message().to_string()))
-                .unwrap_or_else(|| "多设备同时输出暂不可用，请先修复或启用虚拟音频组件".into());
-            return Err(friendly);
-        }
-    }
-
-    let mut all_eps = state.device_cache.lock().unwrap().clone();
-    // 若用户选择了新上线但尚未进缓存的端点，立即补一次 WASAPI 枚举
-    let need_refresh = endpoint_ids.iter().any(|want| {
-        !all_eps
-            .iter()
-            .any(|e| &e.device.endpoint_id == want && audio_engine::is_target_endpoint(e.name()))
-    });
-    if need_refresh || all_eps.is_empty() {
-        all_eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
-        *state.device_cache.lock().unwrap() = all_eps.clone();
-    }
-
-    let phys_eps: Vec<&submixr_audio::EndpointInfo> = all_eps
-        .iter()
-        .filter(|e| audio_engine::is_target_endpoint(e.name()))
-        .collect();
-
-    let mut specs = Vec::with_capacity(endpoint_ids.len());
-    {
-        let mgr = state.app_routes.lock().unwrap();
-        let prev_targets = mgr
-            .get(&exe_name)
-            .map(|r| r.targets.as_slice())
-            .unwrap_or(&[]);
-
-        for ep_id in &endpoint_ids {
-            if let Some(ep) = phys_eps.iter().find(|e| &e.device.endpoint_id == ep_id) {
-                let fp = submixr_audio::DeviceFingerprint::from_device(&ep.device);
-                let prev = prev_targets.iter().find(|t| {
-                    t.fingerprint.endpoint_id == *ep_id
-                        || (!t.fingerprint.container_id.is_empty()
-                            && crate::device_memory::same_physical_device(
-                                &submixr_audio::DeviceFingerprint::from(t.fingerprint.clone()),
-                                &fp,
-                            ))
+                .and_then(|g| g.as_ref().map(|v| v.status()))
+                .and_then(|s| {
+                    if s.is_failure() {
+                        Some(s.detailed_message())
+                    } else {
+                        None
+                    }
                 });
-                specs.push(app_routing::AppTargetSpec::new(
-                    crate::router::StoredFingerprint::from(&fp),
-                    ep.device.friendly_name.clone(),
-                    prev.map(|p| p.gain).unwrap_or(1.0),
-                    prev.map(|p| p.delay_ms).unwrap_or(0),
-                ));
-            } else if let Some(prev) = prev_targets
-                .iter()
-                .find(|t| t.fingerprint.endpoint_id == *ep_id)
-            {
-                // 保留用户明确未移除的离线设备条目
-                specs.push(prev.clone());
-            } else {
-                debug_log::warn("route", format!("为 {exe_name} 配置的设备已离线：{ep_id}"));
-                return Err(format!("所选输出设备已离线或不可用：{ep_id}"));
+            if let Some(reason) = virt_err {
+                debug_log::warn(
+                    "route",
+                    format!("应用 {exe_name} 启用多设备输出失败（虚拟音频不可用）：{reason}"),
+                );
+                let friendly = st
+                    .virt_audio
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|v| v.status().user_message().to_string()))
+                    .unwrap_or_else(|| "多设备同时输出暂不可用，请先修复或启用虚拟音频组件".into());
+                return Err(friendly);
             }
         }
-    }
 
-    let spec_labels: Vec<String> = specs.iter().map(|s| s.label.clone()).collect();
-    {
-        let mut mgr = state.app_routes.lock().unwrap();
-        mgr.set_route(&exe_name, specs)?;
-        if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
-            eprintln!("[routing] 保存应用路由失败：{e}");
-            debug_log::error("route", format!("保存应用路由失败：{e}"));
-        }
-    }
-    debug_log::info(
-        "route",
-        format!(
-            "已更新应用输出路由：exe={exe_name} pid={pid:?} 目标=[{}]",
-            spec_labels.join(" + ")
-        ),
-    );
-
-    if endpoint_ids.is_empty() {
-        if let Some(p) = pid.filter(|&p| p > 0) {
-            let _ = crate::policy::restore_system_default(p);
-            state.last_applied_bindings.lock().unwrap().insert(p, None);
-        }
-    }
-
-    let force_virtual_refresh = endpoint_ids.len() >= 2
-        && !all_eps
-            .iter()
-            .any(|e| audio_engine::is_our_endpoint_name(e.name()));
-    reconcile_routes_inner(&state, force_virtual_refresh);
-    let _ = app.emit("routes-updated", ());
-    sync_tray_icon(&app);
-
-    let online_phys = online_physical_from_eps(&all_eps);
-    let def_id_opt = state.default_render_cache.lock().unwrap().clone();
-    let default_phys = def_id_opt
-        .as_ref()
-        .and_then(|id| online_phys.iter().find(|d| &d.fingerprint.endpoint_id == id))
-        .or_else(|| online_phys.first())
-        .cloned();
-    let snap = state.sessions.snapshot();
-    let applied = state.last_applied_bindings.lock().unwrap().clone();
-    let mgr = state.app_routes.lock().unwrap();
-    let found = snap
-        .apps
-        .iter()
-        .find(|a| a.exe_name.eq_ignore_ascii_case(&exe_name))
-        .map(|a| {
-            let bound = applied.get(&a.pid).cloned().flatten();
-            build_app_row(&state, a, &mgr, &online_phys, default_phys.as_ref(), bound)
+        let mut all_eps = st.device_cache.lock().unwrap().clone();
+        // 若用户选择了新上线但尚未进缓存的端点，立即补一次 WASAPI 枚举
+        let need_refresh = endpoint_ids.iter().any(|want| {
+            !all_eps
+                .iter()
+                .any(|e| &e.device.endpoint_id == want && audio_engine::is_target_endpoint(e.name()))
         });
-    Ok(found)
+        if need_refresh || all_eps.is_empty() {
+            all_eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+            *st.device_cache.lock().unwrap() = all_eps.clone();
+        }
+
+        let phys_eps: Vec<&submixr_audio::EndpointInfo> = all_eps
+            .iter()
+            .filter(|e| audio_engine::is_target_endpoint(e.name()))
+            .collect();
+
+        let mut specs = Vec::with_capacity(endpoint_ids.len());
+        {
+            let mgr = st.app_routes.lock().unwrap();
+            let prev_targets = mgr
+                .get(&exe_name)
+                .map(|r| r.targets.as_slice())
+                .unwrap_or(&[]);
+
+            for ep_id in &endpoint_ids {
+                if let Some(ep) = phys_eps.iter().find(|e| &e.device.endpoint_id == ep_id) {
+                    let fp = submixr_audio::DeviceFingerprint::from_device(&ep.device);
+                    let prev = prev_targets.iter().find(|t| {
+                        t.fingerprint.endpoint_id == *ep_id
+                            || (!t.fingerprint.container_id.is_empty()
+                                && crate::device_memory::same_physical_device(
+                                    &submixr_audio::DeviceFingerprint::from(t.fingerprint.clone()),
+                                    &fp,
+                                ))
+                    });
+                    specs.push(app_routing::AppTargetSpec::new(
+                        crate::router::StoredFingerprint::from(&fp),
+                        ep.device.friendly_name.clone(),
+                        prev.map(|p| p.gain).unwrap_or(1.0),
+                        prev.map(|p| p.delay_ms).unwrap_or(0),
+                    ));
+                } else if let Some(prev) = prev_targets
+                    .iter()
+                    .find(|t| t.fingerprint.endpoint_id == *ep_id)
+                {
+                    // 保留用户明确未移除的离线设备条目
+                    specs.push(prev.clone());
+                } else {
+                    debug_log::warn("route", format!("为 {exe_name} 配置的设备已离线：{ep_id}"));
+                    return Err(format!("所选输出设备已离线或不可用：{ep_id}"));
+                }
+            }
+        }
+
+        let spec_labels: Vec<String> = specs.iter().map(|s| s.label.clone()).collect();
+        {
+            let mut mgr = st.app_routes.lock().unwrap();
+            mgr.set_route(&exe_name, specs)?;
+            if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
+                eprintln!("[routing] 保存应用路由失败：{e}");
+                debug_log::error("route", format!("保存应用路由失败：{e}"));
+            }
+        }
+        debug_log::info(
+            "route",
+            format!(
+                "已更新应用输出路由：exe={exe_name} pid={pid:?} 目标=[{}]",
+                spec_labels.join(" + ")
+            ),
+        );
+
+        if endpoint_ids.is_empty() {
+            if let Some(p) = pid.filter(|&p| p > 0) {
+                let _ = crate::policy::restore_system_default(p);
+                st.last_applied_bindings.lock().unwrap().insert(p, None);
+            }
+        }
+
+        let force_virtual_refresh = endpoint_ids.len() >= 2
+            && !all_eps
+                .iter()
+                .any(|e| audio_engine::is_our_endpoint_name(e.name()));
+        reconcile_routes_inner(&st, force_virtual_refresh);
+        let _ = app.emit("routes-updated", ());
+        sync_tray_icon(&app);
+
+        let online_phys = online_physical_from_eps(&all_eps);
+        let def_id_opt = st.default_render_cache.lock().unwrap().clone();
+        let default_phys = def_id_opt
+            .as_ref()
+            .and_then(|id| online_phys.iter().find(|d| &d.fingerprint.endpoint_id == id))
+            .or_else(|| online_phys.first())
+            .cloned();
+        let snap = st.sessions.snapshot();
+        let applied = st.last_applied_bindings.lock().unwrap().clone();
+        let mgr = st.app_routes.lock().unwrap();
+        let found = snap
+            .apps
+            .iter()
+            .find(|a| a.exe_name.eq_ignore_ascii_case(&exe_name))
+            .map(|a| {
+                let bound = applied.get(&a.pid).cloned().flatten();
+                build_app_row(&st, a, &mgr, &online_phys, default_phys.as_ref(), bound)
+            });
+        Ok(found)
+    })
+    .await
+    .map_err(|e| format!("后台更新路由失败：{e}"))?
 }
 
 fn schedule_routes_save(state: &Arc<AppState>) {
@@ -723,7 +728,7 @@ fn schedule_routes_save(state: &Arc<AppState>) {
     static SAVE_PENDING: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 
-    let my_gen = SAVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    SAVE_GEN.fetch_add(1, Ordering::SeqCst);
     if SAVE_PENDING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -731,112 +736,142 @@ fn schedule_routes_save(state: &Arc<AppState>) {
     std::thread::Builder::new()
         .name("submixr-routes-save".into())
         .spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            if SAVE_GEN.load(Ordering::SeqCst) == my_gen {
-                let mgr = st.app_routes.lock().unwrap();
-                if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
-                    eprintln!("[routing] 保存路由增益/延迟失败：{e}");
-                    debug_log::error("route", format!("保存路由增益/延迟失败：{e}"));
+            loop {
+                let seen = SAVE_GEN.load(Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(300));
+                if SAVE_GEN.load(Ordering::SeqCst) != seen {
+                    continue;
                 }
+                {
+                    let mgr = st.app_routes.lock().unwrap();
+                    if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
+                        eprintln!("[routing] 保存路由增益/延迟失败：{e}");
+                        debug_log::error("route", format!("保存路由增益/延迟失败：{e}"));
+                    }
+                }
+                SAVE_PENDING.store(false, Ordering::SeqCst);
+                if SAVE_GEN.load(Ordering::SeqCst) != seen && !SAVE_PENDING.swap(true, Ordering::SeqCst) {
+                    continue;
+                }
+                break;
             }
-            SAVE_PENDING.store(false, Ordering::SeqCst);
         })
         .ok();
 }
 
 /// 调整应用在某个特定目标设备上的独立输出音量（0.0..=1.0）。
 #[tauri::command]
-fn set_app_target_gain(
+async fn set_app_target_gain(
     state: tauri::State<'_, Arc<AppState>>,
     exe_name: String,
     endpoint_id: String,
     gain: f32,
 ) -> Result<bool, String> {
-    let eps = state.device_cache.lock().unwrap().clone();
-    let online_phys = online_physical_from_eps(&eps);
-    let ok = {
-        let mut mgr = state.app_routes.lock().unwrap();
-        mgr.update_target_gain(&exe_name, &endpoint_id, gain, &online_phys)
-    };
-    if ok {
-        debug_log::debug(
-            "route",
-            format!("调整分路增益 exe={exe_name} ep={endpoint_id} gain={gain:.2}"),
-        );
-        reconcile_routes_inner(&state, false);
-        schedule_routes_save(&state);
-    }
-    Ok(ok)
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let eps = st.device_cache.lock().unwrap().clone();
+        let online_phys = online_physical_from_eps(&eps);
+        let ok = {
+            let mut mgr = st.app_routes.lock().unwrap();
+            mgr.update_target_gain(&exe_name, &endpoint_id, gain, &online_phys)
+        };
+        if ok {
+            debug_log::debug(
+                "route",
+                format!("调整分路增益 exe={exe_name} ep={endpoint_id} gain={gain:.2}"),
+            );
+            reconcile_routes_inner(&st, false);
+            schedule_routes_save(&st);
+        }
+        Ok(ok)
+    })
+    .await
+    .map_err(|e| format!("调整分路增益失败：{e}"))?
 }
 
 /// 调整应用在某个特定目标设备上的独立延迟补偿（-100..=100 ms）。
 #[tauri::command]
-fn set_app_target_delay(
+async fn set_app_target_delay(
     state: tauri::State<'_, Arc<AppState>>,
     exe_name: String,
     endpoint_id: String,
     delay_ms: i32,
 ) -> Result<bool, String> {
-    let eps = state.device_cache.lock().unwrap().clone();
-    let online_phys = online_physical_from_eps(&eps);
-    let ok = {
-        let mut mgr = state.app_routes.lock().unwrap();
-        mgr.update_target_delay(&exe_name, &endpoint_id, delay_ms, &online_phys)
-    };
-    if ok {
-        debug_log::debug(
-            "route",
-            format!("调整分路延迟 exe={exe_name} ep={endpoint_id} delay={delay_ms}ms"),
-        );
-        reconcile_routes_inner(&state, false);
-        schedule_routes_save(&state);
-    }
-    Ok(ok)
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let eps = st.device_cache.lock().unwrap().clone();
+        let online_phys = online_physical_from_eps(&eps);
+        let ok = {
+            let mut mgr = st.app_routes.lock().unwrap();
+            mgr.update_target_delay(&exe_name, &endpoint_id, delay_ms, &online_phys)
+        };
+        if ok {
+            debug_log::debug(
+                "route",
+                format!("调整分路延迟 exe={exe_name} ep={endpoint_id} delay={delay_ms}ms"),
+            );
+            reconcile_routes_inner(&st, false);
+            schedule_routes_save(&st);
+        }
+        Ok(ok)
+    })
+    .await
+    .map_err(|e| format!("调整分路延迟失败：{e}"))?
 }
 
 /// 重置单个应用为“跟随系统默认”。
 #[tauri::command]
-fn reset_app_route(
+async fn reset_app_route(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     exe_name: String,
     pid: Option<u32>,
 ) -> Result<bool, String> {
-    let removed = {
-        let mut mgr = state.app_routes.lock().unwrap();
-        let c = mgr.clear_route(&exe_name);
-        mgr.save_to(&app_routing::routes_path())?;
-        c.is_some()
-    };
-    if let Some(p) = pid.filter(|&p| p > 0) {
-        let _ = crate::policy::restore_system_default(p);
-        state.last_applied_bindings.lock().unwrap().insert(p, None);
-    }
-    debug_log::info("route", format!("重置应用路由为跟随默认：exe={exe_name} removed={removed}"));
-    reconcile_routes_inner(&state, false);
-    let _ = app.emit("routes-updated", ());
-    sync_tray_icon(&app);
-    Ok(removed)
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let removed = {
+            let mut mgr = st.app_routes.lock().unwrap();
+            let c = mgr.clear_route(&exe_name);
+            mgr.save_to(&app_routing::routes_path())?;
+            c.is_some()
+        };
+        if let Some(p) = pid.filter(|&p| p > 0) {
+            let _ = crate::policy::restore_system_default(p);
+            st.last_applied_bindings.lock().unwrap().insert(p, None);
+        }
+        debug_log::info("route", format!("重置应用路由为跟随默认：exe={exe_name} removed={removed}"));
+        reconcile_routes_inner(&st, false);
+        let _ = app.emit("routes-updated", ());
+        sync_tray_icon(&app);
+        Ok(removed)
+    })
+    .await
+    .map_err(|e| format!("重置应用路由失败：{e}"))?
 }
 
 /// 清空全部应用的自定义路由偏好并恢复系统默认。
 #[tauri::command]
-fn clear_all_custom_routes(
+async fn clear_all_custom_routes(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<bool, String> {
-    {
-        let mut mgr = state.app_routes.lock().unwrap();
-        mgr.clear_all();
-        mgr.save_to(&app_routing::routes_path())?;
-    }
-    let _ = crate::policy::clear_all_persisted();
-    state.last_applied_bindings.lock().unwrap().clear();
-    debug_log::info("route", "已清空全部应用自定义输出路由并恢复默认");
-    reconcile_routes_inner(&state, false);
-    let _ = app.emit("routes-updated", ());
-    sync_tray_icon(&app);
-    Ok(true)
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        {
+            let mut mgr = st.app_routes.lock().unwrap();
+            mgr.clear_all();
+            mgr.save_to(&app_routing::routes_path())?;
+        }
+        let _ = crate::policy::clear_all_persisted();
+        st.last_applied_bindings.lock().unwrap().clear();
+        debug_log::info("route", "已清空全部应用自定义输出路由并恢复默认");
+        reconcile_routes_inner(&st, false);
+        let _ = app.emit("routes-updated", ());
+        sync_tray_icon(&app);
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("清空应用路由失败：{e}"))?
 }
 
 /// 读取持久化应用全局设置。
@@ -1119,8 +1154,10 @@ fn export_diagnostic_report(state: tauri::State<'_, Arc<AppState>>) -> Result<St
 
 /// 实时查询底层驱动与 UDE 节点健康状态。
 #[tauri::command]
-fn get_driver_health() -> driver_status::DriverHealthDto {
-    driver_status::probe_driver_health()
+async fn get_driver_health() -> Result<driver_status::DriverHealthDto, String> {
+    tauri::async_runtime::spawn_blocking(driver_status::probe_driver_health)
+        .await
+        .map_err(|e| format!("查询驱动状态失败：{e}"))
 }
 
 /// 用系统文件管理器打开调试日志目录。
@@ -1154,35 +1191,42 @@ fn get_matrix_status(state: tauri::State<'_, Arc<AppState>>) -> matrix_engine::M
 
 /// 读取当前进程管理员权限态、开机自启动与计划任务延迟真实状态。
 #[tauri::command]
-fn get_startup_status() -> system_startup::StartupStatusDto {
-    system_startup::get_startup_status()
+async fn get_startup_status() -> Result<system_startup::StartupStatusDto, String> {
+    tauri::async_runtime::spawn_blocking(system_startup::get_startup_status)
+        .await
+        .map_err(|e| format!("读取开机自启状态失败：{e}"))
 }
 
 /// 应用开机自启动、管理员自启（免 UAC）与启动延迟配置，并读回真实系统状态。
 #[tauri::command]
-fn set_startup_config(
+async fn set_startup_config(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     enabled: bool,
     run_as_admin: bool,
     delay_secs: u32,
 ) -> Result<system_startup::StartupStatusDto, String> {
-    let status = system_startup::apply_startup_config(enabled, run_as_admin, delay_secs)?;
-    {
-        let mut cfg = state.settings.lock().unwrap();
-        cfg.startup_delay_secs = status.delay_secs;
-        cfg.sanitize();
-        let _ = app_settings::save_settings_to(&app_settings::settings_path(), &cfg);
-    }
-    debug_log::info(
-        "startup",
-        format!(
-            "更新开机自启配置：enabled={} admin={} delay={}s backend={}",
-            status.autostart_enabled, status.run_as_admin, status.delay_secs, status.backend
-        ),
-    );
-    let _ = app.emit("settings-updated", ());
-    Ok(status)
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<system_startup::StartupStatusDto, String> {
+        let status = system_startup::apply_startup_config(enabled, run_as_admin, delay_secs)?;
+        {
+            let mut cfg = st.settings.lock().unwrap();
+            cfg.startup_delay_secs = status.delay_secs;
+            cfg.sanitize();
+            let _ = app_settings::save_settings_to(&app_settings::settings_path(), &cfg);
+        }
+        debug_log::info(
+            "startup",
+            format!(
+                "更新开机自启配置：enabled={} admin={} delay={}s backend={}",
+                status.autostart_enabled, status.run_as_admin, status.delay_secs, status.backend
+            ),
+        );
+        let _ = app.emit("settings-updated", ());
+        Ok(status)
+    })
+    .await
+    .map_err(|e| format!("保存开机自启配置失败：{e}"))?
 }
 
 /// 请求 UAC 提权以管理员身份重启 Submixr 主程序（允许控制管理员权限应用）。
@@ -1205,29 +1249,34 @@ fn get_hotkey_status(state: tauri::State<'_, Arc<AppState>>) -> hotkeys::HotkeyS
 
 /// 更新并热注册全局静音快捷键，落盘设置并回传真实注册状态。
 #[tauri::command]
-fn set_hotkeys(
+async fn set_hotkeys(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     mic_mute: String,
     out_mute: String,
 ) -> Result<hotkeys::HotkeyStatusDto, String> {
-    let status = state.hotkey_mgr.update_hotkeys(&mic_mute, &out_mute)?;
-    {
-        let mut cfg = state.settings.lock().unwrap();
-        cfg.hotkey_mic_mute = status.mic_mute.clone();
-        cfg.hotkey_out_mute = status.out_mute.clone();
-        cfg.sanitize();
-        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
-    }
-    debug_log::info(
-        "hotkey",
-        format!(
-            "全局快捷键配置：mic={:?}(ok={}), out={:?}(ok={})",
-            status.mic_mute, status.mic_registered, status.out_mute, status.out_registered
-        ),
-    );
-    let _ = app.emit("settings-updated", ());
-    Ok(status)
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<hotkeys::HotkeyStatusDto, String> {
+        let status = st.hotkey_mgr.update_hotkeys(&mic_mute, &out_mute)?;
+        {
+            let mut cfg = st.settings.lock().unwrap();
+            cfg.hotkey_mic_mute = status.mic_mute.clone();
+            cfg.hotkey_out_mute = status.out_mute.clone();
+            cfg.sanitize();
+            app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+        }
+        debug_log::info(
+            "hotkey",
+            format!(
+                "全局快捷键配置：mic={:?}(ok={}), out={:?}(ok={})",
+                status.mic_mute, status.mic_registered, status.out_mute, status.out_registered
+            ),
+        );
+        let _ = app.emit("settings-updated", ());
+        Ok(status)
+    })
+    .await
+    .map_err(|e| format!("保存快捷键配置失败：{e}"))?
 }
 
 /// 枚举系统物理输出设备。
@@ -1623,36 +1672,41 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
     }
 }
 
-/// 列出当前可观测的音频应用（零 WASAPI 枚举，高频轮询安全）。
+/// 列出当前可观测的音频应用（后台线程装配行数据与图标抽取，彻底避免阻塞 UI 主线程）。
 #[tauri::command]
-fn list_apps(state: tauri::State<'_, Arc<AppState>>) -> Vec<AppRow> {
-    let eps = state.device_cache.lock().unwrap().clone();
-    let online_phys = online_physical_from_eps(&eps);
-    let def_id_opt = state.default_render_cache.lock().unwrap().clone();
-    let default_phys = def_id_opt
-        .as_ref()
-        .and_then(|id| online_phys.iter().find(|d| &d.fingerprint.endpoint_id == id))
-        .or_else(|| online_phys.first())
-        .cloned();
+async fn list_apps(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<AppRow>, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let eps = st.device_cache.lock().unwrap().clone();
+        let online_phys = online_physical_from_eps(&eps);
+        let def_id_opt = st.default_render_cache.lock().unwrap().clone();
+        let default_phys = def_id_opt
+            .as_ref()
+            .and_then(|id| online_phys.iter().find(|d| &d.fingerprint.endpoint_id == id))
+            .or_else(|| online_phys.first())
+            .cloned();
 
-    let snap = state.sessions.snapshot();
-    let applied = state.last_applied_bindings.lock().unwrap().clone();
-    let mgr = state.app_routes.lock().unwrap();
+        let snap = st.sessions.snapshot();
+        let applied = st.last_applied_bindings.lock().unwrap().clone();
+        let mgr = st.app_routes.lock().unwrap();
 
-    snap.apps
-        .iter()
-        .map(|a| {
-            let bound = applied.get(&a.pid).cloned().flatten();
-            build_app_row(
-                &state,
-                a,
-                &mgr,
-                &online_phys,
-                default_phys.as_ref(),
-                bound,
-            )
-        })
-        .collect()
+        snap.apps
+            .iter()
+            .map(|a| {
+                let bound = applied.get(&a.pid).cloned().flatten();
+                build_app_row(
+                    &st,
+                    a,
+                    &mgr,
+                    &online_phys,
+                    default_phys.as_ref(),
+                    bound,
+                )
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("读取应用列表失败：{e}"))
 }
 
 /// 设置**端点级**会话音量（只影响"原生那一份"）。
@@ -2046,152 +2100,204 @@ fn report_first_frame(ms: u64, state: tauri::State<'_, Arc<AppState>>) {
 
 /// 列出全部物理输出端点（已屏蔽 Submixr 自有虚拟设备）。
 #[tauri::command]
-fn list_physical_outputs(state: tauri::State<'_, Arc<AppState>>) -> Vec<PhysicalDeviceDto> {
-    let eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
-    *state.device_cache.lock().unwrap() = eps.clone();
-    let def_id = system_audio::get_default_render();
-    let phys_only: Vec<&submixr_audio::EndpointInfo> = eps
-        .iter()
-        .filter(|e| audio_engine::is_target_endpoint(e.name()))
-        .collect();
-    let effective_def = def_id
-        .as_ref()
-        .filter(|id| phys_only.iter().any(|e| &e.device.endpoint_id == *id))
-        .cloned()
-        .or_else(|| phys_only.first().map(|e| e.device.endpoint_id.clone()));
-    *state.default_render_cache.lock().unwrap() = effective_def.clone();
+async fn list_physical_outputs(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Vec<PhysicalDeviceDto>, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+        *st.device_cache.lock().unwrap() = eps.clone();
+        let def_id = system_audio::get_default_render();
+        let phys_only: Vec<&submixr_audio::EndpointInfo> = eps
+            .iter()
+            .filter(|e| audio_engine::is_target_endpoint(e.name()))
+            .collect();
+        let effective_def = def_id
+            .as_ref()
+            .filter(|id| phys_only.iter().any(|e| &e.device.endpoint_id == *id))
+            .cloned()
+            .or_else(|| phys_only.first().map(|e| e.device.endpoint_id.clone()));
+        *st.default_render_cache.lock().unwrap() = effective_def.clone();
 
-    phys_only
-        .into_iter()
-        .map(|e| PhysicalDeviceDto {
-            endpoint_id: e.device.endpoint_id.clone(),
-            friendly_name: e.device.friendly_name.clone(),
-            format: format!("{}", e.mix_format),
-            container_id: e.device.container_id.clone(),
-            is_default: effective_def.as_ref() == Some(&e.device.endpoint_id),
-        })
-        .collect()
+        phys_only
+            .into_iter()
+            .map(|e| PhysicalDeviceDto {
+                endpoint_id: e.device.endpoint_id.clone(),
+                friendly_name: e.device.friendly_name.clone(),
+                format: format!("{}", e.mix_format),
+                container_id: e.device.container_id.clone(),
+                is_default: effective_def.as_ref() == Some(&e.device.endpoint_id),
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("枚举物理输出设备失败：{e}"))
 }
 
 /// 列出全部物理输入端点（麦克风，已屏蔽 Submixr 自有虚拟麦）。
 #[tauri::command]
-fn list_physical_inputs() -> Vec<PhysicalDeviceDto> {
-    let def_id = system_audio::get_default_capture();
-    system_audio::list_capture_devices()
-        .into_iter()
-        .filter(|(_, name)| audio_engine::is_target_endpoint(name))
-        .map(|(id, name)| PhysicalDeviceDto {
-            is_default: def_id.as_ref() == Some(&id),
-            endpoint_id: id,
-            friendly_name: name,
-            format: "48kHz / 16bit".to_string(),
-            container_id: String::new(),
-        })
-        .collect()
+async fn list_physical_inputs() -> Result<Vec<PhysicalDeviceDto>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let def_id = system_audio::get_default_capture();
+        system_audio::list_capture_devices()
+            .into_iter()
+            .filter(|(_, name)| audio_engine::is_target_endpoint(name))
+            .map(|(id, name)| PhysicalDeviceDto {
+                is_default: def_id.as_ref() == Some(&id),
+                endpoint_id: id,
+                friendly_name: name,
+                format: "48kHz / 16bit".to_string(),
+                container_id: String::new(),
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("枚举物理输入设备失败：{e}"))
 }
 
 /// 列出全部活动输出端点（排除自有虚拟设备，防止用户误选回环）。
 #[tauri::command]
-fn list_output_endpoints() -> Vec<EndpointItem> {
-    system_audio::list_render_devices()
-        .into_iter()
-        .filter(|(_, name)| audio_engine::is_target_endpoint(name))
-        .map(|(id, name)| EndpointItem { endpoint_id: id, friendly_name: name })
-        .collect()
+async fn list_output_endpoints() -> Result<Vec<EndpointItem>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        system_audio::list_render_devices()
+            .into_iter()
+            .filter(|(_, name)| audio_engine::is_target_endpoint(name))
+            .map(|(id, name)| EndpointItem {
+                endpoint_id: id,
+                friendly_name: name,
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("枚举输出端点失败：{e}"))
 }
 
 /// 列出全部活动输入端点（麦克风列表，排除自有虚拟麦）。
 #[tauri::command]
-fn list_input_endpoints() -> Vec<EndpointItem> {
-    system_audio::list_capture_devices()
-        .into_iter()
-        .filter(|(_, name)| audio_engine::is_target_endpoint(name))
-        .map(|(id, name)| EndpointItem { endpoint_id: id, friendly_name: name })
-        .collect()
+async fn list_input_endpoints() -> Result<Vec<EndpointItem>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        system_audio::list_capture_devices()
+            .into_iter()
+            .filter(|(_, name)| audio_engine::is_target_endpoint(name))
+            .map(|(id, name)| EndpointItem {
+                endpoint_id: id,
+                friendly_name: name,
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("枚举输入端点失败：{e}"))
 }
 
 /// 读当前系统默认输出设备 ID。
 #[tauri::command]
-fn get_default_output() -> Option<String> {
-    system_audio::get_default_render()
+async fn get_default_output() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(system_audio::get_default_render)
+        .await
+        .map_err(|e| format!("读取系统默认输出失败：{e}"))
 }
 
 /// 读当前系统默认输入设备 ID。
 #[tauri::command]
-fn get_default_input() -> Option<String> {
-    system_audio::get_default_capture()
+async fn get_default_input() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(system_audio::get_default_capture)
+        .await
+        .map_err(|e| format!("读取系统默认输入失败：{e}"))
 }
 
 /// 设置系统默认输出设备，**返回读回值**并触发全量路由协调（更新 Fallback 与 默认归位设备）。
 #[tauri::command]
-fn set_default_output(
+async fn set_default_output(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     endpoint_id: String,
 ) -> Result<String, String> {
-    let actual = system_audio::set_default_render(&endpoint_id)?;
-    if let Ok(muted) = system_audio::get_endpoint_mute(&actual) {
-        state.default_out_muted.store(muted, Ordering::SeqCst);
-    }
-    reconcile_routes_inner(&state, true);
-    let _ = app.emit("routes-updated", ());
-    sync_tray_icon(&app);
-    Ok(actual)
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let actual = system_audio::set_default_render(&endpoint_id)?;
+        if let Ok(muted) = system_audio::get_endpoint_mute(&actual) {
+            st.default_out_muted.store(muted, Ordering::SeqCst);
+        }
+        reconcile_routes_inner(&st, true);
+        let _ = app.emit("routes-updated", ());
+        sync_tray_icon(&app);
+        Ok(actual)
+    })
+    .await
+    .map_err(|e| format!("设置默认输出失败：{e}"))?
 }
 
 /// 设置系统默认输入设备，**返回读回值**。
 #[tauri::command]
-fn set_default_input(endpoint_id: String) -> Result<String, String> {
-    system_audio::set_default_capture(&endpoint_id)
+async fn set_default_input(endpoint_id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || system_audio::set_default_capture(&endpoint_id))
+        .await
+        .map_err(|e| format!("设置默认输入失败：{e}"))?
 }
 
 /// 设置端点主音量（0.0–1.0），**返回读回值**。
-///
-/// # 为什么前端要防抖
-///
-/// 拖动滑块时每帧调用会以 60Hz 频率穿越 COM 边界。前端已做 80ms 防抖。
 #[tauri::command]
-fn set_endpoint_volume(endpoint_id: String, volume: f32) -> Result<f32, String> {
-    system_audio::set_endpoint_volume(&endpoint_id, volume)
+async fn set_endpoint_volume(endpoint_id: String, volume: f32) -> Result<f32, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        system_audio::set_endpoint_volume(&endpoint_id, volume)
+    })
+    .await
+    .map_err(|e| format!("设置设备音量失败：{e}"))?
 }
 
 /// 读端点主音量。
 #[tauri::command]
-fn get_endpoint_volume(endpoint_id: String) -> Result<f32, String> {
-    system_audio::get_endpoint_volume(&endpoint_id)
+async fn get_endpoint_volume(endpoint_id: String) -> Result<f32, String> {
+    tauri::async_runtime::spawn_blocking(move || system_audio::get_endpoint_volume(&endpoint_id))
+        .await
+        .map_err(|e| format!("读取设备音量失败：{e}"))?
 }
 
 /// 设置端点静音，**返回读回值**。
 #[tauri::command]
-fn set_endpoint_mute(
+async fn set_endpoint_mute(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     endpoint_id: String,
     mute: bool,
 ) -> Result<bool, String> {
-    let actual = system_audio::set_endpoint_mute(&endpoint_id, mute)?;
-    if let Some(def_out) = system_audio::get_default_render() {
-        if def_out == endpoint_id {
-            state.default_out_muted.store(actual, Ordering::SeqCst);
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let actual = system_audio::set_endpoint_mute(&endpoint_id, mute)?;
+        if let Some(def_out) = system_audio::get_default_render() {
+            if def_out == endpoint_id {
+                st.default_out_muted.store(actual, Ordering::SeqCst);
+            }
         }
-    }
-    sync_tray_icon(&app);
-    Ok(actual)
+        sync_tray_icon(&app);
+        Ok(actual)
+    })
+    .await
+    .map_err(|e| format!("设置设备静音失败：{e}"))?
 }
 
 /// 读端点静音状态。
 #[tauri::command]
-fn get_endpoint_mute(endpoint_id: String) -> Result<bool, String> {
-    system_audio::get_endpoint_mute(&endpoint_id)
+async fn get_endpoint_mute(endpoint_id: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || system_audio::get_endpoint_mute(&endpoint_id))
+        .await
+        .map_err(|e| format!("读取设备静音失败：{e}"))?
 }
 
 /// 探测系统音频控制能力（UI 据此决定是否灰显）。
 ///
 /// 返回 `(available, reason)` —— 不可用时必须给原因，不能静默。
 #[tauri::command]
-fn probe_system_audio() -> SystemAudioSupport {
-    let (ok, reason) = system_audio::probe_capabilities();
-    SystemAudioSupport { available: ok, reason }
+async fn probe_system_audio() -> Result<SystemAudioSupport, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let (ok, reason) = system_audio::probe_capabilities();
+        SystemAudioSupport {
+            available: ok,
+            reason,
+        }
+    })
+    .await
+    .map_err(|e| format!("探测系统音频能力失败：{e}"))
 }
 
 /// 一个音频端点的最小信息（输出/输入通用）。
@@ -2356,22 +2462,29 @@ fn restart_virtual_audio_blocking(
 }
 
 #[tauri::command]
-fn get_virtual_audio_status(state: tauri::State<'_, Arc<AppState>>) -> VirtualAudioStatusDto {
-    let max_cables = state.settings.lock().map(|s| s.virtual_cable_count).unwrap_or(4);
-    let Ok(g) = state.virt_audio.lock() else {
-        return VirtualAudioStatusDto {
-            status: "unknown".into(),
-            available: false,
-            message: "虚拟音频状态读取失败".into(),
-            detail: Some("virt_audio 状态锁中毒".into()),
-            repairable: false,
-            cable_count: 0,
-            max_cables,
-            dynamic_mode: true,
-            port: 0,
+async fn get_virtual_audio_status(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<VirtualAudioStatusDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let max_cables = st.settings.lock().map(|s| s.virtual_cable_count).unwrap_or(4);
+        let Ok(g) = st.virt_audio.lock() else {
+            return VirtualAudioStatusDto {
+                status: "unknown".into(),
+                available: false,
+                message: "虚拟音频状态读取失败".into(),
+                detail: Some("virt_audio 状态锁中毒".into()),
+                repairable: false,
+                cable_count: 0,
+                max_cables,
+                dynamic_mode: true,
+                port: 0,
+            };
         };
-    };
-    to_virtual_audio_dto(g.as_ref(), max_cables)
+        to_virtual_audio_dto(g.as_ref(), max_cables)
+    })
+    .await
+    .map_err(|e| format!("查询虚拟音频状态失败：{e}"))
 }
 
 /// 异步重试挂载虚拟音频通道，恢复数据面与麦克风降噪链。
@@ -2568,21 +2681,35 @@ fn dsp_params_from(s: &DspSettings) -> audio_engine::DspParams {
 /// 那是为了让用户来回拖滑块时状态连续。
 /// 但**关闭**应该是零开销：`enabled=false` 时整对象不创建。
 #[tauri::command]
-fn set_denoise(
+async fn set_denoise(
     state: tauri::State<'_, Arc<AppState>>,
     enabled: bool,
     mix: u8,
-) -> DspSettingsDto {
-    let out = {
+) -> Result<DspSettingsDto, String> {
+    let (out, toggled) = {
         let mut s = state.dsp.lock().unwrap();
+        let prev_enabled = s.denoise_enabled;
         s.denoise_enabled = enabled;
         s.denoise_mix = mix.min(100);
-        DspSettingsDto::from(&*s)
+        (DspSettingsDto::from(&*s), prev_enabled != enabled)
     };
-    debug_log::info("dsp", format!("设置 AI 降噪：enabled={} mix={}%", out.denoise_enabled, out.denoise_mix));
-    sync_dsp_to_settings(&state);
-    apply_dsp_to_engine(&state);
-    out
+    if toggled {
+        debug_log::info(
+            "dsp",
+            format!("设置 AI 降噪：enabled={} mix={}%", out.denoise_enabled, out.denoise_mix),
+        );
+        let st = Arc::clone(&state);
+        tauri::async_runtime::spawn_blocking(move || {
+            sync_dsp_to_settings(&st);
+            apply_dsp_to_engine(&st);
+        })
+        .await
+        .map_err(|e| format!("应用 AI 降噪开关失败：{e}"))?;
+    } else {
+        debug_log::debug("dsp", format!("调整 AI 降噪强度：mix={}%", out.denoise_mix));
+        schedule_dsp_apply(&state);
+    }
+    Ok(out)
 }
 
 /// 设置高级降噪参数（VAD 语音门控阈值、门控最大衰减）。
@@ -2619,11 +2746,11 @@ fn set_denoise_advanced(
 
 /// 设置 EQ 开关与预放大。
 #[tauri::command]
-fn set_eq_enabled(
+async fn set_eq_enabled(
     state: tauri::State<'_, Arc<AppState>>,
     enabled: bool,
     preamp_db: f32,
-) -> DspSettingsDto {
+) -> Result<DspSettingsDto, String> {
     let out = {
         let mut s = state.dsp.lock().unwrap();
         s.eq_enabled = enabled;
@@ -2631,10 +2758,18 @@ fn set_eq_enabled(
         s.preamp_db = preamp_db.clamp(-20.0, 20.0);
         DspSettingsDto::from(&*s)
     };
-    debug_log::info("dsp", format!("设置 10 段 EQ：enabled={} preamp={:.1}dB", out.eq_enabled, out.preamp_db));
-    sync_dsp_to_settings(&state);
-    apply_dsp_to_engine(&state);
-    out
+    debug_log::info(
+        "dsp",
+        format!("设置 10 段 EQ：enabled={} preamp={:.1}dB", out.eq_enabled, out.preamp_db),
+    );
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_dsp_to_settings(&st);
+        apply_dsp_to_engine(&st);
+    })
+    .await
+    .map_err(|e| format!("应用均衡器设置失败：{e}"))?;
+    Ok(out)
 }
 
 /// 设置某一段的增益（滑块拖动时高频调用）。
@@ -2661,40 +2796,21 @@ fn set_eq_band(
         s.band_gains[index] = gain_db.clamp(-24.0, 24.0);
         DspSettingsDto::from(&*s)
     };
-    // ★ 下发到麦克风链路 —— **但要防抖**
-    //
-    // # 为什么这里不能像其它 setter 一样直接调
-    //
-    // 这个命令在用户**拖动 EQ 滑块时高频触发**（每次 mousemove）。
-    // 而 `apply_dsp_to_engine` 走的是"停掉链路 → 重建线程 + 重新打开 WASAPI 采集"，
-    // 一次约几十毫秒。拖一次滑块触发几十次重建 = 可听见的断续 + 白烧 CPU。
-    //
-    // 做法：记录"最近一次改动时刻"，由一个后台线程在**静默 250ms 后**才真正下发。
-    // 用户松手 250ms 后参数就生效，拖动过程中不重建。
     schedule_dsp_apply(&state);
     debug_log::trace("dsp", format!("调整 EQ 段 #{index} 增益={gain_db:.1}dB"));
     Ok(out)
 }
 
-/// EQ 单段拖动时的去抖：静默 `EQ_DEBOUNCE_MS` 后才真正下发。
-///
-/// 用一个全局的"代次"计数器实现（每来一次请求 +1）：
-/// 后台线程醒来后发现代次又变了，就把自己那次作废，等下一轮。
-/// 这样拖动过程中只有最后那次会真的生效。
+/// DSP 滑块拖动时的防抖循环：持续监测最近代次变化，静默满 `EQ_DEBOUNCE_MS` 后落盘生效，绝不丢尾次更新。
 fn schedule_dsp_apply(state: &Arc<AppState>) {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    /// EQ 单段滑块的去抖时长：拖动停止这么久后才真正重建链路。
-    ///
-    /// 250ms 的依据：人手拖动的自然停顿通常 > 200ms；
-    /// 再短会在慢速拖动时反复重建（约几十毫秒一次，可听见断续）。
     const EQ_DEBOUNCE_MS: u64 = 250;
 
     static GEN: AtomicU64 = AtomicU64::new(0);
     static SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-    let my_gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    // 已经有等待中的线程 → 它醒来会看到代次变了，自己作废；这里直接返回
+    GEN.fetch_add(1, Ordering::SeqCst);
     if SCHEDULED.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -2702,22 +2818,27 @@ fn schedule_dsp_apply(state: &Arc<AppState>) {
     std::thread::Builder::new()
         .name("submixr-dsp-debounce".into())
         .spawn(move || {
-            std::thread::sleep(Duration::from_millis(EQ_DEBOUNCE_MS));
-            // 期间又有新请求 → 让新线程去处理
-            if GEN.load(Ordering::SeqCst) != my_gen {
+            loop {
+                let seen = GEN.load(Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(EQ_DEBOUNCE_MS));
+                if GEN.load(Ordering::SeqCst) != seen {
+                    continue;
+                }
+                sync_dsp_to_settings(&st);
+                apply_dsp_to_engine(&st);
                 SCHEDULED.store(false, Ordering::SeqCst);
-                return;
+                if GEN.load(Ordering::SeqCst) != seen && !SCHEDULED.swap(true, Ordering::SeqCst) {
+                    continue;
+                }
+                break;
             }
-            sync_dsp_to_settings(&st);
-            apply_dsp_to_engine(&st);
-            SCHEDULED.store(false, Ordering::SeqCst);
         })
         .ok();
 }
 
 /// 批量设置全部段的增益（载入预置曲线）。
 #[tauri::command]
-fn set_eq_bands(
+async fn set_eq_bands(
     state: tauri::State<'_, Arc<AppState>>,
     gains: Vec<f32>,
 ) -> Result<DspSettingsDto, String> {
@@ -2736,8 +2857,13 @@ fn set_eq_bands(
         DspSettingsDto::from(&*s)
     };
     debug_log::info("dsp", "批量更新 10 段 EQ 曲线");
-    sync_dsp_to_settings(&state);
-    apply_dsp_to_engine(&state);
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_dsp_to_settings(&st);
+        apply_dsp_to_engine(&st);
+    })
+    .await
+    .map_err(|e| format!("应用均衡器预置失败：{e}"))?;
     Ok(out)
 }
 
@@ -3656,6 +3782,7 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
                     "show" => {
+                        window::anchor_to_last_or_bottom_right(app);
                         window::show_popover(app);
                         sync_tray_icon(app);
                     }
@@ -3693,6 +3820,9 @@ fn main() {
                         let st = app.state::<Arc<AppState>>();
                         match st.wm.state() {
                             PopoverState::Hidden => {
+                                if st.wm.should_ignore_tray_reopen() {
+                                    return;
+                                }
                                 // 先锚定再显示：避免"先在默认位置闪一下再跳过去"
                                 window::anchor_to_tray(app, &rect);
                                 window::show_popover(app);
@@ -3721,14 +3851,16 @@ fn main() {
             }
             sync_tray_icon(&handle);
 
-            // ---- 浮窗 & 工作区窗口初始设置（小浮窗 Acrylic / 可拖动工作区 Mica + Win11 单一原生圆角） ----
+            // ---- 浮窗 & 工作区窗口初始设置（挂载 Win32 无边框样式守卫 + 系统材质 + 单一原生圆角） ----
             let initial_is_dark = !apps_use_light_theme();
             if let Some(w) = app.get_webview_window("popover") {
                 window::lock_resizable(&w);
+                window::install_frameless_chrome_guard(&w, window::WindowRole::Popover);
                 window::install_animation(&w, &wm);
                 let _ = window::apply_window_backdrop(&w, window::BackdropKind::Acrylic, initial_is_dark);
             }
             if let Some(w) = app.get_webview_window("workspace") {
+                window::install_frameless_chrome_guard(&w, window::WindowRole::Workspace);
                 window::install_workspace_animation(&w, &wm);
                 let _ = window::apply_window_backdrop(&w, window::BackdropKind::Mica, initial_is_dark);
             }
@@ -3950,7 +4082,7 @@ fn main() {
                     }
                 }
 
-                // 注入首帧探针（从"host 决定展示"起算，由页面首个 rAF 回报）
+                // 注入首帧探针（只触发一次 rAF 上报即止，避免常驻后形成不受控的 60fps 空转循环）
                 let _ = w.eval(
                     "window.__ffAt=null;\
                      (function(){\
@@ -3962,7 +4094,6 @@ fn main() {
                              if(inv)inv('report_first_frame',{ms:Math.round(performance.now())});\
                            }catch(e){}\
                          }\
-                         requestAnimationFrame(L);\
                        }\
                        requestAnimationFrame(L);\
                      })();"
@@ -4049,9 +4180,37 @@ fn main() {
                 label,
                 event: WindowEvent::CloseRequested { api, .. },
                 ..
+            } if label == "popover" => {
+                api.prevent_close();
+                window::hide_popover(app);
+            }
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::Focused(false),
+                ..
+            } if label == "popover" => {
+                window::handle_popover_blur(app);
+            }
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::CloseRequested { api, .. },
+                ..
             } if label == "workspace" => {
                 api.prevent_close();
                 window::hide_workspace(app);
+            }
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::Resized(_),
+                ..
+            } if label == "workspace" => {
+                if let Some(w) = app.get_webview_window("workspace") {
+                    if w.is_minimized().unwrap_or(false) {
+                        window::suspend_workspace_on_minimize(app);
+                    } else if w.is_visible().unwrap_or(false) {
+                        window::resume_workspace_on_restore(app);
+                    }
+                }
             }
             RunEvent::ExitRequested { .. } => {
                 // 托盘常驻：关窗不退出
@@ -4074,6 +4233,7 @@ fn main() {
 fn auto_run(h: &tauri::AppHandle, mode: &str, verbose: bool) {
     std::thread::sleep(Duration::from_millis(3000));
     let st = h.state::<Arc<AppState>>();
+    st.wm.set_auto_hide_on_blur(false);
 
     match mode {
         // 常驻：保持隐藏 60s，外部采样 CPU/内存

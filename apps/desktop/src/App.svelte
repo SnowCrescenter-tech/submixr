@@ -143,10 +143,8 @@
     border-radius: var(--radius-window);
     border-color: var(--border-default);
     border-top-color: var(--border-highlight);
-    /* 单层液态玻璃，内部卡片与浮层绝不叠加 blur */
+    /* 系统原生 Mica / BlurBehind 承担模糊，前端绝不使用拖垮 GPU 合成的全屏 backdrop-filter */
     background-color: var(--surface-window);
-    backdrop-filter: saturate(var(--saturate-glass)) blur(var(--blur-glass));
-    -webkit-backdrop-filter: saturate(var(--saturate-glass)) blur(var(--blur-glass));
     background-image: radial-gradient(
       120% 90% at 0% 0%,
       var(--window-ambient-glow) 0%,
@@ -166,16 +164,13 @@
     box-shadow: none;
   }
 
-  /* 当系统原生 Mica/Acrylic 材质生效时，取消 WebView2 顶层 CSS 重复全屏模糊，彻底解放拖动与 GPU 合成 */
-  :global(:root[data-native-backdrop="true"]) .app-shell {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+  /* Win10 等无原生 DWM 材质的大工作区使用干净实底，防止背后文字透色发灰且维持拖动满帧 */
+  :global(:root[data-native-backdrop="false"]) .app-shell[data-view="workspace"] {
+    background-color: var(--surface-window-solid);
   }
 
   /* 安装/卸载向导不使用毛玻璃，改用纯净底色搭配简约品牌 SVG 动画背景 */
   .app-shell[data-view="installer"] {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
     background-image: none;
     background-color: var(--installer-bg);
     border-color: var(--installer-border);

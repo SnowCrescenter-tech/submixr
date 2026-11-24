@@ -222,6 +222,15 @@ impl RuleRuntime {
         self.engine.len()
     }
 
+    /// 当前是否仍有未恢复的 Ducking 记录。
+    pub fn active_ducking_count(&self) -> usize {
+        if self.active_duck.lock().map(|g| g.is_some()).unwrap_or(false) {
+            1
+        } else {
+            0
+        }
+    }
+
     /// ★ 启动时检查上次是否留下未恢复的 Ducking（**崩溃兜底**）。
     ///
     /// 返回被恢复的记录（若有）。调用方应把结果打到日志/UI。
@@ -520,6 +529,11 @@ pub fn spawn_runtime(
             // 注意这不是"轮询业务状态"，只是读一个已在内存的快照。
             if last_check.elapsed() >= Duration::from_secs(1) {
                 last_check = Instant::now();
+
+                // 无任何自动化规则且当前无活跃 Ducking 时跳过主动枚举，避免击穿 30s 省电降频
+                if runtime.rule_count() == 0 && runtime.active_ducking_count() == 0 {
+                    continue;
+                }
 
                 // 主动刷新快照：常驻态会话线程 30s 才刷一次，
                 // 而规则需要在秒级响应。这里每秒请求一次刷新

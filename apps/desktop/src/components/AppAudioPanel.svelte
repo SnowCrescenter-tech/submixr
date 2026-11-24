@@ -187,9 +187,41 @@
     return { text: `系统默认 · ${defName}`, tone: "neutral" };
   }
 
+  const volTimers = new Map<number, number>();
+  const pendingVols = new Map<number, number>();
+
+  $effect(() => {
+    return () => {
+      for (const tid of volTimers.values()) {
+        clearTimeout(tid);
+      }
+      volTimers.clear();
+    };
+  });
+
   function onSessionVolChange(app: AppRow, v: number) {
     app.session_volume = v;
-    void api.setSessionVolume(app.hash, v).then(() => onAppMutated());
+    pendingVols.set(app.hash, v);
+    if (volTimers.has(app.hash)) return;
+    const tid = window.setTimeout(() => {
+      volTimers.delete(app.hash);
+      const next = pendingVols.get(app.hash);
+      if (next !== undefined) {
+        void api.setSessionVolume(app.hash, next);
+      }
+    }, 60);
+    volTimers.set(app.hash, tid);
+  }
+
+  function onSessionVolCommit(app: AppRow, v: number) {
+    app.session_volume = v;
+    pendingVols.set(app.hash, v);
+    const tid = volTimers.get(app.hash);
+    if (tid !== undefined) {
+      clearTimeout(tid);
+      volTimers.delete(app.hash);
+    }
+    void api.setSessionVolume(app.hash, v);
   }
 
   function onToggleMute(app: AppRow, e: MouseEvent) {
@@ -516,6 +548,7 @@
                 compact={true}
                 ariaLabel="{app.display_name} 会话音量与响度"
                 onInput={(v) => onSessionVolChange(app, v)}
+                onCommit={(v) => onSessionVolCommit(app, v)}
               />
             </div>
 
@@ -604,6 +637,7 @@
                 compact={true}
                 ariaLabel="{app.display_name} 会话音量与响度"
                 onInput={(v) => onSessionVolChange(app, v)}
+                onCommit={(v) => onSessionVolCommit(app, v)}
               />
             </div>
 

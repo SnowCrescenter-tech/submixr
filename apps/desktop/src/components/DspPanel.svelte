@@ -79,6 +79,25 @@
     }, 600);
   });
 
+  let mixTimer: number | undefined;
+  let pendingMix = 100;
+  let vadTimer: number | undefined;
+  let pendingVad = 0;
+  let attenTimer: number | undefined;
+  let pendingAtten = 24;
+  const bandTimers = new Map<number, number>();
+  const pendingBands = new Map<number, number>();
+
+  $effect(() => {
+    return () => {
+      if (mixTimer !== undefined) clearTimeout(mixTimer);
+      if (vadTimer !== undefined) clearTimeout(vadTimer);
+      if (attenTimer !== undefined) clearTimeout(attenTimer);
+      for (const timer of bandTimers.values()) clearTimeout(timer);
+      bandTimers.clear();
+    };
+  });
+
   async function toggleDenoise(enabled: boolean) {
     if (!settings) return;
     settings = await api.setDenoise(enabled, settings.denoise_mix);
@@ -88,11 +107,21 @@
   function onMixInput(e: Event) {
     const v = Number((e.currentTarget as HTMLInputElement).value);
     if (mixValueEl) mixValueEl.textContent = `${v}%`;
-    void api.setDenoise(settings?.denoise_enabled ?? false, v);
+    pendingMix = v;
+    if (mixTimer !== undefined) return;
+    mixTimer = window.setTimeout(() => {
+      mixTimer = undefined;
+      void api.setDenoise(settings?.denoise_enabled ?? false, pendingMix);
+    }, 80);
   }
 
   async function onMixChange(e: Event) {
     const v = Number((e.currentTarget as HTMLInputElement).value);
+    pendingMix = v;
+    if (mixTimer !== undefined) {
+      clearTimeout(mixTimer);
+      mixTimer = undefined;
+    }
     settings = await api.setDenoise(settings?.denoise_enabled ?? false, v);
   }
 
@@ -100,26 +129,46 @@
     if (!settings) return;
     const v = Number((e.currentTarget as HTMLInputElement).value);
     if (vadValueEl) vadValueEl.textContent = v <= 0.001 ? "关闭" : `${Math.round(v * 100)}%`;
-    void api.setDenoiseAdvanced(v, settings.max_attenuation_db);
+    pendingVad = v;
+    if (vadTimer !== undefined) return;
+    vadTimer = window.setTimeout(() => {
+      vadTimer = undefined;
+      if (!settings) return;
+      void api.setDenoiseAdvanced(pendingVad, settings.max_attenuation_db);
+    }, 80);
   }
 
   async function onVadChange(e: Event) {
-    if (!settings) return;
     const v = Number((e.currentTarget as HTMLInputElement).value);
-    settings = await api.setDenoiseAdvanced(v, settings.max_attenuation_db);
+    pendingVad = v;
+    if (vadTimer !== undefined) {
+      clearTimeout(vadTimer);
+      vadTimer = undefined;
+    }
+    settings = await api.setDenoiseAdvanced(v, settings?.max_attenuation_db ?? 24);
   }
 
   function onAttenInput(e: Event) {
     if (!settings) return;
     const v = Number((e.currentTarget as HTMLInputElement).value);
     if (attenValueEl) attenValueEl.textContent = `${v.toFixed(0)} dB`;
-    void api.setDenoiseAdvanced(settings.vad_threshold, v);
+    pendingAtten = v;
+    if (attenTimer !== undefined) return;
+    attenTimer = window.setTimeout(() => {
+      attenTimer = undefined;
+      if (!settings) return;
+      void api.setDenoiseAdvanced(settings.vad_threshold, pendingAtten);
+    }, 80);
   }
 
   async function onAttenChange(e: Event) {
-    if (!settings) return;
     const v = Number((e.currentTarget as HTMLInputElement).value);
-    settings = await api.setDenoiseAdvanced(settings.vad_threshold, v);
+    pendingAtten = v;
+    if (attenTimer !== undefined) {
+      clearTimeout(attenTimer);
+      attenTimer = undefined;
+    }
+    settings = await api.setDenoiseAdvanced(settings?.vad_threshold ?? 0, v);
   }
 
   async function toggleEq(enabled: boolean) {
@@ -131,11 +180,26 @@
     const v = Number((e.currentTarget as HTMLInputElement).value);
     const lbl = bandValueEls[index];
     if (lbl) lbl.textContent = `${v > 0 ? "+" : ""}${v.toFixed(0)}`;
-    void api.setEqBand(index, v);
+    pendingBands.set(index, v);
+    if (bandTimers.has(index)) return;
+    const tid = window.setTimeout(() => {
+      bandTimers.delete(index);
+      const next = pendingBands.get(index);
+      if (next !== undefined) {
+        void api.setEqBand(index, next);
+      }
+    }, 80);
+    bandTimers.set(index, tid);
   }
 
   async function onBandChange(index: number, e: Event) {
     const v = Number((e.currentTarget as HTMLInputElement).value);
+    pendingBands.set(index, v);
+    const prevTimer = bandTimers.get(index);
+    if (prevTimer !== undefined) {
+      clearTimeout(prevTimer);
+      bandTimers.delete(index);
+    }
     settings = await api.setEqBand(index, v);
   }
 

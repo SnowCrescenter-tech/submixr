@@ -9,6 +9,7 @@
    * 4. 底部主导航：左「设置」| 右「多媒体控制」
    */
   import { onMount, tick } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
   import { api, BROWSER_MOCK } from "../lib/api";
   import type {
     PhysicalDevice,
@@ -16,7 +17,7 @@
     MicChainStatus,
     MatrixStatus,
   } from "../lib/api";
-  import { gatedInterval } from "../lib/ticker";
+  import { gatedInterval, onVisibilityChange, visible } from "../lib/ticker";
   import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
   import MeterSlider from "./MeterSlider.svelte";
   import Onboarding from "./Onboarding.svelte";
@@ -119,7 +120,10 @@
     };
   });
 
-  async function syncPopoverHeight() {
+  let heightSyncTimer: number | undefined;
+  let lastSentHeight = 0;
+
+  async function flushPopoverHeight() {
     await tick();
     if (!rootPanelEl || BROWSER_MOCK) return;
     let needed = 380;
@@ -135,18 +139,59 @@
       needed = Math.ceil(h);
     }
     const target = Math.max(280, Math.min(560, needed));
+    if (Math.abs(target - lastSentHeight) < 1) return;
+    lastSentHeight = target;
     void api.setPopoverHeight(target);
+  }
+
+  function syncPopoverHeight() {
+    if (BROWSER_MOCK) return;
+    clearTimeout(heightSyncTimer);
+    heightSyncTimer = window.setTimeout(() => {
+      void flushPopoverHeight();
+    }, 60);
   }
 
   onMount(() => {
     if (BROWSER_MOCK) return;
     const ro = new ResizeObserver(() => {
-      void syncPopoverHeight();
+      syncPopoverHeight();
     });
     if (contentEl) ro.observe(contentEl);
     if (headerEl) ro.observe(headerEl);
     if (footerEl) ro.observe(footerEl);
-    return () => ro.disconnect();
+
+    let dirtyRefresh = false;
+    let unlistenRoutes: (() => void) | undefined;
+    listen("routes-updated", () => {
+      if (!visible()) {
+        dirtyRefresh = true;
+        return;
+      }
+      void refreshAll();
+    })
+      .then((fn) => {
+        unlistenRoutes = fn;
+      })
+      .catch(() => {});
+
+    const offVis = onVisibilityChange((v) => {
+      if (v && dirtyRefresh) {
+        dirtyRefresh = false;
+        void refreshAll();
+      } else if (v) {
+        syncPopoverHeight();
+      }
+    });
+
+    return () => {
+      ro.disconnect();
+      clearTimeout(heightSyncTimer);
+      clearTimeout(outVolTimer);
+      clearTimeout(inVolTimer);
+      offVis();
+      unlistenRoutes?.();
+    };
   });
 
   async function refreshAll() {

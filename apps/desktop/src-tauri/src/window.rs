@@ -24,8 +24,9 @@
 //!
 //! DWM 透明窗口在自由缩放时会闪烁。因此 `resizable: false` + 代码控制两档定宽。
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows_core::Interface;
@@ -73,6 +74,9 @@ pub struct WindowManager {
     workspace_positioned: AtomicBool,
     pending_workspace_tab: Mutex<String>,
     last_tray_rect: Mutex<Option<(i32, i32, i32, i32)>>,
+    auto_hide_on_blur: AtomicBool,
+    last_popover_show_at: Mutex<Option<Instant>>,
+    last_blur_hide_at: Mutex<Option<Instant>>,
 }
 
 impl WindowManager {
@@ -89,7 +93,29 @@ impl WindowManager {
             workspace_positioned: AtomicBool::new(false),
             pending_workspace_tab: Mutex::new("apps".to_string()),
             last_tray_rect: Mutex::new(None),
+            auto_hide_on_blur: AtomicBool::new(true),
+            last_popover_show_at: Mutex::new(None),
+            last_blur_hide_at: Mutex::new(None),
         }
+    }
+
+    /// 设置托盘浮窗失去焦点时是否自动隐藏（自动化验收/截图模式需关闭）。
+    pub fn set_auto_hide_on_blur(&self, enabled: bool) {
+        self.auto_hide_on_blur.store(enabled, Ordering::SeqCst);
+    }
+
+    /// 判断是否刚因失焦而自动收起托盘（260ms 内避免点击托盘图标时重复弹出）。
+    pub fn should_ignore_tray_reopen(&self) -> bool {
+        if let Ok(mut guard) = self.last_blur_hide_at.lock() {
+            if let Some(t) = *guard {
+                if t.elapsed() < Duration::from_millis(260) {
+                    *guard = None;
+                    return true;
+                }
+            }
+            *guard = None;
+        }
+        false
     }
 
     /// 记录最近请求打开的工作区页签（供工作窗冷启动挂载后主动拉取，避免 eval 丢事件）。
@@ -202,20 +228,15 @@ function () {
 }
 "#;
 
-/// 安装动画循环（幂等）。
+/// 安装动画循环（幂等，直接在 JS 侧按 `__submixr_anim` 去重）。
 pub fn install_animation(w: &WebviewWindow, wm: &Arc<WindowManager>) {
-    if wm.anim_installed.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    // 用 IIFE 包裹，避免 eval 顶层 return 在不同 WebView2 版本上行为不一致
+    wm.anim_installed.store(true, Ordering::SeqCst);
     let _ = w.eval(format!("(function(){{ {} }})();", ANIM_JS));
 }
 
-/// 为独立工作窗口安装受控动画循环（幂等）。
+/// 为独立工作窗口安装受控动画循环（幂等，直接在 JS 侧按 `__submixr_anim` 去重）。
 pub fn install_workspace_animation(w: &WebviewWindow, wm: &Arc<WindowManager>) {
-    if wm.workspace_anim_installed.swap(true, Ordering::SeqCst) {
-        return;
-    }
+    wm.workspace_anim_installed.store(true, Ordering::SeqCst);
     let _ = w.eval(format!("(function(){{ {} }})();", ANIM_JS));
 }
 
@@ -235,7 +256,7 @@ const SET_VISIBLE_JS: &str = "\
 pub fn resume_animation(w: &WebviewWindow) {
     let _ = w.eval(format!(
         "window.__run = true; \
-         if (window.__submixr_anim) {{ requestAnimationFrame(window.__tickRef); }} \
+         if (window.__submixr_anim && window.__tickRef) {{ requestAnimationFrame(window.__tickRef); }} \
          {} (true);",
         SET_VISIBLE_JS
     ));
@@ -249,66 +270,89 @@ pub fn pause_animation(w: &WebviewWindow) {
     ));
 }
 
+/// 统一挂起 WebView2：停前端 rAF/定时器 + 隐藏合成器 + 降内存至 Low。
+fn suspend_webview(w: &WebviewWindow) {
+    pause_animation(w);
+    let _ = w.with_webview(|pw| {
+        #[cfg(windows)]
+        {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            };
+            let r = unsafe { pw.controller().SetIsVisible(false) };
+            if r.is_err() {
+                crate::debug_log::warn("wv2", format!("controller.SetIsVisible(false) 失败：{r:?}"));
+            }
+            if let Ok(core) = unsafe { pw.controller().CoreWebView2() } {
+                if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
+                    let _ = unsafe {
+                        v19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
+                    };
+                }
+            }
+        }
+    });
+}
+
+/// 统一唤醒 WebView2：先恢复 Normal 内存档位（杜绝隐藏后永久被激进回收导致卡顿）再显示合成器并重启 rAF。
+fn resume_webview(w: &WebviewWindow) {
+    let _ = w.with_webview(|pw| {
+        #[cfg(windows)]
+        {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            if let Ok(core) = unsafe { pw.controller().CoreWebView2() } {
+                if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
+                    let _ = unsafe {
+                        v19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL)
+                    };
+                }
+            }
+            let _ = unsafe { pw.controller().SetIsVisible(true) };
+        }
+    });
+    resume_animation(w);
+}
+
 // ---------------------------------------------------------------------------
 // 显示 / 隐藏
 // ---------------------------------------------------------------------------
 
 /// 隐藏浮窗。
-///
-/// # 三步缺一不可（本里程碑实测出来的）
-///
-/// 1. **停前端 rAF**（`__run=false`）—— 省掉绘制逻辑
-/// 2. **停前端所有定时器/IPC 轮询**（`__visible=false`）
-/// 3. **`controller.SetIsVisible(false)`** —— 让 WebView2 自己的合成器停下来
-///
-/// 第 3 步是最隐蔽的：仅 `Window::hide()` 时，Win32 窗口虽然不可见，
-/// 但 WebView2 的 `ICoreWebView2Controller` 可见性仍为 true，
-/// **合成器会持续工作**。实测（45s 采样，本机）：
-///
-/// | 做法 | 常驻 CPU（单核） |
-/// |---|---|
-/// | 不 show 过（纯底座） | **0.069%** |
-/// | show 过后仅 `Window::hide()`（旧实现） | **5.35% ~ 7.15%** |
-/// | 加 `SetIsVisible(false)` | 见报告实测 |
-///
-/// 分量表也解释了为什么 exp9 只有 0.078%：那次窗口自始至终没 show 过。
 pub fn hide_popover(app: &tauri::AppHandle) {
     let wm = app.state::<Arc<crate::AppState>>().wm.clone();
     let Some(w) = app.get_webview_window("popover") else {
         return;
     };
 
-    // ① ② 停前端一切活动
-    pause_animation(&w);
-    // ③ 停 WebView2 合成器 + 内存档位降到 Low
-    let _ = w.with_webview(|pw| {
-        use webview2_com::Microsoft::Web::WebView2::Win32::{
-            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-        };
-        let r = unsafe { pw.controller().SetIsVisible(false) };
-        if r.is_err() {
-            eprintln!("[wv2] controller.SetIsVisible(false) 失败：{r:?}");
-            crate::debug_log::warn("wv2", format!("controller.SetIsVisible(false) 失败：{r:?}"));
-        }
-        // 接口不在 controller 上：必须 controller.CoreWebView2() 再 cast
-        // （exp9 踩过的坑，见 内部文档 §5）
-        if let Ok(core) = unsafe { pw.controller().CoreWebView2() } {
-            if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
-                let _ = unsafe {
-                    v19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
-                };
-            }
-        }
-    });
-    // ④ 隐藏 Win32 窗口
+    suspend_webview(&w);
     let _ = w.hide();
 
     *wm.state.lock().unwrap() = PopoverState::Hidden;
 
-    // ⑤ 仅当工作窗口也隐藏时才将后台会话线程降频
     if !wm.any_visible() {
         app.state::<Arc<crate::AppState>>().sessions.set_fast_poll(false);
     }
+}
+
+/// 托盘失焦自动收起（附带 200ms 刚弹出保护与自动化禁用开关）。
+pub fn handle_popover_blur(app: &tauri::AppHandle) {
+    let wm = app.state::<Arc<crate::AppState>>().wm.clone();
+    if !wm.auto_hide_on_blur.load(Ordering::Acquire) || wm.state() == PopoverState::Hidden {
+        return;
+    }
+    if let Ok(guard) = wm.last_popover_show_at.lock() {
+        if let Some(shown_at) = *guard {
+            if shown_at.elapsed() < Duration::from_millis(200) {
+                return;
+            }
+        }
+    }
+    if let Ok(mut guard) = wm.last_blur_hide_at.lock() {
+        *guard = Some(Instant::now());
+    }
+    hide_popover(app);
 }
 
 /// 显示浮窗（热窗路径）。返回 `show()` 调用耗时 —— PRD 要求 < 1ms。
@@ -318,16 +362,16 @@ pub fn show_popover(app: &tauri::AppHandle) -> Duration {
         return Duration::ZERO;
     };
 
+    if let Ok(mut guard) = wm.last_popover_show_at.lock() {
+        *guard = Some(Instant::now());
+    }
+
     let t0 = Instant::now();
     let _ = w.show();
     let _ = w.set_focus();
     let elapsed = t0.elapsed();
 
-    // 恢复 WebView2 可见性（与 hide_popover 的 SetIsVisible(false) 配对）
-    let _ = w.with_webview(|pw| {
-        let _ = unsafe { pw.controller().SetIsVisible(true) };
-    });
-    resume_animation(&w);
+    resume_webview(&w);
 
     // 会话线程升频（隐藏 10s → 可见 2s）
     app.state::<Arc<crate::AppState>>().sessions.set_fast_poll(true);
@@ -495,7 +539,7 @@ pub fn anchor_to_tray(app: &tauri::AppHandle, tray_rect: &tauri::Rect) {
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
-/// 动态调整托盘浮窗高度（并按已缓存的托盘矩形重锚定底边，绝不越界工作区顶部）。
+/// 动态调整托盘浮窗高度（仅当高度变化 >= 1px 时重设尺寸与托盘锚定位置，消除无效抖动）。
 pub fn set_popover_height(app: &tauri::AppHandle, logical_h: f64) {
     let Some(w) = app.get_webview_window("popover") else {
         return;
@@ -508,9 +552,10 @@ pub fn set_popover_height(app: &tauri::AppHandle, logical_h: f64) {
     };
     let clamped_h = logical_h.clamp(240.0, max_logical_h);
     let (lw, cur_h) = logical_size(&w);
-    if (cur_h - clamped_h).abs() >= 1.0 {
-        let _ = w.set_size(tauri::LogicalSize::new(lw, clamped_h));
+    if (cur_h - clamped_h).abs() < 1.0 {
+        return;
     }
+    let _ = w.set_size(tauri::LogicalSize::new(lw, clamped_h));
 
     let cached_rect = app
         .state::<Arc<crate::AppState>>()
@@ -525,6 +570,34 @@ pub fn set_popover_height(app: &tauri::AppHandle, logical_h: f64) {
         let (x, y) = compute_anchored_position(tx, ty, tw, pw, ph, wa);
         let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     }
+}
+
+/// 若已记录托盘位置则按上次托盘锚定，否则贴齐当前显示器工作区右下角（供托盘右键菜单唤起使用）。
+pub fn anchor_to_last_or_bottom_right(app: &tauri::AppHandle) {
+    let Some(w) = app.get_webview_window("popover") else {
+        return;
+    };
+    let cached_rect = app
+        .state::<Arc<crate::AppState>>()
+        .wm
+        .last_tray_rect
+        .lock()
+        .ok()
+        .and_then(|g| *g);
+    let scale = w.scale_factor().unwrap_or(1.0);
+    let (lw, lh) = logical_size(&w);
+    let pw = (lw * scale).round() as i32;
+    let ph = (lh * scale).round() as i32;
+    let wa = work_area_tuple(&w);
+    let (x, y) = if let Some((tx, ty, tw, _th)) = cached_rect {
+        compute_anchored_position(tx, ty, tw, pw, ph, wa)
+    } else if let Some((left, top, right, bottom)) = wa {
+        let margin = (12.0 * scale).round() as i32;
+        ((right - pw - margin).max(left), (bottom - ph - margin).max(top))
+    } else {
+        return;
+    };
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
 /// 打开并激活独立工作窗口（`tab`: `"apps"` | `"settings"`），自动检测屏幕工作区避免越界溢出。
@@ -590,10 +663,7 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     let _ = w.unminimize();
     let _ = w.show();
     let _ = w.set_focus();
-    let _ = w.with_webview(|pw| {
-        let _ = unsafe { pw.controller().SetIsVisible(true) };
-    });
-    resume_animation(&w);
+    resume_webview(&w);
 
     let _ = app.emit_to("workspace", "workspace-tab", safe_tab);
     let _ = w.eval(format!(
@@ -605,7 +675,9 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     st.sessions.set_fast_poll(true);
 
     // 切入宽工作区时顺滑收起托盘浮窗，防止两窗堆叠遮挡
-    hide_popover(app);
+    if wm.state() != PopoverState::Hidden {
+        hide_popover(app);
+    }
 }
 
 /// 隐藏独立工作窗口并挂起 WebView2 合成与动画。
@@ -617,26 +689,41 @@ pub fn hide_workspace(app: &tauri::AppHandle) {
         return;
     };
 
-    pause_animation(&w);
-    let _ = w.with_webview(|pw| {
-        use webview2_com::Microsoft::Web::WebView2::Win32::{
-            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-        };
-        let _ = unsafe { pw.controller().SetIsVisible(false) };
-        if let Ok(core) = unsafe { pw.controller().CoreWebView2() } {
-            if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
-                let _ = unsafe {
-                    v19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
-                };
-            }
-        }
-    });
+    suspend_webview(&w);
     let _ = w.hide();
 
     wm.workspace_visible.store(false, Ordering::SeqCst);
     if !wm.any_visible() {
         st.sessions.set_fast_poll(false);
     }
+}
+
+/// 工作窗最小化到任务栏时同步挂起 WebView2（保留任务栏图标，不调 `hide()`）。
+pub fn suspend_workspace_on_minimize(app: &tauri::AppHandle) {
+    let st = app.state::<Arc<crate::AppState>>();
+    let wm = st.wm.clone();
+    if !wm.workspace_visible.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(w) = app.get_webview_window("workspace") {
+        suspend_webview(&w);
+    }
+    if !wm.any_visible() {
+        st.sessions.set_fast_poll(false);
+    }
+}
+
+/// 工作窗从最小化恢复时唤醒 WebView2 并重启轮询与 rAF。
+pub fn resume_workspace_on_restore(app: &tauri::AppHandle) {
+    let st = app.state::<Arc<crate::AppState>>();
+    let wm = st.wm.clone();
+    if wm.workspace_visible.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(w) = app.get_webview_window("workspace") {
+        resume_webview(&w);
+    }
+    st.sessions.set_fast_poll(true);
 }
 
 /// 最小化独立工作窗口。
@@ -739,8 +826,172 @@ pub enum BackdropKind {
     None,
     /// Win11 原生云母 Mica（仅采样桌面壁纸，适合可拖动大窗且拖动满帧不卡顿）
     Mica,
-    /// 亚克力实时高斯模糊（适合紧凑固定托盘浮窗，不拖动时零卡顿）
+    /// 亚克力/轻量高斯模糊（适合紧凑固定托盘浮窗，不拖动时零卡顿）
     Acrylic,
+}
+
+/// 无边框窗口角色（用于决定不同 Windows 版本下应强行剥离的 Win32 原生标题栏/菜单样式位）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowRole {
+    /// 托盘紧凑弹出面板（固定不可缩放）
+    Popover,
+    /// 独立可调节大小工作区（Win10 去 `WS_CAPTION|WS_SYSMENU` 保留缩放与最小化；Win11 保留支持 Mica/Snap）
+    Workspace,
+    /// 自制安装与卸载向导窗口
+    Installer,
+}
+
+const WS_CAPTION_BIT: u32 = 0x00C0_0000;
+const WS_SYSMENU_BIT: u32 = 0x0008_0000;
+const WS_THICKFRAME_BIT: u32 = 0x0004_0000;
+const WS_MINIMIZEBOX_BIT: u32 = 0x0002_0000;
+const WS_MAXIMIZEBOX_BIT: u32 = 0x0001_0000;
+
+#[cfg(windows)]
+const _: () = {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+    };
+    assert!(WS_CAPTION_BIT == WS_CAPTION.0);
+    assert!(WS_SYSMENU_BIT == WS_SYSMENU.0);
+    assert!(WS_THICKFRAME_BIT == WS_THICKFRAME.0);
+    assert!(WS_MINIMIZEBOX_BIT == WS_MINIMIZEBOX.0);
+    assert!(WS_MAXIMIZEBOX_BIT == WS_MAXIMIZEBOX.0);
+};
+
+/// 纯策略函数：根据真实 OS Build 与窗口角色计算必须从 `GWL_STYLE` 剥离并封锁的样式掩码。
+///
+/// 在 Win10（`< 22000`）上彻底剥离 `tao` 默认保留的 `WS_CAPTION | WS_SYSMENU`，
+/// 从根源阻止系统 DWM 在透明无边框窗右上角绘制原生 `×` / `— □ ×` 按钮或重影。
+#[must_use]
+pub const fn frameless_strip_style_mask(build: u32, role: WindowRole) -> u32 {
+    if build < 22_000 {
+        match role {
+            WindowRole::Popover => {
+                WS_CAPTION_BIT
+                    | WS_SYSMENU_BIT
+                    | WS_MINIMIZEBOX_BIT
+                    | WS_MAXIMIZEBOX_BIT
+                    | WS_THICKFRAME_BIT
+            }
+            WindowRole::Workspace => WS_CAPTION_BIT | WS_SYSMENU_BIT | WS_MAXIMIZEBOX_BIT,
+            WindowRole::Installer => {
+                WS_CAPTION_BIT | WS_SYSMENU_BIT | WS_MAXIMIZEBOX_BIT | WS_THICKFRAME_BIT
+            }
+        }
+    } else {
+        match role {
+            WindowRole::Popover => {
+                WS_CAPTION_BIT
+                    | WS_SYSMENU_BIT
+                    | WS_MINIMIZEBOX_BIT
+                    | WS_MAXIMIZEBOX_BIT
+                    | WS_THICKFRAME_BIT
+            }
+            WindowRole::Installer => {
+                WS_CAPTION_BIT | WS_SYSMENU_BIT | WS_MAXIMIZEBOX_BIT | WS_THICKFRAME_BIT
+            }
+            // Win11 独立大窗保留 `WS_CAPTION` 以便系统完整呈现 Mica、8px 原生圆角与 Snap 贴靠；
+            // 由子类 `WM_NCPAINT`/`WM_NCACTIVATE` 阻止非客户区涂绘。
+            WindowRole::Workspace => 0,
+        }
+    }
+}
+
+#[cfg(windows)]
+const FRAMELESS_SUBCLASS_ID: usize = 0x5355_424D;
+
+#[cfg(windows)]
+unsafe extern "system" fn frameless_subclass_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    umsg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    uidsubclass: usize,
+    dwrefdata: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::{LPARAM, LRESULT};
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, STYLESTRUCT, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING,
+    };
+
+    match umsg {
+        WM_STYLECHANGING => {
+            if (wparam.0 as isize) == (GWL_STYLE.0 as isize) && dwrefdata != 0 && lparam.0 != 0 {
+                let ss = &mut *(lparam.0 as *mut STYLESTRUCT);
+                ss.styleNew &= !(dwrefdata as u32);
+            }
+            DefSubclassProc(hwnd, umsg, wparam, lparam)
+        }
+        WM_NCPAINT => LRESULT(0),
+        WM_NCACTIVATE => DefSubclassProc(hwnd, WM_NCACTIVATE, wparam, LPARAM(-1)),
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(hwnd, Some(frameless_subclass_proc), uidsubclass);
+            DefSubclassProc(hwnd, umsg, wparam, lparam)
+        }
+        _ => DefSubclassProc(hwnd, umsg, wparam, lparam),
+    }
+}
+
+/// 为无边框窗口安装 Win32 子类守卫并立刻剥离残留 `WS_CAPTION` / `WS_SYSMENU`。
+///
+/// 幂等安全：多次调用仅刷新同一 `FRAMELESS_SUBCLASS_ID` 的掩码数据。
+pub fn install_frameless_chrome_guard(w: &WebviewWindow, role: WindowRole) {
+    let build = windows_build_number();
+    let strip_mask = frameless_strip_style_mask(build, role);
+
+    #[cfg(windows)]
+    if let Ok(hwnd) = w.hwnd() {
+        use windows::Win32::UI::Shell::SetWindowSubclass;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+
+        unsafe {
+            let ok = SetWindowSubclass(
+                hwnd,
+                Some(frameless_subclass_proc),
+                FRAMELESS_SUBCLASS_ID,
+                strip_mask as usize,
+            );
+            if !ok.as_bool() {
+                crate::debug_log::warn(
+                    "dwm",
+                    format!("安装无边框子类守卫失败：窗口={} role={role:?}", w.label()),
+                );
+            }
+            if strip_mask != 0 {
+                let cur = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                let next = cur & !((strip_mask as u32) as isize);
+                if next != cur {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, next);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOZORDER
+                            | SWP_NOACTIVATE
+                            | SWP_FRAMECHANGED,
+                    );
+                }
+            }
+        }
+        crate::debug_log::debug(
+            "dwm",
+            format!(
+                "已挂载无边框样式守卫：窗口={} os_build={} role={role:?} strip=0x{strip_mask:08X}",
+                w.label(),
+                build
+            ),
+        );
+    }
 }
 
 /// 窗口原生装饰与材质状态（透传给前端决定是否让位 Win11 单一原生圆角并关闭重复 CSS 模糊）。
@@ -750,7 +1001,7 @@ pub struct WindowFrameInfoDto {
     pub native_rounded: bool,
     /// 是否已开启系统 DWM 原生材质模糊（开启后前端可关闭重复的 `backdrop-filter` 释放 GPU）
     pub native_backdrop: bool,
-    /// 当前材质策略标识：`"win11_mica"` | `"win11_acrylic"` | `"win10_acrylic"` | `"solid_round"` | `"solid"`
+    /// 当前材质策略标识：`"win11_mica"` | `"win11_acrylic"` | `"win10_blur"` | `"solid_round"` | `"solid"`
     pub backdrop: String,
     /// 检测到的真实 Windows Build 号（如 22631 / 26100）
     pub os_build: u32,
@@ -779,7 +1030,7 @@ pub fn resolve_backdrop_strategy(build: u32, kind: BackdropKind) -> (&'static st
             if build >= 22_621 {
                 ("win11_acrylic", true, true)
             } else if build >= 17_763 {
-                ("win10_acrylic", native_rounded, true)
+                ("win10_blur", native_rounded, true)
             } else if native_rounded {
                 ("solid_round", true, false)
             } else {
@@ -851,9 +1102,9 @@ pub fn current_frame_info(kind: BackdropKind) -> WindowFrameInfoDto {
     }
 }
 
-/// Windows 10/11 旧版降级路径：通过 `user32!SetWindowCompositionAttribute` 应用系统 Acrylic 模糊。
+/// Windows 10/11 旧版降级路径：使用单 pass 轻量 `ACCENT_ENABLE_BLURBEHIND`（避免 Win10 Acrylic state 4 拖垮 DWM 合成）。
 #[cfg(windows)]
-fn apply_legacy_acrylic(hwnd: windows::Win32::Foundation::HWND, is_dark: bool) -> bool {
+fn apply_legacy_blur_behind(hwnd: windows::Win32::Foundation::HWND) -> bool {
     use std::ffi::c_void;
     use windows::core::{s, w};
     use windows::Win32::Foundation::HWND;
@@ -880,7 +1131,7 @@ fn apply_legacy_acrylic(hwnd: windows::Win32::Foundation::HWND, is_dark: bool) -
         unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
 
     const WCA_ACCENT_POLICY: u32 = 19;
-    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+    const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
 
     unsafe {
         let Ok(user32) = LoadLibraryExW(w!("user32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
@@ -891,11 +1142,10 @@ fn apply_legacy_acrylic(hwnd: windows::Win32::Foundation::HWND, is_dark: bool) -
             return false;
         };
         let func: SetWindowCompositionAttribFn = std::mem::transmute(sym);
-        // AA BB GG RR（小端 ABGR）：极淡 1% 着色让底层桌面高斯模糊生效，精确色彩与透明度交由 WebView2 CSS 控制
         let mut policy = AccentPolicy {
-            accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+            accent_state: ACCENT_ENABLE_BLURBEHIND,
             accent_flags: 2,
-            gradient_color: if is_dark { 0x0212_0D0D } else { 0x02F5_F3F1 },
+            gradient_color: 0,
             animation_id: 0,
         };
         let mut data = WindowCompositionAttribData {
@@ -907,7 +1157,15 @@ fn apply_legacy_acrylic(hwnd: windows::Win32::Foundation::HWND, is_dark: bool) -
     }
 }
 
-/// 为指定窗口配置原生 DWM 材质（Mica / Acrylic）与 Windows 11 单一原生圆角（消除 CSS 与 DWM 双圆角及拖动卡顿）。
+#[cfg(windows)]
+fn backdrop_cache(
+) -> &'static Mutex<HashMap<isize, (BackdropKind, bool, WindowFrameInfoDto)>> {
+    static CACHE: OnceLock<Mutex<HashMap<isize, (BackdropKind, bool, WindowFrameInfoDto)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 为指定窗口配置原生 DWM 材质（Mica / Acrylic / 轻量 BlurBehind）与 Windows 11 单一原生圆角（内置 HWND 级去重，杜绝重复重刷）。
 pub fn apply_window_backdrop(
     w: &WebviewWindow,
     kind: BackdropKind,
@@ -920,6 +1178,15 @@ pub fn apply_window_backdrop(
 
     #[cfg(windows)]
     if let Ok(hwnd) = w.hwnd() {
+        let hwnd_key = hwnd.0 as isize;
+        if let Ok(guard) = backdrop_cache().lock() {
+            if let Some((prev_kind, prev_dark, prev_dto)) = guard.get(&hwnd_key) {
+                if *prev_kind == kind && *prev_dark == is_dark {
+                    return prev_dto.clone();
+                }
+            }
+        }
+
         use windows_core::BOOL;
         use windows::Win32::Foundation::FALSE;
         use windows::Win32::Graphics::Dwm::{
@@ -953,8 +1220,9 @@ pub fn apply_window_backdrop(
                 let _ = w.eval("document.documentElement.dataset.nativeFrame='true';");
             }
 
-            if final_native_backdrop {
-                // 清除 tao 默认的空 BlurBehind 区域，再全帧扩展 DWM（tauri.conf 已关闭 shadow=false 故零缩进不生重影按钮）
+            // Win11 22621+ 官方 DWMWA_SYSTEMBACKDROP_TYPE 需要先撤除 tao 空 region 并全帧扩展 DWM；
+            // Win10 下严禁对透明无边框窗调 DwmExtendFrameIntoClientArea(-1)，否则会引出原生标题栏帧合成。
+            if final_native_backdrop && build >= 22_621 {
                 let bb = DWM_BLURBEHIND {
                     dwFlags: DWM_BB_ENABLE,
                     fEnable: FALSE,
@@ -988,31 +1256,31 @@ pub fn apply_window_backdrop(
                         }
                     }
                     BackdropKind::Acrylic => {
-                        if build >= 22_621 {
-                            let backdrop_type = DWMSBT_TRANSIENTWINDOW;
-                            if let Err(e) = DwmSetWindowAttribute(
-                                hwnd,
-                                DWMWA_SYSTEMBACKDROP_TYPE,
-                                (&backdrop_type as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
-                                std::mem::size_of_val(&backdrop_type) as u32,
-                            ) {
-                                crate::debug_log::warn(
-                                    "dwm",
-                                    format!("DWMWA_SYSTEMBACKDROP_TYPE(Acrylic) 失败（build={build}）：{e}，降级 SetWindowCompositionAttribute"),
-                                );
-                                if apply_legacy_acrylic(hwnd, is_dark) {
-                                    final_mode = "win10_acrylic".to_string();
-                                } else {
-                                    final_native_backdrop = false;
-                                    final_mode = if native_rounded { "solid_round" } else { "solid" }.to_string();
-                                }
+                        let backdrop_type = DWMSBT_TRANSIENTWINDOW;
+                        if let Err(e) = DwmSetWindowAttribute(
+                            hwnd,
+                            DWMWA_SYSTEMBACKDROP_TYPE,
+                            (&backdrop_type as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+                            std::mem::size_of_val(&backdrop_type) as u32,
+                        ) {
+                            crate::debug_log::warn(
+                                "dwm",
+                                format!("DWMWA_SYSTEMBACKDROP_TYPE(Acrylic) 失败（build={build}）：{e}，降级 BlurBehind"),
+                            );
+                            if apply_legacy_blur_behind(hwnd) {
+                                final_mode = "win10_blur".to_string();
+                            } else {
+                                final_native_backdrop = false;
+                                final_mode = if native_rounded { "solid_round" } else { "solid" }.to_string();
                             }
-                        } else if !apply_legacy_acrylic(hwnd, is_dark) {
-                            final_native_backdrop = false;
-                            final_mode = if native_rounded { "solid_round" } else { "solid" }.to_string();
                         }
                     }
                     BackdropKind::None => {}
+                }
+            } else if final_native_backdrop && matches!(kind, BackdropKind::Acrylic) {
+                if !apply_legacy_blur_behind(hwnd) {
+                    final_native_backdrop = false;
+                    final_mode = if native_rounded { "solid_round" } else { "solid" }.to_string();
                 }
             } else if build >= 22_621 {
                 let backdrop_none = DWMSBT_NONE;
@@ -1028,21 +1296,32 @@ pub fn apply_window_backdrop(
             "document.documentElement.dataset.nativeBackdrop='{}';",
             if final_native_backdrop { "true" } else { "false" }
         ));
-    }
 
-    crate::debug_log::info(
-        "dwm",
-        format!(
-            "窗口={} os_build={} kind={:?} is_dark={} native_rounded={} native_backdrop={} mode={}",
-            w.label(),
-            build,
-            kind,
-            is_dark,
+        let info = WindowFrameInfoDto {
             native_rounded,
-            final_native_backdrop,
-            final_mode
-        ),
-    );
+            native_backdrop: final_native_backdrop,
+            backdrop: final_mode.clone(),
+            os_build: build,
+        };
+        if let Ok(mut guard) = backdrop_cache().lock() {
+            guard.insert(hwnd_key, (kind, is_dark, info.clone()));
+        }
+
+        crate::debug_log::info(
+            "dwm",
+            format!(
+                "窗口={} os_build={} kind={:?} is_dark={} native_rounded={} native_backdrop={} mode={}",
+                w.label(),
+                build,
+                kind,
+                is_dark,
+                native_rounded,
+                final_native_backdrop,
+                final_mode
+            ),
+        );
+        return info;
+    }
 
     WindowFrameInfoDto {
         native_rounded,
@@ -1163,7 +1442,7 @@ mod tests {
     fn backdrop_strategy_matches_os_build_tiers() {
         assert_eq!(
             resolve_backdrop_strategy(19_045, super::BackdropKind::Acrylic),
-            ("win10_acrylic", false, true)
+            ("win10_blur", false, true)
         );
         assert_eq!(
             resolve_backdrop_strategy(19_045, super::BackdropKind::Mica),
@@ -1175,7 +1454,7 @@ mod tests {
         );
         assert_eq!(
             resolve_backdrop_strategy(22_000, super::BackdropKind::Acrylic),
-            ("win10_acrylic", true, true)
+            ("win10_blur", true, true)
         );
         assert_eq!(
             resolve_backdrop_strategy(22_000, super::BackdropKind::Mica),
@@ -1195,5 +1474,38 @@ mod tests {
         );
         #[cfg(windows)]
         assert!(windows_build_number() >= 17_763, "真实 Windows 环境应能读取到 Build 号");
+    }
+
+    #[test]
+    fn frameless_strip_mask_removes_caption_on_win10_and_preserves_win11_workspace() {
+        use super::{
+            frameless_strip_style_mask, WindowRole, WS_CAPTION_BIT, WS_MAXIMIZEBOX_BIT,
+            WS_MINIMIZEBOX_BIT, WS_SYSMENU_BIT, WS_THICKFRAME_BIT,
+        };
+
+        let win10_pop = frameless_strip_style_mask(19_045, WindowRole::Popover);
+        assert_ne!(win10_pop & WS_CAPTION_BIT, 0);
+        assert_ne!(win10_pop & WS_SYSMENU_BIT, 0);
+        assert_ne!(win10_pop & WS_MINIMIZEBOX_BIT, 0);
+        assert_ne!(win10_pop & WS_MAXIMIZEBOX_BIT, 0);
+        assert_ne!(win10_pop & WS_THICKFRAME_BIT, 0);
+
+        let win10_ws = frameless_strip_style_mask(19_045, WindowRole::Workspace);
+        assert_ne!(win10_ws & WS_CAPTION_BIT, 0);
+        assert_ne!(win10_ws & WS_SYSMENU_BIT, 0);
+        assert_ne!(win10_ws & WS_MAXIMIZEBOX_BIT, 0);
+        assert_eq!(win10_ws & WS_THICKFRAME_BIT, 0, "Win10 工作窗需保留边缘调整大小");
+        assert_eq!(win10_ws & WS_MINIMIZEBOX_BIT, 0, "Win10 工作窗需保留任务栏最小化/还原");
+
+        let win10_inst = frameless_strip_style_mask(19_045, WindowRole::Installer);
+        assert_ne!(win10_inst & WS_CAPTION_BIT, 0);
+        assert_ne!(win10_inst & WS_SYSMENU_BIT, 0);
+        assert_eq!(win10_inst & WS_MINIMIZEBOX_BIT, 0);
+
+        assert_eq!(
+            frameless_strip_style_mask(22_631, WindowRole::Workspace),
+            0,
+            "Win11 工作窗保留系统标题样式以支持 Mica 与 Snap"
+        );
     }
 }

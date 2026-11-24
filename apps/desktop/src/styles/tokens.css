@@ -70,6 +70,7 @@
    * ------------------------------------------------------------------ */
 
   --surface-window: rgb(13 13 16 / var(--glass-opacity));
+  --surface-window-solid: #15151a;
   --surface-drawer: rgb(18 18 22 / calc(0.08 + var(--glass-opacity) * 0.86));
   --surface-card: rgb(28 28 34 / calc(0.18 + var(--glass-opacity) * 0.72));
   --surface-card-hover: rgb(37 37 44 / calc(0.24 + var(--glass-opacity) * 0.72));
@@ -266,6 +267,7 @@
 
   /* 浅色毛玻璃表面（支持自定义 --glass-opacity，同时叠入纯白卡片层阻断背景穿色保持清晰文字对比度） */
   --surface-window: rgb(243 245 249 / var(--glass-opacity));
+  --surface-window-solid: #f4f6fa;
   --surface-drawer: rgb(232 235 241 / calc(0.14 + var(--glass-opacity) * 0.82));
   --surface-card: rgb(255 255 255 / calc(0.24 + var(--glass-opacity) * 0.74));
   --surface-card-hover: rgb(255 255 255 / calc(0.32 + var(--glass-opacity) * 0.67));

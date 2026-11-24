@@ -313,7 +313,7 @@ pub fn run(cli: InstallerCli) {
     ctx.config_mut().app.windows.clear();
 
     let res = tauri::Builder::default()
-        .manage(state)
+        .manage(Arc::clone(&state))
         .invoke_handler(tauri::generate_handler![
             get_system_theme,
             get_window_frame_info,
@@ -359,13 +359,34 @@ pub fn run(cli: InstallerCli) {
             let (cx, cy, cw, ch) = window::compute_workspace_centered(wa, desired_pw, desired_ph, margin_px);
             let _ = win.set_size(tauri::PhysicalSize::new(cw as u32, ch as u32));
             let _ = win.set_position(tauri::PhysicalPosition::new(cx, cy));
+            // 剥离 Win10 WS_CAPTION/WS_SYSMENU 并屏蔽非客户区重绘，彻底消除原生关闭按钮重影
+            window::install_frameless_chrome_guard(&win, window::WindowRole::Installer);
             // 向导保持无毛玻璃 SVG 背景，但显式启用 Win11 单一原生圆角消除双圆角
             let _ = window::apply_window_backdrop(&win, window::BackdropKind::None, !crate::apps_use_light_theme());
             let _ = win.show();
             let _ = win.set_focus();
             Ok(())
         })
-        .run(ctx);
+        .build(ctx);
+
+    let res = match res {
+        Ok(app) => {
+            let guard_state = Arc::clone(&state);
+            app.run(move |_app, event| {
+                if let tauri::RunEvent::WindowEvent {
+                    event: tauri::WindowEvent::CloseRequested { api, .. },
+                    ..
+                } = event
+                {
+                    if guard_state.busy.load(Ordering::Acquire) {
+                        api.prevent_close();
+                    }
+                }
+            });
+            Ok(())
+        }
+        Err(e) => Err(e),
+    };
 
     if let Err(e) = res {
         eprintln!("[installer] 向导启动失败：{e}");

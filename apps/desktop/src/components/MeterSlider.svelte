@@ -59,37 +59,48 @@
   // svelte-ignore non_reactive_update
   let levelEl: HTMLDivElement | undefined;
   // svelte-ignore non_reactive_update
+  let peakTrackEl: HTMLDivElement | undefined;
+  // svelte-ignore non_reactive_update
   let peakEl: HTMLDivElement | undefined;
 
   let shown = 0;
   let peak = 0;
   let peakAt = 0;
+  let lastScaled = -1;
+  let lastPeakScaled = -1;
+  let lastPeakVisible = false;
 
-  onTick(() => {
-    const raw = currentScale <= 0.002 ? 0 : readPeak();
-    shown += (raw - shown) * (raw > shown ? 0.72 : 0.14);
-    const scaled = Math.max(0, Math.min(1, shown * currentScale));
+  $effect(() => {
+    return onTick(() => {
+      const raw = currentScale <= 0.002 ? 0 : readPeak();
+      shown += (raw - shown) * (raw > shown ? 0.72 : 0.14);
+      const scaled = Math.max(0, Math.min(1, shown * currentScale));
 
-    if (levelEl) {
-      levelEl.style.transform = `scaleX(${scaled.toFixed(4)})`;
-    }
-
-    if (raw > peak) {
-      peak = raw;
-      peakAt = performance.now();
-    } else if (peakHoldMs > 0 && performance.now() - peakAt > peakHoldMs) {
-      peak += (raw - peak) * 0.12;
-    }
-
-    if (peakEl) {
-      const scaledPeak = Math.max(0, Math.min(1, peak * currentScale));
-      if (scaledPeak > 0.008) {
-        peakEl.style.opacity = "1";
-        peakEl.style.left = `${(scaledPeak * 100).toFixed(1)}%`;
-      } else {
-        peakEl.style.opacity = "0";
+      if (levelEl && Math.abs(scaled - lastScaled) >= 0.001) {
+        lastScaled = scaled;
+        levelEl.style.transform = `scaleX(${scaled.toFixed(4)})`;
       }
-    }
+
+      if (raw > peak) {
+        peak = raw;
+        peakAt = performance.now();
+      } else if (peakHoldMs > 0 && performance.now() - peakAt > peakHoldMs) {
+        peak += (raw - peak) * 0.12;
+      }
+
+      if (peakTrackEl && peakEl) {
+        const scaledPeak = Math.max(0, Math.min(1, peak * currentScale));
+        const visible = scaledPeak > 0.008;
+        if (visible !== lastPeakVisible) {
+          lastPeakVisible = visible;
+          peakEl.style.opacity = visible ? "1" : "0";
+        }
+        if (visible && Math.abs(scaledPeak - lastPeakScaled) >= 0.001) {
+          lastPeakScaled = scaledPeak;
+          peakTrackEl.style.transform = `translate3d(${(scaledPeak * 100).toFixed(2)}%, 0, 0)`;
+        }
+      }
+    });
   });
 
   function handleRangeInput(e: Event) {
@@ -124,7 +135,9 @@
       style:transform="scaleX(0)"
     ></div>
     {#if peakHoldMs > 0}
-      <div bind:this={peakEl} class="msl-peak" style:opacity="0"></div>
+      <div bind:this={peakTrackEl} class="msl-peak-track" style:transform="translate3d(0, 0, 0)">
+        <div bind:this={peakEl} class="msl-peak" style:opacity="0"></div>
+      </div>
     {/if}
   </div>
 
@@ -204,8 +217,16 @@
     );
   }
 
+  .msl-peak-track {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    will-change: transform;
+  }
+
   .msl-peak {
     position: absolute;
+    left: 0;
     top: 0;
     bottom: 0;
     width: 1.5px;

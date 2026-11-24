@@ -16,7 +16,7 @@
     PhysicalDevice,
     VirtualAudioStatus,
   } from "../lib/api";
-  import { gatedInterval } from "../lib/ticker";
+  import { gatedInterval, onVisibilityChange, visible } from "../lib/ticker";
   import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
   import {
     subscribeTheme,
@@ -135,10 +135,16 @@
 
     void refreshData(false);
 
+    let dirtyRoutes = false;
+    let dirtySettings = false;
     let unlistenRoutes: (() => void) | undefined;
     let unlistenSettings: (() => void) | undefined;
     if (!BROWSER_MOCK) {
       listen("routes-updated", () => {
+        if (!visible()) {
+          dirtyRoutes = true;
+          return;
+        }
         void refreshData(false);
       })
         .then((fn) => {
@@ -146,6 +152,10 @@
         })
         .catch(() => {});
       listen("settings-updated", () => {
+        if (!visible()) {
+          dirtySettings = true;
+          return;
+        }
         void api.getAppSettings().then((s) => (appSettings = s)).catch(() => {});
       })
         .then((fn) => {
@@ -154,7 +164,20 @@
         .catch(() => {});
     }
 
+    const offVis = onVisibilityChange((v) => {
+      if (!v) return;
+      if (dirtyRoutes) {
+        dirtyRoutes = false;
+        dirtySettings = false;
+        void refreshData(false);
+      } else if (dirtySettings) {
+        dirtySettings = false;
+        void api.getAppSettings().then((s) => (appSettings = s)).catch(() => {});
+      }
+    });
+
     return () => {
+      offVis();
       unlistenRoutes?.();
       unlistenSettings?.();
     };

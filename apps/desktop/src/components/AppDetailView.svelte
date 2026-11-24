@@ -184,9 +184,42 @@
     }
   }
 
+  let sessionVolTimer: number | undefined;
+  let pendingSessionVol = 1;
+  const targetGainTimers = new Map<string, number>();
+  const pendingTargetGains = new Map<string, number>();
+
+  $effect(() => {
+    return () => {
+      if (sessionVolTimer !== undefined) {
+        clearTimeout(sessionVolTimer);
+        sessionVolTimer = undefined;
+      }
+      for (const timer of targetGainTimers.values()) {
+        clearTimeout(timer);
+      }
+      targetGainTimers.clear();
+    };
+  });
+
   function onSessionVolInput(v: number) {
     app.session_volume = v;
-    void api.setSessionVolume(app.hash, v).then(() => onChanged());
+    pendingSessionVol = v;
+    if (sessionVolTimer !== undefined) return;
+    sessionVolTimer = window.setTimeout(() => {
+      sessionVolTimer = undefined;
+      void api.setSessionVolume(app.hash, pendingSessionVol);
+    }, 60);
+  }
+
+  function onSessionVolCommit(v: number) {
+    app.session_volume = v;
+    pendingSessionVol = v;
+    if (sessionVolTimer !== undefined) {
+      clearTimeout(sessionVolTimer);
+      sessionVolTimer = undefined;
+    }
+    void api.setSessionVolume(app.hash, v);
   }
 
   function onToggleSessionMute() {
@@ -199,7 +232,29 @@
     const v = Number((e.currentTarget as HTMLInputElement).value);
     const t = app.desired_targets.find((x) => x.endpoint_id === epId);
     if (t) t.gain = v;
-    void api.setAppTargetGain(app.exe_name, epId, v).then(() => onChanged());
+    pendingTargetGains.set(epId, v);
+    if (targetGainTimers.has(epId)) return;
+    const tid = window.setTimeout(() => {
+      targetGainTimers.delete(epId);
+      const next = pendingTargetGains.get(epId);
+      if (next !== undefined) {
+        void api.setAppTargetGain(app.exe_name, epId, next);
+      }
+    }, 60);
+    targetGainTimers.set(epId, tid);
+  }
+
+  function onTargetGainCommit(epId: string, e: Event) {
+    const v = Number((e.currentTarget as HTMLInputElement).value);
+    const t = app.desired_targets.find((x) => x.endpoint_id === epId);
+    if (t) t.gain = v;
+    pendingTargetGains.set(epId, v);
+    const prevTimer = targetGainTimers.get(epId);
+    if (prevTimer !== undefined) {
+      clearTimeout(prevTimer);
+      targetGainTimers.delete(epId);
+    }
+    void api.setAppTargetGain(app.exe_name, epId, v);
   }
 
   function stepTargetDelay(epId: string, curDelay: number, delta: number) {
@@ -386,6 +441,7 @@
             ariaLabel="应用输入总音量"
             testId="detail-session-volume"
             onInput={onSessionVolInput}
+            onCommit={onSessionVolCommit}
           />
         </div>
       </div>
@@ -463,6 +519,7 @@
                     value={dev.gain}
                     disabled={!dev.online && app.desired_targets.length <= 1}
                     oninput={(e) => onTargetGainInput(dev.endpoint_id, e)}
+                    onchange={(e) => onTargetGainCommit(dev.endpoint_id, e)}
                     class="rng min-w-0 flex-1"
                     aria-label="{dev.label} 独立输出音量"
                   />

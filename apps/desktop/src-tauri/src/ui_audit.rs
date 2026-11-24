@@ -86,6 +86,7 @@ pub fn enter(app: &AppHandle, cfg: &UiAuditConfig) {
     //
     // 这里只调 `finish()` 设为已完成，**不改任何 DOM/CSS**。
     let st = app.state::<std::sync::Arc<crate::AppState>>();
+    st.wm.set_auto_hide_on_blur(false);
     if !st.onboarding.completed() {
         st.onboarding.finish();
         eprintln!("[ui-audit] 跳过首次引导（只改状态，不改布局）");

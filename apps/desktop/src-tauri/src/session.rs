@@ -664,11 +664,19 @@ impl LiveSession {
         unsafe { self.volume.GetMute().map(|b| b.as_bool()).unwrap_or(false) }
     }
 
-    /// 带 15ms 线性斜坡地设置音量（消除爆音）。
+    /// 带 15ms 线性斜坡地设置音量（连续拖动微调 < 8% 直接即时落位避免队列阻塞）。
     fn set_volume_ramped(&self, target: f32) {
         let target = target.clamp(0.0, 1.0);
         let start = self.current_volume();
-        if (target - start).abs() < 0.001 {
+        let diff = (target - start).abs();
+        if diff < 0.001 {
+            return;
+        }
+        if diff < 0.08 {
+            // SAFETY: 只写音量标量
+            unsafe {
+                let _ = self.volume.SetMasterVolume(target, std::ptr::null());
+            }
             return;
         }
         // 15ms / 3ms 每步 = 5 步

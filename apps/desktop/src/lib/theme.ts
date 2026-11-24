@@ -73,10 +73,10 @@ function notifyBrandIcon(): void {
   }
 }
 
-function applyResolved(theme: ResolvedTheme): void {
+function applyResolved(theme: ResolvedTheme, syncHost = true): void {
   currentResolved = theme;
   document.documentElement.dataset.theme = theme;
-  if (!BROWSER_MOCK) {
+  if (syncHost && !BROWSER_MOCK) {
     void api.syncWindowBackdrop(theme).catch(() => {});
   }
   notify();
@@ -173,11 +173,14 @@ async function resolveAutoTheme(): Promise<ResolvedTheme> {
 
 let initialized = false;
 
-async function applyPreferenceLocally(pref: ThemePreference): Promise<ResolvedTheme> {
+async function applyPreferenceLocally(
+  pref: ThemePreference,
+  syncHost = true,
+): Promise<ResolvedTheme> {
   currentPref = pref;
   savePreference(pref);
   const next = pref === "auto" ? await resolveAutoTheme() : pref;
-  applyResolved(next);
+  applyResolved(next, syncHost);
   return next;
 }
 
@@ -204,17 +207,17 @@ export function initTheme(): () => void {
   currentIconPref = readStoredIconPreference();
   applyGlassOpacityLocally(readStoredGlassOpacity());
 
-  const refresh = async () => {
+  const refresh = async (syncHost = true) => {
     if (currentPref === "auto") {
-      applyResolved(await resolveAutoTheme());
+      applyResolved(await resolveAutoTheme(), syncHost);
     } else {
-      applyResolved(currentPref);
+      applyResolved(currentPref, syncHost);
     }
   };
 
   if (!initialized) {
     initialized = true;
-    void refresh();
+    void refresh(true);
   }
 
   const mq = typeof window !== "undefined" && window.matchMedia
@@ -223,7 +226,7 @@ export function initTheme(): () => void {
 
   const onMediaChange = () => {
     if (currentPref === "auto") {
-      void refresh();
+      void refresh(true);
     }
   };
   mq?.addEventListener("change", onMediaChange);
@@ -231,7 +234,7 @@ export function initTheme(): () => void {
   const onStorage = (ev: StorageEvent) => {
     if (ev.key === STORAGE_KEY) {
       const next = readStoredPreference();
-      if (next !== currentPref) void applyPreferenceLocally(next);
+      if (next !== currentPref) void applyPreferenceLocally(next, false);
     } else if (ev.key === ICON_STORAGE_KEY) {
       const next = readStoredIconPreference();
       if (next !== currentIconPref) applyIconPreferenceLocally(next);
@@ -249,7 +252,7 @@ export function initTheme(): () => void {
     void listen<AppearanceSyncPayload>(APPEARANCE_EVENT, (ev) => {
       const { themePref, iconPref, glassOpacity } = ev.payload ?? {};
       if (themePref && themePref !== currentPref) {
-        void applyPreferenceLocally(themePref);
+        void applyPreferenceLocally(themePref, false);
       }
       if (iconPref && iconPref !== currentIconPref) {
         applyIconPreferenceLocally(iconPref);
