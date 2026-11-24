@@ -31,9 +31,11 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_System_Variant",
     "Win32_System_Threading",
-    # M2 新增：实时线程需要 MMCSS（AvSetMmThreadCharacteristics），
-    # 以及 fanout demo 的设备枚举/属性读取。
+    "Win32_Security",
+    # M2 新增：实时线程需要 MMCSS（AvSetMmThreadCharacteristics）、
+    # 多媒体 1ms 定时器精度（timeBeginPeriod）以及 fanout demo 的设备枚举/属性读取。
     "Win32_System_Memory",
+    "Win32_Media",
     "Win32_Media_Multimedia",
     "Win32_UI_Shell",
 ] }

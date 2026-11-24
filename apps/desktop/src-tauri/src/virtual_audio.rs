@@ -1118,6 +1118,12 @@ fn dynamic_pool_manager_loop(
             pool_state.0.lock().map(|g| g.pool_capacity).unwrap_or(0)
         ),
     );
+    if let Some(cb) = &on_topology_changed {
+        let cb_init = Arc::clone(cb);
+        let _ = std::thread::Builder::new()
+            .name("submixr-virt-init-topo".into())
+            .spawn(move || cb_init());
+    }
 
     while !shutdown.load(Ordering::Relaxed) {
         let now = Instant::now();

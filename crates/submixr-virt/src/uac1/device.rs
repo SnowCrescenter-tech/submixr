@@ -676,11 +676,13 @@ impl Device {
                 }
 
                 self.alt_setting[interface as usize] = alt;
-                // 切回零带宽时清空缓冲，避免下次开流时播出上一次的陈旧数据。
-                if alt == 0 && (interface == INTERFACE_STREAMING_PLAYBACK
-                    || interface == INTERFACE_STREAMING_CAPTURE)
-                {
-                    self.reset_audio_state();
+                // 切回零带宽时仅清空对应方向的缓冲，避免开关虚拟麦克风打断多设备播放流。
+                if alt == 0 {
+                    match interface {
+                        INTERFACE_STREAMING_PLAYBACK => self.reset_playback_state(),
+                        INTERFACE_STREAMING_CAPTURE => self.reset_capture_state(),
+                        _ => {}
+                    }
                 }
                 ok()
             }
@@ -815,13 +817,23 @@ impl Device {
         (buf, 0)
     }
 
-    /// 清空音频数据流状态：环形缓冲 + 录音帧对齐状态。
-    fn reset_audio_state(&mut self) {
+    /// 仅清空播放环形缓冲。
+    fn reset_playback_state(&mut self) {
         self.playback_ring.reset();
+    }
+
+    /// 仅清空录音环形缓冲与帧对齐状态。
+    fn reset_capture_state(&mut self) {
         self.capture_ring.reset();
         self.capture_frame = [0u8; FRAME_BYTES];
         self.capture_carry = 0;
         self.capture_has_frame = false;
+    }
+
+    /// 清空双向音频数据流状态（仅在整机重新配置时使用）。
+    fn reset_audio_state(&mut self) {
+        self.reset_playback_state();
+        self.reset_capture_state();
     }
 }
 
@@ -1608,6 +1620,23 @@ mod tests {
         let mut out = vec![0xFFu8; FRAME_BYTES];
         assert_eq!(d.read_capture(&mut out), FRAME_BYTES);
         assert!(out.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn capture_set_interface_zero_preserves_playback_ring() {
+        let mut d = dev();
+        activate_playback(&mut d);
+        assert_eq!(d.handle_control(std_req(false, REQUEST_SET_INTERFACE, 1, 2, 0), &[]).1, 0);
+
+        let payload = [0x5Au8; FRAME_BYTES * 2];
+        assert_eq!(d.write_playback(&payload), payload.len());
+        assert_eq!(d.playback_buffered(), payload.len());
+
+        // 关闭虚拟麦克风（接口 2 切到 alt 0）绝不能清空播放方向缓冲
+        assert_eq!(d.handle_control(std_req(false, REQUEST_SET_INTERFACE, 0, 2, 0), &[]).1, 0);
+        assert!(!d.capture_active());
+        assert!(d.playback_active());
+        assert_eq!(d.playback_buffered(), payload.len());
     }
 
     // ------------------------------------------------------------------

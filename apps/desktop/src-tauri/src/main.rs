@@ -200,6 +200,8 @@ pub struct AppState {
     tray_cache: Mutex<Option<(art_tokens::TrayState, art_tokens::TaskbarTheme)>>,
     /// 全局静音快捷键管理器
     hotkey_mgr: hotkeys::HotkeyManager,
+    /// 串行化多设备路由规划与策略下发，防止并发更新覆盖 `last_applied_bindings`
+    reconcile_lock: Mutex<()>,
 }
 
 /// M5 DSP 设置（镜像到前端）。
@@ -686,7 +688,11 @@ fn set_app_custom_route(
         }
     }
 
-    reconcile_routes_inner(&state, false);
+    let force_virtual_refresh = endpoint_ids.len() >= 2
+        && !all_eps
+            .iter()
+            .any(|e| audio_engine::is_our_endpoint_name(e.name()));
+    reconcile_routes_inner(&state, force_virtual_refresh);
     let _ = app.emit("routes-updated", ());
     sync_tray_icon(&app);
 
@@ -1408,6 +1414,23 @@ fn build_app_row(
 
 /// 根据缓存或最新枚举计算全局路由矩阵并应用到 Windows 与矩阵引擎。
 fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
+    let _reconcile_guard = match state.reconcile_lock.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+
+    // 优先触发动态虚拟通道槽位需求同步，确保新多路通道尽早启动挂载
+    let required_cables = {
+        let mut set = state.app_routes.lock().unwrap().required_cables();
+        set.insert(0);
+        set
+    };
+    if let Ok(guard) = state.virt_audio.lock() {
+        if let Some(sub) = guard.as_ref() {
+            sub.sync_needed_cables(required_cables);
+        }
+    }
+
     let all_render_eps = if refresh_wasapi {
         let eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
         *state.device_cache.lock().unwrap() = eps.clone();
@@ -1432,10 +1455,13 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
         .or_else(|| online_phys.first())
         .cloned();
 
-    // 构建 virtual cable_idx -> Windows 渲染端点 ID 映射
+    // 构建 virtual cable_idx -> Windows 渲染端点 ID 映射，以及全端点友好名查表
     let mut cable_ep_map: std::collections::HashMap<usize, String> =
         std::collections::HashMap::new();
+    let mut ep_name_map: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     for ep in &all_render_eps {
+        ep_name_map.insert(ep.device.endpoint_id.clone(), ep.device.friendly_name.clone());
         if audio_engine::is_our_endpoint_name(ep.name()) {
             for idx in 0..app_settings::MAX_CABLE_COUNT {
                 let prod = submixr_virt::branding::product_name(idx + 1);
@@ -1460,6 +1486,7 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
             let resolved = mgr.resolve_for(&app.exe_name, &online_phys, default_phys.as_ref());
             let is_custom = mgr.get(&app.exe_name).is_some();
 
+            let mut waiting_virtual_ep = false;
             let target_win_ep: Option<String> = match resolved.mode {
                 app_routing::RouteMode::Default => None,
                 app_routing::RouteMode::Fallback => {
@@ -1497,15 +1524,37 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                                     delay_ms: t.delay_ms,
                                 });
                         }
-                        cable_ep_map.get(&c).cloned()
+                        if let Some(vep) = cable_ep_map.get(&c) {
+                            Some(vep.clone())
+                        } else {
+                            // 绝不因新挂载通道的 WASAPI 端点尚未出现而落入清理默认分支
+                            waiting_virtual_ep = true;
+                            debug_log::warn(
+                                "route",
+                                format!(
+                                    "应用 {} 的虚拟通道 {:02} 尚未在 WASAPI 中出现，暂保留已有进程绑定等待注册完成",
+                                    app.exe_name,
+                                    c + 1
+                                ),
+                            );
+                            None
+                        }
                     } else {
                         resolved.effective_targets.first().map(|t| t.endpoint_id.clone())
                     }
                 }
             };
 
-            if app.pid > 0 {
-                desired_policy.push((app.pid, target_win_ep, is_custom));
+            if !waiting_virtual_ep {
+                if !app.pids.is_empty() {
+                    for &p in &app.pids {
+                        if p > 0 {
+                            desired_policy.push((p, target_win_ep.clone(), is_custom));
+                        }
+                    }
+                } else if app.pid > 0 {
+                    desired_policy.push((app.pid, target_win_ep, is_custom));
+                }
             }
         }
     }
@@ -1513,20 +1562,9 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
     // 下发到 N×M 矩阵混音引擎（只增删变化设备，未变动设备零断音）
     state.matrix_engine.apply_plan(plan, &all_render_eps);
 
-    // 同步动态虚拟通道槽位需求（方案 B：最少常驻 1-1，其余多设备槽位按需热挂载，闲置 15s 后自动卸载）
-    let required_cables = {
-        let mut set = state.app_routes.lock().unwrap().required_cables();
-        set.insert(0);
-        set
-    };
-    if let Ok(guard) = state.virt_audio.lock() {
-        if let Some(sub) = guard.as_ref() {
-            sub.sync_needed_cables(required_cables);
-        }
-    }
-
     // 对需要变更的进程应用 Windows AudioPolicy（不在锁内做 COM 调用）
     let mut updates: Vec<(u32, Option<String>)> = Vec::new();
+    let mut update_descs: Vec<String> = Vec::new();
     for (pid, want_ep, is_custom) in desired_policy {
         let prev = applied_snap.get(&pid).cloned().flatten();
         match (want_ep, is_custom) {
@@ -1536,6 +1574,11 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                         eprintln!("[routing] pid={pid} 定向失败：{e}");
                         debug_log::warn("route", format!("pid={pid} 定向至 {target_ep} 失败：{e}"));
                     } else {
+                        let label = ep_name_map
+                            .get(target_ep)
+                            .map(String::as_str)
+                            .unwrap_or(target_ep);
+                        update_descs.push(format!("pid={pid}->{label}"));
                         updates.push((pid, Some(target_ep.clone())));
                     }
                 }
@@ -1547,6 +1590,7 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                     if let Err(e) = crate::policy::restore_system_default(pid) {
                         debug_log::warn("route", format!("pid={pid} 回退清理默认端点失败：{e}"));
                     }
+                    update_descs.push(format!("pid={pid}->系统默认"));
                     updates.push((pid, None));
                 }
             }
@@ -1556,6 +1600,7 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                     if let Err(e) = crate::policy::restore_system_default(pid) {
                         debug_log::warn("route", format!("pid={pid} 释放端点重定向失败：{e}"));
                     }
+                    update_descs.push(format!("pid={pid}->释放"));
                     updates.push((pid, None));
                 }
             }
@@ -1563,7 +1608,14 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
     }
 
     if !updates.is_empty() {
-        debug_log::info("route", format!("坐标协同下发了 {} 项进程端点重定向", updates.len()));
+        debug_log::info(
+            "route",
+            format!(
+                "坐标协同下发了 {} 项进程端点重定向：[{}]",
+                updates.len(),
+                update_descs.join(", ")
+            ),
+        );
         let mut map = state.last_applied_bindings.lock().unwrap();
         for (pid, ep) in updates {
             map.insert(pid, ep);
@@ -1828,7 +1880,7 @@ fn set_audio_targets(
         else {
             continue; // 设备已掉线：跳过（降级由 Router 的 resolve 负责提示）
         };
-        if !audio_engine::format_is_directly_convertible(ep.mix_format) {
+        if !audio_engine::format_is_supported_for_render(ep.mix_format) {
             continue;
         }
         targets.push(audio_engine::BranchTarget {
@@ -3565,6 +3617,7 @@ fn main() {
             tray_icon: Mutex::new(None),
             tray_cache: Mutex::new(None),
             hotkey_mgr: hotkeys::HotkeyManager::new(),
+            reconcile_lock: Mutex::new(()),
         }))
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -3755,8 +3808,16 @@ fn main() {
                                     .snapshot()
                                     .apps
                                     .iter()
-                                    .filter(|a| a.pid > 0)
-                                    .map(|a| a.pid)
+                                    .flat_map(|a| {
+                                        if !a.pids.is_empty() {
+                                            a.pids.clone()
+                                        } else if a.pid > 0 {
+                                            vec![a.pid]
+                                        } else {
+                                            Vec::new()
+                                        }
+                                    })
+                                    .filter(|&p| p > 0)
                                     .collect();
                                 if cur_pids != last_pids {
                                     last_pids = cur_pids;
@@ -3831,6 +3892,20 @@ fn main() {
                         let buffer_ms = st.settings.lock().unwrap().buffer_ms();
                         st.matrix_engine.start_with_registry(registry, buffer_ms);
                         reconcile_routes_inner(&st, true);
+                        // 若首次枚举时虚拟设备端尚未完成 WASAPI 注册，短暂轮询等待其就绪再刷新一次
+                        for _ in 0..10 {
+                            let has_virt_ep = st
+                                .device_cache
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|e| audio_engine::is_our_endpoint_name(e.name()));
+                            if has_virt_ep {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(300));
+                            reconcile_routes_inner(&st, true);
+                        }
                         // 恢复用户持久化开启的麦克风 AI 降噪 / EQ 链路
                         apply_dsp_to_engine(&st);
                         let _ = handle_boot.emit("routes-updated", ());

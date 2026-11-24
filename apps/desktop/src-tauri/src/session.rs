@@ -213,6 +213,8 @@ pub struct AggregatedApp {
 
     /// 读不到 pid（管理员进程）时为 0，UI 据此禁用换设备并说明原因。
     pub pid: u32,
+    /// 同 exe 下所有活跃会话去重后的进程 ID（覆盖多进程应用的所有发声子进程）
+    pub pids: Vec<u32>,
     /// 主会话当前音量 0.0–1.0
     pub volume: f32,
     /// 主会话是否静音
@@ -939,13 +941,20 @@ impl SessionManager {
                 };
                 let exe_readable = !exe.starts_with("PID ");
                 let exe_path = group.iter().find_map(|s| s.exe_path.clone());
+                let mut pids = Vec::with_capacity(group.len());
+                for s in &group {
+                    if s.pid > 0 && !pids.contains(&s.pid) {
+                        pids.push(s.pid);
+                    }
+                }
                 AggregatedApp {
                     exe_name: exe,
                     exe_path,
                     exe_readable,
                     primary_hash: primary.hash_id(),
-
-                    pid: primary.pid,                    volume: primary.current_volume(),
+                    pid: primary.pid,
+                    pids,
+                    volume: primary.current_volume(),
                     muted: primary.current_mute(),
                     session_count: group.len(),
                     state,

@@ -892,29 +892,19 @@ impl FanoutEngine {
 
                     if got == 0 {
                         src_underruns.fetch_add(1, Ordering::Relaxed);
-                        // ★ 断供时水位必须归零（2026-11-21 第二次修，补漏）
-                        //
-                        // # 为什么第一版修复不够
-                        //
-                        // 第一版把 `fill.store` 从 `write_into` 的 `if written > 0`
-                        // 里移了出来 —— 那只覆盖了**"环满 push 失败"**的情形。
-                        //
-                        // 而**真正断供时走的是这里**：`got == 0` → 不进 `write_into`
-                        // → `fill` 没有任何更新者 → 仍冻结在上次值。
-                        //
-                        // 真机实测（自动化测试台 实验台）：
-                        //   断供期间水位轨迹 99% 99% 99% … 全程冻结在 98.7%
-                        //
-                        // # 后果：污染 PI 抗漂移（不只是 UI）
-                        //
-                        // `monitor_tick` 每 200ms 拿 `fill_ratios()` 喂
-                        // `DriftCompensator::observe`，`error = fill - 0.5`。
-                        // 冻结在 98.7% → 恒定 +0.487 偏差 → PI 持续朝错误方向调
-                        // → **断供越久漂移补偿越偏**。
-                        //
-                        // 断供 = 环里真的没数据 = 水位真的是 0。如实写 0。
-                        for ctr in &state.counters {
-                            ctr.fill.store(0, Ordering::Relaxed);
+                        // 断供时务必如实更新各分支 rtrb 当前占用的真实水位，绝不能强行覆写为 0
+                        // （上游断供期间下游 rtrb 内仍可能存有 50% 缓冲，覆写 0 会欺骗 PI 控制器）。
+                        for idx in 0..state.producers.len() {
+                            let fill = state.capacities[idx]
+                                .saturating_sub(state.producers[idx].slots());
+                            state.counters[idx]
+                                .fill
+                                .store(fill as u32, Ordering::Relaxed);
+                        }
+                        // 避免断供结束后 `last_tick` 长期落后导致连续触发 `PULL_CATCHUP_MS` 突发抽干
+                        if elapsed_ms > PULL_CATCHUP_MS as f64 {
+                            last_tick = Instant::now()
+                                - Duration::from_millis(PULL_CATCHUP_MS as u64);
                         }
                     } else {
                         src_bytes.fetch_add(got as u64, Ordering::Relaxed);
@@ -939,15 +929,11 @@ impl FanoutEngine {
                             write_into(&mut prods[idx], &bufs[idx][..byte_len], cap, &ctr);
                         }
 
-                        // 时间基准推进到「我们实际消耗掉的那段时长」，
-                        // 而不是 `now`。
-                        //
-                        // 两者差异在于：若本轮只读了 `want_ms` 的音频，
-                        // 但实际经过了 `elapsed_ms`（更长，因为被截断到
-                        // PULL_CATCHUP_MS 或取整损失），
-                        // 把基准设成 now 会让那段差值**永久消失**，
-                        // 表现为供给持续偏少、水位缓慢下滑。
-                        last_tick += Duration::from_secs_f64(want_ms.min(elapsed_ms) / 1000.0);
+                        // 按**实际从上游读出的帧时长**推进时间基准，而不是按期望值 `want_ms` 推进，
+                        // 防止部分读取时丢失追赶配额导致水位持续饥饿。
+                        let got_frames = got / align;
+                        let got_ms = (got_frames as f64 / state.src_rate as f64) * 1000.0;
+                        last_tick += Duration::from_secs_f64(got_ms.min(elapsed_ms) / 1000.0);
                     }
                 }
 
@@ -1512,5 +1498,24 @@ mod tests {
 
         assert!((engine.branch_ratio(0) - 1.004).abs() < 1e-5);
         assert!((engine.branch_ratio(1) - 0.996).abs() < 1e-5);
+    }
+
+    #[test]
+    fn source_starvation_reports_actual_ring_fill_instead_of_zero() {
+        // 预先向分支写一半缓冲后启动空音源：断供轮次绝不能用 0 覆盖真实水位
+        let targets = vec![TargetSpec::new("a", fmt16()).with_capacity(4096)];
+        let mut engine = FanoutEngine::new(FakeSource::new(fmt16()), targets)
+            .unwrap()
+            .with_pull_interval(Duration::from_millis(2));
+        engine.branches_mut()[0].write(&vec![0x33u8; 2048]);
+        engine.start().unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+        let st = engine.stats();
+        engine.stop();
+        assert!(
+            st.branches[0].fill_ratio > 0.4,
+            "上游断供不应擦除已存在的水位，实际={:.2}",
+            st.branches[0].fill_ratio
+        );
     }
 }

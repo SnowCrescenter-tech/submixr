@@ -30,17 +30,24 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use windows::core::HSTRING;
+use windows::core::{GUID, HSTRING, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::{PKEY_Device_ContainerId, PKEY_Device_FriendlyName};
-use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, PROPERTYKEY, WAIT_OBJECT_0};
+use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::Media::Audio::{
     eCapture, eRender, EDataFlow, IAudioClient, IAudioRenderClient, IMMDevice, IMMDeviceCollection,
-    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED, DEVICE_STATE_ACTIVE,
-    WAVEFORMATEX,
+    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
+    WAVEFORMATEXTENSIBLE,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
     COINIT_MULTITHREADED, STGM_READ,
+};
+use windows::Win32::System::Threading::{
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
+    WaitForSingleObject,
 };
 
 use crate::fingerprint::{DeviceFingerprint, DeviceId};
@@ -155,47 +162,100 @@ fn read_device_id(device: &IMMDevice) -> String {
 /// 把 `WAVEFORMATEX` 转成本 crate 的 [`AudioFormat`]。
 ///
 /// * `wFormatTag == 3`（`WAVE_FORMAT_IEEE_FLOAT`）→ [`SampleBits::Float32`]
-/// * 否则按位深映射（16/24/32 整数）
-///
-/// 扩展格式（`WAVE_FORMAT_EXTENSIBLE`，tag = 0xFFFE）的位深在
-/// `wValidBitsPerSample` 里，但 `wBitsPerSample` 通常已经是容器大小，
-/// 对渲染格式来说用 `wBitsPerSample` 是对的。
+/// * `wFormatTag == 0xFFFE`（`WAVE_FORMAT_EXTENSIBLE`）→ 检查 `SubFormat` GUID
+///   （区分 `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT` 与 `KSDATAFORMAT_SUBTYPE_PCM`）
+/// * 否则按位深映射（16/24 整数）
 fn waveformat_to_audio_format(fmt: &WAVEFORMATEX) -> Result<AudioFormat, AudioError> {
-    // WAVE_FORMAT_IEEE_FLOAT = 0x0003
+    const WAVE_FORMAT_PCM: u16 = 0x0001;
     const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
-    // WAVE_FORMAT_EXTENSIBLE = 0xFFFE
     const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+    const KSDATAFORMAT_SUBTYPE_PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+    const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID =
+        GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
-    // WAVEFORMATEX 是 packed 结构，直接取字段会碰到「引用未对齐字段」
-    // （E0793）。先拷到局部变量再比较。
+    // WAVEFORMATEX 是 packed 结构，直接取字段会碰到「引用未对齐字段」（E0793）。
     let tag = fmt.wFormatTag;
     let bits_per_sample = fmt.wBitsPerSample;
     let sample_rate = fmt.nSamplesPerSec;
     let channels = fmt.nChannels;
+    let cb_size = fmt.cbSize;
 
-    let bits = if tag == WAVE_FORMAT_IEEE_FLOAT {
-        SampleBits::Float32
-    } else {
+    let bits = if tag == WAVE_FORMAT_EXTENSIBLE {
+        if cb_size >= 22 {
+            // SAFETY: 调用方持有合法扩展结构（GetMixFormat / WAVEFORMATEXTENSIBLE），使用未对齐读取。
+            let ext = unsafe {
+                std::ptr::read_unaligned((fmt as *const WAVEFORMATEX).cast::<WAVEFORMATEXTENSIBLE>())
+            };
+            let sub = ext.SubFormat;
+            if sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT {
+                if bits_per_sample == 32 {
+                    SampleBits::Float32
+                } else {
+                    return Err(AudioError::UnsupportedFormat(format!(
+                        "IEEE_FLOAT 扩展位深 {bits_per_sample} bit 不受支持"
+                    )));
+                }
+            } else if sub == KSDATAFORMAT_SUBTYPE_PCM {
+                match bits_per_sample {
+                    16 => SampleBits::Int16,
+                    24 => SampleBits::Int24,
+                    32 => {
+                        return Err(AudioError::UnsupportedFormat(
+                            "32-bit 整数 PCM 不受支持（只支持 float32）".into(),
+                        ));
+                    }
+                    other => {
+                        return Err(AudioError::UnsupportedFormat(format!(
+                            "PCM 扩展位深 {other} bit 不受支持"
+                        )));
+                    }
+                }
+            } else {
+                return Err(AudioError::UnsupportedFormat(format!(
+                    "未知音频 SubFormat（{sub:?}，bits={bits_per_sample}）"
+                )));
+            }
+        } else {
+            // 合成测试或简化头部回退判断
+            match bits_per_sample {
+                16 => SampleBits::Int16,
+                24 => SampleBits::Int24,
+                32 => SampleBits::Float32,
+                other => {
+                    return Err(AudioError::UnsupportedFormat(format!(
+                        "位深 {other} bit 不受支持（tag={tag}）"
+                    )));
+                }
+            }
+        }
+    } else if tag == WAVE_FORMAT_IEEE_FLOAT {
+        if bits_per_sample == 32 {
+            SampleBits::Float32
+        } else {
+            return Err(AudioError::UnsupportedFormat(format!(
+                "IEEE_FLOAT 位深 {bits_per_sample} bit 不受支持"
+            )));
+        }
+    } else if tag == WAVE_FORMAT_PCM {
         match bits_per_sample {
             16 => SampleBits::Int16,
             24 => SampleBits::Int24,
-            // 32-bit 整数在下面单独拒绝；走到这里先占位避免 unreachable
-            32 => SampleBits::Float32,
+            32 => {
+                return Err(AudioError::UnsupportedFormat(
+                    "32-bit 整数 PCM 不受支持（只支持 float32）".into(),
+                ));
+            }
             other => {
                 return Err(AudioError::UnsupportedFormat(format!(
                     "位深 {other} bit 不受支持（tag={tag}）"
                 )));
             }
         }
+    } else {
+        return Err(AudioError::UnsupportedFormat(format!(
+            "压缩或非 PCM 格式 tag=0x{tag:04X} 不受支持"
+        )));
     };
-
-    // 32-bit 整数格式（tag 既非 float 也非 EXTENSIBLE）必须单独拒绝：
-    // 把它当 f32 解释会产生极响的噪声而非音频。
-    if bits_per_sample == 32 && tag != WAVE_FORMAT_IEEE_FLOAT && tag != WAVE_FORMAT_EXTENSIBLE {
-        return Err(AudioError::UnsupportedFormat(
-            "32-bit 整数 PCM 不受支持（只支持 float32）".into(),
-        ));
-    }
 
     AudioFormat::new(sample_rate, channels, bits)
 }
@@ -376,7 +436,120 @@ impl PhysicalEndpoint {
 
     /// 估算该端点的缓冲延迟（毫秒），需要先 `Initialize` 才有 `buffer_frames`。
     pub fn buffer_latency_ms(buffer_frames: u32) -> f64 {
-        buffer_frames as f64 / SAMPLE_RATE as f64 * 1000.0
+        Self::buffer_latency_ms_at(buffer_frames, SAMPLE_RATE)
+    }
+
+    /// 按指定采样率估算端点的缓冲延迟（毫秒）。
+    pub fn buffer_latency_ms_at(buffer_frames: u32, sample_rate: u32) -> f64 {
+        if sample_rate == 0 {
+            return 0.0;
+        }
+        buffer_frames as f64 / sample_rate as f64 * 1000.0
+    }
+}
+
+/// Windows 1ms 多媒体定时器精度守卫（离开作用域自动归还）。
+///
+/// 避免 Windows 10 默认 15.625ms 时钟节拍把 1~2ms 的音频轮询拖慢到 15.6ms。
+pub struct TimerResolutionGuard {
+    active: bool,
+}
+
+impl TimerResolutionGuard {
+    /// 请求系统提高定时器精度至 1ms。
+    pub fn acquire() -> Self {
+        // SAFETY: 成对调用 winmm 多媒体定时器 API，1ms 为系统最小周期。
+        let rc = unsafe { timeBeginPeriod(1) };
+        Self { active: rc == 0 }
+    }
+}
+
+impl Drop for TimerResolutionGuard {
+    fn drop(&mut self) {
+        if self.active {
+            // SAFETY: 与 `timeBeginPeriod(1)` 严格配对释放。
+            unsafe {
+                let _ = timeEndPeriod(1);
+            }
+        }
+    }
+}
+
+/// 物理渲染线程初始化结果摘要（供上层记录诊断日志）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderInitInfo {
+    /// 物理设备原生混音格式（`GetMixFormat()` 解析结果）。
+    pub native_format: AudioFormat,
+    /// 本渲染客户端实际打开的流格式。
+    pub stream_format: AudioFormat,
+    /// 是否由 WASAPI `AUTOCONVERTPCM` 进行采样率/声道/位深自动重采样。
+    pub autoconvert: bool,
+    /// 是否成功启用了 WASAPI 事件驱动唤醒（`EVENTCALLBACK`）。
+    pub event_driven: bool,
+    /// 驱动分配的实际缓冲总帧数（`GetBufferSize()`）。
+    pub buffer_frames: u32,
+}
+
+struct MixFormatGuard(*mut WAVEFORMATEX);
+
+impl Drop for MixFormatGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: 释放由 `IAudioClient::GetMixFormat` 通过 COM 分配的格式块。
+            unsafe { CoTaskMemFree(Some(self.0.cast())) };
+        }
+    }
+}
+
+struct MmcssGuard(Option<HANDLE>);
+
+impl MmcssGuard {
+    fn enter_pro_audio() -> Self {
+        let mut task_idx: u32 = 0;
+        // SAFETY: 线程内注册 MMCSS Pro Audio 实时调度特性，退出通过 `AvRevertMmThreadCharacteristics` 释放。
+        let handle = unsafe { AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &mut task_idx) };
+        Self(handle.ok())
+    }
+}
+
+impl Drop for MmcssGuard {
+    fn drop(&mut self) {
+        if let Some(h) = self.0 {
+            // SAFETY: 释放同线程注册的 MMCSS 句柄。
+            unsafe {
+                let _ = AvRevertMmThreadCharacteristics(h);
+            }
+        }
+    }
+}
+
+struct EventGuard(HANDLE);
+
+impl Drop for EventGuard {
+    fn drop(&mut self) {
+        // SAFETY: 关闭 `CreateEventW` 返回的内核事件句柄。
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+fn build_waveformat(format: AudioFormat) -> WAVEFORMATEX {
+    const WAVE_FORMAT_PCM: u16 = 0x0001;
+    const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
+    let tag = match format.bits {
+        SampleBits::Float32 => WAVE_FORMAT_IEEE_FLOAT,
+        SampleBits::Int16 | SampleBits::Int24 => WAVE_FORMAT_PCM,
+    };
+    let block_align = format.frame_bytes() as u16;
+    WAVEFORMATEX {
+        wFormatTag: tag,
+        nChannels: format.channels,
+        nSamplesPerSec: format.sample_rate,
+        nAvgBytesPerSec: format.sample_rate * u32::from(block_align),
+        nBlockAlign: block_align,
+        wBitsPerSample: format.bits.bits(),
+        cbSize: 0,
     }
 }
 
@@ -390,22 +563,39 @@ impl PhysicalEndpoint {
 /// # 实时纪律
 ///
 /// `fill` 回调**必须**快进快出：只做 `rtrb` 消费 + 内存拷贝。
-/// 返回本次写入的帧数。
+/// 返回本次写入的字节数（必须是整帧字节数）。
 pub fn run_render_thread<F>(
     endpoint_id: &str,
     format: AudioFormat,
     stop: Arc<std::sync::atomic::AtomicBool>,
     disconnected: Arc<std::sync::atomic::AtomicBool>,
+    fill: F,
+) -> Result<(), AudioError>
+where
+    F: FnMut(&mut [u8]) -> usize,
+{
+    run_render_thread_with_info(endpoint_id, format, stop, disconnected, |_| {}, fill)
+}
+
+/// 打开 WASAPI 渲染客户端并在客户端初始化后上报 [`RenderInitInfo`] 诊断摘要。
+pub fn run_render_thread_with_info<F, O>(
+    endpoint_id: &str,
+    format: AudioFormat,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    disconnected: Arc<std::sync::atomic::AtomicBool>,
+    on_init: O,
     mut fill: F,
 ) -> Result<(), AudioError>
 where
     F: FnMut(&mut [u8]) -> usize,
+    O: FnOnce(&RenderInitInfo),
 {
     com_init()?;
 
     // SAFETY: 本函数体内所有 COM 调用都在同一线程（本线程）完成，
     // 接口指针不会跨线程移动。函数返回前释放。
-    let result = unsafe { render_loop(endpoint_id, format, &stop, &disconnected, &mut fill) };
+    let result =
+        unsafe { render_loop(endpoint_id, format, &stop, &disconnected, Some(on_init), &mut fill) };
 
     // 断开 vs 正常停止：都不算错误
     let result = match result {
@@ -416,18 +606,24 @@ where
     result
 }
 
-unsafe fn render_loop<F>(
+unsafe fn render_loop<F, O>(
     endpoint_id: &str,
     format: AudioFormat,
     stop: &Arc<std::sync::atomic::AtomicBool>,
     disconnected: &Arc<std::sync::atomic::AtomicBool>,
+    on_init: Option<O>,
     fill: &mut F,
 ) -> Result<(), AudioError>
 where
     F: FnMut(&mut [u8]) -> usize,
+    O: FnOnce(&RenderInitInfo),
 {
-    // SAFETY: 见 run_render_thread 的说明。
+    const RENDER_BUFFER_HNS: i64 = 400_000; // 40ms，足够吸收蓝牙 A2DP 突发抖动
+
+    // SAFETY: 见 `run_render_thread` 说明，所有 COM / Win32 句柄均在同一渲染线程内创建和释放。
     unsafe {
+        let _mmcss = MmcssGuard::enter_pro_audio();
+
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                 .map_err(|e| AudioError::wasapi("CoCreateInstance", e.code().0))?;
@@ -436,19 +632,66 @@ where
             .GetDevice(&HSTRING::from(endpoint_id))
             .map_err(|e| AudioError::wasapi("GetDevice", e.code().0))?;
 
-        let client: IAudioClient = device
+        let mut client: IAudioClient = device
             .Activate(CLSCTX_ALL, None)
             .map_err(|e| AudioError::wasapi("IAudioClient Activate", e.code().0))?;
 
         let mix = client
             .GetMixFormat()
             .map_err(|e| AudioError::wasapi("GetMixFormat", e.code().0))?;
+        let _mix_guard = MixFormatGuard(mix);
 
-        // 共享模式：缓冲时长参数会被驱动取整，所以传 0 让驱动决定，
-        // 之后以 GetBufferSize() 为唯一真相。
-        client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mix, None)
-            .map_err(|e| AudioError::wasapi("Initialize", e.code().0))?;
+        let native_fmt = waveformat_to_audio_format(&*mix)?;
+        let autoconvert = native_fmt != format;
+        let requested_wfx = build_waveformat(format);
+        let fmt_ptr: *const WAVEFORMATEX = if autoconvert {
+            &requested_wfx
+        } else {
+            mix as *const WAVEFORMATEX
+        };
+
+        let base_flags = if autoconvert {
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+        } else {
+            0
+        };
+
+        // 优先启用 EVENTCALLBACK 事件驱动唤醒；若特定老驱动拒绝则重激活 IAudioClient 并回退轮询模式。
+        let mut event_guard: Option<EventGuard> = None;
+        let event_try = client
+            .Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                base_flags | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                RENDER_BUFFER_HNS,
+                0,
+                fmt_ptr,
+                None,
+            )
+            .and_then(|()| {
+                let ev = CreateEventW(None, false, false, PCWSTR::null())?;
+                if let Err(e) = client.SetEventHandle(ev) {
+                    let _ = CloseHandle(ev);
+                    return Err(e);
+                }
+                event_guard = Some(EventGuard(ev));
+                Ok(())
+            });
+
+        if event_try.is_err() {
+            client = device
+                .Activate(CLSCTX_ALL, None)
+                .map_err(|e| AudioError::wasapi("IAudioClient Re-Activate", e.code().0))?;
+            client
+                .Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    base_flags,
+                    RENDER_BUFFER_HNS,
+                    0,
+                    fmt_ptr,
+                    None,
+                )
+                .map_err(|e| AudioError::wasapi("Initialize", e.code().0))?;
+        }
 
         // 铁律：必须以 GetBufferSize 为准
         let buffer_frames = client
@@ -463,8 +706,19 @@ where
             .Start()
             .map_err(|e| AudioError::wasapi("Start", e.code().0))?;
 
+        if let Some(cb) = on_init {
+            cb(&RenderInitInfo {
+                native_format: native_fmt,
+                stream_format: format,
+                autoconvert,
+                event_driven: event_guard.is_some(),
+                buffer_frames,
+            });
+        }
+
         let frame_bytes = format.frame_bytes().max(1);
-        // 连续静音轮数（0 = 有数据）。用于在长期静音时放宽轮询间隔。
+        let silence_chunk_frames = (format.sample_rate / 100).max(1); // ~10ms 静音兜底块
+        // 连续断供/静音轮数（0 = 有真实数据）
         let mut silent_streak: u32 = 0;
 
         while !stop.load(Ordering::Acquire) {
@@ -479,19 +733,11 @@ where
             };
             let avail = buffer_frames.saturating_sub(padding);
             if avail == 0 {
-                // 缓冲满 → 没有可写空间，我们唯一能做的就是等驱动消费。
-                //
-                // # 为什么不是固定 2ms（2026-11-21 修的真实缺陷）
-                //
-                // 固定 2ms = **每秒 500 次 `GetCurrentPadding`**，纯空转。
-                //
-                // ⚠️ 这里**故意保守**：上限只放到 20ms 而不是整块时长。
-                // 原因是这条路径在**有音源播放时也可能短暂命中**（驱动抖动、
-                // 设备挂起瞬间）。睡太久会让"该填的时候没填上"变成可闻卡顿，
-                // 而"多醒几次"只是浪费一点 CPU —— 音频正确性优先于省 CPU。
-                //
-                // 真正的省 CPU 在下面 `got == 0` 那条（静音时没有时序要求）。
-                std::thread::sleep(Duration::from_millis(20));
+                if let Some(ref ev) = event_guard {
+                    let _ = WaitForSingleObject(ev.0, 20);
+                } else {
+                    std::thread::sleep(Duration::from_millis(3));
+                }
                 continue;
             }
 
@@ -505,22 +751,26 @@ where
             };
 
             let want_bytes = avail as usize * frame_bytes;
-            // SAFETY: GetBuffer 保证 p 指向至少 avail 帧的可写区，
-            // 大小是 avail * nBlockAlign 字节。
+            // SAFETY: GetBuffer 保证 p 指向至少 avail 帧的可写区，大小为 avail * nBlockAlign 字节。
             let slice = std::slice::from_raw_parts_mut(p as *mut u8, want_bytes);
 
-            // 先整块补静音，再把真实数据覆盖上去：
-            // 这样欠载时输出的是合法的数字静音而不是脏数据。
-            std::ptr::write_bytes(slice.as_mut_ptr(), 0, want_bytes);
-            let got = fill(slice).min(want_bytes);
+            let got_bytes = fill(slice).min(want_bytes);
+            let got_frames = (got_bytes / frame_bytes) as u32;
 
-            // 完全没数据时用 WASAPI 的静音标志：让驱动直接走静音路径，
-            // 比让它读我们刚写的 0 更省一点（对大缓冲有实际收益）。
-            // 部分欠载仍按正常数据提交 —— 前半是真实音频，后半是静音。
-            let silent = got == 0;
-
-            // 提交。
-            let ok = render.ReleaseBuffer(avail, if silent { SILENT_FLAG } else { 0 }).is_ok();
+            let ok = if got_frames > 0 {
+                // 只提交实际填满的帧数，严禁把未填充的尾部 0 静音提交给硬件形成咔哒/断续。
+                silent_streak = 0;
+                render.ReleaseBuffer(got_frames, 0).is_ok()
+            } else if padding == 0 {
+                // 仅当硬件缓冲彻底见底时才补充一小块（~10ms）数字静音维持流时钟
+                silent_streak = silent_streak.saturating_add(1);
+                let fill_silence_frames = avail.min(silence_chunk_frames);
+                render.ReleaseBuffer(fill_silence_frames, SILENT_FLAG).is_ok()
+            } else {
+                // 硬件尚有排队帧待播，零提交交还缓冲区等待上游补齐
+                silent_streak = silent_streak.saturating_add(1);
+                render.ReleaseBuffer(0, 0).is_ok()
+            };
             // ---- 实时路径结束 ----
 
             if !ok {
@@ -528,61 +778,27 @@ where
                 break;
             }
 
-            // 睡到下次需要填充的时刻。
-            //
-            // # 为什么按 avail 的**一半**推进而不是整块
-            //
-            // 一开始就填满整个 WASAPI 缓冲会让水位呈锯齿状：
-            // 填满 → 睡到耗尽 → 再填满。中间那段"快要耗尽"的窗口里，
-            // 分支缓冲必须先于它见底，否则就会出现下溢。
-            //
-            // 改为按半块推进，填充点落在缓冲的半满位置，
-            // 每次只需要分支缓冲供给「半块」的量，抖动余量翻倍。
-            //
-            // # 无音源时必须按**整块**周期推进（2026-11-21 修的真实缺陷）
-            //
-            // `half_ms.clamp(1.0, 10.0)` 的上限 10ms 在有音源时是对的
-            // （半块不会超过 10ms，否则说明缓冲异常），但它导致
-            // **静音时也在按 100 次/秒 的节奏跑**：
-            //
-            // 真机实测：静音 12 秒 → 下溢 1488 次（约 124 次/秒），
-            // 而 `read=0 / consumed=0` —— 每一轮都是
-            // `GetCurrentPadding` → `ReleaseBuffer(SILENT)` → `sleep(10ms)` 的空转。
-            //
-            // 修法：`got == 0` 表示这一轮**没有任何数据**，此时
-            // 按**整个缓冲的播放时长**睡（不是半块），因为：
-            //   · 静音没有任何时序要求，睡满一整块完全安全
-            //   · 有音源时 `got > 0`，仍走半块推进，抖动余量不变
-            //
-            // 上限同时放宽到「整块时长」，让静音时真正变成 ~2 次/秒。
-            // 睡到下次需要填充的时刻。
-            //
-            // # 为什么按 avail 的**一半**推进而不是整块
-            //
-            // 一开始就填满整个 WASAPI 缓冲会让水位呈锯齿状：
-            // 填满 → 睡到耗尽 → 再填满。中间那段"快要耗尽"的窗口里，
-            // 分支缓冲必须先于它见底，否则就会出现下溢。
-            //
-            // 改为按半块推进，填充点落在缓冲的半满位置，
-            // 每次只需要分支缓冲供给「半块」的量，抖动余量翻倍。
-            //
-            // # 连续静音时按静音 streak 放宽间隔（2026-11-21 修的真实缺陷）
-            //
-            // 真机实测：静音 12 秒 → 下溢 1488 次（≈124 次/秒），而
-            // `read=0 / consumed=0` —— 每一轮都是
-            // `GetCurrentPadding` → `ReleaseBuffer(SILENT)` → `sleep(≤10ms)` 的空转。
-            //
-            // 关键观察：**有音源时必须保持 1–10ms 的紧密节奏**（否则水位抖动），
-            // 但**连续静音时没有任何时序要求** —— 那时唯一要做的是
-            // "等一会儿再看有没有新数据"。
-            //
-            // 所以用 streak 分级：
-            //   · 刚静音（<10 轮）：仍按半块，保证音源一到就立刻接上
-            //   · 持续静音（≥10 轮）：放宽到 50ms，把空转从 ~100 次/秒 降到 20 次/秒
-            //   · 一旦 `got > 0` → streak 归零，立刻回到紧密节奏
-            let playable_ms = (avail as f64 / format.sample_rate as f64) * 1000.0;
-            let sleep_ms = next_sleep_ms(&mut silent_streak, got, playable_ms);
-            std::thread::sleep(Duration::from_millis(sleep_ms as u64));
+            if let Some(ref ev) = event_guard {
+                let wait_ms = if silent_streak >= 10 { 40 } else { 15 };
+                let wait_res = WaitForSingleObject(ev.0, wait_ms);
+                if wait_res != WAIT_OBJECT_0 && silent_streak == 0 {
+                    // 超时兜底醒来继续检查可用缓冲，无需特殊动作
+                }
+            } else {
+                let playable_ms = (avail as f64 / format.sample_rate as f64) * 1000.0;
+                let mut tmp_streak = silent_streak.saturating_sub(if got_frames == 0 { 1 } else { 0 });
+                let sleep_ms = next_sleep_ms(
+                    &mut tmp_streak,
+                    got_frames as usize * frame_bytes,
+                    playable_ms,
+                );
+                let bounded_ms = if got_frames > 0 || silent_streak < 10 {
+                    sleep_ms.min(4.0)
+                } else {
+                    sleep_ms
+                };
+                std::thread::sleep(Duration::from_millis(bounded_ms as u64));
+            }
         }
         let _ = client.Stop();
         Ok(())
@@ -732,6 +948,40 @@ mod tests {
         // 960 帧 @48kHz = 20ms
         assert!((PhysicalEndpoint::buffer_latency_ms(960) - 20.0).abs() < 0.01);
         assert!((PhysicalEndpoint::buffer_latency_ms(0) - 0.0).abs() < 0.01);
+        // 441 帧 @44.1kHz = 10ms
+        assert!((PhysicalEndpoint::buffer_latency_ms_at(441, 44_100) - 10.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn waveformat_extensible_subformat_is_checked() {
+        const KSDATAFORMAT_SUBTYPE_PCM: GUID =
+            GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+        const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID =
+            GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+
+        let mut ext_f32 = WAVEFORMATEXTENSIBLE::default();
+        ext_f32.Format.wFormatTag = 0xFFFE;
+        ext_f32.Format.nChannels = 2;
+        ext_f32.Format.nSamplesPerSec = 44_100;
+        ext_f32.Format.wBitsPerSample = 32;
+        ext_f32.Format.cbSize = 22;
+        ext_f32.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+        let af = waveformat_to_audio_format(&ext_f32.Format).unwrap();
+        assert_eq!(af.sample_rate, 44_100);
+        assert_eq!(af.bits, SampleBits::Float32);
+
+        let mut ext_int32 = ext_f32;
+        ext_int32.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+        assert!(
+            waveformat_to_audio_format(&ext_int32.Format).is_err(),
+            "32-bit 整数扩展 PCM 必须拒绝，绝不能误当 float32"
+        );
+    }
+
+    #[test]
+    fn timer_resolution_guard_is_safe() {
+        let g = TimerResolutionGuard::acquire();
+        drop(g);
     }
 
     #[test]

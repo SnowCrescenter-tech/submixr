@@ -114,7 +114,8 @@ pub mod route_store;
 
 pub use drift::{DriftCompensator, DriftLimits};
 pub use endpoint::{
-    enumerate_capture_endpoints, enumerate_render_endpoints, EndpointInfo, PhysicalEndpoint,
+    enumerate_capture_endpoints, enumerate_render_endpoints, run_render_thread_with_info,
+    EndpointInfo, PhysicalEndpoint, RenderInitInfo, TimerResolutionGuard,
 };
 pub use fanout::{
     BranchCounters, BranchStats, FanoutBranch, FanoutEngine, FanoutStats, SharedSource, SourceBuffer,
@@ -126,6 +127,8 @@ pub use mic_chain::{MicChainConfig, MicChainStats, run_mic_chain};
 pub use profile::{Profile, ProfileError, SCHEMA_VERSION};
 pub use registry::{assert_single_creation, creation_count, DeviceRegistry, RegistryEntry};
 pub use route_store::{RouteStore, RoutesFile};
+/// 重导出无锁单生产/单消费环形缓冲，供上层数据面直连使用。
+pub use rtrb;
 
 /// 音频引擎统一错误类型。
 #[derive(Debug, Clone, PartialEq, Eq)]

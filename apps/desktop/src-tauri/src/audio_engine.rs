@@ -217,7 +217,7 @@ pub fn resolve_saved_targets(saved: &[PersistedTarget]) -> (Vec<BranchTarget>, V
             missing.push(format!("{}（当前不在线）", s.label));
             continue;
         };
-        if !format_is_directly_convertible(ep.mix_format) {
+        if !format_is_supported_for_render(ep.mix_format) {
             missing.push(format!("{}（格式不受支持）", s.label));
             continue;
         }
@@ -342,6 +342,12 @@ pub fn format_is_directly_convertible(fmt: AudioFormat) -> bool {
     fmt.sample_rate == SAMPLE_RATE && fmt.channels == CHANNELS
 }
 
+/// 该端点的原生混音格式能否经由 WASAPI `AUTOCONVERTPCM` 自动适配后参与渲染。
+#[must_use]
+pub fn format_is_supported_for_render(fmt: AudioFormat) -> bool {
+    fmt.is_nyquist_ok() && fmt.channels >= 1
+}
+
 /// 一个分支的目标描述（纯数据，可跨线程、可序列化比较）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchTarget {
@@ -459,11 +465,11 @@ pub fn select_default_target(
     endpoints: &[EndpointInfo],
     system_default_id: Option<&str>,
 ) -> DefaultSelection {
-    // 只有能直接转换格式的端点才可能是目标
+    // 兼容任意合法物理混音格式（44.1kHz 蓝牙耳机 / 48k / 96k DAC 等均交由系统 SRC 适配）
     let usable: Vec<&EndpointInfo> = endpoints
         .iter()
         .filter(|ep| is_target_endpoint(ep.name()))
-        .filter(|ep| format_is_directly_convertible(ep.mix_format))
+        .filter(|ep| format_is_supported_for_render(ep.mix_format))
         .collect();
 
     let to_target = |ep: &EndpointInfo| BranchTarget {
@@ -475,7 +481,7 @@ pub fn select_default_target(
     // ---- 1) 系统默认端点，且不是我们的虚拟设备 ----
     if let Some(id) = system_default_id {
         if let Some(ep) = endpoints.iter().find(|e| e.device.endpoint_id == id) {
-            if is_target_endpoint(ep.name()) && format_is_directly_convertible(ep.mix_format) {
+            if is_target_endpoint(ep.name()) && format_is_supported_for_render(ep.mix_format) {
                 return DefaultSelection {
                     target: Some(to_target(ep)),
                     source: DefaultTargetSource::SystemDefault,
@@ -515,7 +521,7 @@ pub fn select_targets(endpoints: &[EndpointInfo], max_branches: usize) -> Target
             sel.excluded_own += 1;
             continue;
         }
-        if !format_is_directly_convertible(ep.mix_format) {
+        if !format_is_supported_for_render(ep.mix_format) {
             sel.unsupported_format += 1;
             continue;
         }
@@ -1859,7 +1865,7 @@ impl AudioEngine {
                 excluded += 1;
                 continue;
             }
-            if !format_is_directly_convertible(ep.mix_format) {
+            if !format_is_supported_for_render(ep.mix_format) {
                 continue;
             }
             targets.push(BranchTarget {
@@ -1915,9 +1921,10 @@ impl AudioEngine {
 
         let live_states = g.live.as_ref().map(|l| l.states());
 
+        // `FanoutEngine` 所有分路环缓冲均按统一 48kHz / 2ch / Float32 流格式运转
+        let bytes_per_ms = AudioFormat::float32_stereo().bytes_for_ms(1).max(1);
         for (i, target) in g.desired.iter().enumerate() {
             let control = self.control_for(&target.endpoint_id);
-            let bytes_per_ms = target.format.bytes_for_ms(1).max(1);
             let stat = live_stats.as_ref().and_then(|s| s.branches.get(i));
             let state = live_states
                 .as_ref()
@@ -2000,6 +2007,8 @@ impl AudioEngine {
     ) -> Result<LiveEngine, String> {
         // 音源格式 = 虚拟线缆格式（48kHz/2ch/16-bit，UAC1 描述符写死）
         let source_format = AudioFormat::cd_quality();
+        // 分支流格式统一为 48kHz/2ch/Float32：44.1kHz 蓝牙耳机或 96kHz DAC 由渲染端 AUTOCONVERTPCM 自动适配
+        let stream_format = AudioFormat::float32_stereo();
         // ⚠️ 铁律：SharedSource 的加锁只发生在 puller 线程，渲染线程完全不碰音源。
         let source = SharedSource::new(
             Arc::clone(device),
@@ -2011,8 +2020,8 @@ impl AudioEngine {
         let specs: Vec<TargetSpec> = targets
             .iter()
             .map(|t| {
-                TargetSpec::new(t.label.clone(), t.format)
-                    .with_capacity(t.format.bytes_for_ms(BRANCH_BUFFER_MS))
+                TargetSpec::new(t.label.clone(), stream_format)
+                    .with_capacity(stream_format.bytes_for_ms(BRANCH_BUFFER_MS))
             })
             .collect();
         let mut fanout = FanoutEngine::new(source, specs)
@@ -2049,9 +2058,9 @@ impl AudioEngine {
                 .ok_or_else(|| format!("分支 {idx} 不存在"))?;
             counters.set_running(true);
             let control = self.control_for(&target.endpoint_id);
-            let fill = FillState::new(Arc::clone(&counters), target.format, control);
+            let fill = FillState::new(Arc::clone(&counters), stream_format, control);
             let report_ctr = Arc::clone(&counters);
-            let format = target.format;
+            let format = stream_format;
             let frame_bytes = format.frame_bytes().max(1);
 
             let thread_stop = Arc::new(AtomicBool::new(false));
@@ -2808,17 +2817,23 @@ mod tests {
 
     #[test]
     fn unsupported_sample_rate_is_skipped_not_fatal() {
-        // 44100 的端点必须被跳过：否则 PcmConverter::new 报错会拖垮整个引擎
+        // 超出 Nyquist 范围（< 8kHz）的异常端点必须被安全跳过，而 44.1kHz 蓝牙耳机与 48kHz 均放行
+        let ep4k = EndpointInfo {
+            device: DeviceId::new("{4k}", String::new(), "异常设备 (4k)", true),
+            mix_format: AudioFormat::new(4_000, 2, SampleBits::Float32).unwrap(),
+            buffer_frames: 0,
+        };
         let ep44 = EndpointInfo {
-            device: DeviceId::new("{44}", String::new(), "扬声器 (老声卡 44.1k)", true),
+            device: DeviceId::new("{44}", String::new(), "耳机 (蓝牙 44.1k)", true),
             mix_format: AudioFormat::new(44_100, 2, SampleBits::Float32).unwrap(),
             buffer_frames: 0,
         };
-        let endpoints = vec![ep44, ep("扬声器 (48k)", AudioFormat::float32_stereo())];
+        let endpoints = vec![ep4k, ep44, ep("扬声器 (48k)", AudioFormat::float32_stereo())];
         let sel = select_targets(&endpoints, MAX_BRANCHES);
         assert_eq!(sel.unsupported_format, 1);
-        assert_eq!(sel.targets.len(), 1);
-        assert_eq!(sel.targets[0].label, "扬声器 (48k)");
+        assert_eq!(sel.targets.len(), 2);
+        assert_eq!(sel.targets[0].label, "耳机 (蓝牙 44.1k)");
+        assert_eq!(sel.targets[1].label, "扬声器 (48k)");
     }
 
     #[test]
@@ -3141,18 +3156,19 @@ mod tests {
             ep("GENERIC.DISPLAY (NVIDIA High Definition Audio)", AudioFormat::float32_stereo()),
             ep("扬声器 (Submixr Virtual Audio 01)", AudioFormat::float32_stereo()),
             ep("扬声器 (Submixr Virtual Audio 02)", AudioFormat::float32_stereo()),
+            ep("扬声器 (2- Submixr Virtual Audio 01)", AudioFormat::float32_stereo()),
             ep("扬声器 (Steam Streaming Speakers)", AudioFormat::float32_stereo()),
             ep("CABLE Input (VB-Audio Virtual Cable)", AudioFormat::float32_stereo()),
             ep("U34G2G4R3 (NVIDIA High Definition Audio)", AudioFormat::float32_stereo()),
-            // 44.1k 的虚拟设备：排除理由可以是"自有"或"格式"，但绝不能进 targets
+            // 44.1k 设备：现通过 AUTOCONVERTPCM 正常放行，且仍不触发自有设备误放行
             ep("扬声器 (ToDesk Virtual Audio)", AudioFormat::new(44_100, 2, SampleBits::Float32).unwrap()),
         ];
         let sel = select_targets(&endpoints, MAX_BRANCHES);
-        assert_eq!(sel.excluded_own, 2, "两条 Submixr 线缆必须被排除");
-        assert_eq!(sel.unsupported_format, 1, "44.1k 端点必须被跳过");
+        assert_eq!(sel.excluded_own, 3, "三条 Submixr 线缆（含 Windows 重枚举前缀）必须被排除");
+        assert_eq!(sel.unsupported_format, 0, "44.1k 合法采样率应正常放行");
         assert_eq!(
             sel.targets.len(),
-            4,
+            5,
             "物理端点：{:?}",
             sel.targets.iter().map(|t| &t.label).collect::<Vec<_>>()
         );

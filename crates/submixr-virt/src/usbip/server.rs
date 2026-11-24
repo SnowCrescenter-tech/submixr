@@ -583,12 +583,21 @@ impl UrbSession {
         self.reply(&submit, status, actual_length, &data, 0)
     }
 
-    /// 等时 URB：先预留完成时刻，再开线程异步处理。
-    fn spawn_iso(&mut self, submit: SubmitRequest) -> Result<(), UsbIpError> {
+    /// 等时 URB：先在单线程读取上下文按端点累加预留时间轴；
+    /// 播放 OUT 方向必须在此就地顺序写入 `playback_ring`，避免并发工作线程抢锁乱序。
+    fn spawn_iso(&mut self, mut submit: SubmitRequest) -> Result<(), UsbIpError> {
         let sequence = submit.header.sequence;
         let endpoint = endpoint_number(submit.header.ep);
         // 关键：在这里（单线程上下文）按端点累加预留，绝不放到工作线程里。
         let deadline = self.timeline.reserve(endpoint, submit.body.number_of_packets, Instant::now());
+        let is_playback = endpoint == ENDPOINT_PLAYBACK
+            && effective_direction(&submit) == DIRECTION_OUT;
+        let precomputed = if is_playback {
+            Some(process_data_urb(&self.device, &mut submit))
+        } else {
+            None
+        };
+
         let cancel = Arc::new(AtomicBool::new(false));
         self.pending.insert(sequence, cancel.clone());
 
@@ -600,6 +609,7 @@ impl UrbSession {
             shutdown: self.shutdown.clone(),
             deadline,
             submit,
+            precomputed,
             verbose: self.verbose,
         };
         self.gate.acquire();
@@ -672,24 +682,21 @@ struct IsoJob {
     shutdown: Arc<AtomicBool>,
     deadline: Instant,
     submit: SubmitRequest,
+    /// 播放 OUT 已在 `spawn_iso` 单线程阶段保序写入缓冲并预先计算的回复元组。
+    precomputed: Option<(i32, u32, Vec<u8>)>,
     verbose: bool,
 }
 
 impl IsoJob {
     fn run(mut self) {
-        // 端点决定「等待」与「搬运数据」的先后：播放先写入降低播放延迟，
-        // 录音必须等到完成时刻之后才读，否则采样时刻会漂。
-        let is_playback = endpoint_number(self.submit.header.ep) == ENDPOINT_PLAYBACK
-            && effective_direction(&self.submit) == DIRECTION_OUT;
-
-        let (status, actual_length, data) = if is_playback {
-            let result = process_data_urb(&self.device, &mut self.submit);
+        let (status, actual_length, data) = if let Some(pre) = self.precomputed.take() {
             if wait_until(self.deadline, &self.cancel, &self.shutdown) {
-                result
+                pre
             } else {
                 cancelled(&mut self.submit)
             }
         } else if !wait_until(self.deadline, &self.cancel, &self.shutdown) {
+            // 录音等时 IN 必须等到完成时刻之后再采样 capture_ring，否则采样时刻会漂。
             cancelled(&mut self.submit)
         } else {
             process_data_urb(&self.device, &mut self.submit)
@@ -719,6 +726,44 @@ fn cancelled(submit: &mut SubmitRequest) -> (i32, u32, Vec<u8>) {
     (STATUS_CONN_RESET, 0, Vec::new())
 }
 
+#[cfg(windows)]
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(uPeriod: u32) -> u32;
+    fn timeEndPeriod(uPeriod: u32) -> u32;
+}
+
+/// 进程存在活跃 USB/IP 连接期间申请 1ms 系统定时器精度，避免 Win10 默认 15.6ms 节拍拖垮等时 URB 回复节奏。
+struct WinTimerGuard {
+    #[cfg(windows)]
+    active: bool,
+}
+
+impl WinTimerGuard {
+    fn acquire() -> Self {
+        #[cfg(windows)]
+        {
+            // SAFETY: 成对调用 winmm 多媒体定时器 API，1ms 为系统支持的最小周期。
+            let rc = unsafe { timeBeginPeriod(1) };
+            return Self { active: rc == 0 };
+        }
+        #[cfg(not(windows))]
+        Self {}
+    }
+}
+
+impl Drop for WinTimerGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.active {
+            // SAFETY: 与 `timeBeginPeriod(1)` 严格配对释放。
+            unsafe {
+                let _ = timeEndPeriod(1);
+            }
+        }
+    }
+}
+
 /// URB 主循环：读命令 → 同步/异步处理 → 回包。
 fn urb_loop(
     mut reader: BufReader<TcpStream>,
@@ -727,6 +772,7 @@ fn urb_loop(
     shutdown: Arc<AtomicBool>,
     verbose: bool,
 ) -> Result<(), UsbIpError> {
+    let _timer_guard = WinTimerGuard::acquire();
     let mut session = UrbSession {
         writer,
         device,

@@ -1,45 +1,50 @@
 //! N×M 多虚拟线缆矩阵混音引擎（每应用独立多设备输出与热插拔零断音的核心数据面）。
 //!
 //! 架构要点：
-//! - 上游输入：`DeviceRegistry` 提供的多条独立虚拟线缆（默认 4 条，`0..cable_limit`）。
+//! - 上游输入：`DeviceRegistry` 提供的多条独立虚拟线缆（48kHz / 2ch / 16-bit PCM）。
 //! - 矩阵路由表：`MatrixPlan = BTreeMap<phys_endpoint_id, Vec<MatrixFeed { cable_idx, gain, delay_ms }>>`。
-//! - 下游输出：每台被矩阵引用的物理输出设备仅运行 **1 个** `PhysOutRuntime`（内含 1 条单分支 `FanoutEngine`
-//!   与 1 条 `run_render_thread`）。
-//! - **热插拔零断音增删**：当 `B` 断开或插回、或另一个应用增减目标设备时，仍在运行且健康的目标物理设备
-//!   （例如 `C`）的渲染线程与无锁环**绝不重建**，仅在非实时 Puller 线程中原子更新混音矩阵权重。
+//! - 下游输出：每台被矩阵引用的物理输出设备仅运行 **1 个** `PhysOutRuntime`，
+//!   由单一 `submixr-matrix-puller` 线程直接经浮点混音与逐设备可调重采样写入无锁 `rtrb::RingBuffer<f32>`，
+//!   再由带 Pre-roll 起播门限的 WASAPI 事件驱动 `run_render_thread_with_info` 实时消费。
+//! - 跨采样率/声道兼容：统一按 `48kHz / 2ch / Float32` 打开 WASAPI 渲染流，由系统 `AUTOCONVERTPCM`
+//!   自动适配 44.1kHz 蓝牙耳机与 48k/96k DAC，绝不因采样率不同而静默丢弃设备。
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use submixr_audio::drift::DriftCompensator;
-use submixr_audio::endpoint::{run_render_thread, EndpointInfo};
-use submixr_audio::fanout::{FanoutEngine, SourceBuffer, TargetSpec};
+use submixr_audio::endpoint::{run_render_thread_with_info, EndpointInfo, PhysicalEndpoint};
 use submixr_audio::format::AudioFormat;
 use submixr_audio::registry::DeviceRegistry;
-use submixr_audio::{DRIFT_OBSERVE_INTERVAL_MS, SAMPLE_RATE};
+use submixr_audio::rtrb::{Consumer, Producer, RingBuffer};
+use submixr_audio::{TimerResolutionGuard, DRIFT_OBSERVE_INTERVAL_MS, SAMPLE_RATE};
 use submixr_virt::uac1::Device;
 use submixr_virt::usbip::SharedDevice;
 
 use crate::audio_engine::{
-    explain_audio_error, format_is_directly_convertible, is_target_endpoint, BranchState,
+    explain_audio_error, format_is_supported_for_render, is_target_endpoint, BranchState,
     DELAY_LIMIT_MS,
 };
 
-/// 单次 Puller 周期最大读取字节（48kHz / 2ch / 16bit × 20ms = 3840 字节）。
-const MAX_PULL_BYTES: usize = 3_840;
-/// 48kHz / 2ch / 16bit 每帧字节数。
+/// 单次 Puller 周期最大读取字节（48kHz / 2ch / 16bit × 60ms = 11520 字节）。
+const MAX_PULL_BYTES: usize = 11_520;
+/// 虚拟线缆端 48kHz / 2ch / 16bit 每帧字节数。
 const PCM_FRAME_BYTES: usize = 4;
-/// Puller 空闲休眠时间（无任何活跃多路输出时几乎零占用）。
-const PULLER_IDLE_SLEEP: Duration = Duration::from_millis(60);
-/// Puller 有活动矩阵时的轮询间隔（2ms）。
+/// 立体声样本通道数。
+const STEREO_CH: usize = 2;
+/// 矩阵统一下发流格式（48kHz / 2ch / Float32），单帧 8 字节。
+const STREAM_FORMAT: AudioFormat = AudioFormat::float32_stereo();
+/// Puller 有活动矩阵时的轮询间隔（配合 1ms Windows 定时器精度稳定 ~2ms）。
 const PULLER_ACTIVE_SLEEP: Duration = Duration::from_millis(2);
 /// 监控线程（PI 漂移闭环）节奏（200ms）。
 const MONITOR_TICK: Duration = Duration::from_millis(DRIFT_OBSERVE_INTERVAL_MS);
 const MONITOR_SLICE: Duration = Duration::from_millis(20);
+/// 诊断周期日志输出间隔（秒）。
+const DIAG_LOG_INTERVAL: Duration = Duration::from_secs(5);
 /// 物理渲染线程退避重试计划。
 const RENDER_RETRY_DELAYS_MS: &[u64] = &[0, 1_000, 2_000];
 
@@ -57,11 +62,11 @@ pub struct MatrixFeed {
 /// 矩阵计划：`物理输出端点 ID -> 混入该端点的全部虚拟线缆馈送`。
 pub type MatrixPlan = BTreeMap<String, Vec<MatrixFeed>>;
 
-/// 单条 `(cable_idx, endpoint_id)` 馈送的延迟缓冲线（48kHz / 立体声 i16）。
+/// 单条 `(cable_idx, endpoint_id)` 馈送的延迟缓冲线（48kHz / 立体声归一化 f32）。
 pub(crate) struct FeedDelayLine {
     delay_ms: i32,
-    /// 正延迟环形队列（保存交错后的左右声道 i16 样本）。
-    fifo: VecDeque<i16>,
+    /// 正延迟环形队列（保存交错后的左右声道 f32 样本）。
+    fifo: VecDeque<f32>,
     delay_samples: usize,
     /// 负延迟开流跳过的剩余样本数。
     skip_samples: usize,
@@ -71,18 +76,18 @@ impl FeedDelayLine {
     fn new(delay_ms: i32) -> Self {
         let clamped = delay_ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS);
         let delay_samples = if clamped > 0 {
-            (SAMPLE_RATE as usize / 1000) * (clamped as usize) * 2
+            (SAMPLE_RATE as usize / 1000) * (clamped as usize) * STEREO_CH
         } else {
             0
         };
         let skip_samples = if clamped < 0 {
-            (SAMPLE_RATE as usize / 1000) * ((-clamped) as usize) * 2
+            (SAMPLE_RATE as usize / 1000) * ((-clamped) as usize) * STEREO_CH
         } else {
             0
         };
         let mut fifo = VecDeque::with_capacity(delay_samples + 1024);
         if delay_samples > 0 {
-            fifo.resize(delay_samples, 0);
+            fifo.resize(delay_samples, 0.0);
         }
         Self {
             delay_ms: clamped,
@@ -99,39 +104,124 @@ impl FeedDelayLine {
         }
     }
 
-    /// 处理一段连续样本并按 `gain` 累加进浮点混音缓冲 `accum`。
-    fn accumulate(&mut self, src_i16: &[i16], gain: f32, accum: &mut [f32]) {
-        if src_i16.is_empty() || gain <= 0.0001 {
+    /// 处理一段连续归一化样本并按 `gain` 直接累加进浮点混音缓冲 `accum`。
+    fn accumulate(&mut self, src: &[f32], gain: f32, accum: &mut [f32]) {
+        if src.is_empty() || gain <= 0.0001 {
             return;
         }
-        let n = src_i16.len().min(accum.len());
+        let n = src.len().min(accum.len());
         if self.delay_ms > 0 && self.delay_samples > 0 {
             for i in 0..n {
-                self.fifo.push_back(src_i16[i]);
-                let delayed = self.fifo.pop_front().unwrap_or(0);
-                accum[i] += delayed as f32 * gain;
+                self.fifo.push_back(src[i]);
+                let delayed = self.fifo.pop_front().unwrap_or(0.0);
+                accum[i] += delayed * gain;
             }
         } else if self.skip_samples > 0 {
             let skip = self.skip_samples.min(n);
             self.skip_samples -= skip;
             for i in skip..n {
-                accum[i - skip] += src_i16[i] as f32 * gain;
+                accum[i - skip] += src[i] * gain;
             }
         } else {
             for i in 0..n {
-                accum[i] += src_i16[i] as f32 * gain;
+                accum[i] += src[i] * gain;
             }
         }
     }
 }
 
-/// 纯函数：将多条虚拟线缆的 48kHz/2ch i16 字节混音为目标物理端点的 i16 字节。
-pub(crate) fn mix_cable_feeds(
-    cable_pcm: &HashMap<usize, Vec<i16>>,
+/// 逐设备轻量可调比率线性插值重采样器（48kHz 立体声交错 `f32`）。
+///
+/// 职责：将 PI 漂移控制器产出的 `ratio ∈ [0.995, 1.005]` 实际转换为输出帧数微调，
+/// 使蓝牙耳机（经系统 SRC 从 44.1k 适配）与 USB 耳机在独立晶振下长时间保持 50% 稳态水位不失步。
+pub(crate) struct BranchResampler {
+    last_l: f32,
+    last_r: f32,
+    has_prev: bool,
+    /// 当前输出光标相对本块第 0 帧的相位偏移（可落入 `[-1.0, 0.0)` 跨越块边界）。
+    phase: f64,
+}
+
+impl BranchResampler {
+    fn new() -> Self {
+        Self {
+            last_l: 0.0,
+            last_r: 0.0,
+            has_prev: false,
+            phase: 0.0,
+        }
+    }
+
+    /// 将输入立体声浮点样本 `input` 按 `ratio`（输出帧数/输入帧数）写入 `out`。
+    fn process(&mut self, input: &[f32], ratio: f64, out: &mut Vec<f32>) {
+        out.clear();
+        let in_frames = input.len() / STEREO_CH;
+        if in_frames == 0 {
+            return;
+        }
+
+        let ratio = if ratio.is_finite() {
+            ratio.clamp(0.95, 1.05)
+        } else {
+            1.0
+        };
+
+        // 零微调且相位归零时直接透传，保留 bit-exact 音质且几乎零 CPU 损耗
+        if (ratio - 1.0).abs() < 1e-6 && self.phase.abs() < 1e-6 {
+            let len = in_frames * STEREO_CH;
+            out.extend_from_slice(&input[..len]);
+            self.last_l = input[len - 2];
+            self.last_r = input[len - 1];
+            self.has_prev = true;
+            self.phase = 0.0;
+            return;
+        }
+
+        if !self.has_prev {
+            self.last_l = input[0];
+            self.last_r = input[1];
+            self.has_prev = true;
+        }
+
+        let step = 1.0 / ratio;
+        let max_pos = in_frames as f64 - 1.0;
+        let mut pos = self.phase;
+        out.reserve(((in_frames as f64 * ratio) as usize + 8) * STEREO_CH);
+
+        while pos < max_pos {
+            let (l0, r0, l1, r1, frac) = if pos < 0.0 {
+                let frac = (pos + 1.0).clamp(0.0, 1.0) as f32;
+                (self.last_l, self.last_r, input[0], input[1], frac)
+            } else {
+                let idx0 = (pos.floor() as usize).min(in_frames.saturating_sub(2));
+                let idx1 = idx0 + 1;
+                let frac = (pos - idx0 as f64).clamp(0.0, 1.0) as f32;
+                let b0 = idx0 * STEREO_CH;
+                let b1 = idx1 * STEREO_CH;
+                (input[b0], input[b0 + 1], input[b1], input[b1 + 1], frac)
+            };
+
+            let ol = l0 + (l1 - l0) * frac;
+            let or = r0 + (r1 - r0) * frac;
+            out.push(ol);
+            out.push(or);
+            pos += step;
+        }
+
+        let end = in_frames * STEREO_CH;
+        self.last_l = input[end - 2];
+        self.last_r = input[end - 1];
+        self.phase = pos - in_frames as f64;
+    }
+}
+
+/// 纯函数：将多条虚拟线缆的归一化 48kHz/2ch `f32` 样本混音并限幅至 `[-1.0, 1.0]`。
+pub(crate) fn mix_cable_feeds_f32(
+    cable_pcm: &HashMap<usize, Vec<f32>>,
     feeds: &[MatrixFeed],
     delays: &mut HashMap<(usize, String), FeedDelayLine>,
     endpoint_id: &str,
-    out_bytes: &mut Vec<u8>,
+    accum_buf: &mut Vec<f32>,
 ) -> usize {
     let mut max_samples = 0usize;
     for f in feeds {
@@ -142,11 +232,13 @@ pub(crate) fn mix_cable_feeds(
         }
     }
     if max_samples == 0 {
-        out_bytes.clear();
+        accum_buf.clear();
         return 0;
     }
 
-    let mut accum = vec![0.0f32; max_samples];
+    accum_buf.clear();
+    accum_buf.resize(max_samples, 0.0);
+
     for f in feeds {
         let Some(src) = cable_pcm.get(&f.cable_idx) else {
             continue;
@@ -156,114 +248,130 @@ pub(crate) fn mix_cable_feeds(
             .entry(key)
             .or_insert_with(|| FeedDelayLine::new(f.delay_ms));
         line.set_delay_ms(f.delay_ms);
-        line.accumulate(src, f.gain.clamp(0.0, 1.0), &mut accum);
+        line.accumulate(src, f.gain.clamp(0.0, 1.0), accum_buf);
     }
 
-    out_bytes.clear();
-    out_bytes.reserve(max_samples * 2);
-    for sample in accum {
-        let clamped = sample.round().clamp(-32_768.0, 32_767.0) as i16;
-        out_bytes.extend_from_slice(&clamped.to_le_bytes());
+    for s in accum_buf.iter_mut() {
+        *s = if s.is_finite() {
+            s.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
     }
     max_samples
 }
 
-/// 给单物理设备 `FanoutEngine` 喂数的非实时管道。
-struct PhysPipeSource {
-    queue: Arc<Mutex<VecDeque<u8>>>,
-    active: Arc<AtomicBool>,
-    format: AudioFormat,
+/// 渲染线程与拉流/监控线程共享的无锁原子统计指标。
+struct OutStats {
+    cap_samples: u32,
+    fill_samples: AtomicU32,
+    consumed_frames: AtomicU64,
+    underflows: AtomicU64,
+    overflows: AtomicU64,
+    /// 供 Puller 线程读取的 PI 重采样比例（定点 ppm：`1_000_000 = 1.0`）。
+    ratio_ppm: AtomicU32,
+    /// Pre-roll 起播门限是否已解锁（未解锁前 PI 监控不积分，防止起播误拉偏）。
+    primed: AtomicBool,
 }
 
-impl SourceBuffer for PhysPipeSource {
-    fn read(&mut self, out: &mut [u8]) -> usize {
-        let max_want = (out.len() / PCM_FRAME_BYTES) * PCM_FRAME_BYTES;
-        if max_want == 0 {
-            return 0;
-        }
-        let mut q = match self.queue.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        let avail = (q.len() / PCM_FRAME_BYTES) * PCM_FRAME_BYTES;
-        let take = avail.min(max_want);
-        for dst in out[..take].iter_mut() {
-            *dst = q.pop_front().unwrap_or(0);
-        }
-        take
-    }
-
-    fn buffered(&self) -> usize {
-        match self.queue.lock() {
-            Ok(g) => g.len(),
-            Err(p) => p.into_inner().len(),
+impl OutStats {
+    fn new(cap_samples: usize) -> Self {
+        Self {
+            cap_samples: cap_samples as u32,
+            fill_samples: AtomicU32::new(0),
+            consumed_frames: AtomicU64::new(0),
+            underflows: AtomicU64::new(0),
+            overflows: AtomicU64::new(0),
+            ratio_ppm: AtomicU32::new(1_000_000),
+            primed: AtomicBool::new(false),
         }
     }
 
-    fn format(&self) -> AudioFormat {
-        self.format
+    fn fill_ratio(&self) -> f32 {
+        if self.cap_samples == 0 {
+            return 0.0;
+        }
+        let fill = self.fill_samples.load(Ordering::Relaxed);
+        (fill as f32 / self.cap_samples as f32).clamp(0.0, 1.0)
     }
 
-    fn is_active(&self) -> bool {
-        self.active.load(Ordering::Relaxed)
+    fn buffer_latency_ms(&self) -> f64 {
+        let fill_frames = self.fill_samples.load(Ordering::Relaxed) as f64 / STEREO_CH as f64;
+        fill_frames / (SAMPLE_RATE as f64 / 1000.0)
     }
+}
+
+/// 发送给 `submixr-matrix-puller` 线程的非阻塞控制指令（热路径零加锁）。
+enum PullerCmd {
+    SyncPlan {
+        registry: Option<Arc<DeviceRegistry>>,
+        plan: MatrixPlan,
+        max_samples: usize,
+    },
+    AddBranch {
+        endpoint_id: String,
+        producer: Producer<f32>,
+        stats: Arc<OutStats>,
+    },
+    RemoveBranch {
+        endpoint_id: String,
+    },
+    Shutdown,
+}
+
+/// 将无锁 `Consumer<f32>` 中的立体声样本批量拷出到 `WASAPI` `f32` 渲染字节切片。
+fn copy_f32_samples_to_wasapi_bytes(
+    consumer: &mut Consumer<f32>,
+    out_bytes: &mut [u8],
+    want_samples: usize,
+) -> usize {
+    let mut written_samples = 0usize;
+    if let Ok(chunk) = consumer.read_chunk(want_samples) {
+        let (s1, s2) = chunk.as_slices();
+        for &sample in s1.iter().chain(s2.iter()) {
+            let off = written_samples * 4;
+            out_bytes[off..off + 4].copy_from_slice(&sample.to_le_bytes());
+            written_samples += 1;
+        }
+        chunk.commit_all();
+    }
+    written_samples
 }
 
 /// 单个物理输出端点的常驻渲染句柄。
 struct PhysOutRuntime {
     endpoint_id: String,
     label: String,
-    format: AudioFormat,
-    queue: Arc<Mutex<VecDeque<u8>>>,
-    active: Arc<AtomicBool>,
+    native_format: AudioFormat,
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<BranchState>>,
     first_fill: Arc<AtomicBool>,
     attempts: Arc<AtomicU32>,
-    fanout: Option<FanoutEngine>,
+    stats: Arc<OutStats>,
     render_handle: Option<JoinHandle<()>>,
     drift: DriftCompensator,
     feed_count: usize,
+    cmd_tx: mpsc::Sender<PullerCmd>,
 }
 
 impl PhysOutRuntime {
     fn start(
         endpoint_id: String,
         label: String,
-        format: AudioFormat,
+        native_format: AudioFormat,
         buffer_ms: u32,
         feed_count: usize,
+        cmd_tx: mpsc::Sender<PullerCmd>,
     ) -> Result<Self, String> {
-        let source_fmt = AudioFormat::cd_quality();
-        let queue = Arc::new(Mutex::new(VecDeque::with_capacity(
-            source_fmt.bytes_for_ms(buffer_ms.max(80)),
-        )));
-        let active = Arc::new(AtomicBool::new(true));
+        let clamped_ms = buffer_ms.clamp(80, 400);
+        let cap_samples = ((SAMPLE_RATE as usize / 1000) * clamped_ms as usize * STEREO_CH)
+            .max(STREAM_FORMAT.frames_for_ms(80) * STEREO_CH);
+        let (producer, mut consumer) = RingBuffer::<f32>::new(cap_samples);
+        let stats = Arc::new(OutStats::new(cap_samples));
 
-        let pipe = PhysPipeSource {
-            queue: Arc::clone(&queue),
-            active: Arc::clone(&active),
-            format: source_fmt,
-        };
-        let spec = TargetSpec::new(label.clone(), format)
-            .with_capacity(format.bytes_for_ms(buffer_ms.clamp(60, 400)));
-        let mut fanout = FanoutEngine::new(pipe, vec![spec])
-            .map_err(|e| format!("初始化物理输出 {label} 失败：{e}"))?;
-        fanout
-            .start()
-            .map_err(|e| format!("启动物理输出 {label} 引擎失败：{e}"))?;
-
-        let consumer = fanout
-            .branches_mut()
-            .get_mut(0)
-            .and_then(|b| b.take_consumer())
-            .ok_or_else(|| format!("无法获取 {label} 音频消费者"))?;
-        let counters = fanout
-            .branches()
-            .get(0)
-            .map(|b| b.counters())
-            .ok_or_else(|| format!("缺少 {label} 分支计数器"))?;
-        counters.set_running(true);
+        // 起播前先要求积累到 50% 水位（夹在 30ms..=70ms 之间），彻底避免冷启动 0% 贴底破音
+        let preroll_frames = ((clamped_ms as usize / 2).clamp(30, 70)) * (SAMPLE_RATE as usize / 1000);
+        let preroll_samples = (preroll_frames * STEREO_CH).min(cap_samples * 3 / 4);
 
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(BranchState::Starting));
@@ -274,15 +382,30 @@ impl PhysOutRuntime {
         let state_t = Arc::clone(&state);
         let first_fill_t = Arc::clone(&first_fill);
         let attempts_t = Arc::clone(&attempts);
-        let ctr_t = Arc::clone(&counters);
+        let stats_t = Arc::clone(&stats);
         let ep_id_t = endpoint_id.clone();
         let label_t = label.clone();
-        let frame_bytes = format.frame_bytes().max(1);
+
+        // 注意：必须先把分支写入器移交 puller 再起消费端线程也完全安全；无论先起哪侧，
+        // Consumer 在达到 Pre-roll 门限前都不会抽空新缓冲。
+        if cmd_tx
+            .send(PullerCmd::AddBranch {
+                endpoint_id: endpoint_id.clone(),
+                producer,
+                stats: Arc::clone(&stats),
+            })
+            .is_err()
+        {
+            return Err(format!("矩阵拉流线程尚未就绪，无法挂载「{label}」"));
+        }
 
         let handle = std::thread::Builder::new()
-            .name(format!("submixr-mx-{}", label.chars().take(12).collect::<String>()))
+            .name(format!(
+                "submixr-mx-{}",
+                label.chars().take(12).collect::<String>()
+            ))
             .spawn(move || {
-                let mut consumer = consumer;
+                let mut primed = false;
                 let mut last_reason = String::new();
 
                 for (attempt, delay) in RENDER_RETRY_DELAYS_MS.iter().enumerate() {
@@ -304,46 +427,89 @@ impl PhysOutRuntime {
 
                     let disconnected = Arc::new(AtomicBool::new(false));
                     let ff = Arc::clone(&first_fill_t);
-                    let ctr = Arc::clone(&ctr_t);
-                    let res = run_render_thread(
+                    let st_ref = Arc::clone(&stats_t);
+                    let label_diag = label_t.clone();
+
+                    let res = run_render_thread_with_info(
                         &ep_id_t,
-                        format,
+                        STREAM_FORMAT,
                         Arc::clone(&stop_t),
                         disconnected,
+                        move |info| {
+                            crate::debug_log::info(
+                                "matrix",
+                                format!(
+                                    "物理混音输出「{label_diag}」已就绪：原生={}，流格式={}，系统重采样={}，事件驱动={}，驱动缓冲={} 帧 ({:.1}ms)",
+                                    info.native_format,
+                                    info.stream_format,
+                                    info.autoconvert,
+                                    info.event_driven,
+                                    info.buffer_frames,
+                                    PhysicalEndpoint::buffer_latency_ms_at(
+                                        info.buffer_frames,
+                                        info.stream_format.sample_rate
+                                    ),
+                                ),
+                            );
+                        },
                         |out: &mut [u8]| {
-                            let max_bytes = (out.len() / frame_bytes) * frame_bytes;
-                            if max_bytes == 0 {
+                            // `STREAM_FORMAT` = 48kHz / 2ch / Float32 -> 每帧 8 字节（2 个 f32）
+                            let max_frames = out.len() / 8;
+                            if max_frames == 0 {
                                 return 0;
                             }
-                            ff.store(true, Ordering::Release);
-                            let avail = consumer.slots();
-                            let want_bytes =
-                                (max_bytes.min(avail) / frame_bytes) * frame_bytes;
-                            let mut got = 0usize;
-                            while got < want_bytes {
-                                match consumer.pop() {
-                                    Ok(v) => {
-                                        out[got] = v;
-                                        got += 1;
-                                    }
-                                    Err(_) => break,
+                            let avail_samples = (consumer.slots() / STEREO_CH) * STEREO_CH;
+
+                            if !primed {
+                                st_ref
+                                    .fill_samples
+                                    .store(avail_samples as u32, Ordering::Relaxed);
+                                if avail_samples < preroll_samples {
+                                    // 尚未蓄满起播门限，继续保持静音等待，不耗尽起步水位
+                                    return 0;
                                 }
+                                primed = true;
+                                st_ref.primed.store(true, Ordering::Release);
+                                ff.store(true, Ordering::Release);
                             }
-                            if got > 0 {
-                                ctr.report_consumed(got);
+
+                            let max_samples = max_frames * STEREO_CH;
+                            let want_samples = max_samples.min(avail_samples);
+                            if want_samples == 0 {
+                                st_ref.fill_samples.store(0, Ordering::Relaxed);
+                                st_ref.underflows.fetch_add(1, Ordering::Relaxed);
+                                primed = false;
+                                st_ref.primed.store(false, Ordering::Release);
+                                return 0;
                             }
-                            if got < max_bytes {
-                                ctr.report_underflow();
+
+                            let taken_samples =
+                                copy_f32_samples_to_wasapi_bytes(&mut consumer, out, want_samples);
+                            let remaining = avail_samples.saturating_sub(taken_samples);
+                            st_ref
+                                .fill_samples
+                                .store(remaining as u32, Ordering::Relaxed);
+                            if taken_samples > 0 {
+                                ff.store(true, Ordering::Release);
+                                st_ref
+                                    .consumed_frames
+                                    .fetch_add((taken_samples / STEREO_CH) as u64, Ordering::Relaxed);
                             }
-                            got
+                            if taken_samples < max_samples && taken_samples > 0 {
+                                // 部分不足整块时只向硬件提交真实帧数，不补尾部静音；仅记轻量计数不破坏连续性
+                                st_ref.underflows.fetch_add(1, Ordering::Relaxed);
+                            }
+                            taken_samples * 4
                         },
                     );
 
                     match res {
                         Ok(()) => {
-                            counters.set_running(false);
                             if stop_t.load(Ordering::Acquire) {
-                                crate::debug_log::debug("matrix", format!("物理输出「{label_t}」按指令停止"));
+                                crate::debug_log::debug(
+                                    "matrix",
+                                    format!("物理输出「{label_t}」按指令停止"),
+                                );
                                 set_branch_state(&state_t, BranchState::Stopped);
                             } else {
                                 let msg = format!("物理设备「{label_t}」已断开连接");
@@ -362,13 +528,15 @@ impl PhysOutRuntime {
                             last_reason = explain_audio_error(&e);
                             crate::debug_log::warn(
                                 "matrix",
-                                format!("物理输出「{label_t}」启动/运行异常：{last_reason}"),
+                                format!(
+                                    "物理输出「{label_t}」（原生格式 {}）启动/运行异常：{last_reason}",
+                                    native_format
+                                ),
                             );
                         }
                     }
                 }
 
-                counters.set_running(false);
                 crate::debug_log::error(
                     "matrix",
                     format!("物理输出「{label_t}」多次尝试失败并已放弃：{last_reason}"),
@@ -386,26 +554,24 @@ impl PhysOutRuntime {
         Ok(Self {
             endpoint_id,
             label,
-            format,
-            queue,
-            active,
+            native_format,
             stop,
             state,
             first_fill,
             attempts,
-            fanout: Some(fanout),
+            stats,
             render_handle: Some(handle),
             drift: DriftCompensator::new(1),
             feed_count,
+            cmd_tx,
         })
     }
 
     fn stop(&mut self) {
-        self.active.store(false, Ordering::Release);
+        let _ = self.cmd_tx.send(PullerCmd::RemoveBranch {
+            endpoint_id: self.endpoint_id.clone(),
+        });
         self.stop.store(true, Ordering::Release);
-        if let Some(mut f) = self.fanout.take() {
-            f.stop();
-        }
         if let Some(h) = self.render_handle.take() {
             let _ = h.join();
         }
@@ -482,6 +648,7 @@ pub struct MatrixEngine {
     inner: Arc<Mutex<MatrixInner>>,
     stop: Arc<AtomicBool>,
     wake: Arc<(Mutex<()>, Condvar)>,
+    puller_tx: Mutex<Option<mpsc::Sender<PullerCmd>>>,
     puller: Mutex<Option<JoinHandle<()>>>,
     monitor: Mutex<Option<JoinHandle<()>>>,
 }
@@ -499,32 +666,64 @@ impl MatrixEngine {
         Self {
             inner: Arc::new(Mutex::new(MatrixInner {
                 registry: None,
-                buffer_ms: buffer_ms.clamp(60, 400),
+                buffer_ms: buffer_ms.clamp(80, 400),
                 plan: MatrixPlan::new(),
                 outputs: BTreeMap::new(),
             })),
             stop: Arc::new(AtomicBool::new(false)),
             wake: Arc::new((Mutex::new(()), Condvar::new())),
+            puller_tx: Mutex::new(None),
             puller: Mutex::new(None),
             monitor: Mutex::new(None),
         }
     }
 
+    fn cap_samples_for_ms(buffer_ms: u32) -> usize {
+        let clamped_ms = buffer_ms.clamp(80, 400);
+        ((SAMPLE_RATE as usize / 1000) * clamped_ms as usize * STEREO_CH)
+            .max(STREAM_FORMAT.frames_for_ms(80) * STEREO_CH)
+    }
+
     /// 绑定虚拟设备注册表并启动后台 Puller 与 PI 监控线程（幂等）。
     pub fn start_with_registry(&self, registry: Arc<DeviceRegistry>, buffer_ms: u32) {
-        {
+        let (plan_snap, max_samples) = {
             let mut g = self.lock_inner();
-            g.registry = Some(registry);
-            g.buffer_ms = buffer_ms.clamp(60, 400);
-        }
+            g.registry = Some(Arc::clone(&registry));
+            g.buffer_ms = buffer_ms.clamp(80, 400);
+            (g.plan.clone(), Self::cap_samples_for_ms(g.buffer_ms))
+        };
         self.stop.store(false, Ordering::Release);
-        self.ensure_threads();
+        let tx = self.ensure_threads();
+        if let Some(tx) = tx {
+            let _ = tx.send(PullerCmd::SyncPlan {
+                registry: Some(registry),
+                plan: plan_snap,
+                max_samples,
+            });
+        }
+        self.wake.1.notify_all();
     }
 
     /// 运行期更新目标缓冲延迟（对后续新建或重连通道立即生效，并调整现存队列上限）。
     pub fn set_buffer_ms(&self, buffer_ms: u32) {
-        let mut g = self.lock_inner();
-        g.buffer_ms = buffer_ms.clamp(60, 400);
+        let (reg, plan, max_samples) = {
+            let mut g = self.lock_inner();
+            g.buffer_ms = buffer_ms.clamp(80, 400);
+            (
+                g.registry.clone(),
+                g.plan.clone(),
+                Self::cap_samples_for_ms(g.buffer_ms),
+            )
+        };
+        if let Ok(slot) = self.puller_tx.lock() {
+            if let Some(tx) = slot.as_ref() {
+                let _ = tx.send(PullerCmd::SyncPlan {
+                    registry: reg,
+                    plan,
+                    max_samples,
+                });
+            }
+        }
     }
 
     /// 当前目标缓冲时长（ms）。
@@ -533,16 +732,19 @@ impl MatrixEngine {
         self.lock_inner().buffer_ms
     }
 
-    /// 增量应用矩阵计划：仅增删变化或重连的物理设备，健康设备不断音！
+    /// 增量应用矩阵计划：仅增删变化或重连的物理设备，健康设备不断音。
     pub fn apply_plan(&self, plan: MatrixPlan, endpoints: &[EndpointInfo]) {
-        // 先在无锁状态下整理好需要启动的新物理设备规格，降低持锁时长
+        let tx_opt = self.ensure_threads();
         let buffer_ms;
+        let reg_opt;
         let to_stop: Vec<PhysOutRuntime>;
-        let to_start: Vec<(String, String, AudioFormat, usize)>;
+        let mut to_start: Vec<(String, String, AudioFormat, usize)> = Vec::new();
+        let mut skipped_warnings: Vec<String> = Vec::new();
 
         {
             let mut g = self.lock_inner();
             buffer_ms = g.buffer_ms;
+            reg_opt = g.registry.clone();
             g.plan = plan.clone();
 
             // 找出不再被任何通道引用的物理输出并移出（稍后在锁外停线程与 join）
@@ -558,7 +760,6 @@ impl MatrixEngine {
                     removed.push(rt);
                 }
             }
-            to_stop = removed;
 
             // 更新已有运行实例的 feed_count；若某个实例曾 Failed 且现在端点重新上线，也移出重起
             let mut retry_ids = Vec::new();
@@ -572,46 +773,75 @@ impl MatrixEngine {
                     }
                 }
             }
-            let mut to_stop_full = to_stop;
             for id in retry_ids {
                 if let Some(rt) = g.outputs.remove(&id) {
-                    to_stop_full.push(rt);
+                    removed.push(rt);
                 }
             }
+            to_stop = removed;
 
-            let mut need_start = Vec::new();
             for (ep_id, feeds) in &plan {
                 if g.outputs.contains_key(ep_id) {
                     continue;
                 }
-                if let Some(ep) = endpoints.iter().find(|e| &e.device.endpoint_id == ep_id) {
-                    if is_target_endpoint(ep.name()) && format_is_directly_convertible(ep.mix_format) {
-                        need_start.push((
-                            ep_id.clone(),
-                            ep.device.friendly_name.clone(),
-                            ep.mix_format,
-                            feeds.len(),
-                        ));
-                    }
+                let Some(ep) = endpoints.iter().find(|e| &e.device.endpoint_id == ep_id) else {
+                    skipped_warnings.push(format!(
+                        "目标物理设备在当前 WASAPI 枚举中未找到，已跳过：endpoint_id={ep_id}"
+                    ));
+                    continue;
+                };
+                if !is_target_endpoint(ep.name()) {
+                    skipped_warnings.push(format!(
+                        "目标设备「{}」被判定为自有虚拟设备并被拒绝（防回环）：{}",
+                        ep.device.friendly_name, ep_id
+                    ));
+                    continue;
                 }
-            }
-            to_start = need_start;
-
-            // 先释放多余线程
-            drop(g);
-            for mut rt in to_stop_full {
-                rt.stop();
+                if !format_is_supported_for_render(ep.mix_format) {
+                    skipped_warnings.push(format!(
+                        "目标设备「{}」原生格式 {} 超出支持范围，已跳过",
+                        ep.device.friendly_name, ep.mix_format
+                    ));
+                    continue;
+                }
+                to_start.push((
+                    ep_id.clone(),
+                    ep.device.friendly_name.clone(),
+                    ep.mix_format,
+                    feeds.len(),
+                ));
             }
         }
 
-        // 逐个启动新增物理设备渲染线程（此时未持有全局锁）
+        for msg in skipped_warnings {
+            crate::debug_log::warn("matrix", msg);
+        }
+
+        // 先停止并移除失效/退出设备线程
+        for mut rt in to_stop {
+            rt.stop();
+        }
+
+        // 逐个启动新增物理设备渲染线程（不持有全局锁，绝不阻塞正在播放的其他物理设备）
+        let Some(cmd_tx) = tx_opt else {
+            return;
+        };
         let mut started = Vec::with_capacity(to_start.len());
-        for (ep_id, label, fmt, feed_count) in to_start {
-            match PhysOutRuntime::start(ep_id.clone(), label.clone(), fmt, buffer_ms, feed_count) {
+        for (ep_id, label, native_fmt, feed_count) in to_start {
+            match PhysOutRuntime::start(
+                ep_id.clone(),
+                label.clone(),
+                native_fmt,
+                buffer_ms,
+                feed_count,
+                cmd_tx.clone(),
+            ) {
                 Ok(rt) => {
                     crate::debug_log::info(
                         "matrix",
-                        format!("已启动物理混音输出「{label}」（{feed_count} 路虚拟输入，缓冲 {buffer_ms}ms）"),
+                        format!(
+                            "已启动物理混音输出「{label}」（{feed_count} 路虚拟输入，原生格式 {native_fmt}，缓冲 {buffer_ms}ms）"
+                        ),
                     );
                     started.push((ep_id, rt));
                 }
@@ -633,6 +863,13 @@ impl MatrixEngine {
                 }
             }
         }
+
+        let _ = cmd_tx.send(PullerCmd::SyncPlan {
+            registry: reg_opt,
+            plan,
+            max_samples: Self::cap_samples_for_ms(buffer_ms),
+        });
+        self.wake.1.notify_all();
     }
 
     /// 快照当前矩阵引擎状态。
@@ -640,32 +877,23 @@ impl MatrixEngine {
     pub fn status(&self, cable_limit: usize, active_cables: usize) -> MatrixStatusDto {
         let g = self.lock_inner();
         let running = g.registry.is_some();
-        let total_cables = g
-            .registry
-            .as_ref()
-            .map(|r| r.len())
-            .unwrap_or(cable_limit);
+        let total_cables = g.registry.as_ref().map(|r| r.len()).unwrap_or(cable_limit);
 
         let outputs = g
             .outputs
             .values()
             .map(|rt| {
                 let st = read_branch_state(&rt.state);
-                let fan_stat = rt
-                    .fanout
-                    .as_ref()
-                    .and_then(|f| f.stats().branches.first().copied());
-                let bytes_per_ms = rt.format.bytes_for_ms(1).max(1);
                 MatrixPhysicalOutDto {
                     endpoint_id: rt.endpoint_id.clone(),
                     label: rt.label.clone(),
                     state: st.as_str().to_string(),
                     error: st.reason().map(str::to_string),
                     feed_count: rt.feed_count,
-                    fill_ratio: fan_stat.map(|s| s.fill_ratio).unwrap_or(0.0),
-                    buffer_latency_ms: fan_stat.map(|s| s.latency_ms(bytes_per_ms)).unwrap_or(0.0),
-                    underflows: fan_stat.map(|s| s.underflows).unwrap_or(0),
-                    overflows: fan_stat.map(|s| s.overflows).unwrap_or(0),
+                    fill_ratio: rt.stats.fill_ratio(),
+                    buffer_latency_ms: rt.stats.buffer_latency_ms(),
+                    underflows: rt.stats.underflows.load(Ordering::Relaxed),
+                    overflows: rt.stats.overflows.load(Ordering::Relaxed),
                 }
             })
             .collect();
@@ -683,6 +911,11 @@ impl MatrixEngine {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
         self.wake.1.notify_all();
+        if let Ok(mut tx_slot) = self.puller_tx.lock() {
+            if let Some(tx) = tx_slot.take() {
+                let _ = tx.send(PullerCmd::Shutdown);
+            }
+        }
         if let Ok(mut slot) = self.puller.lock() {
             if let Some(h) = slot.take() {
                 let _ = h.join();
@@ -708,17 +941,29 @@ impl MatrixEngine {
         }
     }
 
-    fn ensure_threads(&self) {
-        if let Ok(mut p) = self.puller.lock() {
-            if p.is_none() {
-                let inner = Arc::clone(&self.inner);
+    fn ensure_threads(&self) -> Option<mpsc::Sender<PullerCmd>> {
+        let tx = {
+            let mut tx_slot = match self.puller_tx.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            let mut pull_slot = match self.puller.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if pull_slot.is_none() || tx_slot.is_none() {
+                let (sender, receiver) = mpsc::channel();
                 let stop = Arc::clone(&self.stop);
-                *p = std::thread::Builder::new()
+                *pull_slot = std::thread::Builder::new()
                     .name("submixr-matrix-puller".into())
-                    .spawn(move || run_puller_loop(inner, stop))
+                    .spawn(move || run_puller_loop(receiver, stop))
                     .ok();
+                *tx_slot = Some(sender.clone());
+                Some(sender)
+            } else {
+                tx_slot.clone()
             }
-        }
+        };
 
         if let Ok(mut m) = self.monitor.lock() {
             if m.is_none() {
@@ -731,6 +976,8 @@ impl MatrixEngine {
                     .ok();
             }
         }
+
+        tx
     }
 }
 
@@ -754,42 +1001,136 @@ fn lock_device_buffered(dev: &SharedDevice) -> usize {
     }
 }
 
-/// N×M 矩阵非实时拉流混音主循环。
-fn run_puller_loop(inner: Arc<Mutex<MatrixInner>>, stop: Arc<AtomicBool>) {
+struct PullerBranch {
+    producer: Producer<f32>,
+    stats: Arc<OutStats>,
+    resampler: BranchResampler,
+}
+
+/// 将 `Vec<f32>` 立体声样本批量推入无锁 `Producer<f32>`，更新真实水位与上溢统计。
+fn push_branch_samples(
+    branch: &mut PullerBranch,
+    samples: &[f32],
+    max_samples: usize,
+) {
+    let aligned = (samples.len() / STEREO_CH) * STEREO_CH;
+    if aligned == 0 {
+        return;
+    }
+
+    let free = (branch.producer.slots() / STEREO_CH) * STEREO_CH;
+    let to_write = aligned.min(free);
+    if to_write > 0 {
+        if let Ok(chunk) = branch.producer.write_chunk_uninit(to_write) {
+            chunk.fill_from_iter(samples[..to_write].iter().copied());
+        }
+    }
+    if aligned > to_write {
+        branch.stats.overflows.fetch_add(1, Ordering::Relaxed);
+    }
+    let fill = max_samples.saturating_sub(branch.producer.slots());
+    branch.stats.fill_samples.store(fill as u32, Ordering::Relaxed);
+}
+
+fn apply_puller_cmd(
+    cmd: PullerCmd,
+    registry: &mut Option<Arc<DeviceRegistry>>,
+    plan: &mut MatrixPlan,
+    max_samples: &mut usize,
+    branches: &mut HashMap<String, PullerBranch>,
+) -> bool {
+    match cmd {
+        PullerCmd::SyncPlan {
+            registry: next_reg,
+            plan: next_plan,
+            max_samples: next_max,
+        } => {
+            if next_reg.is_some() {
+                *registry = next_reg;
+            }
+            *plan = next_plan;
+            *max_samples = next_max.max(STEREO_CH);
+            true
+        }
+        PullerCmd::AddBranch {
+            endpoint_id,
+            producer,
+            stats,
+        } => {
+            branches.insert(
+                endpoint_id,
+                PullerBranch {
+                    producer,
+                    stats,
+                    resampler: BranchResampler::new(),
+                },
+            );
+            true
+        }
+        PullerCmd::RemoveBranch { endpoint_id } => {
+            branches.remove(&endpoint_id);
+            true
+        }
+        PullerCmd::Shutdown => false,
+    }
+}
+
+/// N×M 矩阵直连无锁拉流混音主循环（热路径彻底无 `Mutex` 锁）。
+fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBool>) {
+    let mut registry: Option<Arc<DeviceRegistry>> = None;
+    let mut plan = MatrixPlan::new();
+    let mut max_samples = MatrixEngine::cap_samples_for_ms(140);
+    let mut branches: HashMap<String, PullerBranch> = HashMap::new();
+
     let mut read_scratch = vec![0u8; MAX_PULL_BYTES];
     let mut delays: HashMap<(usize, String), FeedDelayLine> = HashMap::new();
-    let mut mix_bytes: Vec<u8> = Vec::with_capacity(MAX_PULL_BYTES);
-    let mut cable_pcm: HashMap<usize, Vec<i16>> = HashMap::new();
+    let mut accum_buf: Vec<f32> = Vec::with_capacity(MAX_PULL_BYTES / 2);
+    let mut resampled_buf: Vec<f32> = Vec::with_capacity(MAX_PULL_BYTES / 2 + 64);
+    let mut cable_pcm: HashMap<usize, Vec<f32>> = HashMap::new();
+    let mut timer_guard: Option<TimerResolutionGuard> = None;
 
     while !stop.load(Ordering::Acquire) {
-        // 1. 极简加锁拍下计划与目标队列句柄快照
-        let (registry_opt, plan_snap, targets_snap, max_queue_bytes) = {
-            let g = match inner.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            let targets: Vec<(String, Arc<Mutex<VecDeque<u8>>>)> = g
-                .outputs
-                .iter()
-                .map(|(id, rt)| (id.clone(), Arc::clone(&rt.queue)))
-                .collect();
-            let cap_bytes = AudioFormat::cd_quality().bytes_for_ms(g.buffer_ms.max(80));
-            (g.registry.clone(), g.plan.clone(), targets, cap_bytes)
-        };
+        // 清空待处理的配置或设备通道变更指令
+        while let Ok(cmd) = rx.try_recv() {
+            if !apply_puller_cmd(cmd, &mut registry, &mut plan, &mut max_samples, &mut branches) {
+                return;
+            }
+        }
 
-        let Some(registry) = registry_opt else {
-            std::thread::sleep(PULLER_IDLE_SLEEP);
-            continue;
-        };
-        if plan_snap.is_empty() || targets_snap.is_empty() {
+        let active = registry.is_some() && !plan.is_empty() && !branches.is_empty();
+        if !active {
+            // 非多路活跃态：立即释放 1ms 定时器并阻塞等待唤醒（兼顾低功耗与微秒级响应）
+            timer_guard = None;
             delays.clear();
-            std::thread::sleep(PULLER_IDLE_SLEEP);
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(cmd) => {
+                    if !apply_puller_cmd(
+                        cmd,
+                        &mut registry,
+                        &mut plan,
+                        &mut max_samples,
+                        &mut branches,
+                    ) {
+                        return;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
             continue;
         }
 
-        // 2. 收集全部被引用的虚拟线缆索引并各读一次（一次读取可分发到多台物理设备）
+        if timer_guard.is_none() {
+            timer_guard = Some(TimerResolutionGuard::acquire());
+        }
+
+        let Some(reg) = registry.as_ref() else {
+            continue;
+        };
+
+        // 1. 收集被引用的虚拟线缆索引并探测可读整帧上限
         let mut active_cables = HashSet::new();
-        for feeds in plan_snap.values() {
+        for feeds in plan.values() {
             for f in feeds {
                 active_cables.insert(f.cable_idx);
             }
@@ -797,7 +1138,7 @@ fn run_puller_loop(inner: Arc<Mutex<MatrixInner>>, stop: Arc<AtomicBool>) {
 
         let mut want_chunk = 0usize;
         for &c_idx in &active_cables {
-            if let Some(dev) = registry.device(c_idx) {
+            if let Some(dev) = reg.device(c_idx) {
                 let avail = lock_device_buffered(&dev);
                 let aligned = (avail / PCM_FRAME_BYTES) * PCM_FRAME_BYTES;
                 want_chunk = want_chunk.max(aligned.min(MAX_PULL_BYTES));
@@ -811,7 +1152,7 @@ fn run_puller_loop(inner: Arc<Mutex<MatrixInner>>, stop: Arc<AtomicBool>) {
 
         cable_pcm.clear();
         for &c_idx in &active_cables {
-            let Some(dev) = registry.device(c_idx) else {
+            let Some(dev) = reg.device(c_idx) else {
                 continue;
             };
             let got = lock_device_read(&dev, &mut read_scratch[..want_chunk]);
@@ -821,7 +1162,8 @@ fn run_puller_loop(inner: Arc<Mutex<MatrixInner>>, stop: Arc<AtomicBool>) {
             }
             let mut samples = Vec::with_capacity(aligned / 2);
             for pair in read_scratch[..aligned].chunks_exact(2) {
-                samples.push(i16::from_le_bytes([pair[0], pair[1]]));
+                let s = i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32_768.0;
+                samples.push(s);
             }
             cable_pcm.insert(c_idx, samples);
         }
@@ -831,48 +1173,41 @@ fn run_puller_loop(inner: Arc<Mutex<MatrixInner>>, stop: Arc<AtomicBool>) {
             continue;
         }
 
-        // 清理已移除的 (cable_idx, endpoint_id) 延迟缓冲
+        // 清理已移除的 `(cable_idx, endpoint_id)` 延迟线
         delays.retain(|(c_idx, ep_id), _| {
-            plan_snap
-                .get(ep_id)
+            plan.get(ep_id)
                 .map(|feeds| feeds.iter().any(|f| f.cable_idx == *c_idx))
                 .unwrap_or(false)
         });
 
-        // 3. 为每台物理输出混音并投递进管道队列
-        for (ep_id, queue_arc) in &targets_snap {
-            let Some(feeds) = plan_snap.get(ep_id) else {
+        // 2. 为每台物理输出在浮点域完成混音 + 独立微调重采样，并批量写入无锁 rtrb
+        for (ep_id, branch) in branches.iter_mut() {
+            let Some(feeds) = plan.get(ep_id) else {
                 continue;
             };
-            let n = mix_cable_feeds(&cable_pcm, feeds, &mut delays, ep_id, &mut mix_bytes);
-            if n == 0 || mix_bytes.is_empty() {
+            let n = mix_cable_feeds_f32(&cable_pcm, feeds, &mut delays, ep_id, &mut accum_buf);
+            if n == 0 || accum_buf.is_empty() {
                 continue;
             }
-            if let Ok(mut q) = queue_arc.lock() {
-                while q.len() + mix_bytes.len() > max_queue_bytes && q.len() >= PCM_FRAME_BYTES {
-                    let drop_bytes = (q.len() + mix_bytes.len() - max_queue_bytes)
-                        .min(q.len());
-                    let aligned_drop = (drop_bytes / PCM_FRAME_BYTES) * PCM_FRAME_BYTES;
-                    if aligned_drop == 0 {
-                        break;
-                    }
-                    q.drain(..aligned_drop);
-                }
-                q.extend(mix_bytes.iter().copied());
-            }
+            let ratio = branch.stats.ratio_ppm.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+            branch.resampler.process(&accum_buf, ratio, &mut resampled_buf);
+            push_branch_samples(branch, &resampled_buf, max_samples);
         }
 
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(PULLER_ACTIVE_SLEEP);
     }
 }
 
-/// 200ms 状态提升与 PI 漂移闭环监控。
+/// 200ms 状态提升、PI 漂移闭环监控与诊断日志采样。
 fn run_monitor_loop(
     inner: Arc<Mutex<MatrixInner>>,
     stop: Arc<AtomicBool>,
     wake: Arc<(Mutex<()>, Condvar)>,
 ) {
     let mut last_tick = Instant::now();
+    let mut last_diag = Instant::now();
+    let mut prev_events: HashMap<String, (u64, u64)> = HashMap::new();
+
     while !stop.load(Ordering::Acquire) {
         if let Ok(g) = wake.0.lock() {
             let _ = wake.1.wait_timeout(g, MONITOR_TICK);
@@ -885,28 +1220,93 @@ fn run_monitor_loop(
         }
         last_tick = Instant::now();
 
+        let do_periodic_log = last_diag.elapsed() >= DIAG_LOG_INTERVAL;
+        if do_periodic_log {
+            last_diag = Instant::now();
+        }
+
         let mut g = match inner.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
+
+        let cable_backlog: usize = g
+            .registry
+            .as_ref()
+            .and_then(|r| r.device(0))
+            .map(|d| lock_device_buffered(&d))
+            .unwrap_or(0);
+
+        let mut diag_lines = Vec::new();
+        let mut spike_alerts = Vec::new();
+
         for rt in g.outputs.values_mut() {
             if rt.first_fill.load(Ordering::Acquire)
                 && matches!(read_branch_state(&rt.state), BranchState::Starting)
             {
                 set_branch_state(&rt.state, BranchState::Running);
             }
-            let default_fill = rt.drift.limits().target_fill;
-            if let Some(fanout) = rt.fanout.as_mut() {
-                let fill = fanout
-                    .stats()
-                    .branches
-                    .first()
-                    .map(|b| b.fill_ratio)
-                    .unwrap_or(default_fill);
+
+            let fill = rt.stats.fill_ratio();
+            if rt.stats.primed.load(Ordering::Relaxed) {
                 rt.drift.observe(0, fill);
                 let ratio = rt.drift.target_ratio(0);
-                let _ = fanout.set_branch_ratio(0, ratio);
+                let ppm = (ratio * 1_000_000.0).round().clamp(950_000.0, 1_050_000.0) as u32;
+                rt.stats.ratio_ppm.store(ppm, Ordering::Relaxed);
+            } else {
+                rt.stats.ratio_ppm.store(1_000_000, Ordering::Relaxed);
             }
+
+            let u = rt.stats.underflows.load(Ordering::Relaxed);
+            let o = rt.stats.overflows.load(Ordering::Relaxed);
+            let (pu, po) = prev_events.get(&rt.endpoint_id).copied().unwrap_or((0, 0));
+            let du = u.saturating_sub(pu);
+            let do_ = o.saturating_sub(po);
+            prev_events.insert(rt.endpoint_id.clone(), (u, o));
+
+            if du > 0 || do_ > 0 {
+                spike_alerts.push(format!(
+                    "{}(+under={} +over={} fill={:.0}%)",
+                    rt.label,
+                    du,
+                    do_,
+                    fill * 100.0
+                ));
+            }
+            if do_periodic_log {
+                let ratio = rt.stats.ratio_ppm.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+                diag_lines.push(format!(
+                    "{}[fill={:.0}%, lat={:.0}ms, ratio={:.4}, u={}, o={}]",
+                    rt.label,
+                    fill * 100.0,
+                    rt.stats.buffer_latency_ms(),
+                    ratio,
+                    u,
+                    o
+                ));
+            }
+        }
+        drop(g);
+
+        if !spike_alerts.is_empty() {
+            crate::debug_log::warn(
+                "matrix",
+                format!(
+                    "检测到缓冲欠载/上溢波动（cable0_backlog={}B）：{}",
+                    cable_backlog,
+                    spike_alerts.join("; ")
+                ),
+            );
+        }
+        if do_periodic_log && !diag_lines.is_empty() {
+            crate::debug_log::debug(
+                "matrix",
+                format!(
+                    "周期健康状态（cable0_backlog={}B）：{}",
+                    cable_backlog,
+                    diag_lines.join(" | ")
+                ),
+            );
         }
     }
 }
@@ -918,10 +1318,10 @@ mod tests {
     #[test]
     fn mixes_multiple_cables_with_independent_gains_without_overflow() {
         let mut cable_pcm = HashMap::new();
-        // 线缆 0：满正幅值与适中正值
-        cable_pcm.insert(0, vec![10_000i16, -10_000, 30_000, -30_000]);
+        // 线缆 0：满正负幅值样本
+        cable_pcm.insert(0, vec![0.4f32, -0.4, 0.9, -0.9]);
         // 线缆 1：独立音频
-        cable_pcm.insert(1, vec![10_000i16, 4_000, 20_000, -20_000]);
+        cable_pcm.insert(1, vec![0.3f32, 0.2, 0.6, -0.6]);
 
         let feeds = vec![
             MatrixFeed {
@@ -937,29 +1337,25 @@ mod tests {
         ];
         let mut delays = HashMap::new();
         let mut out = Vec::new();
-        let samples = mix_cable_feeds(&cable_pcm, &feeds, &mut delays, "{b}", &mut out);
+        let samples = mix_cable_feeds_f32(&cable_pcm, &feeds, &mut delays, "{b}", &mut out);
         assert_eq!(samples, 4);
-        assert_eq!(out.len(), 8);
+        assert_eq!(out.len(), 4);
 
-        let decoded: Vec<i16> = out
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        // 第 0 样本：10000*0.5 + 10000*1.0 = 15000
-        assert!((decoded[0] - 15_000).abs() <= 1);
-        // 第 1 样本：-10000*0.5 + 4000*1.0 = -1000
-        assert!((decoded[1] + 1_000).abs() <= 1);
-        // 第 2 样本：30000*0.5 + 20000 = 35000 -> 饱和钳位至 32767（绝不回绕爆音）
-        assert_eq!(decoded[2], 32_767);
-        // 第 3 样本：-30000*0.5 - 20000 = -35000 -> 饱和钳位至 -32768
-        assert_eq!(decoded[3], -32_768);
+        // 第 0 样本：0.4*0.5 + 0.3*1.0 = 0.5
+        assert!((out[0] - 0.5).abs() < 1e-5);
+        // 第 1 样本：-0.4*0.5 + 0.2*1.0 = 0.0
+        assert!(out[1].abs() < 1e-5);
+        // 第 2 样本：0.9*0.5 + 0.6 = 1.05 -> 饱和钳位至 1.0（绝不爆音溢出）
+        assert!((out[2] - 1.0).abs() < 1e-6);
+        // 第 3 样本：-0.9*0.5 - 0.6 = -1.05 -> 饱和钳位至 -1.0
+        assert!((out[3] + 1.0).abs() < 1e-6);
     }
 
     #[test]
     fn delay_line_pads_initial_zeros_then_outputs_original_signal() {
         let mut cable_pcm = HashMap::new();
         // 480 samples = 5ms @ 48kHz stereo
-        let input: Vec<i16> = (1..=480).map(|i| (i * 10) as i16).collect();
+        let input: Vec<f32> = (1..=480).map(|i| i as f32 / 1000.0).collect();
         cable_pcm.insert(0, input.clone());
 
         let feeds = vec![MatrixFeed {
@@ -970,21 +1366,68 @@ mod tests {
         let mut delays = HashMap::new();
         let mut out = Vec::new();
 
-        // 第 1 块：应全为前置延迟 0
-        mix_cable_feeds(&cable_pcm, &feeds, &mut delays, "{b}", &mut out);
-        let s1: Vec<i16> = out
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        assert!(s1.iter().all(|&v| v == 0));
+        // 第 1 块：应全为前置延迟 0.0
+        mix_cable_feeds_f32(&cable_pcm, &feeds, &mut delays, "{b}", &mut out);
+        assert!(out.iter().all(|&v| v == 0.0));
 
-        // 第 2 块（推入下一块零或新数据）：应吐出第 1 块的原始序列
-        cable_pcm.insert(0, vec![0i16; 480]);
-        mix_cable_feeds(&cable_pcm, &feeds, &mut delays, "{b}", &mut out);
-        let s2: Vec<i16> = out
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        assert_eq!(s2, input);
+        // 第 2 块（推入下一块静音）：应吐出第 1 块的原始序列
+        cable_pcm.insert(0, vec![0.0f32; 480]);
+        mix_cable_feeds_f32(&cable_pcm, &feeds, &mut delays, "{b}", &mut out);
+        assert_eq!(out, input);
+    }
+
+    #[test]
+    fn resampler_identity_passthrough_is_bit_exact() {
+        let mut res = BranchResampler::new();
+        let input: Vec<f32> = (0..960).map(|i| (i as f32 * 0.01).sin()).collect();
+        let mut out = Vec::new();
+        res.process(&input, 1.0, &mut out);
+        assert_eq!(out, input);
+    }
+
+    #[test]
+    fn resampler_produces_more_or_fewer_frames_continuously_across_chunks() {
+        // 连续 10 个 480 帧块（共 4800 帧 @48kHz）验证 1.005 与 0.995 输出帧数与跨块平滑性
+        let mut up = BranchResampler::new();
+        let mut down = BranchResampler::new();
+        let mut up_total_frames = 0usize;
+        let mut down_total_frames = 0usize;
+        let mut out = Vec::new();
+        let mut prev_ramp = -1.0f32;
+
+        for chunk_idx in 0..10usize {
+            let mut input = Vec::with_capacity(480 * 2);
+            for f in 0..480usize {
+                // 单调斜坡信号，便于校验跨块输出严格单调无反向阶跃跳变
+                let val = (chunk_idx * 480 + f) as f32 * 0.0001;
+                input.push(val);
+                input.push(-val);
+            }
+
+            up.process(&input, 1.005, &mut out);
+            up_total_frames += out.len() / 2;
+            for frame in out.chunks_exact(2) {
+                assert!(
+                    frame[0] >= prev_ramp - 1e-6,
+                    "跨块重采样发现非单调跳变：{prev_ramp} -> {}",
+                    frame[0]
+                );
+                prev_ramp = frame[0];
+            }
+
+            down.process(&input, 0.995, &mut out);
+            down_total_frames += out.len() / 2;
+        }
+
+        // 4800 * 1.005 = 4824；允许首尾边缘 2 帧窗口余量
+        assert!(
+            (4820..=4828).contains(&up_total_frames),
+            "1.005 增帧总数异常：{up_total_frames}"
+        );
+        // 4800 * 0.995 = 4776
+        assert!(
+            (4772..=4780).contains(&down_total_frames),
+            "0.995 减帧总数异常：{down_total_frames}"
+        );
     }
 }

@@ -131,14 +131,26 @@ pub fn is_our_device(display_name: &str) -> bool {
 /// `Realtek) (Submixr Virtual Audio 04`，前缀判据失效。
 #[must_use]
 pub fn is_our_endpoint_name(display_name: &str) -> bool {
-    if is_our_device(display_name) {
+    if is_our_device(strip_windows_enum_prefix(display_name)) {
         return true;
     }
     display_name
         .split('(')
         .skip(1)
         .filter_map(|seg| seg.split(')').next())
-        .any(|inner| is_our_device(inner.trim()))
+        .any(|inner| is_our_device(strip_windows_enum_prefix(inner)))
+}
+
+/// 剥离 Windows 驱动重枚举时可能附带的数字前缀（如 `2- Submixr Virtual Audio 01`）。
+fn strip_windows_enum_prefix(segment: &str) -> &str {
+    let trimmed = segment.trim();
+    let digits_len = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits_len > 0 {
+        if let Some(after) = trimmed[digits_len..].strip_prefix('-') {
+            return after.trim_start();
+        }
+    }
+    trimmed
 }
 
 /// 从设备显示名里解析出线缆号。
@@ -329,5 +341,13 @@ mod tests {
         assert!(is_our_endpoint_name("扬声器 (Submixr Virtual Audio 01"));
         assert!(is_our_endpoint_name("扬声器 (Submixr Virtual Audio"));
         assert!(!is_our_endpoint_name("扬声器 (Realtek"));
+    }
+
+    #[test]
+    fn endpoint_name_recognizes_windows_numbered_prefix() {
+        assert!(is_our_endpoint_name("扬声器 (2- Submixr Virtual Audio 01)"));
+        assert!(is_our_endpoint_name("麦克风 (10-Submixr Virtual Audio 02)"));
+        assert!(is_our_endpoint_name("3- Submixr Virtual Audio 01"));
+        assert!(!is_our_endpoint_name("扬声器 (2- My Submixr Test)"));
     }
 }

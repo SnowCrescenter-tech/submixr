@@ -106,7 +106,7 @@ impl AudioFormat {
 
     /// `ms` 毫秒对应多少帧。
     pub const fn frames_for_ms(&self, ms: u32) -> usize {
-        (self.sample_rate as usize / 1000) * ms as usize
+        ((self.sample_rate as u64 * ms as u64) / 1000) as usize
     }
 
     /// `ms` 毫秒对应多少字节。
@@ -649,5 +649,13 @@ mod tests {
         assert_eq!(conv.to_f32(&src, &mut out), 1);
         assert!((out[0] - 0.5).abs() < 0.001);
         assert!((out[1] + 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn frames_for_ms_does_not_truncate_44100hz() {
+        let f = AudioFormat::new(44_100, 2, SampleBits::Float32).unwrap();
+        assert_eq!(f.frames_for_ms(10), 441);
+        assert_eq!(f.frames_for_ms(100), 4_410);
+        assert_eq!(f.frames_for_ms(1000), 44_100);
     }
 }
