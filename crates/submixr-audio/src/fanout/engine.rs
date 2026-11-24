@@ -1,0 +1,278 @@
+//! 同源 fanout 引擎生命周期编排与 PI 比例控制面。
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::format::PcmConverter;
+use crate::AudioError;
+
+use super::branch::{FanoutBranch, TargetSpec};
+use super::puller::{run_puller_loop, PullerHandback, PullerState, PULL_CATCHUP_MS, PULL_INTERVAL};
+use super::source::{EmptySource, SourceBuffer};
+use super::stats::FanoutStats;
+
+/// 同源 fanout 引擎。
+pub struct FanoutEngine {
+    /// 音源。运行时被移交给 puller 线程，停止后由 handback 收回。
+    source: Box<dyn SourceBuffer>,
+    /// 各分支。
+    branches: Vec<FanoutBranch>,
+    /// puller 线程句柄。
+    puller: Option<std::thread::JoinHandle<()>>,
+    /// puller 停止信号。
+    stop: Arc<AtomicBool>,
+    /// 统计计数器。
+    pull_iterations: Arc<AtomicU64>,
+    source_bytes_read: Arc<AtomicU64>,
+    source_underruns: Arc<AtomicU64>,
+    /// 启动时刻。
+    started_at: Option<Instant>,
+    /// 是否已启动。
+    running: bool,
+    /// puller 轮询间隔（测试可调小加速）。
+    pull_interval: Duration,
+    /// puller 线程退出时交还的产物（producer + 音源）。
+    handback: PullerHandback,
+}
+
+impl std::fmt::Debug for FanoutEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FanoutEngine")
+            .field("branches", &self.branches.len())
+            .field("running", &self.running)
+            .field("pull_interval", &self.pull_interval)
+            .finish()
+    }
+}
+
+impl FanoutEngine {
+    /// 用音源与一组目标描述创建引擎（不启动线程）。
+    ///
+    /// 每个目标分配一个**独立**的 `rtrb` 缓冲。
+    pub fn new<S>(source: S, targets: Vec<TargetSpec>) -> Result<Self, AudioError>
+    where
+        S: SourceBuffer,
+    {
+        if targets.is_empty() {
+            return Err(AudioError::InvalidState("fanout 至少需要一个目标端点"));
+        }
+        let branches = targets
+            .into_iter()
+            .map(|t| {
+                let cap = t.resolved_capacity();
+                FanoutBranch::new(t.name, t.format, cap)
+            })
+            .collect();
+
+        Ok(Self {
+            source: Box::new(source),
+            branches,
+            puller: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            pull_iterations: Arc::new(AtomicU64::new(0)),
+            source_bytes_read: Arc::new(AtomicU64::new(0)),
+            source_underruns: Arc::new(AtomicU64::new(0)),
+            started_at: None,
+            running: false,
+            pull_interval: PULL_INTERVAL,
+            handback: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    /// 覆盖 puller 间隔（单测用来加速）。
+    pub fn with_pull_interval(mut self, interval: Duration) -> Self {
+        self.pull_interval = interval.max(Duration::from_micros(200));
+        self
+    }
+
+    /// 分支数量。
+    pub fn branch_count(&self) -> usize {
+        self.branches.len()
+    }
+
+    /// 是否正在运行。
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// 各分支的可变引用（供调用方取 `consumer` 交给自己的渲染线程）。
+    pub fn branches_mut(&mut self) -> &mut [FanoutBranch] {
+        &mut self.branches
+    }
+
+    /// 各分支的只读引用。
+    pub fn branches(&self) -> &[FanoutBranch] {
+        &self.branches
+    }
+
+    /// 启动 puller 线程。
+    ///
+    /// 各分支的**渲染线程**由调用方自己启动（需要绑定真实 WASAPI 端点），
+    /// 本方法只负责把音源数据分发到各分支缓冲。
+    pub fn start(&mut self) -> Result<(), AudioError> {
+        if self.running {
+            return Err(AudioError::InvalidState("引擎已在运行"));
+        }
+
+        let mut producers = Vec::with_capacity(self.branches.len());
+        let mut capacities = Vec::with_capacity(self.branches.len());
+        let mut counters = Vec::with_capacity(self.branches.len());
+        for b in &mut self.branches {
+            match b.producer.take() {
+                Some(p) => producers.push(p),
+                None => {
+                    return Err(AudioError::InvalidState("分支 producer 已移交"));
+                }
+            }
+            capacities.push(b.capacity);
+            counters.push(b.counters.clone());
+        }
+
+        let src_frame = self.source.format().frame_bytes().max(1);
+        let src_rate = self.source.format().sample_rate.max(1);
+        let catchup_frames = (src_rate as usize / 1000) * 200usize.max(PULL_CATCHUP_MS as usize);
+        let read_buf = vec![0u8; (catchup_frames * src_frame).max(64)];
+
+        let mut converters = Vec::with_capacity(self.branches.len());
+        let mut branch_frames = Vec::with_capacity(self.branches.len());
+        let mut ratios = Vec::with_capacity(self.branches.len());
+        for b in &self.branches {
+            let conv = PcmConverter::new(self.source.format(), b.format)?;
+            converters.push(conv);
+            branch_frames.push(vec![0u8; catchup_frames * b.format.frame_bytes().max(1)]);
+            ratios.push(b.supply_ratio.clone());
+        }
+
+        let mut state = PullerState {
+            producers,
+            capacities,
+            counters,
+            converters,
+            read_buf,
+            branch_bufs: branch_frames,
+            src_frame,
+            src_rate,
+            ratios,
+        };
+
+        self.stop.store(false, Ordering::Release);
+        self.running = true;
+        self.started_at = Some(Instant::now());
+
+        let stop = self.stop.clone();
+        let iters = self.pull_iterations.clone();
+        let src_bytes = self.source_bytes_read.clone();
+        let src_underruns = self.source_underruns.clone();
+        let interval = self.pull_interval;
+        let mut source = std::mem::replace(&mut self.source, Box::new(EmptySource));
+        let handback = self.handback.clone();
+
+        // 预灌各分支缓冲至目标水位后再起线程
+        state.prime(&mut *source, &src_bytes);
+
+        self.puller = Some(std::thread::spawn(move || {
+            run_puller_loop(
+                state,
+                source,
+                stop,
+                iters,
+                src_bytes,
+                src_underruns,
+                interval,
+                handback,
+            );
+        }));
+
+        Ok(())
+    }
+
+    /// 停止 puller 线程并等待退出。
+    ///
+    /// 停止后各分支的 producer 与音源被收回，引擎可以再次 `start()`。
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(h) = self.puller.take() {
+            let _ = h.join();
+        }
+
+        if let Ok(mut slot) = self.handback.lock() {
+            if let Some((producers, source)) = slot.take() {
+                for (b, p) in self.branches.iter_mut().zip(producers) {
+                    b.producer = Some(p);
+                }
+                self.source = source;
+            }
+        }
+
+        for b in &mut self.branches {
+            b.counters.running.store(false, Ordering::Release);
+        }
+        self.running = false;
+    }
+
+    /// 统计快照。
+    pub fn stats(&self) -> FanoutStats {
+        let branches = self
+            .branches
+            .iter()
+            .enumerate()
+            .map(|(i, b)| b.stats(i))
+            .collect();
+
+        FanoutStats {
+            branches,
+            pull_iterations: self.pull_iterations.load(Ordering::Relaxed),
+            source_bytes_read: self.source_bytes_read.load(Ordering::Relaxed),
+            source_underruns: self.source_underruns.load(Ordering::Relaxed),
+            uptime_secs: self
+                .started_at
+                .map(|t| t.elapsed().as_secs_f64())
+                .unwrap_or(0.0),
+            source_buffered: 0,
+        }
+    }
+
+    /// 各分支当前水位比例（供 [`crate::drift::DriftCompensator`] 观测）。
+    pub fn fill_ratios(&self) -> Vec<f32> {
+        self.branches
+            .iter()
+            .enumerate()
+            .map(|(i, b)| b.stats(i).fill_ratio)
+            .collect()
+    }
+
+    /// 记录音源当前积压（由调用方在观测时填入，用于统计展示）。
+    pub fn source_buffered(&self) -> usize {
+        self.source.buffered()
+    }
+
+    /// 把一个 PI 补偿比例应用到某分支的供给节奏上。
+    pub fn set_branch_ratio(&mut self, branch: usize, ratio: f64) -> Result<(), AudioError> {
+        if branch >= self.branches.len() {
+            return Err(AudioError::BranchOutOfRange {
+                index: branch,
+                count: self.branches.len(),
+            });
+        }
+        let clamped = ratio.clamp(0.9, 1.1);
+        self.branches[branch]
+            .supply_ratio
+            .store((clamped * 1_000_000.0) as u64, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// 读取某分支当前的供给比例（诊断用）。
+    pub fn branch_ratio(&self, branch: usize) -> f64 {
+        self.branches
+            .get(branch)
+            .map(|b| b.supply_ratio.load(Ordering::Relaxed) as f64 / 1_000_000.0)
+            .unwrap_or(1.0)
+    }
+}
+
+impl Drop for FanoutEngine {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

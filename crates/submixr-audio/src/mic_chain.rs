@@ -49,7 +49,8 @@ use submixr_dsp::eq::DynamicEq;
 use submixr_dsp::{DENOISE_FRAME_SIZE, SAMPLE_RATE};
 use submixr_virt::uac1::{CaptureWriteResult, Device};
 
-use crate::endpoint::{com_init, com_uninit};
+use crate::endpoint::{waveformat_to_audio_format, ComGuard, MixFormatGuard};
+use crate::{lock_unpoison, AudioError, AudioFormat, SampleBits};
 
 /// 连续多少帧 Inactive 后暂停 DSP。
 ///
@@ -57,7 +58,6 @@ use crate::endpoint::{com_init, com_uninit};
 /// 是为了避免主机的 SET_INTERFACE 抖动导致反复暂停/恢复
 /// （每次恢复都要 reset 降噪器，有状态断点）。
 pub const INACTIVE_PAUSE_FRAMES: u64 = 100;
-use crate::{AudioError, AudioFormat, SampleBits};
 
 /// 麦克风链路的运行时统计（全原子，实时线程可无锁更新）。
 #[derive(Debug, Default)]
@@ -152,10 +152,9 @@ pub fn run_mic_chain(
     stats: Arc<MicChainStats>,
     mut eq: Option<DynamicEq>,
 ) -> Result<(), AudioError> {
-    com_init()?;
+    let _com = ComGuard::enter()?;
     let result = unsafe { capture_loop(&config, &virtual_device, &stop, &stats, &mut eq) };
     stats.running.store(false, Ordering::Release);
-    com_uninit();
     result
 }
 
@@ -170,7 +169,7 @@ unsafe fn capture_loop(
     use windows::core::HSTRING;
     use windows::Win32::Media::Audio::{
         IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-        AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+        AUDCLNT_SHAREMODE_SHARED,
     };
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 
@@ -188,19 +187,19 @@ unsafe fn capture_loop(
             .Activate(CLSCTX_ALL, None)
             .map_err(|e| AudioError::wasapi("IAudioClient Activate", e.code().0))?;
 
-        let mix = client
-            .GetMixFormat()
-            .map_err(|e| AudioError::wasapi("GetMixFormat", e.code().0))?;
-
-        // 读取混音格式参数（packed 结构，先拷到局部变量）
-        let (_mix_rate, mix_ch, mix_bits, mix_tag) = {
-            let f = &*mix;
-            (f.nSamplesPerSec, f.nChannels, f.wBitsPerSample, f.wFormatTag)
+        // 获取并校验原生混音格式，使用完立即释放 GetMixFormat 分配的 COM 内存
+        let (mix_ch, native_bits) = {
+            let mix = client
+                .GetMixFormat()
+                .map_err(|e| AudioError::wasapi("GetMixFormat", e.code().0))?;
+            let _mix_guard = MixFormatGuard(mix);
+            let ch = (*mix).nChannels;
+            let parsed = waveformat_to_audio_format(&*mix).ok().map(|af| af.bits);
+            client
+                .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mix, None)
+                .map_err(|e| AudioError::wasapi("Initialize(mic)", e.code().0))?;
+            (ch, parsed)
         };
-
-        client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mix, None)
-            .map_err(|e| AudioError::wasapi("Initialize(mic)", e.code().0))?;
 
         let _buffer_frames = client
             .GetBufferSize()
@@ -234,18 +233,14 @@ unsafe fn capture_loop(
         let mut stereo_out: Vec<u8> = Vec::new();
 
         // 处理计数
-        let mut sample_total: u64 = 0;
         let format_skipped = &stats.format_skipped;
         // 端点长期未激活时暂停 DSP（省 CPU）
         let mut paused = false;
 
         stats.running.store(true, Ordering::Release);
-        let _ = mix_tag;
 
         // 读包用的临时缓冲
         let mut scratch: Vec<f32> = Vec::new();
-        let _ = com_uninit; // 引用一下，避免未使用告警
-        let _ = AUDCLNT_STREAMFLAGS_LOOPBACK;
 
         while !stop.load(Ordering::Acquire) {
             // 取一个包
@@ -280,32 +275,18 @@ unsafe fn capture_loop(
                 scratch.clear();
                 scratch.reserve(total_samples);
 
-                // 按位深解码成 f32（-1.0..=1.0）
-                //
-                // # 关键：必须处理 WAVE_FORMAT_EXTENSIBLE（tag = 65534）
-                //
-                // 现代 Windows 的绝大多数端点返回 tag=65534 而不是简单的
-                // tag=3(float) / tag=1(pcm)。第一版只匹配 (32,3)/(16,1)，
-                // 结果**所有包都被静默跳过**，捕获帧数永远是 0 ——
-                // 而且不报错，极难定位（M5 真机实测踩过这个坑）。
-                //
-                // EXTENSIBLE 的 `wBitsPerSample` 仍是**容器大小**，
-                // 真正的子格式在 `WAVEFORMATEXTENSIBLE.SubFormat` 里。
-                // 实测本项目所有端点都是 float32，PRD 也只用 f32，
-                // 故对 (32, 65534) 按 float32 处理。
-                match (mix_bits, mix_tag) {
-                    // float32：简单格式 tag=3，或 EXTENSIBLE tag=65534
-                    (32, 3) | (32, 65_534) => {
+                // 通过 `waveformat_to_audio_format` 精确检查 EXTENSIBLE SubFormat，
+                // 防止将 32-bit 整数 PCM 误当作 float32 产生爆音。
+                match native_bits {
+                    Some(SampleBits::Float32) => {
                         let src = std::slice::from_raw_parts(data as *const f32, total_samples);
-                        scratch.extend_from_slice(src);
+                        scratch.extend(src.iter().map(|&v| if v.is_finite() { v } else { 0.0 }));
                     }
-                    // int16：简单格式 tag=1，或 EXTENSIBLE tag=65534
-                    (16, 1) | (16, 65_534) => {
+                    Some(SampleBits::Int16) => {
                         let src = std::slice::from_raw_parts(data as *const i16, total_samples);
                         scratch.extend(src.iter().map(|v| *v as f32 / 32_768.0));
                     }
-                    // 24-bit（通常是 3 字节紧排）
-                    (24, 1) | (24, 65_534) => {
+                    Some(SampleBits::Int24) => {
                         let src = std::slice::from_raw_parts(data as *const u8, total_samples * 3);
                         for i in 0..total_samples {
                             let b = &src[i * 3..i * 3 + 3];
@@ -314,9 +295,7 @@ unsafe fn capture_loop(
                             scratch.push(raw as f32 / 8_388_608.0);
                         }
                     }
-                    _ => {
-                        // 未知格式：跳过这一包，但**必须计数** ——
-                        // 否则格式不匹配会表现为"永远 0 帧"且毫无线索。
+                    None => {
                         format_skipped.fetch_add(1, Ordering::Relaxed);
                         let _ = capture.ReleaseBuffer(frames);
                         continue;
@@ -332,16 +311,12 @@ unsafe fn capture_loop(
                     let mono = sum / ch as f32;
 
                     mono_acc.push(mono);
-                    sample_total += 1;
 
                     // 攒够一帧就处理
                     if mono_acc.len() >= DENOISE_FRAME_SIZE {
-                        // 先处理暂停态探活：未激活期间彻底跳过 DSP（杜绝白烧 CPU 与旧版双重处理缺陷）
+                        // 先处理暂停态探活：未激活期间彻底跳过 DSP（杜绝白烧 CPU）
                         if paused {
-                            let probe = match virtual_device.lock() {
-                                Ok(mut dev) => dev.write_capture_data(&[]),
-                                Err(p) => p.into_inner().write_capture_data(&[]),
-                            };
+                            let probe = lock_unpoison(virtual_device).write_capture_data(&[]);
                             match probe {
                                 CaptureWriteResult::Inactive => {
                                     stats.dropped_frames.fetch_add(1, Ordering::Relaxed);
@@ -349,7 +324,8 @@ unsafe fn capture_loop(
                                     mono_acc.drain(..DENOISE_FRAME_SIZE);
                                     continue;
                                 }
-                                CaptureWriteResult::Written(_) | CaptureWriteResult::Overflow { .. } => {
+                                CaptureWriteResult::Written(_)
+                                | CaptureWriteResult::Overflow { .. } => {
                                     paused = false;
                                     stats.paused.store(false, Ordering::Relaxed);
                                     stats.inactive_streak.store(0, Ordering::Relaxed);
@@ -390,10 +366,7 @@ unsafe fn capture_loop(
                             stereo_out.extend_from_slice(&le);
                         }
 
-                        let result = match virtual_device.lock() {
-                            Ok(mut dev) => dev.write_capture_data(&stereo_out),
-                            Err(p) => p.into_inner().write_capture_data(&stereo_out),
-                        };
+                        let result = lock_unpoison(virtual_device).write_capture_data(&stereo_out);
 
                         // ---- 按写入结果区分「未打开」与「溢出」----
                         match result {
@@ -431,7 +404,6 @@ unsafe fn capture_loop(
         }
 
         let _ = client.Stop();
-        let _ = sample_total;
         Ok(())
     }
 }

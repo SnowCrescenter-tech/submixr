@@ -1,0 +1,89 @@
+use std::time::{Duration, Instant};
+
+use crate::uac1::Device;
+
+use super::super::protocol::{self, BasicHeader, SubmitRequest, CMD_SUBMIT, DIRECTION_IN, DIRECTION_OUT, SPEED_FULL};
+use super::handshake::device_info_from;
+use super::urb_session::{effective_direction, endpoint_number};
+use super::*;
+
+#[test]
+fn reserve_iso_timeline() {
+    let start = Instant::now();
+    let mut timeline = IsoTimeline::new();
+
+    let first = timeline.reserve(ENDPOINT_CAPTURE, 10, start);
+    let second = timeline.reserve(ENDPOINT_CAPTURE, 10, start);
+    let third = timeline.reserve(ENDPOINT_CAPTURE, 10, start);
+    assert_eq!(first.duration_since(start), Duration::from_millis(10));
+    assert_eq!(second.duration_since(start), Duration::from_millis(20));
+    assert_eq!(third.duration_since(start), Duration::from_millis(30));
+    assert_eq!(timeline.next_deadline(ENDPOINT_CAPTURE), Some(third));
+
+    let playback = timeline.reserve(ENDPOINT_PLAYBACK, 5, start);
+    assert_eq!(playback.duration_since(start), Duration::from_millis(5));
+
+    let capped = timeline.reserve(ENDPOINT_CAPTURE, 1000, start);
+    assert_eq!(capped.duration_since(start), Duration::from_millis(280));
+
+    let later = start + Duration::from_secs(30);
+    let after_idle = timeline.reserve(ENDPOINT_CAPTURE, 10, later);
+    assert_eq!(after_idle, later + Duration::from_millis(10));
+
+    timeline.reset();
+    assert_eq!(timeline.next_deadline(ENDPOINT_CAPTURE), None);
+}
+
+#[test]
+fn endpoint_normalization() {
+    assert_eq!(endpoint_number(0x82), ENDPOINT_CAPTURE);
+    assert_eq!(endpoint_number(2), ENDPOINT_CAPTURE);
+    assert_eq!(endpoint_number(0x01), ENDPOINT_PLAYBACK);
+    assert_eq!(endpoint_number(0x00), ENDPOINT_CONTROL);
+
+    let mut submit = SubmitRequest {
+        header: BasicHeader {
+            command: CMD_SUBMIT,
+            sequence: 1,
+            devid: 1,
+            direction: DIRECTION_IN,
+            ep: 0x82,
+        },
+        body: protocol::SubmitBody::default(),
+        out: Vec::new(),
+        packets: Vec::new(),
+    };
+    assert_eq!(effective_direction(&submit), DIRECTION_IN);
+    submit.header.direction = DIRECTION_OUT;
+    submit.header.ep = 0x82;
+    assert_eq!(effective_direction(&submit), DIRECTION_IN);
+    submit.header.ep = 0x01;
+    assert_eq!(effective_direction(&submit), DIRECTION_OUT);
+}
+
+#[test]
+fn device_info_defaults_before_descriptors() {
+    let device = Device::new(7, 40).expect("创建设备");
+    let info = device_info_from(&device);
+    assert_eq!(info.busid, device.bus_id());
+    assert_eq!(info.devnum, 7);
+    assert_eq!(info.busnum, 1);
+    assert_eq!(info.speed, SPEED_FULL);
+    assert_eq!(info.num_interfaces, 3);
+    assert_eq!(info.configuration_value, 1);
+    assert!(info.path.ends_with(&format!("/{}", device.bus_id())));
+}
+
+#[test]
+fn config_helpers() {
+    let config = ServerConfig::new(Vec::new());
+    assert_eq!(config.address, default_address());
+    assert_eq!(config.max_iso_inflight, DEFAULT_MAX_ISO_INFLIGHT);
+    let with_port = config.with_port(0);
+    assert_eq!(with_port.address.port(), 0);
+    assert_eq!(with_port.address.ip().to_string(), "127.0.0.1");
+    assert_eq!(
+        parse_address("127.0.0.1:3240").expect("解析").port(),
+        DEFAULT_PORT
+    );
+}

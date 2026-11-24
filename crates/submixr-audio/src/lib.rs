@@ -108,9 +108,19 @@ pub mod fanout;
 pub mod fingerprint;
 pub mod format;
 pub mod mic_chain;
+pub(crate) mod persist;
 pub mod profile;
 pub mod registry;
 pub mod route_store;
+
+/// 获取 `Mutex` 锁并在对端 panic 毒化时透明恢复，保证音频链路不因单次异常永久停摆。
+#[inline]
+pub(crate) fn lock_unpoison<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match m.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
 
 pub use drift::{DriftCompensator, DriftLimits};
 pub use endpoint::{

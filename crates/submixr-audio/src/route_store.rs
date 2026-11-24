@@ -42,6 +42,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::fingerprint::DeviceFingerprint;
+use crate::persist::{quarantine_bad_file, same_major, write_json_atomic};
+pub use crate::persist::DeviceFingerprintDto;
 
 /// 路由记忆文件的 schema 版本。
 pub const ROUTES_SCHEMA_VERSION: &str = "1.0";
@@ -56,40 +58,6 @@ pub struct RouteEntry {
     /// 记录时间（Unix 秒，便于 UI 显示"上次使用"并做 LRU 淘汰）。
     #[serde(default)]
     pub updated_at: u64,
-}
-
-/// 设备指纹的序列化镜像。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct DeviceFingerprintDto {
-    /// 端点 ID。
-    #[serde(default)]
-    pub endpoint_id: String,
-    /// 容器 ID。
-    #[serde(default)]
-    pub container_id: String,
-    /// 友好名。
-    #[serde(default)]
-    pub friendly_alias: String,
-}
-
-impl From<&DeviceFingerprint> for DeviceFingerprintDto {
-    fn from(f: &DeviceFingerprint) -> Self {
-        Self {
-            endpoint_id: f.endpoint_id.clone(),
-            container_id: f.container_id.clone(),
-            friendly_alias: f.friendly_alias.clone(),
-        }
-    }
-}
-
-impl From<&DeviceFingerprintDto> for DeviceFingerprint {
-    fn from(d: &DeviceFingerprintDto) -> Self {
-        Self {
-            endpoint_id: d.endpoint_id.clone(),
-            container_id: d.container_id.clone(),
-            friendly_alias: d.friendly_alias.clone(),
-        }
-    }
 }
 
 /// 路由记忆的磁盘表示。
@@ -184,8 +152,7 @@ impl RouteStore {
 
     /// 把坏文件挪走并清空内存表。
     fn quarantine(&mut self, reason: &str) {
-        let bad = self.path.with_extension("json.bad");
-        let _ = std::fs::rename(&self.path, &bad);
+        let bad = quarantine_bad_file(&self.path);
         eprintln!(
             "[routes] 路由记忆文件损坏（{reason}），已备份到 {}，从空表开始",
             bad.display()
@@ -281,19 +248,9 @@ impl RouteStore {
             return Ok(());
         }
 
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("创建目录失败：{e}"))?;
-            }
-        }
-
         let json = serde_json::to_string_pretty(&self.data)
             .map_err(|e| format!("序列化失败：{e}"))?;
-
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, &json).map_err(|e| format!("写临时文件失败：{e}"))?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| format!("替换目标文件失败：{e}"))?;
+        write_json_atomic(&self.path, &json)?;
 
         self.dirty = false;
         self.save_count += 1;
@@ -305,13 +262,6 @@ impl RouteStore {
         self.dirty = true;
         self.save()
     }
-}
-
-/// 两个版本字符串的主版本是否相同。
-fn same_major(a: &str, b: &str) -> bool {
-    let ma = a.split('.').next().unwrap_or("");
-    let mb = b.split('.').next().unwrap_or("");
-    ma == mb
 }
 
 #[cfg(test)]
