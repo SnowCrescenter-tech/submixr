@@ -288,6 +288,7 @@ pub fn hide_popover(app: &tauri::AppHandle) {
         let r = unsafe { pw.controller().SetIsVisible(false) };
         if r.is_err() {
             eprintln!("[wv2] controller.SetIsVisible(false) 失败：{r:?}");
+            crate::debug_log::warn("wv2", format!("controller.SetIsVisible(false) 失败：{r:?}"));
         }
         // 接口不在 controller 上：必须 controller.CoreWebView2() 再 cast
         // （exp9 踩过的坑，见 内部文档 §5）

@@ -421,6 +421,7 @@ fn session_thread(rx: Receiver<SessionCmd>, snap: Arc<Mutex<SessionSnapshot>>) {
         Ok(_) => {}
         Err(e) => {
             eprintln!("[session] 初始化失败：{e}（控音不可用）");
+            crate::debug_log::error("session", format!("WASAPI 会话监控初始化失败：{e}"));
         }
     }
 

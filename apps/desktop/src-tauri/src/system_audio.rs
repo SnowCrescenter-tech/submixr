@@ -436,17 +436,28 @@ pub fn set_default_render(endpoint_id: &str) -> Result<String, String> {
         }
     }
     if errors.len() == 3 {
-        return Err(format!("三个角色全部设置失败：{}", errors.join("; ")));
+        let msg = format!("三个角色全部设置失败：{}", errors.join("; "));
+        crate::debug_log::error("sysaudio", format!("切换默认输出 {endpoint_id} 失败：{msg}"));
+        return Err(msg);
     }
 
     // ★ 读回验证
     match get_default_render() {
-        Some(now) if now == endpoint_id => Ok(now),
-        Some(now) => Err(format!(
-            "设置后读回不一致：期望 {endpoint_id}，实际 {now}。\
-             某些应用可能仍走旧设备。"
-        )),
-        None => Err("设置后读不到默认设备".into()),
+        Some(now) if now == endpoint_id => {
+            crate::debug_log::info("sysaudio", format!("已切换系统默认输出 -> {now}"));
+            Ok(now)
+        }
+        Some(now) => {
+            let msg = format!(
+                "设置后读回不一致：期望 {endpoint_id}，实际 {now}。某些应用可能仍走旧设备。"
+            );
+            crate::debug_log::warn("sysaudio", &msg);
+            Err(msg)
+        }
+        None => {
+            crate::debug_log::error("sysaudio", "切换默认输出后无法读回任何系统默认设备");
+            Err("设置后读不到默认设备".into())
+        }
     }
 }
 
@@ -461,12 +472,24 @@ pub fn set_default_capture(endpoint_id: &str) -> Result<String, String> {
         }
     }
     if errors.len() == 3 {
-        return Err(format!("三个角色全部设置失败：{}", errors.join("; ")));
+        let msg = format!("三个角色全部设置失败：{}", errors.join("; "));
+        crate::debug_log::error("sysaudio", format!("切换默认输入 {endpoint_id} 失败：{msg}"));
+        return Err(msg);
     }
     match get_default_capture() {
-        Some(now) if now == endpoint_id => Ok(now),
-        Some(now) => Err(format!("设置后读回不一致：期望 {endpoint_id}，实际 {now}")),
-        None => Err("设置后读不到默认输入设备".into()),
+        Some(now) if now == endpoint_id => {
+            crate::debug_log::info("sysaudio", format!("已切换系统默认输入 -> {now}"));
+            Ok(now)
+        }
+        Some(now) => {
+            let msg = format!("设置后读回不一致：期望 {endpoint_id}，实际 {now}");
+            crate::debug_log::warn("sysaudio", &msg);
+            Err(msg)
+        }
+        None => {
+            crate::debug_log::error("sysaudio", "切换默认输入后无法读回任何默认设备");
+            Err("设置后读不到默认输入设备".into())
+        }
     }
 }
 
@@ -486,11 +509,11 @@ pub fn set_endpoint_volume(endpoint_id: &str, volume: f32) -> Result<f32, String
     // ★ 读回：S_OK 不代表生效
     let got = vol.get_scalar()?;
     if (got - want).abs() > 0.02 {
-        return Err(format!(
-            "音量设置未生效：期望 {:.2}，实际 {:.2}",
-            want, got
-        ));
+        let msg = format!("音量设置未生效：期望 {want:.2}，实际 {got:.2}");
+        crate::debug_log::warn("sysaudio", format!("端点 {endpoint_id} {msg}"));
+        return Err(msg);
     }
+    crate::debug_log::trace("sysaudio", format!("端点 {endpoint_id} 主音量={got:.2}"));
     Ok(got)
 }
 
@@ -511,8 +534,11 @@ pub fn set_endpoint_mute(endpoint_id: &str, mute: bool) -> Result<bool, String> 
     vol.set_mute(mute)?;
     let got = vol.get_mute()?;
     if got != mute {
-        return Err(format!("静音设置未生效：期望 {mute}，实际 {got}"));
+        let msg = format!("静音设置未生效：期望 {mute}，实际 {got}");
+        crate::debug_log::warn("sysaudio", format!("端点 {endpoint_id} {msg}"));
+        return Err(msg);
     }
+    crate::debug_log::info("sysaudio", format!("端点 {endpoint_id} 静音状态 -> {got}"));
     Ok(got)
 }
 

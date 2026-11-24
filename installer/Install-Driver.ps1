@@ -22,6 +22,8 @@
 #   0 = 成功
 #   1 = 失败（文件缺失/哈希不符/安装失败）
 #   2 = 需要管理员权限
+#   3 = 驱动已导入但系统缺少新版 Visual C++ 运行库（usbip.exe 无法加载）
+#   4 = 驱动包已导入但 UDE 设备节点创建或端到端自检未通过
 
 param(
     [switch]$Uninstall,
@@ -78,7 +80,7 @@ if (-not (Test-Path $DriverDir)) {
     Exit-WithCode 1
 }
 
-# 最小文件集（9 个）
+# 最小文件集（10 个，含创建/移除 ROOT\USBIP_WIN2\UDE 节点所需的 devnode.exe）
 $RequiredFiles = @(
     'usbip2_ude.sys',
     'usbip2_ude.inf',
@@ -88,7 +90,8 @@ $RequiredFiles = @(
     'usbip2_filter.cat',
     'usbip.exe',
     'libusbip.dll',
-    'resources.dll'
+    'resources.dll',
+    'devnode.exe'
 )
 
 function Write-Step2 { param([string]$m) Write-Host "`n>>> $m" -ForegroundColor Cyan }
@@ -198,7 +201,7 @@ if ($missing.Count -gt 0) {
     Write-Bad2 "缺少文件：$($missing -join ', ')"
     Exit-WithCode 1
 }
-Write-Ok2 "9 个文件齐全"
+Write-Ok2 "10 个文件齐全"
 
 # 逐个核对 SHA256SUMS.txt
 $sumFile = Join-Path $DriverDir 'SHA256SUMS.txt'
@@ -291,23 +294,326 @@ if ($VerifyOnly) {
     Exit-WithCode 0
 }
 
+# ── 运行库、UDE 设备节点探测与 usbip.exe 探针辅助函数（兼容 PS 5.1 受限子进程）──
+
+function Test-VcRuntimeAvailable {
+    $sysDir = if (-not [Environment]::Is64BitProcess) {
+        Join-Path $env:SystemRoot 'Sysnative'
+    } else {
+        Join-Path $env:SystemRoot 'System32'
+    }
+    $dllNames = @(
+        'vcruntime140.dll',
+        'vcruntime140_1.dll',
+        'msvcp140.dll',
+        'msvcp140_atomic_wait.dll'
+    )
+    $missing = @()
+    $versions = @()
+    foreach ($dll in $dllNames) {
+        $p = Join-Path $sysDir $dll
+        if (Test-Path -LiteralPath $p) {
+            try {
+                $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($p).FileVersion
+                $versions += "$dll=$ver"
+            } catch {
+                $versions += "$dll=存在"
+            }
+        } else {
+            $missing += $dll
+        }
+    }
+    return [pscustomobject]@{
+        Ok       = ($missing.Count -eq 0)
+        Missing  = $missing
+        Versions = $versions
+    }
+}
+
+function Find-UdeRootDeviceNodes {
+    $nodes = @()
+    $rootUsbKey = 'HKLM:\SYSTEM\CurrentControlSet\Enum\ROOT\USB'
+    if (Test-Path -LiteralPath $rootUsbKey) {
+        $children = @(Get-ChildItem -LiteralPath $rootUsbKey -ErrorAction SilentlyContinue)
+        foreach ($child in $children) {
+            try {
+                $props = Get-ItemProperty -LiteralPath $child.PSPath -ErrorAction Stop
+                $hwidProp = $props.PSObject.Properties['HardwareID']
+                if ($null -eq $hwidProp -or $null -eq $hwidProp.Value) { continue }
+                $hwids = @($hwidProp.Value)
+                $matched = $false
+                foreach ($h in $hwids) {
+                    if ([string]$h -ieq 'ROOT\USBIP_WIN2\UDE') {
+                        $matched = $true
+                        break
+                    }
+                }
+                if (-not $matched) { continue }
+
+                $svcProp = $props.PSObject.Properties['Service']
+                $descProp = $props.PSObject.Properties['DeviceDesc']
+                $svc = if ($svcProp) { [string]$svcProp.Value } else { '' }
+                $desc = if ($descProp) { [string]$descProp.Value } else { '' }
+                $nodes += [pscustomobject]@{
+                    InstanceId = "ROOT\USB\$($child.PSChildName)"
+                    Service    = $svc
+                    DeviceDesc = $desc
+                    Status     = 'Unknown'
+                    Problem    = ''
+                }
+            } catch {
+                continue
+            }
+        }
+    }
+
+    # 尝试补充实时 PnP 状态（受限环境若无 PnpDevice 模块则静默保留注册表结果）
+    if ($nodes.Count -gt 0 -and (Get-Command -Name 'Get-PnpDevice' -ErrorAction SilentlyContinue)) {
+        foreach ($n in $nodes) {
+            try {
+                $pnp = Get-PnpDevice -InstanceId $n.InstanceId -ErrorAction Stop
+                if ($pnp) {
+                    $stProp = $pnp.PSObject.Properties['Status']
+                    $prProp = $pnp.PSObject.Properties['Problem']
+                    if ($stProp) { $n.Status = [string]$stProp.Value }
+                    if ($prProp) { $n.Problem = [string]$prProp.Value }
+                }
+            } catch {
+                # 忽略受限模块读取异常
+            }
+        }
+    }
+    return ,$nodes
+}
+
+function Invoke-NativeQuiet {
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [string[]]$Arguments = @(),
+        [string]$WorkDir = ''
+    )
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    if (-not [string]::IsNullOrWhiteSpace($WorkDir)) {
+        Push-Location $WorkDir
+    }
+    try {
+        $out = & $FilePath @Arguments 2>&1
+        $code = $LASTEXITCODE
+        if ($null -eq $code) { $code = 0 }
+        $hex = ('0x{0:X8}' -f ([BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$code), 0)))
+        $text = (($out | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        return [pscustomobject]@{
+            ExitCode = [int]$code
+            HexCode  = $hex
+            Output   = $text
+        }
+    } catch {
+        return [pscustomobject]@{
+            ExitCode = -1
+            HexCode  = '0xFFFFFFFF'
+            Output   = $_.Exception.Message
+        }
+    } finally {
+        if (-not [string]::IsNullOrWhiteSpace($WorkDir)) {
+            Pop-Location
+        }
+        $ErrorActionPreference = $prevEap
+    }
+}
+
+function Test-IsLoaderMissingVcCode {
+    param([int]$ExitCode)
+    # 0xC0000135 (-1073741515) = STATUS_DLL_NOT_FOUND
+    # 0xC0000139 (-1073741511) = STATUS_ENTRYPOINT_NOT_FOUND
+    return ($ExitCode -eq -1073741515) -or ($ExitCode -eq -1073741511)
+}
+
+function Invoke-UsbipPortProbe {
+    $usbipExe = Join-Path $DriverDir 'usbip.exe'
+    return Invoke-NativeQuiet -FilePath $usbipExe -Arguments @('port') -WorkDir $DriverDir
+}
+
+function Install-UdeNodeFallbackSetupApi {
+    param(
+        [Parameter(Mandatory)][string]$InfPath,
+        [Parameter(Mandatory)][string]$HardwareId
+    )
+    try {
+        $code = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class SubmixrSetupApiFallback
+{
+    private const uint DICD_GENERATE_ID = 0x00000001;
+    private const uint SPDRP_HARDWAREID = 0x00000001;
+    private const uint DIF_REGISTERDEVICE = 0x00000019;
+    private const uint INSTALLFLAG_FORCE = 0x00000001;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SP_DEVINFO_DATA
+    {
+        public uint cbSize;
+        public Guid ClassGuid;
+        public uint DevInst;
+        public IntPtr Reserved;
+    }
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiGetINFClassW(
+        string InfName,
+        out Guid ClassGuid,
+        StringBuilder ClassName,
+        uint ClassNameSize,
+        out uint RequiredSize);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern IntPtr SetupDiCreateDeviceInfoList(
+        ref Guid ClassGuid,
+        IntPtr hwndParent);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiCreateDeviceInfoW(
+        IntPtr DeviceInfoSet,
+        string DeviceName,
+        ref Guid ClassGuid,
+        string DeviceDescription,
+        IntPtr hwndParent,
+        uint CreationFlags,
+        ref SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiSetDeviceRegistryPropertyW(
+        IntPtr DeviceInfoSet,
+        ref SP_DEVINFO_DATA DeviceInfoData,
+        uint Property,
+        byte[] PropertyBuffer,
+        uint PropertyBufferSize);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern bool SetupDiCallClassInstaller(
+        uint InstallFunction,
+        IntPtr DeviceInfoSet,
+        ref SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+
+    [DllImport("newdev.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool UpdateDriverForPlugAndPlayDevicesW(
+        IntPtr hwndParent,
+        string HardwareId,
+        string FullInfPath,
+        uint InstallFlags,
+        out bool bRebootRequired);
+
+    public static string InstallRootNode(string infPath, string hwid)
+    {
+        Guid classGuid;
+        StringBuilder className = new StringBuilder(64);
+        uint reqSize;
+        if (!SetupDiGetINFClassW(infPath, out classGuid, className, (uint)className.Capacity, out reqSize))
+        {
+            return "ERR:SetupDiGetINFClassW=" + Marshal.GetLastWin32Error();
+        }
+
+        IntPtr devInfo = SetupDiCreateDeviceInfoList(ref classGuid, IntPtr.Zero);
+        if (devInfo == new IntPtr(-1) || devInfo == IntPtr.Zero)
+        {
+            return "ERR:SetupDiCreateDeviceInfoList=" + Marshal.GetLastWin32Error();
+        }
+
+        try
+        {
+            SP_DEVINFO_DATA data = new SP_DEVINFO_DATA();
+            data.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA));
+            if (!SetupDiCreateDeviceInfoW(devInfo, className.ToString(), ref classGuid, null, IntPtr.Zero, DICD_GENERATE_ID, ref data))
+            {
+                return "ERR:SetupDiCreateDeviceInfoW=" + Marshal.GetLastWin32Error();
+            }
+
+            byte[] hwidBytes = Encoding.Unicode.GetBytes(hwid + "\0\0");
+            if (!SetupDiSetDeviceRegistryPropertyW(devInfo, ref data, SPDRP_HARDWAREID, hwidBytes, (uint)hwidBytes.Length))
+            {
+                return "ERR:SetupDiSetDeviceRegistryPropertyW=" + Marshal.GetLastWin32Error();
+            }
+
+            if (!SetupDiCallClassInstaller(DIF_REGISTERDEVICE, devInfo, ref data))
+            {
+                return "ERR:SetupDiCallClassInstaller=" + Marshal.GetLastWin32Error();
+            }
+        }
+        finally
+        {
+            SetupDiDestroyDeviceInfoList(devInfo);
+        }
+
+        bool reboot;
+        if (!UpdateDriverForPlugAndPlayDevicesW(IntPtr.Zero, hwid, infPath, INSTALLFLAG_FORCE, out reboot))
+        {
+            return "ERR:UpdateDriverForPlugAndPlayDevicesW=" + Marshal.GetLastWin32Error();
+        }
+        return reboot ? "OK:REBOOT_REQUIRED" : "OK";
+    }
+}
+'@
+        if (-not ('SubmixrSetupApiFallback' -as [type])) {
+            Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
+        }
+        return [SubmixrSetupApiFallback]::InstallRootNode($InfPath, $HardwareId)
+    } catch {
+        return "ERR:Exception=$($_.Exception.Message)"
+    }
+}
+
 # ═══════════════════════════════════════════════════════════════
 #  卸载分支
 # ═══════════════════════════════════════════════════════════════
 if ($Uninstall) {
     Write-Step2 '卸载 usbip2 驱动（会重启 USB Hub，USB 设备瞬断）'
 
-    # 只卸载我们自己分发的两个 INF（不影响用户可能装的其他版本）
+    # 1) 先断开已挂载的本机虚拟 USB/IP 端口（容错）
+    $usbipExe = Join-Path $DriverDir 'usbip.exe'
+    if (Test-Path -LiteralPath $usbipExe) {
+        $detRes = Invoke-NativeQuiet -FilePath $usbipExe -Arguments @('detach', '--all') -WorkDir $DriverDir
+        if ($detRes.ExitCode -eq 0) {
+            Write-Ok2 '已断开残留 USB/IP 虚拟端口'
+        }
+    }
+
+    # 2) 移除 ROOT\USBIP_WIN2\UDE 根枚举虚拟主机控制器节点
+    $devnodeExe = Join-Path $DriverDir 'devnode.exe'
+    $nodeRemoved = $false
+    if (Test-Path -LiteralPath $devnodeExe) {
+        $rmRes = Invoke-NativeQuiet -FilePath $devnodeExe -Arguments @('remove', 'ROOT\USBIP_WIN2\UDE', 'root') -WorkDir $DriverDir
+        if ($rmRes.ExitCode -eq 0) {
+            Write-Ok2 '已通过 devnode.exe 移除 ROOT\USBIP_WIN2\UDE 设备节点'
+            $nodeRemoved = $true
+        } else {
+            Write-Host "    --  devnode.exe remove 返回 $($rmRes.ExitCode) ($($rmRes.HexCode)): $($rmRes.Output)" -ForegroundColor Yellow
+        }
+    }
+    if (-not $nodeRemoved) {
+        $pnpRm = Invoke-NativeQuiet -FilePath $PnPUtil -Arguments @('/remove-device', '/deviceid', 'ROOT\USBIP_WIN2\UDE', '/subtree')
+        if ($pnpRm.ExitCode -eq 0) {
+            Write-Ok2 '已通过 pnputil 移除 ROOT\USBIP_WIN2\UDE 设备节点'
+        } else {
+            Write-Host "    --  pnputil 移除设备节点返回 $($pnpRm.ExitCode)（可能本就未创建）" -ForegroundColor Yellow
+        }
+    }
+
+    # 3) 只卸载我们自己分发的两个 INF（不影响用户可能装的其他版本）
     foreach ($infName in @('usbip2_ude.inf', 'usbip2_filter.inf')) {
         $infPath = Join-Path $DriverDir $infName
         Write-Host "    卸载 $infName ..."
-        $out = & $PnPUtil /delete-driver $infPath /uninstall /force 2>&1
-        $code = $LASTEXITCODE
-        if ($code -eq 0) {
+        $delRes = Invoke-NativeQuiet -FilePath $PnPUtil -Arguments @('/delete-driver', $infPath, '/uninstall', '/force')
+        if ($delRes.ExitCode -eq 0) {
             Write-Ok2 "$infName 已卸载"
         } else {
             # 驱动可能已被卸载或未安装，不算致命
-            Write-Host "    --  $infName 卸载返回 $code（可能未安装）: $($out -join ' ')" -ForegroundColor Yellow
+            Write-Host "    --  $infName 卸载返回 $($delRes.ExitCode)（可能未安装）: $($delRes.Output)" -ForegroundColor Yellow
         }
     }
 
@@ -354,16 +660,18 @@ function Install-DriverPackage {
         [Parameter(Mandatory = $true)][string]$Label
     )
 
-    $out = & $PnPUtil /add-driver $InfPath /install 2>&1
-    $code = $LASTEXITCODE
-    $outText = ($out | Out-String)
+    $res = Invoke-NativeQuiet -FilePath $PnPUtil -Arguments @('/add-driver', $InfPath, '/install')
+    $code = $res.ExitCode
+    $outText = $res.Output
 
     $EXIT_OK = 0
     $EXIT_ALREADY_PRESENT = 259   # ERROR_NO_MORE_ITEMS = 驱动包已存在于系统
 
     if ($code -ne $EXIT_OK -and $code -ne $EXIT_ALREADY_PRESENT) {
-        Write-Bad2 "$Label 安装失败（退出码 $code）"
-        $out | ForEach-Object { Write-Host "        $_" -ForegroundColor Red }
+        Write-Bad2 "$Label 安装失败（退出码 $code / $($res.HexCode)）"
+        if (-not [string]::IsNullOrWhiteSpace($outText)) {
+            Write-Host "        $outText" -ForegroundColor Red
+        }
         return $false
     }
 
@@ -382,6 +690,15 @@ function Install-DriverPackage {
     return $true
 }
 
+Write-Step2 '检查系统 Visual C++ (x64) 运行库状态'
+$vcCheck = Test-VcRuntimeAvailable
+if ($vcCheck.Ok) {
+    Write-Ok2 ("VC++ 运行库齐备（" + ($vcCheck.Versions -join '; ') + "）")
+} else {
+    Write-Bad2 ("缺少 VC++ 运行库文件：" + ($vcCheck.Missing -join ', '))
+    Write-Host '    提示：usbip.exe / devnode.exe 需要最新版 Microsoft Visual C++ Redistributable (x64)。' -ForegroundColor Yellow
+}
+
 Write-Step2 '安装 usbip2_filter（USB 过滤器驱动）'
 # 顺序很重要：filter 必须先于 ude 安装，否则 ude 创建的虚拟设备不会被 filter 接管。
 if (-not (Install-DriverPackage -InfPath (Join-Path $DriverDir 'usbip2_filter.inf') -Label 'usbip2_filter')) {
@@ -389,40 +706,121 @@ if (-not (Install-DriverPackage -InfPath (Join-Path $DriverDir 'usbip2_filter.in
 }
 
 Write-Step2 '安装 usbip2_ude（USB 设备仿真驱动）'
-if (-not (Install-DriverPackage -InfPath (Join-Path $DriverDir 'usbip2_ude.inf') -Label 'usbip2_ude')) {
+$udeInfPath = Join-Path $DriverDir 'usbip2_ude.inf'
+if (-not (Install-DriverPackage -InfPath $udeInfPath -Label 'usbip2_ude')) {
     Exit-WithCode 1
 }
 
-# ── 复制 usbip.exe 与运行时依赖 libusbip.dll / resources.dll 到安装目录（供挂载与诊断）──
-Write-Step2 '部署 usbip.exe 与运行时依赖库'
+# ── 创建/修复 ROOT\USBIP_WIN2\UDE 根枚举虚拟总线设备节点（关键步骤：pnputil 不会自动新建虚拟设备）──
+Write-Step2 '创建/核验 UDE 虚拟主机控制器设备节点（ROOT\USBIP_WIN2\UDE）'
+$existingNodes = @(Find-UdeRootDeviceNodes)
+$preProbe = Invoke-UsbipPortProbe
+
+if ($existingNodes.Count -gt 0 -and $preProbe.ExitCode -eq 0) {
+    $ids = ($existingNodes | ForEach-Object { $_.InstanceId }) -join ', '
+    Write-Ok2 "检测到已就绪的 UDE 设备节点（$ids），无需重复创建"
+} else {
+    if ($existingNodes.Count -gt 0) {
+        $ids = ($existingNodes | ForEach-Object { $_.InstanceId }) -join ', '
+        Write-Host "    --  发现既有 UDE 节点 ($ids)，但 VHCI 探针未通（exit=$($preProbe.ExitCode) / $($preProbe.HexCode)），尝试启用或重建..." -ForegroundColor Yellow
+        foreach ($node in $existingNodes) {
+            $null = Invoke-NativeQuiet -FilePath $PnPUtil -Arguments @('/enable-device', $node.InstanceId)
+        }
+        Start-Sleep -Milliseconds 500
+        $retryProbe = Invoke-UsbipPortProbe
+        if ($retryProbe.ExitCode -ne 0 -and -not (Test-IsLoaderMissingVcCode -ExitCode $retryProbe.ExitCode)) {
+            $devnodeExe = Join-Path $DriverDir 'devnode.exe'
+            $rmRes = Invoke-NativeQuiet -FilePath $devnodeExe -Arguments @('remove', 'ROOT\USBIP_WIN2\UDE', 'root') -WorkDir $DriverDir
+            if ($rmRes.ExitCode -ne 0) {
+                $null = Invoke-NativeQuiet -FilePath $PnPUtil -Arguments @('/remove-device', '/deviceid', 'ROOT\USBIP_WIN2\UDE', '/subtree')
+            }
+            $existingNodes = @(Find-UdeRootDeviceNodes)
+        } else {
+            $existingNodes = @(Find-UdeRootDeviceNodes)
+        }
+    }
+
+    if ($existingNodes.Count -eq 0 -or ((Invoke-UsbipPortProbe).ExitCode -ne 0 -and -not (Test-IsLoaderMissingVcCode -ExitCode (Invoke-UsbipPortProbe).ExitCode))) {
+        $devnodeExe = Join-Path $DriverDir 'devnode.exe'
+        Write-Host '    正在通过 devnode.exe 创建 ROOT\USBIP_WIN2\UDE 虚拟总线控制器...'
+        $dnRes = Invoke-NativeQuiet -FilePath $devnodeExe -Arguments @('install', $udeInfPath, 'ROOT\USBIP_WIN2\UDE') -WorkDir $DriverDir
+        if ($dnRes.ExitCode -eq 0) {
+            Write-Ok2 "devnode.exe install 成功：$($dnRes.Output)"
+        } elseif (Test-IsLoaderMissingVcCode -ExitCode $dnRes.ExitCode) {
+            Write-Bad2 "devnode.exe 无法启动（缺少新版 VC++ 运行库，退出码 $($dnRes.HexCode)），尝试 SetupAPI 兜底创建节点..."
+            $fbRes = Install-UdeNodeFallbackSetupApi -InfPath $udeInfPath -HardwareId 'ROOT\USBIP_WIN2\UDE'
+            if ($fbRes -like 'OK*') {
+                Write-Ok2 "SetupAPI 兜底创建设备节点结果：$fbRes"
+            } else {
+                Write-Bad2 "SetupAPI 兜底创建失败：$fbRes"
+            }
+        } else {
+            Write-Host "    --  devnode.exe install 返回 $($dnRes.ExitCode) ($($dnRes.HexCode)): $($dnRes.Output)" -ForegroundColor Yellow
+            $fbRes = Install-UdeNodeFallbackSetupApi -InfPath $udeInfPath -HardwareId 'ROOT\USBIP_WIN2\UDE'
+            Write-Host "    --  SetupAPI 补充创建结果：$fbRes" -ForegroundColor Yellow
+        }
+    }
+}
+
+# ── 复制 usbip.exe / devnode.exe 与运行时依赖 libusbip.dll / resources.dll 到 %ProgramFiles%\USBip（供挂载与诊断）──
+Write-Step2 '部署 usbip.exe、devnode.exe 与运行时依赖库'
 $usbipDir = Join-Path $env:ProgramFiles 'USBip'
 if (-not (Test-Path $usbipDir)) {
     New-Item -ItemType Directory -Force -Path $usbipDir | Out-Null
 }
 Copy-Item (Join-Path $DriverDir 'usbip.exe') (Join-Path $usbipDir 'usbip.exe') -Force
+Copy-Item (Join-Path $DriverDir 'devnode.exe') (Join-Path $usbipDir 'devnode.exe') -Force
 Copy-Item (Join-Path $DriverDir 'libusbip.dll') (Join-Path $usbipDir 'libusbip.dll') -Force
 Copy-Item (Join-Path $DriverDir 'resources.dll') (Join-Path $usbipDir 'resources.dll') -Force
-Write-Ok2 "usbip.exe + libusbip.dll + resources.dll → $usbipDir"
+Write-Ok2 "usbip.exe + devnode.exe + libusbip.dll + resources.dll → $usbipDir"
 
-# ── 验证驱动已注册 ──
-Write-Step2 '验证驱动注册状态'
+# ── 端到端健康自检（绝不把缺节点或缺 VC++ 运行库谎报为成功）──
+Write-Step2 '执行 UDE 节点与 VHCI 接口端到端连通性自检'
 $udeService = Get-Service -Name 'usbip2_ude' -ErrorAction SilentlyContinue
 if ($udeService) {
     Write-Ok2 "服务 usbip2_ude 已注册（状态：$($udeService.Status)）"
 } else {
-    Write-Host '    --  未找到 usbip2_ude 服务（UDE 驱动通常以设备形式存在，非服务）' -ForegroundColor Yellow
+    Write-Host '    --  服务 usbip2_ude 尚未按系统服务列表暴露，继续核验 PnP 节点' -ForegroundColor Yellow
 }
 
-# 检查 ude 设备节点
-$udeDevice = Get-PnpDevice -Class USB -ErrorAction SilentlyContinue |
-    Where-Object { $_.InstanceId -like '*USBIP*' -or $_.FriendlyName -like '*USB/IP*' }
-if ($udeDevice) {
-    Write-Ok2 "找到 UDE 设备节点：$($udeDevice.FriendlyName -join ', ')"
+$finalNodes = @()
+$finalProbe = $null
+for ($attempt = 1; $attempt -le 5; $attempt++) {
+    $finalNodes = @(Find-UdeRootDeviceNodes)
+    $finalProbe = Invoke-UsbipPortProbe
+    if ($finalNodes.Count -gt 0 -and $finalProbe.ExitCode -eq 0) {
+        break
+    }
+    if (Test-IsLoaderMissingVcCode -ExitCode $finalProbe.ExitCode) {
+        break
+    }
+    Start-Sleep -Milliseconds 600
+}
+
+if ($finalNodes.Count -gt 0) {
+    $nodeSummary = ($finalNodes | ForEach-Object { "$($_.InstanceId) [$($_.Status)/$($_.Service)]" }) -join '; '
+    Write-Ok2 "UDE 设备节点在线：$nodeSummary"
 } else {
-    Write-Host '    --  未找到 UDE 设备节点（通常需重启或由驱动自动创建）' -ForegroundColor Yellow
+    Write-Bad2 '未检测到 ROOT\USBIP_WIN2\UDE 设备节点（虚拟音频驱动将无法挂载通道）'
 }
 
-Write-Host "`n=== 驱动安装完成 ===" -ForegroundColor Green
-Write-Host '    USB 设备应已自动重连。' -ForegroundColor Yellow
-Write-Host '    下一步：启动 Submixr，它会自动创建虚拟音频线缆。' -ForegroundColor Yellow
-Exit-WithCode 0
+if ($null -ne $finalProbe -and $finalProbe.ExitCode -eq 0 -and $finalNodes.Count -gt 0) {
+    Write-Ok2 'usbip.exe port 接口通信实测通过（退出码 0）'
+    Write-Host "`n=== 驱动安装与连通性自检全部通过 ===" -ForegroundColor Green
+    Write-Host '    USB 设备应已自动重连。' -ForegroundColor Yellow
+    Write-Host '    下一步：启动 Submixr，它会自动按需创建虚拟音频通道。' -ForegroundColor Yellow
+    Exit-WithCode 0
+}
+
+if ($null -ne $finalProbe -and ((Test-IsLoaderMissingVcCode -ExitCode $finalProbe.ExitCode) -or -not $vcCheck.Ok)) {
+    Write-Bad2 "usbip.exe 启动失败（退出码 $($finalProbe.ExitCode) / $($finalProbe.HexCode)）：系统缺少最新版 VC++ (x64) 运行库"
+    if (-not $vcCheck.Ok) {
+        Write-Bad2 ("  缺失 DLL：" + ($vcCheck.Missing -join ', '))
+    }
+    Write-Bad2 '  请下载安装最新版 Microsoft Visual C++ Redistributable (x64)：https://aka.ms/vs/17/release/vc_redist.x64.exe'
+    Exit-WithCode 3
+}
+
+$probeMsg = if ($null -ne $finalProbe) { "exit=$($finalProbe.ExitCode) ($($finalProbe.HexCode)) 输出=$($finalProbe.Output)" } else { '探针未返回结果' }
+Write-Bad2 "UDE 驱动安装后端到端自检未通过：$probeMsg"
+Exit-WithCode 4

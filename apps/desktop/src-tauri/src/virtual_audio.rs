@@ -78,6 +78,22 @@ pub enum VirtualAudioStatus {
     },
     /// 驱动未安装 —— 功能不可用，但主程序可用
     DriverMissing,
+    /// 驱动包已在系统，但缺少 `ROOT\USBIP_WIN2\UDE` 虚拟主机控制器节点（常见于仅跑了 pnputil 未建节点）
+    UdeNodeMissing {
+        detail: String,
+    },
+    /// 系统策略或安全软件拒绝访问 VHCI 设备接口
+    VhciAccessDenied {
+        detail: String,
+    },
+    /// 系统缺少新版 VC++ x64 运行库（usbip.exe 无法加载 MSVCP140_ATOMIC_WAIT.dll 等）
+    VcRuntimeMissing {
+        missing: Vec<String>,
+    },
+    /// 驱动目录缺少完整配套的 `usbip.exe` / `libusbip.dll` / `resources.dll`
+    UsbipToolsMissing {
+        detail: String,
+    },
     /// 驱动已装但挂载失败
     AttachFailed {
         /// 给用户看的原因
@@ -92,33 +108,106 @@ pub enum VirtualAudioStatus {
 
 impl VirtualAudioStatus {
     /// 虚拟音频功能是否可用。
-    ///
-    /// UI 用它决定「同源多设备输出」「虚拟麦克风降噪」是否灰显。
     #[must_use]
     pub fn is_available(&self) -> bool {
         matches!(self, Self::Ready { .. })
     }
 
-    /// 给用户看的一句话说明（用于 UI 提示条）。
-    ///
-    /// **必须说清原因**，不能只说「不可用」——用户无法自行排查。
+    /// 是否已明确进入失败/降级态（非 Starting 且非 Ready）。
+    #[must_use]
+    pub fn is_failure(&self) -> bool {
+        !matches!(self, Self::Starting | Self::Ready { .. })
+    }
+
+    /// 机器可读状态码（同步导出至前端 IPC）。
+    #[must_use]
+    pub fn status_code(&self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Ready { .. } => "ready",
+            Self::DriverMissing => "driver_missing",
+            Self::UdeNodeMissing { .. } => "ude_node_missing",
+            Self::VhciAccessDenied { .. } => "vhci_access_denied",
+            Self::VcRuntimeMissing { .. } => "vc_runtime_missing",
+            Self::UsbipToolsMissing { .. } => "usbip_tools_missing",
+            Self::AttachFailed { .. } => "attach_failed",
+            Self::ServerFailed { .. } => "server_failed",
+        }
+    }
+
+    /// 状态本身是否可通过运行内置 `Install-Driver.ps1` 修复驱动节点。
+    #[must_use]
+    pub fn is_repairable_kind(&self) -> bool {
+        matches!(
+            self,
+            Self::DriverMissing
+                | Self::UdeNodeMissing { .. }
+                | Self::UsbipToolsMissing { .. }
+                | Self::AttachFailed { .. }
+        )
+    }
+
+    /// 给用户看的一句话说明（用于 UI 提示条，含影响范围与明确指向）。
     #[must_use]
     pub fn user_message(&self) -> &'static str {
         match self {
             Self::Starting => "虚拟音频正在启动…",
             Self::Ready { .. } => "虚拟音频已就绪",
             Self::DriverMissing => {
-                "未检测到虚拟音频驱动。同源多设备输出与虚拟麦克风不可用；\
-                 应用音量、换设备、均衡器不受影响。请重新运行安装程序并勾选「安装虚拟音频支持」。"
+                "未检测到虚拟音频驱动，单应用音量、单一设备定向与均衡器不受影响。请在设置中点击「一键修复驱动节点」或重新运行安装程序并勾选驱动支持。"
+            }
+            Self::UdeNodeMissing { .. } => {
+                "驱动包已导入系统，但缺少虚拟主机控制器设备节点（ROOT\\USBIP_WIN2\\UDE），单设备定向与均衡器不受影响。请点击「一键修复驱动节点」自动补建，或重新运行新版安装程序。"
+            }
+            Self::VhciAccessDenied { .. } => {
+                "无法打开虚拟 USB 总线接口（访问被拒绝），单设备定向与均衡器不受影响。请检查安全软件拦截或尝试以管理员身份启动 Submixr。"
+            }
+            Self::VcRuntimeMissing { .. } => {
+                "系统缺少最新版 Microsoft Visual C++ Redistributable (x64) 运行库（usbip.exe 启动依赖），单设备定向与均衡器不受影响。请安装新版 VC++ x64 运行库后重试。"
+            }
+            Self::UsbipToolsMissing { .. } => {
+                "驱动工具链（usbip.exe / libusbip.dll）不完整，单设备定向与均衡器不受影响。请点击「一键修复驱动节点」或重新安装 Submixr。"
             }
             Self::AttachFailed { .. } => {
-                "虚拟音频驱动已安装，但设备挂载失败。请尝试重启 Submixr；\
-                 若仍失败，可能是另一个音频软件占用了服务端口。"
+                "虚拟音频通道挂载未成功，单设备定向与均衡器不受影响。可查看下方底层诊断详情，点击「重试挂载」或「一键修复驱动节点」排查。"
             }
             Self::ServerFailed { .. } => {
-                "虚拟音频服务启动失败（端口可能被占用）。\
-                 应用音量、换设备、均衡器不受影响。"
+                "虚拟音频本地服务启动失败（可能是端口被其他程序占用），应用音量、换设备、均衡器不受影响。"
             }
+        }
+    }
+
+    /// 返回精准底层故障原因详情（绝不吞掉原始报错、错误码或缺失 DLL 列表）。
+    #[must_use]
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            Self::Starting | Self::Ready { .. } | Self::DriverMissing => None,
+            Self::UdeNodeMissing { detail }
+            | Self::VhciAccessDenied { detail }
+            | Self::UsbipToolsMissing { detail } => {
+                let t = detail.trim();
+                if t.is_empty() { None } else { Some(t.to_string()) }
+            }
+            Self::VcRuntimeMissing { missing } => {
+                if missing.is_empty() {
+                    None
+                } else {
+                    Some(format!("缺失运行库：{}", missing.join("、")))
+                }
+            }
+            Self::AttachFailed { reason } | Self::ServerFailed { reason } => {
+                let t = reason.trim();
+                if t.is_empty() { None } else { Some(t.to_string()) }
+            }
+        }
+    }
+
+    /// 组合成带底层详情的完整错误说明（供接口 `Err(String)` 返回）。
+    #[must_use]
+    pub fn detailed_message(&self) -> String {
+        match self.detail() {
+            Some(d) => format!("{} 详情：{d}", self.user_message()),
+            None => self.user_message().to_string(),
         }
     }
 }
@@ -321,10 +410,30 @@ pub fn start_dynamic(
     ));
     let attached_count = Arc::new(AtomicUsize::new(0));
 
-    // ---- 第 1 步：驱动检测 ----
-    if !crate::driver_status::usbip_driver_installed() {
-        set_status(&status, VirtualAudioStatus::DriverMissing);
-        crate::debug_log::warn("virt", "未检测到 usbip2_ude 驱动，虚拟音频降级不可用");
+    // ---- 第 1 步：全链路驱动与运行库实时自检（毫秒级 Win32 探针，绝不假报就绪后盲目 retry） ----
+    let health = crate::driver_status::probe_driver_health();
+    let preflight_err = match health.state.as_str() {
+        "driver_missing" => Some(VirtualAudioStatus::DriverMissing),
+        "ude_node_missing" => Some(VirtualAudioStatus::UdeNodeMissing {
+            detail: health.detail.clone(),
+        }),
+        "vhci_access_denied" => Some(VirtualAudioStatus::VhciAccessDenied {
+            detail: health.detail.clone(),
+        }),
+        "vc_runtime_missing" => Some(VirtualAudioStatus::VcRuntimeMissing {
+            missing: health.missing_vc_dlls.clone(),
+        }),
+        "usbip_tools_missing" => Some(VirtualAudioStatus::UsbipToolsMissing {
+            detail: health.detail.clone(),
+        }),
+        _ => None,
+    };
+    if let Some(fail_status) = preflight_err {
+        crate::debug_log::warn(
+            "virt",
+            format!("虚拟音频启动预检阻断：{}", fail_status.detailed_message()),
+        );
+        set_status(&status, fail_status);
         return VirtualAudioSubsystem {
             status,
             shutdown,
@@ -490,25 +599,20 @@ fn suppress_windows_error_dialogs() {
     }
 }
 
-/// 判断 `usbip.exe` 所在目录是否同时备齐运行时所需的 `libusbip.dll` 与 `resources.dll`。
-#[must_use]
-fn is_usbip_dir_complete(exe_path: &Path) -> bool {
-    exe_path.is_file()
-        && exe_path.parent().is_some_and(|dir| {
-            dir.join("libusbip.dll").is_file() && dir.join("resources.dll").is_file()
-        })
-}
-
 /// 识别无法通过重试恢复的 Windows 动态加载/进程启动故障码，避免死循环弹窗或空等。
 #[must_use]
 fn fatal_loader_exit_reason(code: Option<i32>) -> Option<&'static str> {
     const STATUS_DLL_NOT_FOUND: i32 = 0xC000_0135u32 as i32;
+    const STATUS_ENTRYPOINT_NOT_FOUND: i32 = 0xC000_0139u32 as i32;
     const STATUS_INVALID_IMAGE_FORMAT: i32 = 0xC000_007Bu32 as i32;
     const STATUS_DLL_INIT_FAILED: i32 = 0xC000_0142u32 as i32;
 
     match code {
         Some(STATUS_DLL_NOT_FOUND) => Some(
-            "usbip.exe 缺少运行时依赖库（libusbip.dll 或系统运行库），请重新运行安装程序完整部署驱动文件",
+            "usbip.exe 缺少运行时依赖库（libusbip.dll 或最新 VC++ 运行库，0xC0000135），请重新安装 Submixr 或更新 VC++ x64 运行库",
+        ),
+        Some(STATUS_ENTRYPOINT_NOT_FOUND) => Some(
+            "系统 Microsoft Visual C++ 运行库版本过旧或导出符号不兼容（0xC0000139），请安装最新版 Microsoft Visual C++ Redistributable (x64)",
         ),
         Some(STATUS_INVALID_IMAGE_FORMAT) => {
             Some("usbip.exe 或关联 DLL 镜像损坏或架构不匹配（0xC000007B）")
@@ -533,10 +637,12 @@ fn wait_port_ready_until(port: u16, timeout: Duration, shutdown: &AtomicBool) ->
         )
         .is_ok()
         {
+            crate::debug_log::debug("virt", format!("USB/IP 本地监听端口 127.0.0.1:{port} 已就绪"));
             return true;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    crate::debug_log::warn("virt", format!("等待 127.0.0.1:{port} 就绪超时（{timeout:?}）"));
     false
 }
 
@@ -546,33 +652,10 @@ fn wait_port_ready(port: u16, timeout: Duration) -> bool {
     wait_port_ready_until(port, timeout, &AtomicBool::new(false))
 }
 
-/// 定位 `usbip.exe`：优先选择与同目录 `libusbip.dll` 配套的完整部署目录。
-///
-/// 查找顺序：
-/// 1. 当前可执行文件同级 `driver\usbip.exe`（安装包随附）
-/// 2. `%ProgramFiles%\USBip\usbip.exe`
-/// 3. `PATH` 中任意命中的副本
+/// 定位 `usbip.exe`：委托给 `driver_status::find_usbip_exe` 保持单一来源。
 #[must_use]
 pub fn find_usbip_exe() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("driver").join("usbip.exe"));
-        }
-    }
-    if let Ok(pf) = std::env::var("ProgramFiles") {
-        candidates.push(PathBuf::from(pf).join("USBip").join("usbip.exe"));
-    }
-    if let Ok(path) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path) {
-            candidates.push(dir.join("usbip.exe"));
-        }
-    }
-
-    if let Some(complete) = candidates.iter().find(|p| is_usbip_dir_complete(p)) {
-        return Some(complete.clone());
-    }
-    candidates.into_iter().find(|p| p.is_file())
+    crate::driver_status::find_usbip_exe()
 }
 
 enum AttachAttemptError {
@@ -712,6 +795,13 @@ fn configure_usbip_cmd(cmd: &mut std::process::Command, exe: &Path) {
     }
 }
 
+fn format_exit_code(code: Option<i32>) -> String {
+    match code {
+        Some(c) => format!("{c} (0x{:08X})", c as u32),
+        None => "<signal>".to_string(),
+    }
+}
+
 fn query_live_port_map(exe: &Path) -> HashMap<String, u32> {
     suppress_windows_error_dialogs();
     let mut cmd = std::process::Command::new(exe);
@@ -724,9 +814,34 @@ fn query_live_port_map(exe: &Path) -> HashMap<String, u32> {
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr)
             );
+            crate::debug_log::trace(
+                "virt",
+                format!(
+                    "usbip port 退出码={} 输出={}",
+                    format_exit_code(out.status.code()),
+                    text.trim()
+                ),
+            );
+            if !out.status.success() {
+                crate::debug_log::warn(
+                    "virt",
+                    format!(
+                        "usbip port 执行失败（{}，退出码={}）：{}",
+                        exe.display(),
+                        format_exit_code(out.status.code()),
+                        text.trim()
+                    ),
+                );
+            }
             parse_usbip_port_map(&text)
         }
-        Err(_) => HashMap::new(),
+        Err(e) => {
+            crate::debug_log::error(
+                "virt",
+                format!("启动 {} port 进程失败：{e}", exe.display()),
+            );
+            HashMap::new()
+        }
     }
 }
 
@@ -738,6 +853,7 @@ fn run_usbip_detach_port(exe: &Path, port_num: u32) -> Result<(), String> {
     match cmd.output() {
         Ok(out) => {
             if let Some(fatal) = fatal_loader_exit_reason(out.status.code()) {
+                crate::debug_log::error("virt", format!("usbip detach 致命加载故障：{fatal}"));
                 return Err(format!("{fatal}（路径：{}）", exe.display()));
             }
             let text = format!(
@@ -745,14 +861,29 @@ fn run_usbip_detach_port(exe: &Path, port_num: u32) -> Result<(), String> {
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr)
             );
+            crate::debug_log::debug(
+                "virt",
+                format!(
+                    "usbip detach -p {port_num} 退出码={} 输出={}",
+                    format_exit_code(out.status.code()),
+                    text.trim()
+                ),
+            );
             let lower = text.to_ascii_lowercase();
             if out.status.success() || lower.contains("detached") || lower.contains("not attached") {
                 Ok(())
             } else {
-                Err(text.trim().to_string())
+                Err(format!(
+                    "exit={} {}",
+                    format_exit_code(out.status.code()),
+                    text.trim()
+                ))
             }
         }
-        Err(e) => Err(format!("执行 usbip detach 失败：{e}")),
+        Err(e) => {
+            crate::debug_log::error("virt", format!("执行 usbip detach -p {port_num} 失败：{e}"));
+            Err(format!("执行 usbip detach 失败：{e}"))
+        }
     }
 }
 
@@ -773,6 +904,13 @@ fn attach_single_cable_with_retry(
         if shutdown.load(Ordering::Relaxed) {
             return Err(AttachAttemptError::Fatal("服务正在关闭".into()));
         }
+        crate::debug_log::debug(
+            "virt",
+            format!(
+                "尝试挂载通道 {bus_id}（第 {attempt}/{max_attempts} 次）：{} --tcp-port {port} attach -r 127.0.0.1 -b {bus_id}",
+                exe.display()
+            ),
+        );
         let mut cmd = std::process::Command::new(exe);
         cmd.args([
             "--tcp-port",
@@ -787,6 +925,13 @@ fn attach_single_cable_with_retry(
         match cmd.output() {
             Ok(out) => {
                 if let Some(fatal) = fatal_loader_exit_reason(out.status.code()) {
+                    crate::debug_log::error(
+                        "virt",
+                        format!(
+                            "usbip attach {bus_id} 触发致命加载故障（退出码={}）：{fatal}",
+                            format_exit_code(out.status.code())
+                        ),
+                    );
                     return Err(AttachAttemptError::Fatal(format!(
                         "{fatal}（路径：{}）",
                         exe.display()
@@ -799,6 +944,10 @@ fn attach_single_cable_with_retry(
                 );
                 let lower = text.to_lowercase();
                 if lower.contains("can't load") && lower.contains(".dll") {
+                    crate::debug_log::error(
+                        "virt",
+                        format!("usbip.exe 缺少运行库：{text}"),
+                    );
                     return Err(AttachAttemptError::Fatal(format!(
                         "usbip.exe 缺少配套运行时库（{}）",
                         text.trim()
@@ -812,14 +961,28 @@ fn attach_single_cable_with_retry(
                         .or_else(|| query_live_port_map(exe).get(&bus_id).copied());
                     crate::debug_log::info(
                         "virt",
-                        format!("已挂载 {bus_id}（port={port_num:?}，尝试第 {attempt} 次）"),
+                        format!(
+                            "已挂载 {bus_id}（port={port_num:?}，尝试第 {attempt} 次，输出={}）",
+                            text.trim()
+                        ),
                     );
                     return Ok(port_num);
                 }
-                last_err = format!("{bus_id}: {}", text.trim());
+                let err_line = format!(
+                    "{bus_id} (exit={}): {}",
+                    format_exit_code(out.status.code()),
+                    text.trim()
+                );
+                crate::debug_log::warn(
+                    "virt",
+                    format!("挂载尝试 {attempt}/{max_attempts} 失败：{err_line}"),
+                );
+                last_err = err_line;
             }
             Err(e) => {
-                last_err = format!("执行 usbip 失败：{e}");
+                let err_line = format!("启动 usbip 进程失败（{}）：{e}", exe.display());
+                crate::debug_log::error("virt", &err_line);
+                last_err = err_line;
             }
         }
         if attempt < max_attempts && !sleep_interruptible(RETRY_DELAY, shutdown) {
@@ -1079,26 +1242,48 @@ mod tests {
 
     #[test]
     fn messages_explain_reason_not_just_unavailable() {
-        // 每条不可用状态都必须说清「为什么」和「影响什么」
         for s in [
             VirtualAudioStatus::DriverMissing,
+            VirtualAudioStatus::UdeNodeMissing {
+                detail: "no vhci interface".into(),
+            },
+            VirtualAudioStatus::VhciAccessDenied {
+                detail: "win32=5".into(),
+            },
+            VirtualAudioStatus::VcRuntimeMissing {
+                missing: vec!["msvcp140_atomic_wait.dll".into()],
+            },
+            VirtualAudioStatus::UsbipToolsMissing {
+                detail: "no usbip.exe".into(),
+            },
             VirtualAudioStatus::AttachFailed {
-                reason: "x".into(),
+                reason: "1-1 (exit=1): interface missing".into(),
             },
             VirtualAudioStatus::ServerFailed {
-                reason: "x".into(),
+                reason: "port 3240 in use".into(),
             },
         ] {
             let m = s.user_message();
-            assert!(
-                m.chars().count() > 20,
-                "提示太短，用户无法排查：{m}"
-            );
+            assert!(m.chars().count() > 20, "提示太短，用户无法排查：{m}");
             assert!(
                 m.contains("不受影响") || m.contains("请"),
                 "必须说明影响范围或给出可执行动作：{m}"
             );
+            assert!(s.is_failure());
         }
+        assert_eq!(
+            VirtualAudioStatus::UdeNodeMissing {
+                detail: "abc".into()
+            }
+            .detail()
+            .as_deref(),
+            Some("abc")
+        );
+        assert!(VirtualAudioStatus::VcRuntimeMissing {
+            missing: vec!["msvcp140_atomic_wait.dll".into()]
+        }
+        .detailed_message()
+        .contains("msvcp140_atomic_wait.dll"));
     }
 
     #[test]
@@ -1147,6 +1332,9 @@ mod tests {
     #[test]
     fn fatal_loader_exit_codes_short_circuit_retries() {
         assert!(fatal_loader_exit_reason(Some(0xC000_0135u32 as i32)).is_some());
+        let ep = fatal_loader_exit_reason(Some(0xC000_0139u32 as i32));
+        assert!(ep.is_some());
+        assert!(ep.unwrap().contains("0xC0000139"));
         assert!(fatal_loader_exit_reason(Some(0xC000_007Bu32 as i32)).is_some());
         assert!(fatal_loader_exit_reason(Some(0xC000_0142u32 as i32)).is_some());
         assert_eq!(fatal_loader_exit_reason(Some(0)), None);
@@ -1164,13 +1352,22 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("usbip.exe");
         std::fs::write(&exe, b"stub").unwrap();
-        assert!(!is_usbip_dir_complete(&exe), "缺少 libusbip.dll 与 resources.dll 时必须判为不完整");
+        assert!(
+            !crate::driver_status::is_usbip_dir_complete(&exe),
+            "缺少 libusbip.dll 与 resources.dll 时必须判为不完整"
+        );
 
         std::fs::write(dir.join("libusbip.dll"), b"stub").unwrap();
-        assert!(!is_usbip_dir_complete(&exe), "仅补齐 libusbip.dll 但缺 resources.dll 时仍应判为不完整");
+        assert!(
+            !crate::driver_status::is_usbip_dir_complete(&exe),
+            "仅补齐 libusbip.dll 但缺 resources.dll 时仍应判为不完整"
+        );
 
         std::fs::write(dir.join("resources.dll"), b"stub").unwrap();
-        assert!(is_usbip_dir_complete(&exe), "同时补齐 libusbip.dll 与 resources.dll 后应判为完整");
+        assert!(
+            crate::driver_status::is_usbip_dir_complete(&exe),
+            "同时补齐 libusbip.dll 与 resources.dll 后应判为完整"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1201,6 +1398,10 @@ Port 03: <Device in Use> at Full Speed(12Mbps)
         assert_eq!(map.get("1-1"), Some(&1));
         assert_eq!(map.get("1-2"), Some(&3));
         assert!(!map.contains_key("3-2"), "绝不可误匹配非 127.0.0.1 远程设备");
+
+        // 本机 `usbip.exe port` 在空闲无挂载端口时返回空输出，也不应异常
+        assert!(parse_usbip_port_map("").is_empty());
+        assert!(parse_usbip_port_map("Imported USB devices\n====================\n").is_empty());
     }
 
     #[test]

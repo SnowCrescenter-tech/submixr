@@ -525,6 +525,7 @@ fn hide_popover(app: tauri::AppHandle) {
 #[tauri::command]
 fn open_workspace(app: tauri::AppHandle, tab: Option<String>) -> bool {
     let tab = tab.as_deref().unwrap_or("apps");
+    debug_log::debug("ui", format!("打开独立工作区窗口（tab={tab}）"));
     window::open_workspace(&app, tab);
     true
 }
@@ -584,18 +585,19 @@ fn set_app_custom_route(
             .lock()
             .ok()
             .and_then(|g| g.as_ref().map(|v| v.status()))
-            .and_then(|s| match s {
-                virtual_audio::VirtualAudioStatus::DriverMissing
-                | virtual_audio::VirtualAudioStatus::AttachFailed { .. }
-                | virtual_audio::VirtualAudioStatus::ServerFailed { .. } => {
-                    Some(s.user_message().to_string())
+            .and_then(|s| {
+                if s.is_failure() {
+                    Some(s.detailed_message())
+                } else {
+                    None
                 }
-                _ => None,
             });
         if let Some(reason) = virt_err {
-            return Err(format!(
-                "多设备同时输出依赖虚拟音频驱动，当前不可用：{reason}（单一物理设备定向不受影响）"
-            ));
+            debug_log::warn(
+                "route",
+                format!("应用 {exe_name} 启用多设备输出失败（虚拟音频不可用）：{reason}"),
+            );
+            return Err(format!("多设备同时输出依赖虚拟音频驱动，当前不可用：{reason}"));
         }
     }
 
@@ -648,18 +650,28 @@ fn set_app_custom_route(
                 // 保留用户明确未移除的离线设备条目
                 specs.push(prev.clone());
             } else {
+                debug_log::warn("route", format!("为 {exe_name} 配置的设备已离线：{ep_id}"));
                 return Err(format!("所选输出设备已离线或不可用：{ep_id}"));
             }
         }
     }
 
+    let spec_labels: Vec<String> = specs.iter().map(|s| s.label.clone()).collect();
     {
         let mut mgr = state.app_routes.lock().unwrap();
         mgr.set_route(&exe_name, specs)?;
         if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
             eprintln!("[routing] 保存应用路由失败：{e}");
+            debug_log::error("route", format!("保存应用路由失败：{e}"));
         }
     }
+    debug_log::info(
+        "route",
+        format!(
+            "已更新应用输出路由：exe={exe_name} pid={pid:?} 目标=[{}]",
+            spec_labels.join(" + ")
+        ),
+    );
 
     if endpoint_ids.is_empty() {
         if let Some(p) = pid.filter(|&p| p > 0) {
@@ -712,6 +724,7 @@ fn schedule_routes_save(state: &Arc<AppState>) {
                 let mgr = st.app_routes.lock().unwrap();
                 if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
                     eprintln!("[routing] 保存路由增益/延迟失败：{e}");
+                    debug_log::error("route", format!("保存路由增益/延迟失败：{e}"));
                 }
             }
             SAVE_PENDING.store(false, Ordering::SeqCst);
@@ -734,6 +747,10 @@ fn set_app_target_gain(
         mgr.update_target_gain(&exe_name, &endpoint_id, gain, &online_phys)
     };
     if ok {
+        debug_log::debug(
+            "route",
+            format!("调整分路增益 exe={exe_name} ep={endpoint_id} gain={gain:.2}"),
+        );
         reconcile_routes_inner(&state, false);
         schedule_routes_save(&state);
     }
@@ -755,6 +772,10 @@ fn set_app_target_delay(
         mgr.update_target_delay(&exe_name, &endpoint_id, delay_ms, &online_phys)
     };
     if ok {
+        debug_log::debug(
+            "route",
+            format!("调整分路延迟 exe={exe_name} ep={endpoint_id} delay={delay_ms}ms"),
+        );
         reconcile_routes_inner(&state, false);
         schedule_routes_save(&state);
     }
@@ -779,6 +800,7 @@ fn reset_app_route(
         let _ = crate::policy::restore_system_default(p);
         state.last_applied_bindings.lock().unwrap().insert(p, None);
     }
+    debug_log::info("route", format!("重置应用路由为跟随默认：exe={exe_name} removed={removed}"));
     reconcile_routes_inner(&state, false);
     let _ = app.emit("routes-updated", ());
     sync_tray_icon(&app);
@@ -798,6 +820,7 @@ fn clear_all_custom_routes(
     }
     let _ = crate::policy::clear_all_persisted();
     state.last_applied_bindings.lock().unwrap().clear();
+    debug_log::info("route", "已清空全部应用自定义输出路由并恢复默认");
     reconcile_routes_inner(&state, false);
     let _ = app.emit("routes-updated", ());
     sync_tray_icon(&app);
@@ -863,7 +886,11 @@ fn set_engine_settings(
 /// 播放音量调节完成测试提示音（优先走指定输出设备，支持非默认设备独立试听）。
 #[tauri::command]
 fn play_volume_preview_tone(endpoint_id: Option<String>) -> Result<bool, String> {
-    system_audio::play_volume_preview_tone(endpoint_id.as_deref())
+    let res = system_audio::play_volume_preview_tone(endpoint_id.as_deref());
+    if let Err(ref e) = res {
+        debug_log::warn("sysaudio", format!("播放音量测试反馈音失败：{e}"));
+    }
+    res
 }
 
 /// 查询当前系统的原生窗口圆角与毛玻璃材质能力。
@@ -902,17 +929,18 @@ fn set_glass_opacity(
         app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
         cfg.clone()
     };
+    debug_log::debug("ui", format!("毛玻璃透明度调整为 {:.2}", snapshot.glass_opacity));
     let _ = app.emit("settings-updated", ());
     Ok(snapshot)
 }
 
-/// 读取当前调试日志开关与文件大小统计。
+/// 读取当前调试日志开关、级别、缓冲数量与文件大小统计。
 #[tauri::command]
 fn get_debug_log_info() -> debug_log::DebugLogInfoDto {
     debug_log::get_info()
 }
 
-/// 开启或关闭底层运行调试日志落盘，并同步持久化至配置。
+/// 开启或关闭底层运行调试日志落盘，并在开启时立即补刷启动期/近期内存缓冲。
 #[tauri::command]
 fn set_debug_logging(
     app: tauri::AppHandle,
@@ -930,6 +958,151 @@ fn set_debug_logging(
     Ok(debug_log::get_info())
 }
 
+/// 设置底层调试日志过滤级别（`error | warn | info | debug | trace`）。
+#[tauri::command]
+fn set_debug_log_level(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    level: String,
+) -> Result<debug_log::DebugLogInfoDto, String> {
+    let clean = app_settings::normalize_debug_log_level(&level);
+    {
+        let mut cfg = state.settings.lock().unwrap();
+        cfg.debug_log_level = clean.clone();
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+    }
+    debug_log::set_level(debug_log::LogLevel::parse(&clean));
+    let _ = app.emit("settings-updated", ());
+    Ok(debug_log::get_info())
+}
+
+fn build_diagnostic_snapshot_text(state: &Arc<AppState>) -> String {
+    let mut out = String::with_capacity(4096);
+    let exe_path = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "<unknown>".into());
+    let elevated = system_startup::is_process_elevated();
+    let frame = window::current_frame_info(true);
+    let startup = system_startup::get_startup_status();
+
+    out.push_str(&format!(
+        "应用版本: {}\nOS Build: {}\n管理员权限: {}\n自启模式: {} (admin={}, delay={}s)\n程序路径: {}\n配置目录: {}\n日志目录: {}\n\n",
+        env!("CARGO_PKG_VERSION"),
+        frame.os_build,
+        elevated,
+        startup.backend,
+        startup.run_as_admin,
+        startup.delay_secs,
+        exe_path,
+        app_settings::config_dir().display(),
+        debug_log::log_dir().display()
+    ));
+
+    if let Ok(cfg) = state.settings.lock() {
+        out.push_str(&format!(
+            "全局设置: buffer={} ({}ms), max_cables={}, denoise={} ({}%), eq={}, log_enabled={}, log_level={}\n\n",
+            cfg.buffer_profile,
+            cfg.buffer_ms(),
+            cfg.virtual_cable_count,
+            cfg.denoise_enabled,
+            cfg.denoise_mix,
+            cfg.eq_enabled,
+            cfg.debug_logging,
+            cfg.debug_log_level
+        ));
+    }
+
+    let health = driver_status::probe_driver_health();
+    out.push_str(&format!(
+        "[驱动全链路自检]\nstate: {}\nhealthy: {}\nsummary: {}\ndetail: {}\ninstaller_flag: {:?}\nservice_registered: {}\ndriver_files_present: {}\nvhci_interface_present: {}\nvhci_interface_path: {:?}\nvhci_accessible: {}\nvhci_open_error_code: {:?}\nvc_runtime_ok: {}\nmissing_vc_dlls: {:?}\nusbip_exe_path: {:?}\nusbip_tools_complete: {}\ndevnode_available: {}\nrepairable: {}\n\n",
+        health.state,
+        health.healthy,
+        health.summary,
+        health.detail,
+        health.installer_flag,
+        health.service_registered,
+        health.driver_files_present,
+        health.vhci_interface_present,
+        health.vhci_interface_path,
+        health.vhci_accessible,
+        health.vhci_open_error_code,
+        health.vc_runtime_ok,
+        health.missing_vc_dlls,
+        health.usbip_exe_path,
+        health.usbip_tools_complete,
+        health.devnode_available,
+        health.repairable
+    ));
+
+    let max_cables = state.settings.lock().map(|s| s.virtual_cable_count).unwrap_or(4);
+    let virt_dto = state
+        .virt_audio
+        .lock()
+        .ok()
+        .map(|g| to_virtual_audio_dto(g.as_ref(), max_cables));
+    if let Some(v) = virt_dto {
+        out.push_str(&format!(
+            "[虚拟音频子系统]\nstatus: {} (available={}, cables={}/{}, port={}, repairable={})\nmessage: {}\ndetail: {:?}\n\n",
+            v.status, v.available, v.cable_count, v.max_cables, v.port, v.repairable, v.message, v.detail
+        ));
+    }
+
+    let (limit, active) = state
+        .app_routes
+        .lock()
+        .map(|m| (m.cable_limit(), m.active_cable_count()))
+        .unwrap_or((max_cables, 0));
+    let mx = state.matrix_engine.status(limit, active);
+    out.push_str(&format!(
+        "[矩阵混音引擎]\nrunning: {}, buffer_ms: {}, active_cables: {}/{}\n",
+        mx.running, mx.buffer_ms, mx.active_cables, mx.total_cables
+    ));
+    for o in &mx.outputs {
+        out.push_str(&format!(
+            "  - {} | state={} | feeds={} | fill={:.1}% | lat={:.1}ms | err={:?}\n",
+            o.label,
+            o.state,
+            o.feed_count,
+            o.fill_ratio * 100.0,
+            o.buffer_latency_ms,
+            o.error
+        ));
+    }
+
+    out.push_str("\n[物理输出设备]\n");
+    let def_ep = state.default_render_cache.lock().ok().and_then(|g| g.clone());
+    if let Ok(eps) = state.device_cache.lock() {
+        for e in eps.iter().filter(|ep| audio_engine::is_target_endpoint(ep.name())) {
+            let mark = if def_ep.as_ref() == Some(&e.device.endpoint_id) {
+                " [默认]"
+            } else {
+                ""
+            };
+            out.push_str(&format!(
+                "  - {}{} | {} | id={}\n",
+                e.device.friendly_name, mark, e.mix_format, e.device.endpoint_id
+            ));
+        }
+    }
+    out
+}
+
+/// 一键导出完整诊断报告（驱动/系统快照 + 近期内存缓冲日志 + 最近安装器日志），并用文件管理器高亮选中。
+#[tauri::command]
+fn export_diagnostic_report(state: tauri::State<'_, Arc<AppState>>) -> Result<String, String> {
+    let snapshot = build_diagnostic_snapshot_text(&state);
+    let path = debug_log::export_diagnostic_report(&snapshot)?;
+    debug_log::info("logger", format!("已导出诊断报告：{}", path.display()));
+    Ok(path.display().to_string())
+}
+
+/// 实时查询底层驱动与 UDE 节点健康状态。
+#[tauri::command]
+fn get_driver_health() -> driver_status::DriverHealthDto {
+    driver_status::probe_driver_health()
+}
+
 /// 用系统文件管理器打开调试日志目录。
 #[tauri::command]
 fn open_debug_log_dir() -> Result<(), String> {
@@ -942,14 +1115,10 @@ fn clear_debug_logs() -> Result<debug_log::DebugLogInfoDto, String> {
     debug_log::clear_logs()
 }
 
-/// 接收前端关键错误并追加到调试日志中（仅调试开关开启时落盘）。
+/// 接收前端关键错误/操作并追加到调试日志中（受日志等级与开关控制，且错误自动进内存缓冲）。
 #[tauri::command]
 fn append_frontend_log(level: String, module: String, message: String) {
-    let safe_level = match level.to_ascii_uppercase().as_str() {
-        "ERROR" => "ERROR",
-        "WARN" => "WARN",
-        _ => "INFO",
-    };
+    let safe_level = debug_log::LogLevel::parse(&level).as_upper();
     debug_log::log_line(safe_level, &format!("ui/{module}"), &message);
 }
 
@@ -985,6 +1154,13 @@ fn set_startup_config(
         cfg.sanitize();
         let _ = app_settings::save_settings_to(&app_settings::settings_path(), &cfg);
     }
+    debug_log::info(
+        "startup",
+        format!(
+            "更新开机自启配置：enabled={} admin={} delay={}s backend={}",
+            status.autostart_enabled, status.run_as_admin, status.delay_secs, status.backend
+        ),
+    );
     let _ = app.emit("settings-updated", ());
     Ok(status)
 }
@@ -992,6 +1168,7 @@ fn set_startup_config(
 /// 请求 UAC 提权以管理员身份重启 Submixr 主程序（允许控制管理员权限应用）。
 #[tauri::command]
 fn restart_as_admin(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
+    debug_log::info("startup", format!("用户请求以管理员身份重启（tab={tab:?}）"));
     system_startup::spawn_elevated_relaunch(tab.as_deref())?;
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(120));
@@ -1022,6 +1199,13 @@ fn set_hotkeys(
         cfg.sanitize();
         app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
     }
+    debug_log::info(
+        "hotkey",
+        format!(
+            "全局快捷键配置：mic={:?}(ok={}), out={:?}(ok={})",
+            status.mic_mute, status.mic_registered, status.out_mute, status.out_registered
+        ),
+    );
     let _ = app.emit("settings-updated", ());
     Ok(status)
 }
@@ -1336,6 +1520,7 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                 if prev.as_ref() != Some(target_ep) {
                     if let Err(e) = crate::policy::set_persisted_endpoint(pid, target_ep) {
                         eprintln!("[routing] pid={pid} 定向失败：{e}");
+                        debug_log::warn("route", format!("pid={pid} 定向至 {target_ep} 失败：{e}"));
                     } else {
                         updates.push((pid, Some(target_ep.clone())));
                     }
@@ -1345,14 +1530,18 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                 // 在 Submixr 有自定义规则但当前进入 Fallback（全离线）或初次见此 pid：
                 // 清理旧虚拟线缆绑定，让新会话/重启直接归位当前系统默认物理设备。
                 if !applied_snap.contains_key(&pid) || prev.is_some() {
-                    let _ = crate::policy::restore_system_default(pid);
+                    if let Err(e) = crate::policy::restore_system_default(pid) {
+                        debug_log::warn("route", format!("pid={pid} 回退清理默认端点失败：{e}"));
+                    }
                     updates.push((pid, None));
                 }
             }
             (None, false) => {
                 // 非 Submixr 接管的应用只在之前本进程设过路由时才恢复，绝不干扰用户在 Windows 原生设置的偏好
                 if prev.is_some() {
-                    let _ = crate::policy::restore_system_default(pid);
+                    if let Err(e) = crate::policy::restore_system_default(pid) {
+                        debug_log::warn("route", format!("pid={pid} 释放端点重定向失败：{e}"));
+                    }
                     updates.push((pid, None));
                 }
             }
@@ -1360,6 +1549,7 @@ fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
     }
 
     if !updates.is_empty() {
+        debug_log::info("route", format!("坐标协同下发了 {} 项进程端点重定向", updates.len()));
         let mut map = state.last_applied_bindings.lock().unwrap();
         for (pid, ep) in updates {
             map.insert(pid, ep);
@@ -1402,6 +1592,7 @@ fn list_apps(state: tauri::State<'_, Arc<AppState>>) -> Vec<AppRow> {
 /// 设置**端点级**会话音量（只影响"原生那一份"）。
 #[tauri::command]
 fn set_session_volume(state: tauri::State<'_, Arc<AppState>>, hash: u32, volume: f32) -> bool {
+    debug_log::trace("session", format!("设置应用会话音量 hash=0x{hash:08X} vol={volume:.2}"));
     state.sessions.set_volume(hash, volume);
     true
 }
@@ -1409,6 +1600,7 @@ fn set_session_volume(state: tauri::State<'_, Arc<AppState>>, hash: u32, volume:
 /// 设置**端点级**静音。
 #[tauri::command]
 fn set_session_mute(state: tauri::State<'_, Arc<AppState>>, hash: u32, mute: bool) -> bool {
+    debug_log::info("session", format!("切换应用会话静音 hash=0x{hash:08X} mute={mute}"));
     state.sessions.set_mute(hash, mute);
     true
 }
@@ -1647,8 +1839,11 @@ fn set_audio_targets(
     // 不该因此告诉用户"操作失败"。
     if let Err(e) = audio_engine::save_targets(&targets) {
         eprintln!("[audio] ⚠️ 勾选已生效，但落盘失败（下次启动不会恢复）：{e}");
+        debug_log::warn("audio", format!("保存多路输出设备列表失败：{e}"));
     }
+    let count = targets.len();
     state.audio_engine.set_targets(targets)?;
+    debug_log::info("audio", format!("已切换多路引擎输出目标（{count} 台）"));
     sync_tray_icon(&app);
     Ok(true)
 }
@@ -1667,12 +1862,18 @@ fn restart_audio_engine(
         }
     };
     let Some(registry) = registry else {
+        let max_cables = state.settings.lock().map(|s| s.virtual_cable_count).unwrap_or(4);
+        let dto = state
+            .virt_audio
+            .lock()
+            .ok()
+            .map(|g| to_virtual_audio_dto(g.as_ref(), max_cables));
+        let detail_hint = dto
+            .and_then(|d| d.detail.or(Some(d.message)))
+            .unwrap_or_else(|| "虚拟音频未初始化".into());
+        debug_log::warn("engine", format!("重连数据面失败（虚拟音频未就绪）：{detail_hint}"));
         sync_tray_icon(&app);
-        return Err(
-            "虚拟音频子系统未就绪，无法启动数据面。请先在安装程序里勾选\
-             「安装虚拟音频支持」，或检查服务端口是否被占用。"
-                .into(),
-        );
+        return Err(format!("虚拟音频子系统未就绪，无法启动数据面：{detail_hint}"));
     };
     let buffer_ms = state.settings.lock().unwrap().buffer_ms();
     state.matrix_engine.start_with_registry(registry, buffer_ms);
@@ -1681,9 +1882,11 @@ fn restart_audio_engine(
         let m = state.app_routes.lock().unwrap();
         (m.cable_limit(), m.active_cable_count())
     };
+    let outs = state.matrix_engine.status(limit, active).outputs.len();
+    debug_log::info("engine", format!("已重连音频矩阵数据面：物理输出 {outs} 台，缓冲 {buffer_ms}ms"));
     let _ = app.emit("routes-updated", ());
     sync_tray_icon(&app);
-    Ok(state.matrix_engine.status(limit, active).outputs.len())
+    Ok(outs)
 }
 
 /// 重试所有失败的物理输出分支，返回仍失败的设备数量。
@@ -1704,6 +1907,7 @@ fn retry_failed_branches(
         .iter()
         .filter(|o| o.state == "failed")
         .count();
+    debug_log::info("engine", format!("重试异常分支完成，剩余失败 {failed} 台"));
     let _ = app.emit("routes-updated", ());
     sync_tray_icon(&app);
     Ok(failed)
@@ -1951,26 +2155,18 @@ pub struct SystemAudioSupport {
 /// * `status`   —— 机器可读（前端按它分支显隐）
 /// * `available` —— 最简单的是非判断
 /// * `message`  —— 人可读，**必须说清原因和影响范围**
-#[tauri::command]
-fn get_virtual_audio_status(state: tauri::State<'_, Arc<AppState>>) -> VirtualAudioStatusDto {
-    let max_cables = state.settings.lock().map(|s| s.virtual_cable_count).unwrap_or(4);
-    let guard = state.virt_audio.lock();
-    let Ok(g) = guard else {
-        return VirtualAudioStatusDto {
-            status: "unknown".into(),
-            available: false,
-            message: "虚拟音频状态读取失败".into(),
-            cable_count: 0,
-            max_cables,
-            dynamic_mode: true,
-            port: 0,
-        };
-    };
-    match g.as_ref() {
+fn to_virtual_audio_dto(
+    sub: Option<&virtual_audio::VirtualAudioSubsystem>,
+    max_cables: usize,
+) -> VirtualAudioStatusDto {
+    let repair_payload_ok = driver_status::find_repair_driver_payload().is_some();
+    match sub {
         None => VirtualAudioStatusDto {
             status: "not_started".into(),
             available: false,
             message: "虚拟音频尚未启动".into(),
+            detail: None,
+            repairable: repair_payload_ok,
             cable_count: 0,
             max_cables,
             dynamic_mode: true,
@@ -1978,19 +2174,16 @@ fn get_virtual_audio_status(state: tauri::State<'_, Arc<AppState>>) -> VirtualAu
         },
         Some(subsystem) => {
             let st = subsystem.status();
-            let (name, cables, port) = match &st {
-                virtual_audio::VirtualAudioStatus::Starting => ("starting", 0, 0),
-                virtual_audio::VirtualAudioStatus::Ready { cables, port } => {
-                    ("ready", *cables, *port)
-                }
-                virtual_audio::VirtualAudioStatus::DriverMissing => ("driver_missing", 0, 0),
-                virtual_audio::VirtualAudioStatus::AttachFailed { .. } => ("attach_failed", 0, 0),
-                virtual_audio::VirtualAudioStatus::ServerFailed { .. } => ("server_failed", 0, 0),
+            let (cables, port) = match &st {
+                virtual_audio::VirtualAudioStatus::Ready { cables, port } => (*cables, *port),
+                _ => (0, 0),
             };
             VirtualAudioStatusDto {
-                status: name.into(),
+                status: st.status_code().into(),
                 available: st.is_available(),
                 message: st.user_message().into(),
+                detail: st.detail(),
+                repairable: st.is_repairable_kind() && repair_payload_ok,
                 cable_count: cables,
                 max_cables,
                 dynamic_mode: true,
@@ -2000,16 +2193,188 @@ fn get_virtual_audio_status(state: tauri::State<'_, Arc<AppState>>) -> VirtualAu
     }
 }
 
+fn spawn_virtual_audio_subsystem(
+    app: &tauri::AppHandle,
+    state: &Arc<AppState>,
+) -> virtual_audio::VirtualAudioSubsystem {
+    let initial_cables = {
+        let mut set = state.app_routes.lock().unwrap().required_cables();
+        set.insert(0);
+        set
+    };
+    let buffer_ms = state.settings.lock().map(|s| s.buffer_ms()).unwrap_or(140);
+    let st_topo = Arc::clone(state);
+    let h_topo = app.clone();
+    let topo_cb: virtual_audio::TopologyCallback = Arc::new(move || {
+        // 等 Windows UDE 驱动完成新建/卸载音频端点的 WASAPI 注册
+        std::thread::sleep(Duration::from_millis(1200));
+        reconcile_routes_inner(&st_topo, true);
+        let _ = h_topo.emit("routes-updated", ());
+        sync_tray_icon(&h_topo);
+    });
+    virtual_audio::start_dynamic(
+        app_settings::MAX_CABLE_COUNT,
+        initial_cables,
+        virtual_audio::DEFAULT_PORT,
+        buffer_ms,
+        Some(topo_cb),
+    )
+}
+
+fn restart_virtual_audio_blocking(
+    app: &tauri::AppHandle,
+    state: &Arc<AppState>,
+) -> VirtualAudioStatusDto {
+    debug_log::info("virt", "开始重启虚拟音频子系统并重新挂载基础通道...");
+    // 必须先释放并 drop 旧子系统以彻底释放 127.0.0.1:3240 端口及已挂载节点，再重建新实例
+    let old_sub = {
+        let mut g = state.virt_audio.lock().unwrap_or_else(|p| p.into_inner());
+        g.take()
+    };
+    if let Some(old) = old_sub {
+        old.detach_all_on_exit();
+        drop(old);
+    }
+
+    let sub = spawn_virtual_audio_subsystem(app, state);
+    {
+        let mut g = state.virt_audio.lock().unwrap_or_else(|p| p.into_inner());
+        *g = Some(sub);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let (done, reg) = {
+            let g = state.virt_audio.lock().unwrap_or_else(|p| p.into_inner());
+            match g.as_ref() {
+                Some(s) => {
+                    let st = s.status();
+                    (st.is_available() || st.is_failure(), s.registry())
+                }
+                None => (true, None),
+            }
+        };
+        if done || Instant::now() >= deadline {
+            if let Some(registry) = reg {
+                let is_avail = state
+                    .virt_audio
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.status().is_available()))
+                    .unwrap_or(false);
+                if is_avail {
+                    let buffer_ms = state.settings.lock().map(|s| s.buffer_ms()).unwrap_or(140);
+                    state.matrix_engine.start_with_registry(registry, buffer_ms);
+                    reconcile_routes_inner(state, true);
+                    apply_dsp_to_engine(state);
+                }
+            }
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+
+    let _ = app.emit("routes-updated", ());
+    sync_tray_icon(app);
+    let max_cables = state.settings.lock().map(|s| s.virtual_cable_count).unwrap_or(4);
+    let g = state.virt_audio.lock().unwrap_or_else(|p| p.into_inner());
+    let dto = to_virtual_audio_dto(g.as_ref(), max_cables);
+    debug_log::info(
+        "virt",
+        format!(
+            "虚拟音频重载完成：state={} available={} detail={:?}",
+            dto.status, dto.available, dto.detail
+        ),
+    );
+    dto
+}
+
+#[tauri::command]
+fn get_virtual_audio_status(state: tauri::State<'_, Arc<AppState>>) -> VirtualAudioStatusDto {
+    let max_cables = state.settings.lock().map(|s| s.virtual_cable_count).unwrap_or(4);
+    let Ok(g) = state.virt_audio.lock() else {
+        return VirtualAudioStatusDto {
+            status: "unknown".into(),
+            available: false,
+            message: "虚拟音频状态读取失败".into(),
+            detail: Some("virt_audio 状态锁中毒".into()),
+            repairable: false,
+            cable_count: 0,
+            max_cables,
+            dynamic_mode: true,
+            port: 0,
+        };
+    };
+    to_virtual_audio_dto(g.as_ref(), max_cables)
+}
+
+/// 异步重试挂载虚拟音频通道，恢复数据面与麦克风降噪链。
+#[tauri::command]
+async fn retry_virtual_audio(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<VirtualAudioStatusDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || restart_virtual_audio_blocking(&app, &st))
+        .await
+        .map_err(|e| format!("重试挂载任务调度失败：{e}"))
+}
+
+/// 以管理员权限运行随包 `Install-Driver.ps1` 修复驱动包与 `ROOT\USBIP_WIN2\UDE` 虚拟主机控制器节点，随后重连虚拟通道。
+#[tauri::command]
+async fn repair_virtual_driver(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<VirtualAudioStatusDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some((script, driver_dir)) = driver_status::find_repair_driver_payload() else {
+            debug_log::error("driver", "未找到随包 driver\\Install-Driver.ps1 修复载荷");
+            return Err("未在安装目录找到完整的 driver\\Install-Driver.ps1 驱动载荷，请重新运行 Submixr 安装程序。".into());
+        };
+        let dir_str = driver_dir.to_string_lossy().into_owned();
+        let (code, output) =
+            system_startup::run_elevated_powershell_script(&script, &["-DriverDir", &dir_str])?;
+        match code {
+            0 => {
+                std::thread::sleep(Duration::from_millis(600));
+                Ok(restart_virtual_audio_blocking(&app, &st))
+            }
+            3 => Err(
+                "驱动包已部署，但系统缺少最新版 Microsoft Visual C++ Redistributable (x64) 运行库（usbip.exe 无法加载）。请安装 VC++ x64 运行库后点击「重试挂载」。".into()
+            ),
+            4 => Err(
+                "已执行 UDE 虚拟主机控制器节点修复脚本，但端到端连通性自检仍未通过（退出码 4）。请点击「导出诊断报告」排查或重启电脑后重试。".into()
+            ),
+            _ => {
+                let tail = if output.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("：{}", output.trim())
+                };
+                Err(format!("驱动修复脚本返回退出码 {code}{tail}"))
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("驱动修复任务调度失败：{e}"))?
+}
+
 /// 虚拟音频状态的 IPC 载荷。
 #[derive(serde::Serialize)]
 pub struct VirtualAudioStatusDto {
-    /// 机器可读状态名：`starting` / `ready` / `driver_missing` /
+    /// 机器可读状态名：`starting` / `ready` / `driver_missing` / `ude_node_missing` /
+    /// `vhci_access_denied` / `vc_runtime_missing` / `usbip_tools_missing` /
     /// `attach_failed` / `server_failed` / `not_started` / `unknown`
     pub status: String,
     /// 虚拟音频功能是否可用
     pub available: bool,
     /// 给用户看的说明（不可用时必须说清原因与影响范围）
     pub message: String,
+    /// 底层精确原因、错误码或缺失依赖详情
+    pub detail: Option<String>,
+    /// 是否可通过内置驱动脚本一键修复 UDE 节点
+    pub repairable: bool,
     /// 当前已向 Windows 动态挂载的线缆条数（方案 B 最少 1 条）
     pub cable_count: usize,
     /// 用户设定的动态扩展线缆数量上限
@@ -2093,8 +2458,7 @@ fn apply_dsp_to_engine(state: &Arc<AppState>) {
     match state.audio_engine.start_mic(&registry, params) {
         Ok(()) => {}
         Err(e) => {
-            // 已经由 start_mic 写了 reason 并打印；这里不重复刷屏
-            let _ = e;
+            debug_log::warn("mic", format!("下发 DSP 至麦克风链路失败：{e}"));
         }
     }
 }
@@ -2130,6 +2494,7 @@ fn set_denoise(
         s.denoise_mix = mix.min(100);
         DspSettingsDto::from(&*s)
     };
+    debug_log::info("dsp", format!("设置 AI 降噪：enabled={} mix={}%", out.denoise_enabled, out.denoise_mix));
     sync_dsp_to_settings(&state);
     apply_dsp_to_engine(&state);
     out
@@ -2156,6 +2521,13 @@ fn set_denoise_advanced(
         };
         DspSettingsDto::from(&*s)
     };
+    debug_log::debug(
+        "dsp",
+        format!(
+            "设置高级降噪参数：vad={:.2} max_atten={:.1}dB",
+            out.vad_threshold, out.max_attenuation_db
+        ),
+    );
     schedule_dsp_apply(&state);
     out
 }
@@ -2174,6 +2546,7 @@ fn set_eq_enabled(
         s.preamp_db = preamp_db.clamp(-20.0, 20.0);
         DspSettingsDto::from(&*s)
     };
+    debug_log::info("dsp", format!("设置 10 段 EQ：enabled={} preamp={:.1}dB", out.eq_enabled, out.preamp_db));
     sync_dsp_to_settings(&state);
     apply_dsp_to_engine(&state);
     out
@@ -2214,6 +2587,7 @@ fn set_eq_band(
     // 做法：记录"最近一次改动时刻"，由一个后台线程在**静默 250ms 后**才真正下发。
     // 用户松手 250ms 后参数就生效，拖动过程中不重建。
     schedule_dsp_apply(&state);
+    debug_log::trace("dsp", format!("调整 EQ 段 #{index} 增益={gain_db:.1}dB"));
     Ok(out)
 }
 
@@ -2276,6 +2650,7 @@ fn set_eq_bands(
         }
         DspSettingsDto::from(&*s)
     };
+    debug_log::info("dsp", "批量更新 10 段 EQ 曲线");
     sync_dsp_to_settings(&state);
     apply_dsp_to_engine(&state);
     Ok(out)
@@ -2294,7 +2669,10 @@ fn load_eqapo_config(
     use submixr_dsp::eq_parser::load_from_config;
 
     let mut eq = DynamicEq::new(10);
-    let warnings = load_from_config(&mut eq, &text).map_err(|e| e.to_string())?;
+    let warnings = load_from_config(&mut eq, &text).map_err(|e| {
+        debug_log::warn("dsp", format!("导入 EqualizerAPO 配置失败：{e}"));
+        e.to_string()
+    })?;
 
     // 把解析结果写回设置
     {
@@ -2310,6 +2688,7 @@ fn load_eqapo_config(
     // ★ 载入配置是低频操作（用户点「导入」），直接下发并落盘
     sync_dsp_to_settings(&state);
     apply_dsp_to_engine(&state);
+    debug_log::info("dsp", format!("导入 EqualizerAPO 配置完成，警告 {} 条", warnings.len()));
 
     Ok(warnings.iter().map(|w| w.to_string()).collect())
 }
@@ -2527,6 +2906,7 @@ fn apply_profile_impl(state: &Arc<AppState>, name: &str) -> Result<String, Strin
     // 这一行把配方里的 DSP 真正接上（与 UI 手动改设置走**同一条路径**）。
     sync_dsp_to_settings(state);
     apply_dsp_to_engine(state);
+    debug_log::info("profile", format!("应用设备配方「{name}」结束：failures={failures}"));
 
     let head = format!(
         "配方「{}」已应用{}：",
@@ -2586,12 +2966,14 @@ fn save_profile(
     p.multi_out = MultiOutConfig::default();
 
     let path = profiles::save(&p)?;
+    debug_log::info("profile", format!("保存设备配方「{trimmed}」-> {}", path.display()));
     Ok(path.display().to_string())
 }
 
 /// 删除用户配方（内置不可删）。
 #[tauri::command]
 fn delete_profile(name: String) -> Result<(), String> {
+    debug_log::info("profile", format!("删除用户设备配方「{name}」"));
     profiles::delete(&name)
 }
 
@@ -2689,14 +3071,7 @@ fn compute_tray_state(state: &Arc<AppState>) -> art_tokens::TrayState {
         .lock()
         .ok()
         .and_then(|g| g.as_ref().map(|v| v.status()))
-        .is_some_and(|s| {
-            matches!(
-                s,
-                virtual_audio::VirtualAudioStatus::DriverMissing
-                    | virtual_audio::VirtualAudioStatus::AttachFailed { .. }
-                    | virtual_audio::VirtualAudioStatus::ServerFailed { .. }
-            )
-        });
+        .is_some_and(|s| s.is_failure());
     let (limit, active_cables) = state
         .app_routes
         .lock()
@@ -3000,9 +3375,30 @@ fn main() {
         ))
     };
 
-    // 加载持久化全局设置、调试日志开关、Per-App 自定义路由表与首次引导完成标志
+    // 加载持久化全局设置、调试日志开关与等级、Per-App 自定义路由表与首次引导完成标志
     let loaded_settings = app_settings::load_settings();
-    debug_log::init_from_settings(loaded_settings.debug_logging);
+    debug_log::init_from_settings(loaded_settings.debug_logging, &loaded_settings.debug_log_level);
+    {
+        let frame = window::current_frame_info(true);
+        let exe_s = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "<unknown>".into());
+        let elevated = system_startup::is_process_elevated();
+        debug_log::info(
+            "boot",
+            format!(
+                "Submixr v{} 启动 | os_build={} | elevated={} | exe={} | buffer={}ms | max_cables={} | log_enabled={} | log_level={}",
+                env!("CARGO_PKG_VERSION"),
+                frame.os_build,
+                elevated,
+                exe_s,
+                loaded_settings.buffer_ms(),
+                loaded_settings.virtual_cable_count,
+                loaded_settings.debug_logging,
+                loaded_settings.debug_log_level
+            ),
+        );
+    }
     let initial_cable_limit = loaded_settings.virtual_cable_count;
     let initial_buffer_ms = loaded_settings.buffer_ms();
     let initial_onboarding_done = loaded_settings.onboarding_completed;
@@ -3030,6 +3426,11 @@ fn main() {
             set_glass_opacity,
             get_debug_log_info,
             set_debug_logging,
+            set_debug_log_level,
+            export_diagnostic_report,
+            get_driver_health,
+            retry_virtual_audio,
+            repair_virtual_driver,
             open_debug_log_dir,
             clear_debug_logs,
             append_frontend_log,
@@ -3249,27 +3650,7 @@ fn main() {
             // ---- 虚拟音频子系统（方案 B：最少常驻 1 条，按需热挂载/宽限卸载） ----
             {
                 let st: Arc<AppState> = Arc::clone(&app.state::<Arc<AppState>>());
-                let initial_cables = {
-                    let mut set = st.app_routes.lock().unwrap().required_cables();
-                    set.insert(0);
-                    set
-                };
-                let st_topo = Arc::clone(&st);
-                let h_topo = handle.clone();
-                let topo_cb: virtual_audio::TopologyCallback = Arc::new(move || {
-                    // 等 Windows UDE 驱动完成新建/卸载音频端点的 WASAPI 注册
-                    std::thread::sleep(Duration::from_millis(1200));
-                    reconcile_routes_inner(&st_topo, true);
-                    let _ = h_topo.emit("routes-updated", ());
-                    sync_tray_icon(&h_topo);
-                });
-                let subsystem = virtual_audio::start_dynamic(
-                    app_settings::MAX_CABLE_COUNT,
-                    initial_cables,
-                    virtual_audio::DEFAULT_PORT,
-                    initial_buffer_ms,
-                    Some(topo_cb),
-                );
+                let subsystem = spawn_virtual_audio_subsystem(&handle, &st);
                 let status = subsystem.status();
                 eprintln!("[virt] 启动结果：{status:?}");
                 if !status.is_available() {
@@ -3323,6 +3704,9 @@ fn main() {
 
                                 if seq_changed || retry_due {
                                     last_seq = cur_seq;
+                                    if seq_changed {
+                                        debug_log::info("events", format!("检测到音频设备拓扑变更（seq -> {cur_seq}），重新协调多设备路由"));
+                                    }
                                     if retry_due {
                                         last_failed_retry = Instant::now();
                                     }
@@ -3382,13 +3766,14 @@ fn main() {
                                 };
                                 match status {
                                     Some(s) if s.is_available() => break reg,
-                                    Some(
-                                        virtual_audio::VirtualAudioStatus::DriverMissing
-                                        | virtual_audio::VirtualAudioStatus::AttachFailed { .. }
-                                        | virtual_audio::VirtualAudioStatus::ServerFailed { .. },
-                                    ) => {
+                                    Some(s) if s.is_failure() => {
+                                        let reason = s.detailed_message();
                                         eprintln!(
-                                            "[audio] 虚拟音频不可用，矩阵数据面不启动（单设备路由与降级不受影响）"
+                                            "[audio] 虚拟音频不可用，矩阵数据面不启动（单设备路由与降级不受影响）：{reason}"
+                                        );
+                                        debug_log::warn(
+                                            "boot",
+                                            format!("虚拟音频启动降级，矩阵数据面未开启：{reason}"),
                                         );
                                         sync_tray_icon(&handle_boot);
                                         return;
@@ -3397,6 +3782,7 @@ fn main() {
                                 }
                                 if Instant::now() >= deadline {
                                     eprintln!("[audio] 等虚拟音频就绪超时（30s），矩阵数据面不启动");
+                                    debug_log::error("boot", "等待虚拟音频通道就绪超时（30s），矩阵数据面未启动");
                                     sync_tray_icon(&handle_boot);
                                     return;
                                 }

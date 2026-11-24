@@ -216,6 +216,10 @@ impl AppRouteManager {
         };
         let Ok(parsed) = serde_json::from_str::<PersistedRoutesFile>(&text) else {
             eprintln!("[routing] 解析 {} 失败，已回退空路由表", path.display());
+            crate::debug_log::warn(
+                "routing",
+                format!("解析持久化路由表 {} 失败，已回退空表", path.display()),
+            );
             return mgr;
         };
 

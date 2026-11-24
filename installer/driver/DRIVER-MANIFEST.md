@@ -25,6 +25,7 @@ BSD-2-Clause 要求再分发时保留上述版权声明（安装器许可页已�
 | `usbip.exe` | 1399544 | `817DA219FA153B4B37C3BC1AA8FCC63F33E046188C57CC3DD2C60A6EF0883C56` | USB/IP 客户端工具（诊断用） |
 | `libusbip.dll` | 368128 | `F123EF5D288B817A890CBE39A3C2D212B3D8B1765C691C8703CCB76C7337986C` | usbip.exe 运行时依赖库（BSD-2-Clause） |
 | `resources.dll` | 3584 | `4BFC862E5891D9B4C12A8EBD43D3BA871EBF94B65F7A00C22527C905949E0FFF` | usbip.exe 本地化资源库（BSD-2-Clause） |
+| `devnode.exe` | 524112 | `CCBF1813C7EF33303A7FEBE6E288F27BFA9B0EA189D1BAAFCBABF2ADA7105964` | UDE 根枚举设备节点安装/移除工具（BSD-2-Clause） |
 
 ## 来源路径（本机）
 
@@ -37,6 +38,7 @@ BSD-2-Clause 要求再分发时保留上述版权声明（安装器许可页已�
 - `usbip.exe` ← `C:\Program Files\USBip\usbip.exe`
 - `libusbip.dll` ← `C:\Program Files\USBip\libusbip.dll`
 - `resources.dll` ← `C:\Program Files\USBip\resources.dll`
+- `devnode.exe` ← `C:\Program Files\USBip\devnode.exe`
 
 ## 签名验证
 

@@ -12,6 +12,8 @@ import type {
   AppSettings,
   AppTargetStatus,
   DebugLogInfo,
+  DebugLogLevel,
+  DriverHealth,
   DspSettings,
   EndpointItem,
   HotkeyStatus,
@@ -27,6 +29,7 @@ import type {
   StartupStatus,
   SystemAudioSupport,
   UsbBootCheck,
+  VirtualAudioStatus,
   WindowFrameInfo,
 } from "./api";
 
@@ -386,15 +389,20 @@ let MOCK_SETTINGS: AppSettings = {
   hotkey_out_mute: "",
   glass_opacity: 0.78,
   debug_logging: false,
+  debug_log_level: "info",
 };
 
 let MOCK_DEBUG_LOG: DebugLogInfo = {
   enabled: false,
+  level: "info",
+  buffered_count: 14,
   log_dir: "C:\\Users\\Demo\\AppData\\Roaming\\Submixr\\logs",
   current_file: "C:\\Users\\Demo\\AppData\\Roaming\\Submixr\\logs\\submixr-20261124.log",
   file_count: 0,
   total_bytes: 0,
 };
+
+let mockUdeMissingScenario = false;
 
 const MOCK_FRAME_INFO: WindowFrameInfo = {
   native_rounded: false,
@@ -501,6 +509,8 @@ if (typeof window !== "undefined") {
   const sc = sp.get("scenario");
   if (sc === "fallback" || sc === "empty") {
     winHooks.__mockSetScenario?.(sc);
+  } else if (sc === "ude_missing") {
+    mockUdeMissingScenario = true;
   }
   const m = sp.get("mode");
   if (m === "install" || m === "uninstall") {
@@ -747,6 +757,75 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       };
       return as({ ...MOCK_DEBUG_LOG });
     }
+    case "set_debug_log_level": {
+      const lv = String(args?.level ?? "info").toLowerCase();
+      const safeLv: DebugLogLevel =
+        lv === "error" || lv === "warn" || lv === "info" || lv === "debug" || lv === "trace"
+          ? lv
+          : "info";
+      MOCK_SETTINGS.debug_log_level = safeLv;
+      MOCK_DEBUG_LOG = { ...MOCK_DEBUG_LOG, level: safeLv };
+      return as({ ...MOCK_DEBUG_LOG });
+    }
+    case "export_diagnostic_report":
+      return as("C:\\Users\\Demo\\AppData\\Roaming\\Submixr\\logs\\submixr-diag-20261124-131500.txt");
+    case "get_driver_health":
+      return as(
+        mockUdeMissingScenario
+          ? ({
+              state: "ude_node_missing",
+              healthy: false,
+              installer_flag: true,
+              service_registered: true,
+              driver_files_present: true,
+              vhci_interface_present: false,
+              vhci_interface_path: null,
+              vhci_accessible: false,
+              vhci_open_error_code: null,
+              vc_runtime_ok: true,
+              missing_vc_dlls: [],
+              usbip_exe_path: "C:\\Program Files\\Submixr\\driver\\usbip.exe",
+              usbip_tools_complete: true,
+              devnode_available: true,
+              summary: "驱动包已导入，但缺少 ROOT\\USBIP_WIN2\\UDE 虚拟主机控制器节点",
+              detail:
+                "service_registered=true, driver_files_present=true, installer_flag=Some(true)，但未枚举到在线 VHCI 接口",
+              repairable: true,
+            } satisfies DriverHealth)
+          : ({
+              state: "healthy",
+              healthy: true,
+              installer_flag: true,
+              service_registered: true,
+              driver_files_present: true,
+              vhci_interface_present: true,
+              vhci_interface_path: "\\\\?\\ROOT#USB#0001#{b4030c06-dc5f-4fcc-87eb-e5515a0935c0}",
+              vhci_accessible: true,
+              vhci_open_error_code: null,
+              vc_runtime_ok: true,
+              missing_vc_dlls: [],
+              usbip_exe_path: "C:\\Program Files\\Submixr\\driver\\usbip.exe",
+              usbip_tools_complete: true,
+              devnode_available: true,
+              summary: "虚拟音频驱动与 UDE 设备节点健康就绪",
+              detail: "VHCI 接口在线且可读，VC++ 运行库与 usbip 工具链完整",
+              repairable: false,
+            } satisfies DriverHealth),
+      );
+    case "retry_virtual_audio":
+    case "repair_virtual_driver":
+      mockUdeMissingScenario = false;
+      return as({
+        status: "ready",
+        available: true,
+        message: "虚拟音频已就绪",
+        detail: null,
+        repairable: false,
+        cable_count: 1,
+        max_cables: MOCK_SETTINGS.virtual_cable_count,
+        dynamic_mode: true,
+        port: 3240,
+      } satisfies VirtualAudioStatus);
     case "open_debug_log_dir":
     case "append_frontend_log":
       return as(undefined);
@@ -904,15 +983,33 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return as(undefined);
 
     case "get_virtual_audio_status":
-      return as({
-        status: "ready",
-        available: true,
-        message: "虚拟多路通道已就绪",
-        cable_count: 2,
-        max_cables: MOCK_SETTINGS.virtual_cable_count,
-        dynamic_mode: true,
-        port: 3240,
-      });
+      return as(
+        mockUdeMissingScenario
+          ? ({
+              status: "ude_node_missing",
+              available: false,
+              message:
+                "驱动包已导入系统，但缺少虚拟主机控制器设备节点（ROOT\\USBIP_WIN2\\UDE），单设备定向与均衡器不受影响。请点击「一键修复驱动节点」自动补建，或重新运行新版安装程序。",
+              detail:
+                "service_registered=true, driver_files_present=true, installer_flag=Some(true)，但未枚举到在线 VHCI 接口",
+              repairable: true,
+              cable_count: 0,
+              max_cables: MOCK_SETTINGS.virtual_cable_count,
+              dynamic_mode: true,
+              port: 0,
+            } satisfies VirtualAudioStatus)
+          : ({
+              status: "ready",
+              available: true,
+              message: "虚拟音频已就绪",
+              detail: null,
+              repairable: false,
+              cable_count: 2,
+              max_cables: MOCK_SETTINGS.virtual_cable_count,
+              dynamic_mode: true,
+              port: 3240,
+            } satisfies VirtualAudioStatus),
+      );
     case "restart_audio_engine":
     case "retry_failed_branches":
       return as(0);

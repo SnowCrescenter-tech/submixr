@@ -6,6 +6,8 @@
   import type {
     AppSettings,
     DebugLogInfo,
+    DebugLogLevel,
+    DriverHealth,
     HotkeyStatus,
     MatrixStatus,
     StartupStatus,
@@ -73,6 +75,17 @@
   let hotkeyError = $state<string | null>(null);
   let debugLogInfo = $state<DebugLogInfo | null>(null);
   let debugBusy = $state(false);
+  let driverHealth = $state<DriverHealth | null>(null);
+  let virtBusy = $state(false);
+  let virtActionMsg = $state<string | null>(null);
+
+  const DEBUG_LEVELS: Array<{ id: DebugLogLevel; label: string }> = [
+    { id: "error", label: "ERROR" },
+    { id: "warn", label: "WARN" },
+    { id: "info", label: "INFO" },
+    { id: "debug", label: "DEBUG" },
+    { id: "trace", label: "TRACE" },
+  ];
 
   let engineBusy = $state(false);
   let statusNotice = $state<string | null>(null);
@@ -100,14 +113,16 @@
 
   async function loadSystemStates() {
     try {
-      const [st, hk, dbg] = await Promise.all([
+      const [st, hk, dbg, drv] = await Promise.all([
         api.getStartupStatus().catch(() => null),
         api.getHotkeyStatus().catch(() => null),
         api.getDebugLogInfo().catch(() => null),
+        api.getDriverHealth().catch(() => null),
       ]);
       if (st) startupStatus = st;
       if (hk) hotkeyStatus = hk;
       if (dbg) debugLogInfo = dbg;
+      if (drv) driverHealth = drv;
     } catch {
       /* ignore */
     }
@@ -127,11 +142,73 @@
       const info = await api.setDebugLogging(next);
       debugLogInfo = info;
       onSettingsUpdated({ ...settings, debug_logging: info.enabled });
-      statusNotice = info.enabled ? "已开启调试日志记录" : "已关闭调试日志记录";
+      statusNotice = info.enabled ? "已开启调试日志并补刷近期启动现场" : "已关闭调试日志记录";
     } catch (e) {
       statusNotice = String(e);
     } finally {
       debugBusy = false;
+    }
+  }
+
+  async function handleChangeDebugLevel(level: DebugLogLevel) {
+    if (debugBusy) return;
+    debugBusy = true;
+    try {
+      const info = await api.setDebugLogLevel(level);
+      debugLogInfo = info;
+      onSettingsUpdated({ ...settings, debug_log_level: info.level });
+      statusNotice = `日志记录级别已切换为 ${info.level.toUpperCase()}`;
+    } catch (e) {
+      statusNotice = String(e);
+    } finally {
+      debugBusy = false;
+    }
+  }
+
+  async function handleExportDiagReport() {
+    if (debugBusy) return;
+    debugBusy = true;
+    try {
+      const path = await api.exportDiagnosticReport();
+      const fileName = path.split(/[\\/]/).pop() ?? path;
+      statusNotice = `已导出诊断报告：${fileName}`;
+    } catch (e) {
+      statusNotice = String(e);
+    } finally {
+      debugBusy = false;
+    }
+  }
+
+  async function handleRetryVirtualAudio() {
+    if (virtBusy) return;
+    virtBusy = true;
+    virtActionMsg = null;
+    try {
+      const next = await api.retryVirtualAudio();
+      driverHealth = await api.getDriverHealth().catch(() => driverHealth);
+      onRefreshEngine();
+      virtActionMsg = next.available ? "虚拟音频通道已挂载就绪" : next.message;
+    } catch (e) {
+      virtActionMsg = String(e);
+    } finally {
+      virtBusy = false;
+    }
+  }
+
+  async function handleRepairVirtualDriver() {
+    if (virtBusy) return;
+    virtBusy = true;
+    virtActionMsg = null;
+    try {
+      const next = await api.repairVirtualDriver();
+      driverHealth = await api.getDriverHealth().catch(() => driverHealth);
+      onRefreshEngine();
+      virtActionMsg = next.available ? "驱动与 UDE 设备节点已修复并挂载就绪" : next.message;
+    } catch (e) {
+      driverHealth = await api.getDriverHealth().catch(() => driverHealth);
+      virtActionMsg = String(e);
+    } finally {
+      virtBusy = false;
     }
   }
 
@@ -564,7 +641,7 @@
           {/if}
         </section>
 
-        <!-- 卡片 3：调试日志（默认关闭零写入；开启后持久化前后端底层运行日志） -->
+        <!-- 卡片 3：调试日志（支持 5 档级别过滤、内存启动期缓冲自动补刷与一键诊断报告导出） -->
         <section class="card flex flex-col gap-2.5 p-4" data-testid="settings-debug-log-card">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
@@ -573,10 +650,12 @@
               </h3>
               {#if debugLogInfo?.enabled ?? settings.debug_logging}
                 <span class="tnum chip chip-success">
-                  记录中{debugLogInfo && debugLogInfo.total_bytes > 0 ? ` · ${formatBytes(debugLogInfo.total_bytes)}` : ""}
+                  记录中 · {(debugLogInfo?.level ?? settings.debug_log_level ?? "info").toUpperCase()}{debugLogInfo && debugLogInfo.total_bytes > 0 ? ` · ${formatBytes(debugLogInfo.total_bytes)}` : ""}
                 </span>
               {:else}
-                <span class="chip chip-neutral">已关闭</span>
+                <span class="tnum chip chip-neutral">
+                  已关闭{debugLogInfo && debugLogInfo.buffered_count > 0 ? ` · 缓冲 ${debugLogInfo.buffered_count} 条` : ""}
+                </span>
               {/if}
             </div>
 
@@ -596,6 +675,34 @@
             class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2"
             style:background="var(--surface-inset)"
           >
+            <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-secondary)">
+              日志级别
+            </span>
+            <div
+              class="seg-ctrl"
+              role="group"
+              aria-label="调试日志记录级别"
+              data-testid="debug-log-level-select"
+            >
+              {#each DEBUG_LEVELS as lv (lv.id)}
+                <button
+                  type="button"
+                  class="seg-btn tnum"
+                  class:seg-btn-active={(debugLogInfo?.level ?? settings.debug_log_level ?? "info") === lv.id}
+                  disabled={debugBusy}
+                  data-testid="debug-level-{lv.id}"
+                  onclick={() => handleChangeDebugLevel(lv.id)}
+                >
+                  {lv.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <div
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2"
+            style:background="var(--surface-inset)"
+          >
             <span
               class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-2xs)]"
               style:color="var(--text-tertiary)"
@@ -604,6 +711,15 @@
               {debugLogInfo?.log_dir ?? "%APPDATA%\\Submixr\\logs"}
             </span>
             <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                disabled={debugBusy}
+                data-testid="btn-export-diag"
+                onclick={handleExportDiagReport}
+              >
+                导出诊断报告
+              </button>
               <button
                 type="button"
                 class="btn btn-secondary btn-sm"
@@ -732,17 +848,39 @@
         </section>
 
         <!-- 驱动与矩阵状态 -->
-        <section class="card p-4">
+        <section class="card p-4" data-testid="settings-driver-health-card">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
+            <div class="min-w-0 flex-1">
               <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
                 引擎与驱动状态
               </h3>
-              <p class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-                {virtualStatus?.message ?? "正在读取虚拟驱动状态"}
+              <p class="mt-0.5 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+                {virtualStatus?.message ?? driverHealth?.summary ?? "正在读取虚拟驱动状态"}
               </p>
             </div>
-            <div class="flex items-center gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              {#if (virtualStatus && !virtualStatus.available) && (virtualStatus.repairable || driverHealth?.repairable)}
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  disabled={virtBusy || engineBusy}
+                  data-testid="btn-repair-driver"
+                  onclick={handleRepairVirtualDriver}
+                >
+                  {virtBusy ? "修复中…" : "一键修复驱动节点"}
+                </button>
+              {/if}
+              {#if virtualStatus && !virtualStatus.available}
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm"
+                  disabled={virtBusy || engineBusy}
+                  data-testid="btn-retry-virt"
+                  onclick={handleRetryVirtualAudio}
+                >
+                  重试挂载
+                </button>
+              {/if}
               <button type="button" class="btn btn-secondary btn-sm" disabled={engineBusy} onclick={handleRetryFailed}>
                 重试异常
               </button>
@@ -752,6 +890,40 @@
               </button>
             </div>
           </div>
+
+          {#if driverHealth}
+            <div class="mt-2.5 flex flex-wrap items-center gap-1.5" data-testid="driver-health-chips">
+              <span class="chip {driverHealth.driver_files_present || driverHealth.service_registered ? 'chip-success' : 'chip-danger'}">
+                驱动包：{driverHealth.driver_files_present || driverHealth.service_registered ? "已部署" : "缺失"}
+              </span>
+              <span class="chip {driverHealth.vhci_interface_present ? 'chip-success' : 'chip-danger'}">
+                UDE 控制器：{driverHealth.vhci_interface_present ? "在线" : "节点缺失"}
+              </span>
+              <span class="chip {driverHealth.vhci_accessible ? 'chip-success' : driverHealth.vhci_interface_present ? 'chip-warning' : 'chip-neutral'}">
+                总线权限：{driverHealth.vhci_accessible ? "可读写" : driverHealth.vhci_open_error_code ? `受限 (${driverHealth.vhci_open_error_code})` : "未连接"}
+              </span>
+              <span class="chip {driverHealth.vc_runtime_ok ? 'chip-success' : 'chip-danger'}">
+                VC++ 运行库：{driverHealth.vc_runtime_ok ? "完整" : "缺依赖"}
+              </span>
+            </div>
+          {/if}
+
+          {#if (virtualStatus && !virtualStatus.available && virtualStatus.detail) || (driverHealth && !driverHealth.healthy && driverHealth.detail)}
+            <div
+              class="mt-2 rounded-lg px-3 py-2 font-mono text-[length:var(--text-2xs)] break-all"
+              style:background="var(--surface-inset)"
+              style:color="var(--text-secondary)"
+              data-testid="driver-health-detail"
+            >
+              {virtualStatus?.detail ?? driverHealth?.detail}
+            </div>
+          {/if}
+
+          {#if virtActionMsg}
+            <div class="mt-2 rounded-lg px-3 py-1.5 text-[length:var(--text-xs)] notice-warn notice-warn-text">
+              {virtActionMsg}
+            </div>
+          {/if}
 
           {#if matrixStatus && matrixStatus.outputs.length > 0}
             <div class="mt-3 flex flex-col gap-1.5">

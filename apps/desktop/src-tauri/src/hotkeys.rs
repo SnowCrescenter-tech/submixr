@@ -247,8 +247,10 @@ unsafe fn register_single(id: i32, raw: &str) -> (bool, Option<String>) {
             )
             .is_ok()
             {
+                crate::debug_log::info("hotkey", format!("已注册全局快捷键：{raw} (id={id})"));
                 (true, None)
             } else {
+                crate::debug_log::warn("hotkey", format!("全局快捷键注册冲突或失败：{raw} (id={id})"));
                 (
                     false,
                     Some(format!("快捷键「{raw}」已被其他程序占用或不可用")),
@@ -284,6 +286,7 @@ fn handle_hotkey_trigger(app: &tauri::AppHandle, id: i32) {
                     if let Ok(next) = crate::system_audio::set_endpoint_mute(&ep, !cur) {
                         let _ = app.emit("routes-updated", ());
                         eprintln!("[hotkey] 麦克风静音状态已切换为 {next}");
+                        crate::debug_log::info("hotkey", format!("热键触发：默认麦克风静音状态 -> {next}"));
                     }
                 }
             }
@@ -297,6 +300,7 @@ fn handle_hotkey_trigger(app: &tauri::AppHandle, id: i32) {
                         crate::sync_tray_icon(app);
                         let _ = app.emit("routes-updated", ());
                         eprintln!("[hotkey] 主输出静音状态已切换为 {next}");
+                        crate::debug_log::info("hotkey", format!("热键触发：默认主输出静音状态 -> {next}"));
                     }
                 }
             }

@@ -58,6 +58,7 @@
     hotkey_out_mute: "",
     glass_opacity: 0.78,
     debug_logging: false,
+    debug_log_level: "info",
   });
   let matrixStatus = $state<MatrixStatus | null>(null);
   let virtualStatus = $state<VirtualAudioStatus | null>(null);
@@ -278,10 +279,15 @@
           app={selectedApp}
           {outputs}
           {matrixStatus}
+          {virtualStatus}
           onBack={() => (selectedExe = null)}
           onGoEngineSettings={() => {
             settingsSection = "engine";
             activeTab = "settings";
+          }}
+          onVirtualUpdated={(nextVirt) => {
+            virtualStatus = nextVirt;
+            void refreshData(true);
           }}
           onChanged={() => void refreshData(false)}
         />

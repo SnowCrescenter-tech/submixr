@@ -491,8 +491,10 @@ fn run_elevated_startup_helper(
         if ShellExecuteExW(&mut sei).is_err() {
             let err = GetLastError();
             if err == ERROR_CANCELLED {
+                crate::debug_log::warn("startup", "用户取消了管理员 UAC 授权（未更改开机自启）");
                 return Err("已取消管理员授权，未更改启动设置".into());
             }
+            crate::debug_log::error("startup", format!("ShellExecuteExW(runas) 失败：Win32={}", err.0));
             return Err(format!("请求管理员权限失败（错误码 {}）", err.0));
         }
 
@@ -502,14 +504,146 @@ fn run_elevated_startup_helper(
             let _ = GetExitCodeProcess(sei.hProcess, &mut exit_code);
             let _ = CloseHandle(sei.hProcess);
             if wait_res != WAIT_OBJECT_0 {
+                crate::debug_log::error("startup", "等待管理员配置助手退出超时（15s）");
                 return Err("等待管理员配置任务完成超时".into());
             }
             if exit_code != 0 {
+                crate::debug_log::error("startup", format!("管理员配置助手返回失败码 {exit_code}"));
                 return Err(format!("管理员配置助手返回失败码 {exit_code}"));
             }
         }
     }
+    crate::debug_log::info("startup", format!("已通过 UAC 助手应用启动设置：enable={enable} admin={run_as_admin} delay={delay_secs}"));
     Ok(())
+}
+
+fn quote_ps_arg(arg: &str) -> String {
+    if arg.contains([' ', '\t', '"']) {
+        format!("\"{}\"", arg.replace('"', "\\\""))
+    } else {
+        arg.to_string()
+    }
+}
+
+/// 在管理员权限上下文中执行 64 位 PowerShell 脚本（支持配合 `-ExitCodeFile` 精准回传脚本退出码）。
+pub fn run_elevated_powershell_script(
+    script: &Path,
+    extra_args: &[&str],
+) -> Result<(i32, String), String> {
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let ps_64 = PathBuf::from(&sys_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let ps_exe = if ps_64.is_file() {
+        ps_64
+    } else {
+        PathBuf::from("powershell.exe")
+    };
+
+    let exit_file = std::env::temp_dir().join(format!(
+        "submixr-ps-exit-{}-{}.txt",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_file(&exit_file);
+
+    if is_process_elevated() {
+        crate::debug_log::info(
+            "driver",
+            format!("当前进程已提权，直接执行修复脚本：{}", script.display()),
+        );
+        let mut cmd = Command::new(&ps_exe);
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(script)
+            .args(extra_args)
+            .args(["-ExitCodeFile", &exit_file.to_string_lossy()])
+            .creation_flags(CREATE_NO_WINDOW);
+        let out = cmd.output().map_err(|e| format!("启动 PowerShell 失败：{e}"))?;
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .trim()
+        .to_string();
+        let file_code = std::fs::read_to_string(&exit_file)
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok());
+        let _ = std::fs::remove_file(&exit_file);
+        let code = file_code.unwrap_or_else(|| out.status.code().unwrap_or(1));
+        crate::debug_log::info("driver", format!("修复脚本执行结束：exit={code} 输出={text}"));
+        return Ok((code, text));
+    }
+
+    let mut arg_parts = vec![
+        "-NoProfile".to_string(),
+        "-ExecutionPolicy".to_string(),
+        "Bypass".to_string(),
+        "-File".to_string(),
+        quote_ps_arg(&script.to_string_lossy()),
+    ];
+    for a in extra_args {
+        arg_parts.push(quote_ps_arg(a));
+    }
+    arg_parts.push("-ExitCodeFile".to_string());
+    arg_parts.push(quote_ps_arg(&exit_file.to_string_lossy()));
+    let params = arg_parts.join(" ");
+
+    crate::debug_log::info(
+        "driver",
+        format!("请求 UAC 提权执行驱动修复脚本：{} {params}", ps_exe.display()),
+    );
+
+    let verb_w = to_wide("runas");
+    let file_w = to_wide(&ps_exe.to_string_lossy());
+    let params_w = to_wide(&params);
+
+    let proc_exit = unsafe {
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            hwnd: HWND::default(),
+            lpVerb: PCWSTR(verb_w.as_ptr()),
+            lpFile: PCWSTR(file_w.as_ptr()),
+            lpParameters: PCWSTR(params_w.as_ptr()),
+            lpDirectory: PCWSTR::null(),
+            nShow: SW_HIDE.0,
+            ..Default::default()
+        };
+
+        if ShellExecuteExW(&mut sei).is_err() {
+            let err = GetLastError();
+            let _ = std::fs::remove_file(&exit_file);
+            if err == ERROR_CANCELLED {
+                crate::debug_log::warn("driver", "用户取消 UAC 授权，放弃驱动节点修复");
+                return Err("已取消管理员权限授权，未执行驱动修复".into());
+            }
+            crate::debug_log::error("driver", format!("UAC 拉起驱动修复脚本失败：Win32={}", err.0));
+            return Err(format!("请求管理员权限失败（错误码 {}）", err.0));
+        }
+
+        let mut code_u32 = 1u32;
+        if !sei.hProcess.is_invalid() {
+            let wait_res = WaitForSingleObject(sei.hProcess, 180_000);
+            let _ = GetExitCodeProcess(sei.hProcess, &mut code_u32);
+            let _ = CloseHandle(sei.hProcess);
+            if wait_res != WAIT_OBJECT_0 {
+                let _ = std::fs::remove_file(&exit_file);
+                crate::debug_log::error("driver", "等待驱动修复脚本结束超时（180s）");
+                return Err("等待驱动修复完成超时（180 秒）".into());
+            }
+        }
+        code_u32 as i32
+    };
+
+    let file_code = std::fs::read_to_string(&exit_file)
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok());
+    let _ = std::fs::remove_file(&exit_file);
+    let final_code = file_code.unwrap_or(proc_exit);
+    crate::debug_log::info("driver", format!("UAC 驱动修复脚本完成：exit={final_code}"));
+    Ok((final_code, String::new()))
 }
 
 /// 获取真实实时系统自启动与权限状态快照。

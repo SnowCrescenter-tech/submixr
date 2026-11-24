@@ -66,12 +66,18 @@ if (-not (Test-Path $resourcesDll)) {
     Write-Bad3 "未找到 resources.dll（期望与 usbip.exe 同目录：$resourcesDll）"
     exit 1
 }
+$devnodeExe = Join-Path (Split-Path $usbipExe -Parent) 'devnode.exe'
+if (-not (Test-Path $devnodeExe)) {
+    Write-Bad3 "未找到 devnode.exe（期望与 usbip.exe 同目录：$devnodeExe）"
+    exit 1
+}
 
 Write-Ok3 "usbip2_ude   : $($udeDir.Name)"
 Write-Ok3 "usbip2_filter: $($filterDir.Name)"
 Write-Ok3 "usbip.exe    : $usbipExe"
 Write-Ok3 "libusbip.dll : $libUsbipDll"
 Write-Ok3 "resources.dll: $resourcesDll"
+Write-Ok3 "devnode.exe  : $devnodeExe"
 
 # ── 组装最小文件集 ──
 Write-Step3 "复制到 $OutDir（原样复制，不修改任何字节）"
@@ -111,6 +117,7 @@ Copy-Tracked (Join-Path $filterDir.FullName 'usbip2_filter.cat') 'usbip2_filter.
 Copy-Tracked $usbipExe 'usbip.exe' 'USB/IP 客户端工具（诊断用）'
 Copy-Tracked $libUsbipDll 'libusbip.dll' 'usbip.exe 运行时依赖库（BSD-2-Clause）'
 Copy-Tracked $resourcesDll 'resources.dll' 'usbip.exe 本地化资源库（BSD-2-Clause）'
+Copy-Tracked $devnodeExe 'devnode.exe' 'UDE 根枚举设备节点安装/移除工具（BSD-2-Clause）'
 
 # ── SHA256SUMS.txt（安装前核对用）──
 $sumLines = $manifest | ForEach-Object { "$($_.SHA256)  $($_.Name)" }
@@ -166,7 +173,7 @@ Write-Ok3 'DRIVER-MANIFEST.md'
 # ── 签名复验 ──
 Write-Step3 '复验驱动数字签名'
 $allValid = $true
-foreach ($sys in @('usbip2_ude.sys', 'usbip2_filter.sys', 'usbip.exe')) {
+foreach ($sys in @('usbip2_ude.sys', 'usbip2_filter.sys', 'usbip.exe', 'devnode.exe')) {
     $sig = Get-AuthenticodeSignature (Join-Path $OutDir $sys)
     if ($sig.Status -eq 'Valid') {
         $subject = $sig.SignerCertificate.Subject

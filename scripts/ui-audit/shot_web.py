@@ -58,6 +58,7 @@ SCENARIOS: list[dict] = [
     {"id": "dark-apps-grid", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=grid"},
     {"id": "light-apps-grid", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&appsView=grid"},
     {"id": "dark-app-detail", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&detail=Discord.exe"},
+    {"id": "dark-app-detail-ude-missing", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&scenario=ude_missing&detail=Discord.exe"},
     {"id": "light-app-detail-fallback", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=apps&scenario=fallback&detail=cloudmusic.exe"},
     # Workspace Settings (780x560)
     {"id": "dark-settings-general", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=general"},
@@ -65,6 +66,7 @@ SCENARIOS: list[dict] = [
     {"id": "dark-settings-denoise", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=denoise"},
     {"id": "light-settings-denoise", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=denoise"},
     {"id": "dark-settings-engine", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=engine"},
+    {"id": "light-settings-engine", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=engine"},
     {"id": "dark-settings-appearance", "theme": "dark", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=appearance"},
     {"id": "light-settings-appearance", "theme": "light", "w": 780, "h": 560, "q": "?view=workspace&tab=settings&section=appearance"},
     # Accessibility
@@ -415,8 +417,18 @@ JS_ASSERT_TEMPLATE = """
     }
   }
   if (sc.id.includes('app-detail')) {
-    if (!document.querySelector('[data-testid="app-detail-view"]') || !document.querySelector('[data-testid="detail-hotplug-notice"]')) {
-      errors.push('应用详情页或热插拔回退提示横幅缺失');
+    if (!document.querySelector('[data-testid="app-detail-view"]')) {
+      errors.push('应用详情页缺失');
+    }
+    if (!sc.id.includes('ude-missing') && !document.querySelector('[data-testid="detail-hotplug-notice"]')) {
+      errors.push('应用详情页热插拔回退提示横幅缺失');
+    }
+    if (sc.id.includes('ude-missing')) {
+      for (const tid of ['detail-virtual-banner', 'detail-repair-driver-btn', 'detail-retry-virt-btn', 'detail-export-diag-btn']) {
+        if (!document.querySelector(`[data-testid="${tid}"]`)) {
+          errors.push(`UDE 节点缺失诊断页缺少控件 [data-testid="${tid}"]`);
+        }
+      }
     }
   }
   if (sc.id.endsWith('-appearance')) {
@@ -430,9 +442,16 @@ JS_ASSERT_TEMPLATE = """
     }
   }
   if (sc.id.endsWith('-settings-general')) {
-    for (const tid of ['settings-startup-card', 'switch-autostart', 'switch-autostart-admin', 'settings-hotkeys-card', 'settings-debug-log-card', 'switch-debug-logging', 'btn-open-log-dir']) {
+    for (const tid of ['settings-startup-card', 'switch-autostart', 'switch-autostart-admin', 'settings-hotkeys-card', 'settings-debug-log-card', 'switch-debug-logging', 'debug-log-level-select', 'btn-export-diag', 'btn-open-log-dir']) {
       if (!document.querySelector(`[data-testid="${tid}"]`)) {
         errors.push(`设置常规页缺少核心控件 [data-testid="${tid}"]`);
+      }
+    }
+  }
+  if (sc.id.endsWith('-settings-engine')) {
+    for (const tid of ['settings-driver-health-card', 'driver-health-chips']) {
+      if (!document.querySelector(`[data-testid="${tid}"]`)) {
+        errors.push(`设置引擎页缺少驱动健康面板或状态胶囊 [data-testid="${tid}"]`);
       }
     }
   }

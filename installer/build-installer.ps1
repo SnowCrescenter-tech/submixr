@@ -260,7 +260,7 @@ $driverSrc = Join-Path $PSScriptRoot 'driver'
 $requiredDriverFiles = @(
     'usbip2_ude.sys', 'usbip2_ude.inf', 'usbip2_ude.cat',
     'usbip2_filter.sys', 'usbip2_filter.inf', 'usbip2_filter.cat',
-    'usbip.exe', 'libusbip.dll', 'resources.dll'
+    'usbip.exe', 'libusbip.dll', 'resources.dll', 'devnode.exe'
 )
 if (Test-Path $driverSrc) {
     $stageDriver = Join-Path $Stage 'driver'
@@ -281,7 +281,7 @@ if (Test-Path $driverSrc) {
         Write-Warn2 '  安装器会跳过驱动安装（降级模式）'
     } else {
         $driverBytes = (Get-ChildItem $stageDriver -File | Measure-Object -Property Length -Sum).Sum
-        Write-Ok ("驱动最小集 9 个文件 ($([math]::Round($driverBytes/1MB,2)) MB)")
+        Write-Ok ("驱动最小集 10 个文件 ($([math]::Round($driverBytes/1MB,2)) MB)")
 
         # SHA256SUMS.txt 用于安装期防篡改核对
         $sumLines = foreach ($name in $requiredDriverFiles) {

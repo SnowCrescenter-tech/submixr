@@ -343,12 +343,15 @@ impl PhysOutRuntime {
                         Ok(()) => {
                             counters.set_running(false);
                             if stop_t.load(Ordering::Acquire) {
+                                crate::debug_log::debug("matrix", format!("物理输出「{label_t}」按指令停止"));
                                 set_branch_state(&state_t, BranchState::Stopped);
                             } else {
+                                let msg = format!("物理设备「{label_t}」已断开连接");
+                                crate::debug_log::warn("matrix", &msg);
                                 set_branch_state(
                                     &state_t,
                                     BranchState::Failed {
-                                        reason: format!("物理设备「{label_t}」已断开连接"),
+                                        reason: msg,
                                         attempts: attempts_t.load(Ordering::Relaxed),
                                     },
                                 );
@@ -357,11 +360,19 @@ impl PhysOutRuntime {
                         }
                         Err(e) => {
                             last_reason = explain_audio_error(&e);
+                            crate::debug_log::warn(
+                                "matrix",
+                                format!("物理输出「{label_t}」启动/运行异常：{last_reason}"),
+                            );
                         }
                     }
                 }
 
                 counters.set_running(false);
+                crate::debug_log::error(
+                    "matrix",
+                    format!("物理输出「{label_t}」多次尝试失败并已放弃：{last_reason}"),
+                );
                 set_branch_state(
                     &state_t,
                     BranchState::Failed {
@@ -597,8 +608,17 @@ impl MatrixEngine {
         let mut started = Vec::with_capacity(to_start.len());
         for (ep_id, label, fmt, feed_count) in to_start {
             match PhysOutRuntime::start(ep_id.clone(), label.clone(), fmt, buffer_ms, feed_count) {
-                Ok(rt) => started.push((ep_id, rt)),
-                Err(e) => eprintln!("[matrix] 启动物理输出「{label}」失败：{e}"),
+                Ok(rt) => {
+                    crate::debug_log::info(
+                        "matrix",
+                        format!("已启动物理混音输出「{label}」（{feed_count} 路虚拟输入，缓冲 {buffer_ms}ms）"),
+                    );
+                    started.push((ep_id, rt));
+                }
+                Err(e) => {
+                    eprintln!("[matrix] 启动物理输出「{label}」失败：{e}");
+                    crate::debug_log::error("matrix", format!("启动物理输出「{label}」失败：{e}"));
+                }
             }
         }
 

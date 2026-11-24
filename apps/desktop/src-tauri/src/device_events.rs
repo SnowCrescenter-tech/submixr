@@ -296,12 +296,15 @@ fn run_listener(
                 // 这不是失败：说明宿主已经初始化过 COM，我们照常注册即可。
                 const RPC_E_CHANGED_MODE: i32 = 0x8001_0106u32 as i32;
                 if e.code().0 != RPC_E_CHANGED_MODE {
-                    let _ = ready.send(Err(format!("CoInitializeEx 失败：{e}")));
+                    let msg = format!("CoInitializeEx 失败：{e}");
+                    crate::debug_log::error("events", &msg);
+                    let _ = ready.send(Err(msg));
                     return;
                 }
                 eprintln!(
                     "[events] 本线程已是其他 COM 单元模型（RPC_E_CHANGED_MODE），继续注册"
                 );
+                crate::debug_log::debug("events", "设备事件监听线程已处于其他 COM 单元模型，继续注册");
             }
         }
 

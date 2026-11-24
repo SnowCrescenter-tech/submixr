@@ -345,6 +345,7 @@ pub fn probe_factory() -> Result<FactoryInfo, ProbeFailure> {
         Ok(ptr) => {
             let default_render = unsafe { read_default_endpoint(ptr) };
             unsafe { release(ptr) };
+            crate::debug_log::debug("policy", format!("AudioPolicy 21H2+ 激活成功（{:?}）", default_render));
             return Ok(FactoryInfo {
                 iid: format_guid(&IID_21H2),
                 variant: "21H2+（Win11）",
@@ -359,6 +360,7 @@ pub fn probe_factory() -> Result<FactoryInfo, ProbeFailure> {
         Ok(ptr) => {
             let default_render = unsafe { read_default_endpoint(ptr) };
             unsafe { release(ptr) };
+            crate::debug_log::debug("policy", format!("AudioPolicy Downlevel 激活成功（{:?}）", default_render));
             return Ok(FactoryInfo {
                 iid: format_guid(&IID_DOWNLEVEL),
                 variant: "Downlevel（Win10 1809~20H2）",
@@ -368,6 +370,10 @@ pub fn probe_factory() -> Result<FactoryInfo, ProbeFailure> {
         Err(e) => dl_err = e,
     }
 
+    crate::debug_log::error(
+        "policy",
+        format!("AudioPolicy 双 IID 探测均失败：21H2={h2_err}, downlevel={dl_err}"),
+    );
     Err(ProbeFailure {
         downlevel_hr: dl_err,
         h2_hr: h2_err,
@@ -493,12 +499,18 @@ pub fn set_persisted_endpoint(pid: u32, device_id: &str) -> Result<(), String> {
 
     let (hr_mul, hr_con) = result;
     if hr_mul.is_ok() && hr_con.is_ok() {
+        crate::debug_log::debug(
+            "policy",
+            format!("SetPersistedDefaultAudioEndpoint(pid={pid}, device={device_id}) 成功"),
+        );
         Ok(())
     } else {
-        Err(format!(
+        let msg = format!(
             "SetPersisted: eMultimedia=0x{:08X} eConsole=0x{:08X}",
             hr_mul.0 as u32, hr_con.0 as u32
-        ))
+        );
+        crate::debug_log::warn("policy", format!("pid={pid} 定向写入失败：{msg}"));
+        Err(msg)
     }
 }
 
@@ -548,12 +560,15 @@ pub fn restore_system_default(pid: u32) -> Result<(), String> {
     unsafe { release(ptr) };
     let (a, b) = result;
     if a.is_ok() && b.is_ok() {
+        crate::debug_log::debug("policy", format!("RestoreSystemDefault(pid={pid}) 成功"));
         Ok(())
     } else {
-        Err(format!(
+        let msg = format!(
             "restore: eMultimedia=0x{:08X} eConsole=0x{:08X}",
             a.0 as u32, b.0 as u32
-        ))
+        );
+        crate::debug_log::warn("policy", format!("pid={pid} 恢复默认失败：{msg}"));
+        Err(msg)
     }
 }
 
@@ -657,9 +672,12 @@ pub fn clear_all_persisted() -> Result<(), String> {
     };
     unsafe { release(ptr) };
     if result.is_ok() {
+        crate::debug_log::info("policy", "已清除全部进程持久化音频端点绑定");
         Ok(())
     } else {
-        Err(format!("ClearAll: 0x{:08X}", result.0 as u32))
+        let msg = format!("ClearAll: 0x{:08X}", result.0 as u32);
+        crate::debug_log::warn("policy", format!("清除全部持久化端点绑定失败：{msg}"));
+        Err(msg)
     }
 }
 

@@ -108,6 +108,8 @@ export interface PhysicalDevice {
   is_default: boolean;
 }
 
+export type DebugLogLevel = "error" | "warn" | "info" | "debug" | "trace";
+
 export interface AppSettings {
   onboarding_completed: boolean;
   apps_view_mode: "list" | "grid";
@@ -125,6 +127,7 @@ export interface AppSettings {
   hotkey_out_mute: string;
   glass_opacity: number;
   debug_logging: boolean;
+  debug_log_level: DebugLogLevel;
 }
 
 export interface WindowFrameInfo {
@@ -135,10 +138,38 @@ export interface WindowFrameInfo {
 
 export interface DebugLogInfo {
   enabled: boolean;
+  level: DebugLogLevel;
+  buffered_count: number;
   log_dir: string;
   current_file: string;
   file_count: number;
   total_bytes: number;
+}
+
+export interface DriverHealth {
+  state:
+    | "healthy"
+    | "driver_missing"
+    | "ude_node_missing"
+    | "vhci_access_denied"
+    | "vc_runtime_missing"
+    | "usbip_tools_missing";
+  healthy: boolean;
+  installer_flag: boolean | null;
+  service_registered: boolean;
+  driver_files_present: boolean;
+  vhci_interface_present: boolean;
+  vhci_interface_path: string | null;
+  vhci_accessible: boolean;
+  vhci_open_error_code: number | null;
+  vc_runtime_ok: boolean;
+  missing_vc_dlls: string[];
+  usbip_exe_path: string | null;
+  usbip_tools_complete: boolean;
+  devnode_available: boolean;
+  summary: string;
+  detail: string;
+  repairable: boolean;
 }
 
 export interface StartupStatus {
@@ -269,13 +300,21 @@ export const api = {
   /** 调整并持久化毛玻璃背景不透明度（0.35..=0.95） */
   setGlassOpacity: (opacity: number) => invoke<AppSettings>("set_glass_opacity", { opacity }),
 
-  /** 调试日志查询、开关、打开目录与清理 */
+  /** 调试日志查询、开关、等级设置、诊断导出与清理 */
   getDebugLogInfo: () => invoke<DebugLogInfo>("get_debug_log_info"),
   setDebugLogging: (enabled: boolean) => invoke<DebugLogInfo>("set_debug_logging", { enabled }),
+  setDebugLogLevel: (level: DebugLogLevel) => invoke<DebugLogInfo>("set_debug_log_level", { level }),
+  exportDiagnosticReport: () => invoke<string>("export_diagnostic_report"),
+  getDriverHealth: () => invoke<DriverHealth>("get_driver_health"),
+  retryVirtualAudio: () => invoke<VirtualAudioStatus>("retry_virtual_audio"),
+  repairVirtualDriver: () => invoke<VirtualAudioStatus>("repair_virtual_driver"),
   openDebugLogDir: () => invoke<void>("open_debug_log_dir"),
   clearDebugLogs: () => invoke<DebugLogInfo>("clear_debug_logs"),
-  appendFrontendLog: (level: "INFO" | "WARN" | "ERROR", module: string, message: string) =>
-    invoke<void>("append_frontend_log", { level, module, message }),
+  appendFrontendLog: (
+    level: "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE",
+    module: string,
+    message: string,
+  ) => invoke<void>("append_frontend_log", { level, module, message }),
 
   /** 拖动设备音量滑块结束时播放短促测试反馈音 */
   playVolumePreviewTone: (endpointId: string | null) =>
@@ -581,6 +620,10 @@ export interface VirtualAudioStatus {
     | "starting"
     | "ready"
     | "driver_missing"
+    | "ude_node_missing"
+    | "vhci_access_denied"
+    | "vc_runtime_missing"
+    | "usbip_tools_missing"
     | "attach_failed"
     | "server_failed"
     | "not_started"
@@ -589,6 +632,10 @@ export interface VirtualAudioStatus {
   available: boolean;
   /** 人话说明（不可用时必须说清原因与影响范围） */
   message: string;
+  /** 底层具体故障详情、错误码或缺失库信息 */
+  detail: string | null;
+  /** 是否允许一键修复驱动节点 */
+  repairable: boolean;
   /** 已挂载的线缆条数（方案 B 最少 1 条，按需扩容） */
   cable_count: number;
   /** 动态通道池上限 */

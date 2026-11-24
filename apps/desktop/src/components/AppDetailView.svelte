@@ -7,7 +7,13 @@
    * - 直观展示离线期望设备保留态、部分断开流转与全部离线自动回退状态
    */
   import { api } from "../lib/api";
-  import type { AppRow, AppTargetStatus, MatrixStatus, PhysicalDevice } from "../lib/api";
+  import type {
+    AppRow,
+    AppTargetStatus,
+    MatrixStatus,
+    PhysicalDevice,
+    VirtualAudioStatus,
+  } from "../lib/api";
   import MeterSlider from "./MeterSlider.svelte";
   import DeviceIcon from "./icons/DeviceIcon.svelte";
   import { inferDeviceKind } from "./icons/deviceKind";
@@ -17,15 +23,70 @@
     app: AppRow;
     outputs: PhysicalDevice[];
     matrixStatus: MatrixStatus | null;
+    virtualStatus?: VirtualAudioStatus | null;
     onBack: () => void;
     onGoEngineSettings: () => void;
+    onVirtualUpdated?: (next: VirtualAudioStatus) => void;
     onChanged: () => void;
   }
 
-  let { app, outputs, matrixStatus, onBack, onGoEngineSettings, onChanged }: Props = $props();
+  let {
+    app,
+    outputs,
+    matrixStatus,
+    virtualStatus = null,
+    onBack,
+    onGoEngineSettings,
+    onVirtualUpdated,
+    onChanged,
+  }: Props = $props();
 
   let busy = $state(false);
+  let virtBusy = $state(false);
   let routeError = $state<string | null>(null);
+  let virtNotice = $state<string | null>(null);
+
+  async function handleRepairDriver() {
+    if (virtBusy) return;
+    virtBusy = true;
+    routeError = null;
+    virtNotice = null;
+    try {
+      const next = await api.repairVirtualDriver();
+      onVirtualUpdated?.(next);
+      virtNotice = next.available ? "虚拟音频驱动节点已修复并就绪，可勾选多设备同时输出" : next.message;
+    } catch (e) {
+      routeError = String(e);
+    } finally {
+      virtBusy = false;
+    }
+  }
+
+  async function handleRetryVirt() {
+    if (virtBusy) return;
+    virtBusy = true;
+    routeError = null;
+    virtNotice = null;
+    try {
+      const next = await api.retryVirtualAudio();
+      onVirtualUpdated?.(next);
+      virtNotice = next.available ? "虚拟音频通道已成功挂载" : next.message;
+    } catch (e) {
+      routeError = String(e);
+    } finally {
+      virtBusy = false;
+    }
+  }
+
+  async function handleExportDiag() {
+    try {
+      const p = await api.exportDiagnosticReport();
+      const name = p.split(/[\\/]/).pop() ?? p;
+      virtNotice = `已导出诊断报告：${name}`;
+    } catch (e) {
+      routeError = String(e);
+    }
+  }
 
   const selectedIds = $derived(new Set(app.desired_targets.map((t) => t.endpoint_id)));
 
@@ -223,14 +284,75 @@
       </div>
     {/if}
 
-    {#if routeError}
-      <div class="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[length:var(--text-xs)] notice-danger notice-danger-text">
-        <span>{routeError}</span>
-        {#if routeError.includes("通道")}
-          <button type="button" class="btn btn-secondary btn-sm shrink-0" onclick={onGoEngineSettings}>
-            前往扩充通道
-          </button>
+    {#if virtualStatus && !virtualStatus.available && virtualStatus.status !== "starting"}
+      <div
+        class="flex flex-col gap-2 rounded-lg px-3 py-2.5 text-[length:var(--text-xs)] leading-relaxed notice-danger notice-danger-text"
+        data-testid="detail-virtual-banner"
+      >
+        <div>
+          多设备同时输出依赖虚拟音频驱动：{virtualStatus.message}
+        </div>
+        {#if virtualStatus.detail}
+          <div class="font-mono text-[length:var(--text-2xs)] break-all opacity-90">
+            底层诊断：{virtualStatus.detail}
+          </div>
         {/if}
+        <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+          {#if virtualStatus.repairable}
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              disabled={virtBusy}
+              data-testid="detail-repair-driver-btn"
+              onclick={handleRepairDriver}
+            >
+              {virtBusy ? "修复中…" : "一键修复驱动节点"}
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            disabled={virtBusy}
+            data-testid="detail-retry-virt-btn"
+            onclick={handleRetryVirt}
+          >
+            重试挂载
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            data-testid="detail-export-diag-btn"
+            onclick={handleExportDiag}
+          >
+            导出诊断报告
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick={onGoEngineSettings}>
+            驱动设置
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    {#if virtNotice}
+      <div class="rounded-lg px-3 py-2 text-[length:var(--text-xs)] notice-ok notice-ok-text">
+        {virtNotice}
+      </div>
+    {/if}
+
+    {#if routeError}
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-[length:var(--text-xs)] notice-danger notice-danger-text">
+        <span class="min-w-0 flex-1">{routeError}</span>
+        <div class="flex shrink-0 items-center gap-1.5">
+          {#if routeError.includes("通道")}
+            <button type="button" class="btn btn-secondary btn-sm" onclick={onGoEngineSettings}>
+              前往扩充通道
+            </button>
+          {:else if virtualStatus?.repairable}
+            <button type="button" class="btn btn-primary btn-sm" disabled={virtBusy} onclick={handleRepairDriver}>
+              {virtBusy ? "修复中…" : "一键修复驱动节点"}
+            </button>
+          {/if}
+        </div>
       </div>
     {/if}
 

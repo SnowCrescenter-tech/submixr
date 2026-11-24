@@ -685,6 +685,68 @@ fn installer_minimize(app: tauri::AppHandle) {
 // 核心安装与卸载流程（纯后台线程）
 // ---------------------------------------------------------------------------
 
+fn append_installer_log_line(kind: &str, percent: u8, step_title: &str, message: &str) {
+    if message.trim().is_empty() {
+        return;
+    }
+    let clean = format!(
+        "[{}][{percent}%][{kind}] {step_title}: {}",
+        chrono_like_local_ts(),
+        message.replace(['\r', '\n'], " ")
+    );
+    let mut dirs = Vec::new();
+    if let Ok(pd) = std::env::var("ProgramData") {
+        dirs.push(PathBuf::from(pd).join("Submixr").join("logs"));
+    }
+    let app_logs = crate::debug_log::log_dir();
+    if !dirs.contains(&app_logs) {
+        dirs.push(app_logs);
+    }
+    let date = chrono_like_local_date();
+    for dir in dirs {
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let file_path = dir.join(format!("installer-{date}.log"));
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file_path)
+            {
+                use std::io::Write as _;
+                let _ = writeln!(f, "{clean}");
+            }
+        }
+    }
+}
+
+fn chrono_like_local_date() -> String {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+        let st = unsafe { GetLocalTime() };
+        format!("{:04}{:02}{:02}", st.wYear, st.wMonth, st.wDay)
+    }
+    #[cfg(not(windows))]
+    {
+        "19700101".to_string()
+    }
+}
+
+fn chrono_like_local_ts() -> String {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+        let st = unsafe { GetLocalTime() };
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        "1970-01-01 00:00:00.000".to_string()
+    }
+}
+
 fn emit_progress(
     app: &tauri::AppHandle,
     kind: &str,
@@ -694,6 +756,7 @@ fn emit_progress(
     driver_installed: Option<bool>,
     warning: Option<String>,
 ) {
+    append_installer_log_line(kind, percent, step_title, message);
     if let Some(st) = app.try_state::<Arc<WizardState>>() {
         if let Ok(mut guard) = st.progress.lock() {
             guard.record(kind, percent, step_title, message, driver_installed, warning.clone());
@@ -821,14 +884,30 @@ fn execute_install(
                         "log",
                         96,
                         "正在安装虚拟音频驱动",
-                        "虚拟音频驱动安装成功，USB 设备已恢复就绪。",
+                        "虚拟音频驱动安装与 UDE 节点连通性自检全部通过，USB 设备已恢复就绪。",
                         Some(true),
                         None,
                     );
                 }
+                Ok(3) => {
+                    final_driver_ok = driver_status::detect_driver_installed();
+                    let _ = write_uninstall_registry(target_dir, version, size_kb, final_driver_ok);
+                    let msg = "虚拟音频驱动包已导入，但系统缺少或过旧的 Microsoft Visual C++ Redistributable (x64) 运行库，usbip.exe 无法启动。请安装最新版 VC++ x64 运行库后重启 Submixr。".to_string();
+                    warning_msg = Some(msg.clone());
+                    emit_progress(app, "log", 94, "正在安装虚拟音频驱动", &msg, Some(final_driver_ok), None);
+                }
+                Ok(4) => {
+                    final_driver_ok = driver_status::detect_driver_installed();
+                    let _ = write_uninstall_registry(target_dir, version, size_kb, final_driver_ok);
+                    let msg = "虚拟音频驱动包已导入，但 UDE 虚拟主机控制器节点创建或自检未通过（详情见安装日志）；可在重启电脑后于 Submixr 设置中点击「一键修复驱动节点」完成初始化。".to_string();
+                    warning_msg = Some(msg.clone());
+                    emit_progress(app, "log", 94, "正在安装虚拟音频驱动", &msg, Some(final_driver_ok), None);
+                }
                 Ok(code) => {
+                    final_driver_ok = driver_status::detect_driver_installed();
+                    let _ = write_uninstall_registry(target_dir, version, size_kb, final_driver_ok);
                     let msg = format!(
-                        "驱动安装脚本返回退出码 {code}，单应用控制与默认设备切换仍可用；多设备同播与虚拟麦降噪暂不可用。"
+                        "驱动安装脚本返回退出码 {code}（日志位于 C:\\ProgramData\\Submixr\\logs\\），单应用控制与默认设备切换仍可用；多设备同播与虚拟麦降噪暂不可用。"
                     );
                     warning_msg = Some(msg.clone());
                     emit_progress(app, "log", 94, "正在安装虚拟音频驱动", &msg, Some(final_driver_ok), None);
@@ -1075,6 +1154,7 @@ fn has_full_driver_payload(dir: &Path) -> bool {
         "usbip.exe",
         "libusbip.dll",
         "resources.dll",
+        "devnode.exe",
     ];
     dir.is_dir() && REQ.iter().all(|f| dir.join(f).is_file())
 }

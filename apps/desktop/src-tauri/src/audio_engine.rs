@@ -179,6 +179,7 @@ pub fn load_targets() -> Option<Vec<PersistedTarget>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
             eprintln!("[audio] 读取勾选失败（{p:?}）：{e}");
+            crate::debug_log::warn("audio", format!("读取设备配置失败（{p:?}）：{e}"));
             return None;
         }
     };
@@ -186,6 +187,7 @@ pub fn load_targets() -> Option<Vec<PersistedTarget>> {
         Ok(d) => Some(d.targets),
         Err(e) => {
             eprintln!("[audio] 勾选文件损坏（{p:?}）：{e}；已备份为 .bad，本次按未保存处理");
+            crate::debug_log::warn("audio", format!("设备配置文件损坏并已备份 .bad（{p:?}）：{e}"));
             let _ = std::fs::rename(&p, p.with_extension("json.bad"));
             None
         }
@@ -1396,6 +1398,7 @@ impl AudioEngine {
             if alive.is_empty() {
                 // 勾选的设备全都掉了 → 退回默认策略，而不是接 0 条（0 条等于不出声）
                 eprintln!("[audio] 勾选的设备当前全都不在线，退回默认策略");
+                crate::debug_log::warn("audio", "持久化的输出设备当前均离线，退回默认输出策略");
                 let system_default = crate::system_audio::get_default_render();
                 let default_sel = select_default_target(&endpoints, system_default.as_deref());
                 let Some(target) = default_sel.target.clone() else {
@@ -1647,6 +1650,7 @@ impl AudioEngine {
             .spawn(move || {
                 if let Err(e) = run_mic_chain(config, device_thread, stop_thread, stats_thread, eq) {
                     eprintln!("[mic] 麦克风链路退出：{e}");
+                    crate::debug_log::warn("mic", format!("麦克风链路异常退出：{e}"));
                 }
             })
             .map_err(|e| format!("启动麦克风线程失败：{e}"))?;
@@ -1668,6 +1672,14 @@ impl AudioEngine {
             dsp.denoise_mix,
             if dsp.eq_enabled { "开" } else { "关" }
         );
+        crate::debug_log::info(
+            "mic",
+            format!(
+                "麦克风链路已启动：{endpoint_label} -> 虚拟麦克风（降噪 {}%，EQ {}）",
+                dsp.denoise_mix,
+                if dsp.eq_enabled { "开" } else { "关" }
+            ),
+        );
         Ok(())
     }
 
@@ -1686,6 +1698,7 @@ impl AudioEngine {
                 let _ = h.join();
             }
             eprintln!("[mic] 麦克风链路已停止");
+            crate::debug_log::info("mic", "麦克风链路已停止");
         }
     }
 
@@ -1727,6 +1740,7 @@ impl AudioEngine {
             *r = Some(reason.to_string());
         }
         eprintln!("[mic] ⚠️ {reason}");
+        crate::debug_log::warn("mic", reason);
     }
 
     // ---- 设备事件监听（事件驱动热插拔，替代轮询）----
@@ -1748,6 +1762,7 @@ impl AudioEngine {
                 eprintln!(
                     "[events] ✅ 设备事件监听已注册（序号 {seq}）—— 热插拔走系统回调，不再轮询"
                 );
+                crate::debug_log::info("events", format!("WASAPI 设备热插拔事件监听已注册（初始序号 {seq}）"));
                 *slot = Some(Arc::new(l));
                 true
             }
@@ -1757,6 +1772,7 @@ impl AudioEngine {
                      [events]    影响：拔插设备不会自动重连（多设备输出本身不受影响）。\n\
                      [events]    可用 UI 上的「重试」或重启程序恢复。"
                 );
+                crate::debug_log::error("events", format!("WASAPI 设备事件监听注册失败：{e}"));
                 false
             }
         }
@@ -2170,6 +2186,10 @@ impl AudioEngine {
                     eprintln!(
                         "[audio] ❌ 分支「{label}」{used} 次尝试后仍失败，已停止重试：{last_reason}"
                     );
+                    crate::debug_log::error(
+                        "audio",
+                        format!("分支「{label}」{used} 次尝试后仍失败，已停止重试：{last_reason}"),
+                    );
                 });
             match spawned {
                 Ok(h) => {
@@ -2429,8 +2449,20 @@ impl AudioEngine {
                     s.branches.len(),
                     s.failed_branches
                 );
+                crate::debug_log::info(
+                    "audio",
+                    format!(
+                        "失败分支自动重连结果：{}/{} 条就绪（失败 {}）",
+                        s.ready_branches,
+                        s.branches.len(),
+                        s.failed_branches
+                    ),
+                );
             }
-            Err(e) => eprintln!("[audio] 重连失败：{e}"),
+            Err(e) => {
+                eprintln!("[audio] 重连失败：{e}");
+                crate::debug_log::error("audio", format!("失败分支自动重连失败：{e}"));
+            }
         }
     }
 }

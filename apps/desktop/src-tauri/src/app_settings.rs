@@ -49,6 +49,22 @@ fn default_glass_opacity() -> f32 {
     DEFAULT_GLASS_OPACITY
 }
 
+fn default_debug_log_level() -> String {
+    "info".to_string()
+}
+
+/// 合法化日志级别串：仅允许 `error | warn | info | debug | trace`。
+#[must_use]
+pub fn normalize_debug_log_level(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "error" | "err" => "error".to_string(),
+        "warn" | "warning" => "warn".to_string(),
+        "debug" | "dbg" => "debug".to_string(),
+        "trace" => "trace".to_string(),
+        _ => "info".to_string(),
+    }
+}
+
 /// 合法化启动延迟（秒）：仅允许 0 / 15 / 30 秒，就近归整。
 #[must_use]
 pub fn normalize_delay_secs(secs: u32) -> u32 {
@@ -110,6 +126,9 @@ pub struct AppSettings {
     /// 是否开启底层运行调试日志落盘。
     #[serde(default)]
     pub debug_logging: bool,
+    /// 调试日志记录级别（`"error"` | `"warn"` | `"info"` | `"debug"` | `"trace"`）。
+    #[serde(default = "default_debug_log_level")]
+    pub debug_log_level: String,
 }
 
 impl Default for AppSettings {
@@ -131,6 +150,7 @@ impl Default for AppSettings {
             hotkey_out_mute: String::new(),
             glass_opacity: default_glass_opacity(),
             debug_logging: false,
+            debug_log_level: default_debug_log_level(),
         }
     }
 }
@@ -183,6 +203,7 @@ impl AppSettings {
         } else {
             self.glass_opacity.clamp(MIN_GLASS_OPACITY, MAX_GLASS_OPACITY)
         };
+        self.debug_log_level = normalize_debug_log_level(&self.debug_log_level);
     }
 
     /// 把缓冲档位名映射到目标缓冲毫秒数。
@@ -223,6 +244,10 @@ pub fn load_settings_from(path: &Path) -> AppSettings {
         }
         Err(e) => {
             eprintln!("[settings] 解析 {} 失败（回退默认）：{e}", path.display());
+            crate::debug_log::warn(
+                "settings",
+                format!("解析 {} 失败（已回退默认配置）：{e}", path.display()),
+            );
             AppSettings::default()
         }
     }
@@ -261,6 +286,7 @@ pub fn save_settings(settings: &AppSettings) {
     let p = settings_path();
     if let Err(e) = save_settings_to(&p, settings) {
         eprintln!("[settings] 保存失败：{e}");
+        crate::debug_log::error("settings", format!("保存应用配置失败：{e}"));
     }
 }
 
@@ -287,6 +313,7 @@ mod tests {
             hotkey_out_mute: "".into(),
             glass_opacity: 0.12,
             debug_logging: true,
+            debug_log_level: "TRACE".into(),
         };
         s.sanitize();
         assert_eq!(s.apps_view_mode, "list");
@@ -304,9 +331,12 @@ mod tests {
         assert_eq!(s.hotkey_mic_mute, "Ctrl+Shift+M");
         assert!((s.glass_opacity - MIN_GLASS_OPACITY).abs() < 1e-6);
         assert!(s.debug_logging);
+        assert_eq!(s.debug_log_level, "trace");
 
+        s.debug_log_level = "nonsense".into();
         s.glass_opacity = f32::NAN;
         s.sanitize();
+        assert_eq!(s.debug_log_level, "info");
         assert!((s.glass_opacity - DEFAULT_GLASS_OPACITY).abs() < 1e-6);
     }
 
