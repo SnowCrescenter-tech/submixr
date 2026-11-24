@@ -85,7 +85,7 @@ pub fn enter(app: &AppHandle, cfg: &UiAuditConfig) {
     // 用户在第一次用完之后看到的就是主界面 —— 那才是要审查的对象。
     //
     // 这里只调 `finish()` 设为已完成，**不改任何 DOM/CSS**。
-    let st = app.state::<std::sync::Arc<crate::AppState>>();
+    let st = app.state::<std::sync::Arc<crate::state::AppState>>();
     st.wm.set_auto_hide_on_blur(false);
     if !st.onboarding.completed() {
         st.onboarding.finish();

@@ -37,6 +37,7 @@ pub struct VirtualAudioSubsystem {
     /// 当前实际挂载的虚拟设备条数
     attached_count: Arc<AtomicUsize>,
     /// 服务端端口
+    #[allow(dead_code)]
     port: u16,
     /// 确保程序退出清理仅执行一次
     cleaned_on_exit: AtomicBool,
@@ -89,6 +90,7 @@ impl VirtualAudioSubsystem {
     }
 
     /// 当前已向 Windows 挂载的虚拟设备数量。
+    #[allow(dead_code)]
     #[must_use]
     pub fn attached_count(&self) -> usize {
         self.attached_count.load(Ordering::Relaxed)
@@ -154,6 +156,7 @@ impl VirtualAudioSubsystem {
     }
 
     /// 主动停止（幂等）。
+    #[allow(dead_code)]
     pub fn stop(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
         self.pool_state.1.notify_all();

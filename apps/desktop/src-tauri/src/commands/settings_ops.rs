@@ -1,0 +1,365 @@
+//! 设置管理、日志诊断、开机自启、快捷键、驱动修复与矩阵状态 IPC 命令。
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tauri::Emitter;
+
+use crate::diagnostics::build_diagnostic_snapshot_text;
+use crate::dto::VirtualAudioStatusDto;
+use crate::routing_coordinator::{
+    reconcile_routes_inner, restart_virtual_audio_blocking, to_virtual_audio_dto,
+};
+use crate::runtime_util::lock_unpoison;
+use crate::state::AppState;
+use crate::{
+    app_settings, debug_log, driver_repair, driver_status, hotkeys, matrix_engine,
+    system_startup,
+};
+
+/// 读取持久化应用全局设置。
+#[tauri::command]
+pub fn get_app_settings(state: tauri::State<'_, Arc<AppState>>) -> app_settings::AppSettings {
+    lock_unpoison(&state.settings).clone()
+}
+
+/// 保存“应用声音设置”视图切换偏好（`list` | `grid`）。
+#[tauri::command]
+pub fn set_apps_view_mode(
+    state: tauri::State<'_, Arc<AppState>>,
+    mode: String,
+) -> Result<app_settings::AppSettings, String> {
+    let mut cfg = lock_unpoison(&state.settings);
+    cfg.apps_view_mode = if mode == "grid" {
+        "grid".to_string()
+    } else {
+        "list".to_string()
+    };
+    app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+    Ok(cfg.clone())
+}
+
+/// 修改音频缓冲延迟档位与虚拟线缆通道上限。
+#[tauri::command]
+pub fn set_engine_settings(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    buffer_profile: String,
+    virtual_cable_count: usize,
+) -> Result<app_settings::AppSettings, String> {
+    let snapshot = {
+        let mut cfg = lock_unpoison(&state.settings);
+        cfg.buffer_profile = buffer_profile;
+        cfg.virtual_cable_count = virtual_cable_count;
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+        cfg.clone()
+    };
+    state.matrix_engine.set_buffer_ms(snapshot.buffer_ms());
+    {
+        let mut mgr = lock_unpoison(&state.app_routes);
+        mgr.set_cable_limit(snapshot.virtual_cable_count);
+    }
+    reconcile_routes_inner(&state, false);
+    debug_log::info(
+        "engine",
+        format!(
+            "引擎设置已更新：缓冲 {}ms，动态通道上限 {}",
+            snapshot.buffer_ms(),
+            snapshot.virtual_cable_count
+        ),
+    );
+    let _ = app.emit("settings-updated", ());
+    Ok(snapshot)
+}
+
+/// 读取当前调试日志开关、级别、缓冲数量与文件大小统计。
+#[tauri::command]
+pub fn get_debug_log_info() -> debug_log::DebugLogInfoDto {
+    debug_log::get_info()
+}
+
+/// 开启或关闭底层运行调试日志落盘，并在开启时立即补刷启动期/近期内存缓冲。
+#[tauri::command]
+pub fn set_debug_logging(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<debug_log::DebugLogInfoDto, String> {
+    {
+        let mut cfg = lock_unpoison(&state.settings);
+        cfg.debug_logging = enabled;
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+    }
+    debug_log::set_enabled(enabled);
+    let _ = app.emit("settings-updated", ());
+    Ok(debug_log::get_info())
+}
+
+/// 设置底层调试日志过滤级别（`error | warn | info | debug | trace`）。
+#[tauri::command]
+pub fn set_debug_log_level(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    level: String,
+) -> Result<debug_log::DebugLogInfoDto, String> {
+    let clean = app_settings::normalize_debug_log_level(&level);
+    {
+        let mut cfg = lock_unpoison(&state.settings);
+        cfg.debug_log_level = clean.clone();
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+    }
+    debug_log::set_level(debug_log::LogLevel::parse(&clean));
+    let _ = app.emit("settings-updated", ());
+    Ok(debug_log::get_info())
+}
+
+/// 一键导出完整诊断报告（驱动/系统快照 + 近期内存缓冲日志 + 最近安装器日志），并用文件管理器高亮选中。
+#[tauri::command]
+pub fn export_diagnostic_report(state: tauri::State<'_, Arc<AppState>>) -> Result<String, String> {
+    let snapshot = build_diagnostic_snapshot_text(&state);
+    let path = debug_log::export_diagnostic_report(&snapshot)?;
+    debug_log::info("logger", format!("已导出诊断报告：{}", path.display()));
+    Ok(path.display().to_string())
+}
+
+/// 实时查询底层驱动与 UDE 节点健康状态。
+#[tauri::command]
+pub async fn get_driver_health() -> Result<driver_status::DriverHealthDto, String> {
+    tauri::async_runtime::spawn_blocking(driver_status::probe_driver_health)
+        .await
+        .map_err(|e| format!("查询驱动状态失败：{e}"))
+}
+
+/// 用系统文件管理器打开调试日志目录。
+#[tauri::command]
+pub fn open_debug_log_dir() -> Result<(), String> {
+    debug_log::open_log_dir()
+}
+
+/// 清空全部已落盘调试日志文件。
+#[tauri::command]
+pub fn clear_debug_logs() -> Result<debug_log::DebugLogInfoDto, String> {
+    debug_log::clear_logs()
+}
+
+/// 接收前端关键错误/操作并追加到调试日志中（受日志等级与开关控制，且错误自动进内存缓冲）。
+#[tauri::command]
+pub fn append_frontend_log(level: String, module: String, message: String) {
+    let safe_level = debug_log::LogLevel::parse(&level).as_upper();
+    debug_log::log_line(safe_level, &format!("ui/{module}"), &message);
+}
+
+/// 读取 N×M 矩阵引擎实时状态与线缆池占用。
+#[tauri::command]
+pub fn get_matrix_status(state: tauri::State<'_, Arc<AppState>>) -> matrix_engine::MatrixStatusDto {
+    let (limit, active) = {
+        let mgr = lock_unpoison(&state.app_routes);
+        (mgr.cable_limit(), mgr.active_cable_count())
+    };
+    state.matrix_engine.status(limit, active)
+}
+
+/// 读取当前进程管理员权限态、开机自启动与计划任务延迟真实状态。
+#[tauri::command]
+pub async fn get_startup_status() -> Result<system_startup::StartupStatusDto, String> {
+    tauri::async_runtime::spawn_blocking(system_startup::get_startup_status)
+        .await
+        .map_err(|e| format!("读取开机自启状态失败：{e}"))
+}
+
+/// 应用开机自启动、管理员自启（免 UAC）与启动延迟配置，并读回真实系统状态。
+#[tauri::command]
+pub async fn set_startup_config(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    enabled: bool,
+    run_as_admin: bool,
+    delay_secs: u32,
+) -> Result<system_startup::StartupStatusDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(
+        move || -> Result<system_startup::StartupStatusDto, String> {
+            let status = system_startup::apply_startup_config(enabled, run_as_admin, delay_secs)?;
+            {
+                let mut cfg = lock_unpoison(&st.settings);
+                cfg.startup_delay_secs = status.delay_secs;
+                cfg.sanitize();
+                let _ = app_settings::save_settings_to(&app_settings::settings_path(), &cfg);
+            }
+            debug_log::info(
+                "startup",
+                format!(
+                    "更新开机自启配置：enabled={} admin={} delay={}s backend={}",
+                    status.autostart_enabled, status.run_as_admin, status.delay_secs, status.backend
+                ),
+            );
+            let _ = app.emit("settings-updated", ());
+            Ok(status)
+        },
+    )
+    .await
+    .map_err(|e| format!("保存开机自启配置失败：{e}"))?
+}
+
+/// 请求 UAC 提权以管理员身份重启 Submixr 主程序（允许控制管理员权限应用）。
+#[tauri::command]
+pub fn restart_as_admin(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
+    debug_log::info(
+        "startup",
+        format!("用户请求以管理员身份重启（tab={tab:?}）"),
+    );
+    system_startup::spawn_elevated_relaunch(tab.as_deref())?;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        app.exit(0);
+    });
+    Ok(())
+}
+
+/// 读取全局静音快捷键当前注册状态。
+#[tauri::command]
+pub fn get_hotkey_status(state: tauri::State<'_, Arc<AppState>>) -> hotkeys::HotkeyStatusDto {
+    state.hotkey_mgr.status()
+}
+
+/// 更新并热注册全局静音快捷键，落盘设置并回传真实注册状态。
+#[tauri::command]
+pub async fn set_hotkeys(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    mic_mute: String,
+    out_mute: String,
+) -> Result<hotkeys::HotkeyStatusDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<hotkeys::HotkeyStatusDto, String> {
+        let status = st.hotkey_mgr.update_hotkeys(&mic_mute, &out_mute)?;
+        {
+            let mut cfg = lock_unpoison(&st.settings);
+            cfg.hotkey_mic_mute = status.mic_mute.clone();
+            cfg.hotkey_out_mute = status.out_mute.clone();
+            cfg.sanitize();
+            app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+        }
+        debug_log::info(
+            "hotkey",
+            format!(
+                "全局快捷键配置：mic={:?}(ok={}), out={:?}(ok={})",
+                status.mic_mute, status.mic_registered, status.out_mute, status.out_registered
+            ),
+        );
+        let _ = app.emit("settings-updated", ());
+        Ok(status)
+    })
+    .await
+    .map_err(|e| format!("保存快捷键配置失败：{e}"))?
+}
+
+/// 查询虚拟音频核心（UDE + USB/IP + 动态通道池）当前状态快照。
+#[tauri::command]
+pub async fn get_virtual_audio_status(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<VirtualAudioStatusDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let max_cables = st
+            .settings
+            .lock()
+            .map(|s| s.virtual_cable_count)
+            .unwrap_or(4);
+        let Ok(g) = st.virt_audio.lock() else {
+            return VirtualAudioStatusDto {
+                status: "unknown".into(),
+                available: false,
+                message: "虚拟音频状态读取失败".into(),
+                detail: Some("virt_audio 状态锁中毒".into()),
+                repairable: false,
+                cable_count: 0,
+                max_cables,
+                dynamic_mode: true,
+                port: 0,
+            };
+        };
+        to_virtual_audio_dto(g.as_ref(), max_cables)
+    })
+    .await
+    .map_err(|e| format!("查询虚拟音频状态失败：{e}"))
+}
+
+/// 异步重试挂载虚拟音频通道，恢复数据面与麦克风降噪链。
+#[tauri::command]
+pub async fn retry_virtual_audio(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<VirtualAudioStatusDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || restart_virtual_audio_blocking(&app, &st))
+        .await
+        .map_err(|e| format!("重试挂载任务调度失败：{e}"))
+}
+
+/// 以管理员权限运行随包 `Install-Driver.ps1` 修复驱动包与 `ROOT\USBIP_WIN2\UDE` 虚拟主机控制器节点，随后重连虚拟通道。
+#[tauri::command]
+pub async fn repair_virtual_driver(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<VirtualAudioStatusDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some((script, driver_dir)) = driver_status::find_repair_driver_payload() else {
+            debug_log::error("driver", "未找到随包 driver\\Install-Driver.ps1 修复载荷");
+            return Err(
+                "未在安装目录找到完整的 driver\\Install-Driver.ps1 驱动载荷，请重新运行 Submixr 安装程序。"
+                    .into(),
+            );
+        };
+        let dir_str = driver_dir.to_string_lossy().into_owned();
+        let (code, output) =
+            driver_repair::run_elevated_powershell_script(&script, &["-DriverDir", &dir_str])?;
+        match code {
+            0 => {
+                driver_status::write_installer_flag(true);
+                std::thread::sleep(Duration::from_millis(600));
+                Ok(restart_virtual_audio_blocking(&app, &st))
+            }
+            3 => {
+                driver_status::write_installer_flag(false);
+                Err(
+                    "虚拟音频组件已写入，但系统缺少最新版 Microsoft Visual C++ Redistributable (x64) 运行库。请安装 VC++ x64 运行库后点击「重新检查」。"
+                        .into(),
+                )
+            }
+            4 => {
+                driver_status::write_installer_flag(false);
+                let tail = if output.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("（{}）", output.trim())
+                };
+                Err(format!(
+                    "驱动节点修复未通过自检{tail}。请查看「技术详情」并导出诊断报告，或重启电脑后重试。"
+                ))
+            }
+            5 => {
+                driver_status::write_installer_flag(false);
+                Err(
+                    "虚拟音频驱动已完成部署，需要重启电脑使其生效。重启后再使用多设备输出即可。"
+                        .into(),
+                )
+            }
+            _ => {
+                driver_status::write_installer_flag(false);
+                let tail = if output.trim().is_empty() {
+                    "请点击「导出诊断报告」查看底层日志".to_string()
+                } else {
+                    output.trim().to_string()
+                };
+                Err(format!("修复未能完成（状态码 {code}）：{tail}"))
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("驱动修复任务调度失败：{e}"))?
+}

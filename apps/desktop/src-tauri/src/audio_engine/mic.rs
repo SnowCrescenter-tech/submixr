@@ -1,0 +1,110 @@
+//! 虚拟麦克风降噪 + EQ 链路运行时类型与物理麦克风挑选逻辑。
+
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use serde::Serialize;
+use submixr_audio::endpoint::EndpointInfo;
+use submixr_audio::mic_chain::MicChainStats;
+
+use crate::audio_common::is_target_endpoint;
+
+/// 传给麦克风链路的 DSP 参数快照。
+#[derive(Debug, Clone)]
+pub struct DspParams {
+    /// 降噪干湿混度 0..=100（0 = 不处理）。
+    pub denoise_mix: u8,
+    /// VAD 语音门控阈值（0.0 = 关闭，0.0..=0.95）。
+    pub vad_threshold: f32,
+    /// 门控静音最大衰减（dB，0.0..=40.0）。
+    pub max_attenuation_db: f32,
+    /// 是否启用 EQ。
+    pub eq_enabled: bool,
+    /// 预放大（dB）。
+    pub preamp_db: f32,
+    /// 各段增益（dB）。
+    pub band_gains: Vec<f32>,
+}
+
+impl Default for DspParams {
+    fn default() -> Self {
+        Self {
+            denoise_mix: 0,
+            vad_threshold: 0.0,
+            max_attenuation_db: 24.0,
+            eq_enabled: false,
+            preamp_db: 0.0,
+            band_gains: Vec::new(),
+        }
+    }
+}
+
+impl DspParams {
+    /// 按当前参数构造 `DynamicEq`；未启用 EQ 时返回 `None`。
+    pub(super) fn build_eq(&self) -> Option<submixr_dsp::eq::DynamicEq> {
+        if !self.eq_enabled || self.band_gains.is_empty() {
+            return None;
+        }
+        let mut eq = submixr_dsp::eq::DynamicEq::new(self.band_gains.len());
+        eq.set_enabled(true);
+        eq.set_preamp(self.preamp_db);
+        for (i, g) in self.band_gains.iter().enumerate() {
+            if let Err(e) = eq.set_band(i, *g, 1.0) {
+                eprintln!("[mic] EQ 第 {i} 段设置失败（跳过）：{e}");
+            }
+        }
+        Some(eq)
+    }
+}
+
+/// 麦克风链路运行期句柄。
+pub(super) struct MicRuntime {
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) handle: Option<std::thread::JoinHandle<()>>,
+    pub(super) stats: Arc<MicChainStats>,
+    pub(super) endpoint_id: String,
+}
+
+/// 麦克风链路的可观测状态（给 UI 用）。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MicChainStatusDto {
+    /// 是否在跑。
+    pub running: bool,
+    /// 不可用原因。
+    pub reason: Option<String>,
+    /// 物理麦克风端点 ID。
+    pub endpoint_id: String,
+    /// 已捕获帧数。
+    pub captured_frames: u64,
+    /// 写入虚拟麦克风的字节数。
+    pub written_bytes: u64,
+    /// 已处理降噪帧数。
+    pub denoise_frames: u64,
+    /// 因主机未读取而丢弃的帧数。
+    pub dropped_frames: u64,
+    /// 当前降噪开关。
+    pub denoise_enabled: bool,
+    /// 当前降噪混度 0..=100。
+    pub denoise_mix: u8,
+    /// 最近一帧语音活动概率（0.0..=1.0）。
+    pub last_vad: f32,
+}
+
+/// 从候选采集端点里挑一支可用的物理麦克风（严格排除自有虚拟麦）。
+#[must_use]
+pub(super) fn pick_microphone(
+    endpoints: &[EndpointInfo],
+    system_default: Option<&str>,
+) -> Option<EndpointInfo> {
+    let usable = |e: &EndpointInfo| is_target_endpoint(e.name());
+
+    if let Some(def) = system_default {
+        if let Some(e) = endpoints
+            .iter()
+            .find(|e| e.device.endpoint_id == def && usable(e))
+        {
+            return Some(e.clone());
+        }
+    }
+    endpoints.iter().find(|e| usable(e)).cloned()
+}

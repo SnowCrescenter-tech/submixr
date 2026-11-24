@@ -46,6 +46,7 @@ pub fn write_json_atomic<T: Serialize>(
 }
 
 /// 读取并反序列化 JSON 文件（缺失或解析失败返回 `None`）。
+#[allow(dead_code)]
 #[must_use]
 pub fn read_json_opt<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let text = std::fs::read_to_string(path).ok()?;

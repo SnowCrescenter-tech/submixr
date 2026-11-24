@@ -295,9 +295,9 @@ fn handle_hotkey_trigger(app: &tauri::AppHandle, id: i32) {
             if let Some(ep) = crate::system_audio::get_default_render() {
                 if let Ok(cur) = crate::system_audio::get_endpoint_mute(&ep) {
                     if let Ok(next) = crate::system_audio::set_endpoint_mute(&ep, !cur) {
-                        let st = app.state::<Arc<crate::AppState>>();
+                        let st = app.state::<Arc<crate::state::AppState>>();
                         st.default_out_muted.store(next, Ordering::SeqCst);
-                        crate::sync_tray_icon(app);
+                        crate::tray::sync_tray_icon(app);
                         let _ = app.emit("routes-updated", ());
                         eprintln!("[hotkey] 主输出静音状态已切换为 {next}");
                         crate::debug_log::info("hotkey", format!("热键触发：默认主输出静音状态 -> {next}"));

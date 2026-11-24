@@ -1,0 +1,351 @@
+//! 现代 Per-App 自定义多设备路由、分路增益/延迟调节与会话枚举/控音 IPC 命令。
+
+use std::sync::Arc;
+
+use tauri::Emitter;
+
+use crate::app_routing;
+use crate::audio_engine;
+use crate::debug_log;
+use crate::dto::{AppRow, DeviceOption, OutputDevice};
+use crate::policy;
+use crate::routing_coordinator::{
+    build_app_row, build_current_app_rows, cached_device_options, online_physical_from_eps,
+    reconcile_routes_inner, refresh_device_cache, schedule_routes_save,
+};
+use crate::runtime_util::lock_unpoison;
+use crate::state::AppState;
+use crate::tray::sync_tray_icon;
+
+#[tauri::command]
+pub async fn set_app_custom_route(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+    pid: Option<u32>,
+    endpoint_ids: Vec<String>,
+) -> Result<Option<AppRow>, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<Option<AppRow>, String> {
+        if endpoint_ids.len() >= 2 {
+            let virt_err = st
+                .virt_audio
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|v| v.status()))
+                .and_then(|s| {
+                    if s.is_failure() {
+                        Some(s.detailed_message())
+                    } else {
+                        None
+                    }
+                });
+            if let Some(reason) = virt_err {
+                debug_log::warn(
+                    "route",
+                    format!("应用 {exe_name} 启用多设备输出失败（虚拟音频不可用）：{reason}"),
+                );
+                let friendly = st
+                    .virt_audio
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|v| v.status().user_message().to_string()))
+                    .unwrap_or_else(|| "多设备同时输出暂不可用，请先修复或启用虚拟音频组件".into());
+                return Err(friendly);
+            }
+        }
+
+        let mut all_eps = lock_unpoison(&st.device_cache).clone();
+        let need_refresh = endpoint_ids.iter().any(|want| {
+            !all_eps
+                .iter()
+                .any(|e| &e.device.endpoint_id == want && audio_engine::is_target_endpoint(e.name()))
+        });
+        if need_refresh || all_eps.is_empty() {
+            all_eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+            *lock_unpoison(&st.device_cache) = all_eps.clone();
+        }
+
+        let phys_eps: Vec<&submixr_audio::EndpointInfo> = all_eps
+            .iter()
+            .filter(|e| audio_engine::is_target_endpoint(e.name()))
+            .collect();
+
+        let mut specs = Vec::with_capacity(endpoint_ids.len());
+        {
+            let mgr = lock_unpoison(&st.app_routes);
+            let prev_targets = mgr
+                .get(&exe_name)
+                .map(|r| r.targets.as_slice())
+                .unwrap_or(&[]);
+
+            for ep_id in &endpoint_ids {
+                if let Some(ep) = phys_eps.iter().find(|e| &e.device.endpoint_id == ep_id) {
+                    let fp = submixr_audio::DeviceFingerprint::from_device(&ep.device);
+                    let prev = prev_targets.iter().find(|t| {
+                        t.fingerprint.endpoint_id == *ep_id
+                            || (!t.fingerprint.container_id.is_empty()
+                                && crate::device_memory::same_physical_device(
+                                    &submixr_audio::DeviceFingerprint::from(t.fingerprint.clone()),
+                                    &fp,
+                                ))
+                    });
+                    specs.push(app_routing::AppTargetSpec::new(
+                        crate::router::StoredFingerprint::from(&fp),
+                        ep.device.friendly_name.clone(),
+                        prev.map(|p| p.gain).unwrap_or(1.0),
+                        prev.map(|p| p.delay_ms).unwrap_or(0),
+                    ));
+                } else if let Some(prev) =
+                    prev_targets.iter().find(|t| t.fingerprint.endpoint_id == *ep_id)
+                {
+                    specs.push(prev.clone());
+                } else {
+                    debug_log::warn("route", format!("为 {exe_name} 配置的设备已离线：{ep_id}"));
+                    return Err(format!("所选输出设备已离线或不可用：{ep_id}"));
+                }
+            }
+        }
+
+        let spec_labels: Vec<String> = specs.iter().map(|s| s.label.clone()).collect();
+        {
+            let mut mgr = lock_unpoison(&st.app_routes);
+            mgr.set_route(&exe_name, specs)?;
+            if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
+                eprintln!("[routing] 保存应用路由失败：{e}");
+                debug_log::error("route", format!("保存应用路由失败：{e}"));
+            }
+        }
+        debug_log::info(
+            "route",
+            format!(
+                "已更新应用输出路由：exe={exe_name} pid={pid:?} 目标=[{}]",
+                spec_labels.join(" + ")
+            ),
+        );
+
+        if endpoint_ids.is_empty() {
+            if let Some(p) = pid.filter(|&p| p > 0) {
+                let _ = policy::restore_system_default(p);
+                lock_unpoison(&st.last_applied_bindings).insert(p, None);
+            }
+        }
+
+        let force_virtual_refresh = endpoint_ids.len() >= 2
+            && !all_eps
+                .iter()
+                .any(|e| audio_engine::is_our_endpoint_name(e.name()));
+        reconcile_routes_inner(&st, force_virtual_refresh);
+        let _ = app.emit("routes-updated", ());
+        sync_tray_icon(&app);
+
+        let online_phys = online_physical_from_eps(&all_eps);
+        let def_id_opt = lock_unpoison(&st.default_render_cache).clone();
+        let default_phys = def_id_opt
+            .as_ref()
+            .and_then(|id| online_phys.iter().find(|d| &d.fingerprint.endpoint_id == id))
+            .or_else(|| online_phys.first())
+            .cloned();
+        let snap = st.sessions.snapshot();
+        let applied = lock_unpoison(&st.last_applied_bindings).clone();
+        let mgr = lock_unpoison(&st.app_routes);
+        let found = snap
+            .apps
+            .iter()
+            .find(|a| a.exe_name.eq_ignore_ascii_case(&exe_name))
+            .map(|a| {
+                let bound = applied.get(&a.pid).cloned().flatten();
+                build_app_row(&st, a, &mgr, &online_phys, default_phys.as_ref(), bound)
+            });
+        Ok(found)
+    })
+    .await
+    .map_err(|e| format!("后台更新路由失败：{e}"))?
+}
+
+async fn update_target_param<F>(
+    state: Arc<AppState>,
+    err_ctx: &'static str,
+    updater: F,
+) -> Result<bool, String>
+where
+    F: FnOnce(&mut app_routing::AppRouteManager, &[app_routing::OnlinePhysicalDevice]) -> bool
+        + Send
+        + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let eps = lock_unpoison(&state.device_cache).clone();
+        let online_phys = online_physical_from_eps(&eps);
+        let ok = {
+            let mut mgr = lock_unpoison(&state.app_routes);
+            updater(&mut mgr, &online_phys)
+        };
+        if ok {
+            reconcile_routes_inner(&state, false);
+            schedule_routes_save(&state);
+        }
+        Ok(ok)
+    })
+    .await
+    .map_err(|e| format!("{err_ctx}失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn set_app_target_gain(
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+    endpoint_id: String,
+    gain: f32,
+) -> Result<bool, String> {
+    update_target_param(Arc::clone(&state), "调整分路增益", move |mgr, online_phys| {
+        let ok = mgr.update_target_gain(&exe_name, &endpoint_id, gain, online_phys);
+        if ok {
+            debug_log::debug(
+                "route",
+                format!("调整分路增益 exe={exe_name} ep={endpoint_id} gain={gain:.2}"),
+            );
+        }
+        ok
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_app_target_delay(
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+    endpoint_id: String,
+    delay_ms: i32,
+) -> Result<bool, String> {
+    update_target_param(Arc::clone(&state), "调整分路延迟", move |mgr, online_phys| {
+        let ok = mgr.update_target_delay(&exe_name, &endpoint_id, delay_ms, online_phys);
+        if ok {
+            debug_log::debug(
+                "route",
+                format!("调整分路延迟 exe={exe_name} ep={endpoint_id} delay={delay_ms}ms"),
+            );
+        }
+        ok
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn reset_app_route(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+    pid: Option<u32>,
+) -> Result<bool, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let removed = {
+            let mut mgr = lock_unpoison(&st.app_routes);
+            let c = mgr.clear_route(&exe_name);
+            mgr.save_to(&app_routing::routes_path())?;
+            c.is_some()
+        };
+        if let Some(p) = pid.filter(|&p| p > 0) {
+            let _ = policy::restore_system_default(p);
+            lock_unpoison(&st.last_applied_bindings).insert(p, None);
+        }
+        debug_log::info(
+            "route",
+            format!("重置应用路由为跟随默认：exe={exe_name} removed={removed}"),
+        );
+        reconcile_routes_inner(&st, false);
+        let _ = app.emit("routes-updated", ());
+        sync_tray_icon(&app);
+        Ok(removed)
+    })
+    .await
+    .map_err(|e| format!("重置应用路由失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn clear_all_custom_routes(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        {
+            let mut mgr = lock_unpoison(&st.app_routes);
+            mgr.clear_all();
+            mgr.save_to(&app_routing::routes_path())?;
+        }
+        let _ = policy::clear_all_persisted();
+        lock_unpoison(&st.last_applied_bindings).clear();
+        debug_log::info("route", "已清空全部应用自定义输出路由并恢复默认");
+        reconcile_routes_inner(&st, false);
+        let _ = app.emit("routes-updated", ());
+        sync_tray_icon(&app);
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("清空应用路由失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn list_apps(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<AppRow>, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || build_current_app_rows(&st))
+        .await
+        .map_err(|e| format!("读取应用列表失败：{e}"))
+}
+
+#[tauri::command]
+pub fn set_session_volume(
+    state: tauri::State<'_, Arc<AppState>>,
+    hash: u32,
+    volume: f32,
+) -> bool {
+    debug_log::trace(
+        "session",
+        format!("设置应用会话音量 hash=0x{hash:08X} vol={volume:.2}"),
+    );
+    state.sessions.set_volume(hash, volume);
+    true
+}
+
+#[tauri::command]
+pub fn set_session_mute(state: tauri::State<'_, Arc<AppState>>, hash: u32, mute: bool) -> bool {
+    debug_log::info(
+        "session",
+        format!("切换应用会话静音 hash=0x{hash:08X} mute={mute}"),
+    );
+    state.sessions.set_mute(hash, mute);
+    true
+}
+
+#[tauri::command]
+pub fn refresh_sessions(state: tauri::State<'_, Arc<AppState>>) -> usize {
+    state.sessions.refresh();
+    state.sessions.active_count()
+}
+
+#[tauri::command]
+pub fn enumerate_outputs() -> Vec<OutputDevice> {
+    match submixr_audio::PhysicalEndpoint::enumerate() {
+        Ok(eps) => eps
+            .iter()
+            .map(|e| OutputDevice {
+                endpoint_id: e.device.endpoint_id.clone(),
+                friendly_name: e.device.friendly_name.clone(),
+                format: format!("{}", e.mix_format),
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+#[tauri::command]
+pub fn list_devices(state: tauri::State<'_, Arc<AppState>>) -> Vec<DeviceOption> {
+    refresh_device_cache(&state);
+    cached_device_options(&state)
+}
+
+#[tauri::command]
+pub fn list_devices_cached(state: tauri::State<'_, Arc<AppState>>) -> Vec<DeviceOption> {
+    cached_device_options(&state)
+}

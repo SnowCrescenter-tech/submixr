@@ -16,7 +16,7 @@ use super::webview_raf::{resume_webview, suspend_webview};
 
 /// 隐藏浮窗，挂起 WebView2 并视情况将后台会话降频。
 pub fn hide_popover(app: &tauri::AppHandle) {
-    let wm = app.state::<Arc<crate::AppState>>().wm.clone();
+    let wm = app.state::<Arc<crate::state::AppState>>().wm.clone();
     let Some(w) = app.get_webview_window("popover") else {
         return;
     };
@@ -27,13 +27,13 @@ pub fn hide_popover(app: &tauri::AppHandle) {
     *lock_unpoison(&wm.state) = PopoverState::Hidden;
 
     if !wm.any_visible() {
-        app.state::<Arc<crate::AppState>>().sessions.set_fast_poll(false);
+        app.state::<Arc<crate::state::AppState>>().sessions.set_fast_poll(false);
     }
 }
 
 /// 托盘失焦自动收起（带 200ms 刚弹出防抖保护与自动化禁用开关）。
 pub fn handle_popover_blur(app: &tauri::AppHandle) {
-    let wm = app.state::<Arc<crate::AppState>>().wm.clone();
+    let wm = app.state::<Arc<crate::state::AppState>>().wm.clone();
     if !wm.auto_hide_on_blur.load(Ordering::Acquire) || wm.state() == PopoverState::Hidden {
         return;
     }
@@ -48,7 +48,7 @@ pub fn handle_popover_blur(app: &tauri::AppHandle) {
 
 /// 显示浮窗（热窗路径），返回 `show()` 调用耗时。
 pub fn show_popover(app: &tauri::AppHandle) -> Duration {
-    let wm = app.state::<Arc<crate::AppState>>().wm.clone();
+    let wm = app.state::<Arc<crate::state::AppState>>().wm.clone();
     let Some(w) = app.get_webview_window("popover") else {
         return Duration::ZERO;
     };
@@ -62,7 +62,7 @@ pub fn show_popover(app: &tauri::AppHandle) -> Duration {
 
     resume_webview(&w);
 
-    app.state::<Arc<crate::AppState>>().sessions.set_fast_poll(true);
+    app.state::<Arc<crate::state::AppState>>().sessions.set_fast_poll(true);
 
     *lock_unpoison(&wm.state) = if wm.is_expanded() {
         PopoverState::VisibleExpanded
@@ -77,7 +77,7 @@ pub fn show_popover(app: &tauri::AppHandle) -> Duration {
 
 /// 切换抽屉宽度（380px <-> 720px），单次设定目标宽度并让前端 CSS transition 承担视觉过渡。
 pub fn toggle_drawer(app: &tauri::AppHandle) -> bool {
-    let wm = app.state::<Arc<crate::AppState>>().wm.clone();
+    let wm = app.state::<Arc<crate::state::AppState>>().wm.clone();
     let Some(w) = app.get_webview_window("popover") else {
         return false;
     };
@@ -140,7 +140,7 @@ pub fn anchor_to_tray(app: &tauri::AppHandle, tray_rect: &tauri::Rect) {
         tray_size.width as i32,
         tray_size.height as i32,
     );
-    *lock_unpoison(&app.state::<Arc<crate::AppState>>().wm.last_tray_rect) = Some(tray_tuple);
+    *lock_unpoison(&app.state::<Arc<crate::state::AppState>>().wm.last_tray_rect) = Some(tray_tuple);
 
     let wa = work_area_tuple(&w);
     let (x, y) = compute_anchored_position(
@@ -172,7 +172,7 @@ pub fn set_popover_height(app: &tauri::AppHandle, logical_h: f64) {
     }
     let _ = w.set_size(tauri::LogicalSize::new(lw, clamped_h));
 
-    let cached_rect = *lock_unpoison(&app.state::<Arc<crate::AppState>>().wm.last_tray_rect);
+    let cached_rect = *lock_unpoison(&app.state::<Arc<crate::state::AppState>>().wm.last_tray_rect);
     if let Some((tx, ty, tw, _th)) = cached_rect {
         let pw = (lw * scale).round() as i32;
         let ph = (clamped_h * scale).round() as i32;
@@ -186,7 +186,7 @@ pub fn anchor_to_last_or_bottom_right(app: &tauri::AppHandle) {
     let Some(w) = app.get_webview_window("popover") else {
         return;
     };
-    let cached_rect = *lock_unpoison(&app.state::<Arc<crate::AppState>>().wm.last_tray_rect);
+    let cached_rect = *lock_unpoison(&app.state::<Arc<crate::state::AppState>>().wm.last_tray_rect);
     let scale = w.scale_factor().unwrap_or(1.0);
     let (lw, lh) = logical_size(&w);
     let pw = (lw * scale).round() as i32;

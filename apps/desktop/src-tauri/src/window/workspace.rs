@@ -12,7 +12,7 @@ use super::webview_raf::{install_workspace_animation, resume_webview, suspend_we
 
 /// 打开并激活独立工作窗口（`tab`: `"apps"` | `"settings"`），按工作区安全界限居中防溢出。
 pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
-    let st = app.state::<Arc<crate::AppState>>();
+    let st = app.state::<Arc<crate::state::AppState>>();
     let wm = st.wm.clone();
     let Some(w) = app.get_webview_window("workspace") else {
         return;
@@ -90,7 +90,7 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
 
 /// 隐藏独立工作窗口并挂起 WebView2 合成与动画。
 pub fn hide_workspace(app: &tauri::AppHandle) {
-    let st = app.state::<Arc<crate::AppState>>();
+    let st = app.state::<Arc<crate::state::AppState>>();
     let wm = st.wm.clone();
     let Some(w) = app.get_webview_window("workspace") else {
         wm.workspace_visible.store(false, Ordering::SeqCst);
@@ -108,7 +108,7 @@ pub fn hide_workspace(app: &tauri::AppHandle) {
 
 /// 工作窗最小化到任务栏时同步挂起 WebView2。
 pub fn suspend_workspace_on_minimize(app: &tauri::AppHandle) {
-    let st = app.state::<Arc<crate::AppState>>();
+    let st = app.state::<Arc<crate::state::AppState>>();
     let wm = st.wm.clone();
     if !wm.workspace_visible.swap(false, Ordering::SeqCst) {
         return;
@@ -123,7 +123,7 @@ pub fn suspend_workspace_on_minimize(app: &tauri::AppHandle) {
 
 /// 工作窗从最小化恢复时唤醒 WebView2 并重启轮询与 rAF。
 pub fn resume_workspace_on_restore(app: &tauri::AppHandle) {
-    let st = app.state::<Arc<crate::AppState>>();
+    let st = app.state::<Arc<crate::state::AppState>>();
     let wm = st.wm.clone();
     if wm.workspace_visible.swap(true, Ordering::SeqCst) {
         return;
