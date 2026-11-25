@@ -13,6 +13,8 @@ import { mockStore, UNHANDLED } from "../state";
 
 export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown>): unknown {
   switch (cmd) {
+    case "get_app_version":
+      return "0.2.0";
     case "get_app_settings":
       return { ...mockStore.settings };
     case "set_apps_view_mode":

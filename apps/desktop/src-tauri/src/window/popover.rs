@@ -57,6 +57,7 @@ pub fn show_popover(app: &tauri::AppHandle) -> Duration {
 
     let t0 = Instant::now();
     let _ = w.show();
+    super::dwm_backdrop::refresh_window_corners(&w);
     let _ = w.set_focus();
     let elapsed = t0.elapsed();
 

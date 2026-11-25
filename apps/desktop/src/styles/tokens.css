@@ -15,7 +15,6 @@
 
 :root {
   color-scheme: dark;
-  --glass-opacity: 0.78;
 
   /* ---------------------------------------------------------------------
    * 1. 品牌与语义色（深色主题默认基线）
@@ -66,14 +65,14 @@
   --color-indigo-soft: rgb(94 92 230 / 0.16);
 
   /* ---------------------------------------------------------------------
-   * 2. 表面层级（深色基线）—— 通过明度阶梯与轻柔漫射分层，减少硬质边框堆叠
+   * 2. 表面层级（深色基线）—— 纯净不透明分层色阶，兼顾对比度与跨版本一致性
    * ------------------------------------------------------------------ */
 
-  --surface-window: rgb(13 13 16 / var(--glass-opacity));
-  --surface-window-solid: #15151a;
-  --surface-drawer: rgb(18 18 22 / calc(0.08 + var(--glass-opacity) * 0.86));
-  --surface-card: rgb(28 28 34 / calc(0.18 + var(--glass-opacity) * 0.72));
-  --surface-card-hover: rgb(37 37 44 / calc(0.24 + var(--glass-opacity) * 0.72));
+  --surface-window: #111318;
+  --surface-window-solid: #111318;
+  --surface-drawer: #161920;
+  --surface-card: #1b1f28;
+  --surface-card-hover: #232833;
   --surface-inset: rgb(255 255 255 / 0.075);
   --surface-inset-hover: rgb(255 255 255 / 0.13);
   --surface-float: rgb(28 28 35 / 0.99);
@@ -228,17 +227,15 @@
 }
 
 /* =============================================================================
- * 浅色瓷白玻璃主题覆写（:root[data-theme="light"]）
+ * 浅色瓷白主题覆写（:root[data-theme="light"]）
  *
- * 工程防线：
- *   Windows 透明窗口无原生 Acrylic/Mica 模糊层，浅色窗底强制维持 >= 0.95
- *   高不透明度，阻断深色桌面/IDE 透色发灰，确保文字对比度稳定达标 WCAG AA。
+ * 采用纯净不透明瓷白分层色阶，确保在所有 Windows 版本下文字对比度稳定达标 WCAG AA。
  * ========================================================================== */
 
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* 浅色小字与图标强调必须用 #004DA8 / #005AC2，保障可变透明度下仍稳定达标 WCAG AA */
+  /* 浅色小字与图标强调必须用 #004DA8 / #005AC2，保障亮底对比度稳定达标 WCAG AA */
   --color-accent-hover: #0066d6;
   --color-accent-pressed: #0052b3;
   --color-accent-text: #004da8;
@@ -265,12 +262,12 @@
   --color-indigo: #5856d6;
   --color-indigo-soft: rgb(88 86 214 / 0.12);
 
-  /* 浅色毛玻璃表面（支持自定义 --glass-opacity，同时叠入纯白卡片层阻断背景穿色保持清晰文字对比度） */
-  --surface-window: rgb(243 245 249 / var(--glass-opacity));
-  --surface-window-solid: #f4f6fa;
-  --surface-drawer: rgb(232 235 241 / calc(0.14 + var(--glass-opacity) * 0.82));
-  --surface-card: rgb(255 255 255 / calc(0.24 + var(--glass-opacity) * 0.74));
-  --surface-card-hover: rgb(255 255 255 / calc(0.32 + var(--glass-opacity) * 0.67));
+  /* 浅色纯实底分层表面 */
+  --surface-window: #f3f5f9;
+  --surface-window-solid: #f3f5f9;
+  --surface-drawer: #e9edf4;
+  --surface-card: #ffffff;
+  --surface-card-hover: #f8fafc;
   --surface-inset: rgb(15 23 42 / 0.065);
   --surface-inset-hover: rgb(15 23 42 / 0.11);
   --surface-float: rgb(255 255 255 / 0.995);

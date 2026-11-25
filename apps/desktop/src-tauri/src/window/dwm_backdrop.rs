@@ -1,67 +1,42 @@
-//! Windows 原生 DWM 材质设置（Mica / Acrylic / BlurBehind）、单层原生圆角与系统版本探测。
+//! Windows 无边框纯实底窗口框设置、单层硬件圆角与系统版本探测。
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use serde::Serialize;
 use tauri::WebviewWindow;
 
-use crate::runtime_util::lock_unpoison;
-
-/// 窗口原生背景材质偏好。
+/// 窗口原生背景材质偏好（保留枚举兼容既有签名，统一渲染为纯实底）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackdropKind {
-    /// 纯净无模糊背景（例如安装向导 SVG 背景）。
+    /// 纯净无模糊实底背景。
     None,
-    /// Win11 原生云母 Mica（仅采样桌面壁纸，拖动满帧）。
+    /// 保留变体名以兼容旧调用点，实际统一走纯实底策略。
     Mica,
-    /// 亚克力 / 轻量模糊（适合紧凑固定托盘浮窗）。
+    /// 保留变体名以兼容旧调用点，实际统一走纯实底策略。
     Acrylic,
 }
 
-/// 窗口原生装饰与材质状态（透传给前端决定是否让位 Win11 原生圆角与取消 CSS 双重模糊）。
+/// 窗口原生装饰与圆角状态（透传给前端决定是否取消外边框）。
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct WindowFrameInfoDto {
     /// 是否启用了 Windows 11 原生 DWM 圆角。
     pub native_rounded: bool,
-    /// 是否已开启系统 DWM 原生材质模糊。
+    /// 是否开启系统 DWM 原生材质模糊（方案 A 统一关闭，恒为 false）。
     pub native_backdrop: bool,
-    /// 当前材质策略标识：`"win11_mica"` | `"win11_acrylic"` | `"win10_blur"` | `"solid_round"` | `"solid"`。
+    /// 当前材质策略标识：`"solid_round"` | `"solid"`。
     pub backdrop: String,
     /// 检测到的真实 Windows Build 号（如 22631 / 26100）。
     pub os_build: u32,
 }
 
-/// 纯策略函数：根据 Windows Build 号与目标材质决定 `(mode, native_rounded, native_backdrop)`。
+/// 纯策略函数：根据 Windows Build 号决定 `(mode, native_rounded, native_backdrop)`。
 #[must_use]
-pub fn resolve_backdrop_strategy(build: u32, kind: BackdropKind) -> (&'static str, bool, bool) {
+pub fn resolve_backdrop_strategy(build: u32, _kind: BackdropKind) -> (&'static str, bool, bool) {
     let native_rounded = build >= 22_000;
-    match kind {
-        BackdropKind::None => (
-            if native_rounded { "solid_round" } else { "solid" },
-            native_rounded,
-            false,
-        ),
-        BackdropKind::Mica => {
-            if build >= 22_621 {
-                ("win11_mica", true, true)
-            } else if native_rounded {
-                ("solid_round", true, false)
-            } else {
-                ("solid", false, false)
-            }
-        }
-        BackdropKind::Acrylic => {
-            if build >= 22_621 {
-                ("win11_acrylic", true, true)
-            } else if build >= 17_763 {
-                ("win10_blur", native_rounded, true)
-            } else if native_rounded {
-                ("solid_round", true, false)
-            } else {
-                ("solid", false, false)
-            }
-        }
+    if native_rounded {
+        ("solid_round", true, false)
+    } else {
+        ("solid", false, false)
     }
 }
 
@@ -135,107 +110,44 @@ pub fn current_frame_info(kind: BackdropKind) -> WindowFrameInfoDto {
     }
 }
 
-/// Windows 10/11 旧版降级路径：使用单 pass 轻量 `ACCENT_ENABLE_BLURBEHIND`。
-#[cfg(windows)]
-fn apply_legacy_blur_behind(hwnd: windows::Win32::Foundation::HWND) -> bool {
-    use std::ffi::c_void;
-    use windows::core::{s, w};
-    use windows::Win32::Foundation::HWND;
+/// 将 RGB 分量编码为 Win32 `COLORREF` (`0x00BBGGRR`) 整数。
+#[must_use]
+pub const fn colorref_rgb(r: u8, g: u8, b: u8) -> u32 {
+    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
 
-    #[repr(C)]
-    struct AccentPolicy {
-        accent_state: u32,
-        accent_flags: u32,
-        gradient_color: u32,
-        animation_id: u32,
-    }
-
-    #[repr(C)]
-    struct WindowCompositionAttribData {
-        attrib: u32,
-        pv_data: *mut c_void,
-        cb_data: usize,
-    }
-
-    type SetWindowCompositionAttribFn =
-        unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
-
-    const WCA_ACCENT_POLICY: u32 = 19;
-    const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
-
-    // SAFETY: 结构体内存布局匹配未文档化 User32 合成属性接口，生命周期覆盖调用。
-    unsafe {
-        let Some(sym) =
-            load_system32_proc(w!("user32.dll"), s!("SetWindowCompositionAttribute"))
-        else {
-            return false;
-        };
-        let func: SetWindowCompositionAttribFn = std::mem::transmute(sym);
-        let mut policy = AccentPolicy {
-            accent_state: ACCENT_ENABLE_BLURBEHIND,
-            accent_flags: 2,
-            gradient_color: 0,
-            animation_id: 0,
-        };
-        let mut data = WindowCompositionAttribData {
-            attrib: WCA_ACCENT_POLICY,
-            pv_data: (&mut policy as *mut AccentPolicy).cast::<c_void>(),
-            cb_data: std::mem::size_of::<AccentPolicy>(),
-        };
-        func(hwnd, &mut data) != 0
+/// 根据深浅色主题返回与界面谐调的 Win11 DWM 1px 圆角边框色 (`COLORREF`)。
+#[must_use]
+pub const fn dwm_border_color_for_theme(is_dark: bool) -> u32 {
+    if is_dark {
+        colorref_rgb(44, 52, 66)
+    } else {
+        colorref_rgb(203, 212, 224)
     }
 }
 
-#[cfg(windows)]
-fn backdrop_cache(
-) -> &'static Mutex<HashMap<isize, (BackdropKind, bool, WindowFrameInfoDto)>> {
-    static CACHE: OnceLock<Mutex<HashMap<isize, (BackdropKind, bool, WindowFrameInfoDto)>>> =
-        OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// 为指定窗口配置原生 DWM 材质与 Windows 11 单一原生圆角（内置 HWND 级去重缓存）。
+/// 为指定窗口配置纯实底主题与 Windows 11 硬件圆角（含 1px 主题描边与底部 1px 帧阴影激活，不使用 `-1` 全客户区扩展或模糊）。
 pub fn apply_window_backdrop(
     w: &WebviewWindow,
     kind: BackdropKind,
     is_dark: bool,
 ) -> WindowFrameInfoDto {
     let build = windows_build_number();
-    let (strategy, native_rounded, mut final_native_backdrop) =
+    let (strategy, mut native_rounded, native_backdrop) =
         resolve_backdrop_strategy(build, kind);
     let mut final_mode = strategy.to_string();
 
     #[cfg(windows)]
     if let Ok(hwnd) = w.hwnd() {
-        let hwnd_key = hwnd.0 as isize;
-        if let Some((prev_kind, prev_dark, prev_dto)) =
-            lock_unpoison(backdrop_cache()).get(&hwnd_key)
-        {
-            if *prev_kind == kind && *prev_dark == is_dark {
-                return prev_dto.clone();
-            }
-        }
-
-        use windows::Win32::Foundation::FALSE;
         use windows::Win32::Graphics::Dwm::{
-            DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
-            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-            DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_ENABLE, DWM_BLURBEHIND,
-            DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW, DWMSBT_NONE,
-            DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND,
+            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_BORDER_COLOR,
+            DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+            DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
         };
         use windows::Win32::UI::Controls::MARGINS;
         use windows_core::BOOL;
 
-        let solid_fallback = || {
-            if native_rounded {
-                "solid_round".to_string()
-            } else {
-                "solid".to_string()
-            }
-        };
-
-        // SAFETY: 对合法窗口句柄应用标准 DWM 属性设置。
+        // SAFETY: 对合法窗口句柄应用沉浸深浅色、硬件圆角、柔和描边及底部 1px 阴影激活边距。
         unsafe {
             let dark_val = BOOL::from(is_dark);
             let _ = DwmSetWindowAttribute(
@@ -247,108 +159,60 @@ pub fn apply_window_backdrop(
 
             if native_rounded {
                 let corner_pref = DWMWCP_ROUND;
-                let _ = DwmSetWindowAttribute(
+                if let Err(e) = DwmSetWindowAttribute(
                     hwnd,
                     DWMWA_WINDOW_CORNER_PREFERENCE,
                     (&corner_pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
                     std::mem::size_of_val(&corner_pref) as u32,
-                );
-                let _ = w.eval("document.documentElement.dataset.nativeFrame='true';");
-            }
-
-            if final_native_backdrop && build >= 22_621 {
-                let bb = DWM_BLURBEHIND {
-                    dwFlags: DWM_BB_ENABLE,
-                    fEnable: FALSE,
-                    ..Default::default()
-                };
-                let _ = DwmEnableBlurBehindWindow(hwnd, &bb);
-
-                let margins = MARGINS {
-                    cxLeftWidth: -1,
-                    cxRightWidth: -1,
-                    cyTopHeight: -1,
-                    cyBottomHeight: -1,
-                };
-                let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-
-                match kind {
-                    BackdropKind::Mica => {
-                        let backdrop_type = DWMSBT_MAINWINDOW;
-                        if let Err(e) = DwmSetWindowAttribute(
-                            hwnd,
-                            DWMWA_SYSTEMBACKDROP_TYPE,
-                            (&backdrop_type as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
-                            std::mem::size_of_val(&backdrop_type) as u32,
-                        ) {
-                            crate::debug_log::warn(
-                                "dwm",
-                                format!("DWMWA_SYSTEMBACKDROP_TYPE(Mica) 失败（build={build}）：{e}"),
-                            );
-                            final_native_backdrop = false;
-                            final_mode = solid_fallback();
-                        }
-                    }
-                    BackdropKind::Acrylic => {
-                        let backdrop_type = DWMSBT_TRANSIENTWINDOW;
-                        if let Err(e) = DwmSetWindowAttribute(
-                            hwnd,
-                            DWMWA_SYSTEMBACKDROP_TYPE,
-                            (&backdrop_type as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
-                            std::mem::size_of_val(&backdrop_type) as u32,
-                        ) {
-                            crate::debug_log::warn(
-                                "dwm",
-                                format!("DWMWA_SYSTEMBACKDROP_TYPE(Acrylic) 失败（build={build}）：{e}，降级 BlurBehind"),
-                            );
-                            if apply_legacy_blur_behind(hwnd) {
-                                final_mode = "win10_blur".to_string();
-                            } else {
-                                final_native_backdrop = false;
-                                final_mode = solid_fallback();
-                            }
-                        }
-                    }
-                    BackdropKind::None => {}
+                ) {
+                    crate::debug_log::warn(
+                        "dwm",
+                        format!("设置原生圆角失败（build={build}）：{e}，降级为纯直角实底"),
+                    );
+                    native_rounded = false;
+                    final_mode = "solid".to_string();
+                } else {
+                    let border_color = dwm_border_color_for_theme(is_dark);
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_BORDER_COLOR,
+                        (&border_color as *const u32).cast(),
+                        std::mem::size_of::<u32>() as u32,
+                    );
+                    // 仅底部扩展 1px 以激活 Win11 DWM 原生柔和阴影与圆角合成，绝不传入 -1 避免整窗透明重影
+                    let margins = MARGINS {
+                        cxLeftWidth: 0,
+                        cxRightWidth: 0,
+                        cyTopHeight: 0,
+                        cyBottomHeight: 1,
+                    };
+                    let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
                 }
-            } else if final_native_backdrop && matches!(kind, BackdropKind::Acrylic) {
-                if !apply_legacy_blur_behind(hwnd) {
-                    final_native_backdrop = false;
-                    final_mode = solid_fallback();
-                }
-            } else if build >= 22_621 {
-                let backdrop_none = DWMSBT_NONE;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_SYSTEMBACKDROP_TYPE,
-                    (&backdrop_none as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
-                    std::mem::size_of_val(&backdrop_none) as u32,
-                );
             }
         }
+
         let _ = w.eval(format!(
-            "document.documentElement.dataset.nativeBackdrop='{}';",
-            if final_native_backdrop { "true" } else { "false" }
+            "document.documentElement.dataset.nativeFrame='{}';\
+             document.documentElement.dataset.nativeBackdrop='false';",
+            if native_rounded { "true" } else { "false" }
         ));
 
         let info = WindowFrameInfoDto {
             native_rounded,
-            native_backdrop: final_native_backdrop,
+            native_backdrop,
             backdrop: final_mode.clone(),
             os_build: build,
         };
-        lock_unpoison(backdrop_cache()).insert(hwnd_key, (kind, is_dark, info.clone()));
 
         crate::debug_log::info(
             "dwm",
             format!(
-                "窗口={} os_build={} kind={:?} is_dark={} native_rounded={} native_backdrop={} mode={}",
+                "窗口={} os_build={} is_dark={} native_rounded={} native_backdrop={} mode={}",
                 w.label(),
                 build,
-                kind,
                 is_dark,
                 native_rounded,
-                final_native_backdrop,
+                native_backdrop,
                 final_mode
             ),
         );
@@ -357,8 +221,42 @@ pub fn apply_window_backdrop(
 
     WindowFrameInfoDto {
         native_rounded,
-        native_backdrop: final_native_backdrop,
+        native_backdrop,
         backdrop: final_mode,
         os_build: build,
+    }
+}
+
+/// 在窗口 `show()` 之后重新确认 Win11 `DWMWCP_ROUND` 与 1px 阴影边距，防止隐藏创建或首次 `SWP_FRAMECHANGED` 导致圆角丢失。
+pub fn refresh_window_corners(w: &WebviewWindow) {
+    let build = windows_build_number();
+    if build < 22_000 {
+        return;
+    }
+    #[cfg(windows)]
+    if let Ok(hwnd) = w.hwnd() {
+        use windows::Win32::Graphics::Dwm::{
+            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE,
+            DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        };
+        use windows::Win32::UI::Controls::MARGINS;
+
+        // SAFETY: 窗口句柄有效时幂等补写 Win11 圆角偏好与底部 1px 帧阴影激活边距。
+        unsafe {
+            let corner_pref = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner_pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                std::mem::size_of_val(&corner_pref) as u32,
+            );
+            let margins = MARGINS {
+                cxLeftWidth: 0,
+                cxRightWidth: 0,
+                cyTopHeight: 0,
+                cyBottomHeight: 1,
+            };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        }
     }
 }

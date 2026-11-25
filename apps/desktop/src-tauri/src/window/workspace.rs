@@ -71,6 +71,7 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
 
     let _ = w.unminimize();
     let _ = w.show();
+    super::dwm_backdrop::refresh_window_corners(&w);
     let _ = w.set_focus();
     resume_webview(&w);
 

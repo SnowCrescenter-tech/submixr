@@ -355,7 +355,7 @@ pub fn run(cli: InstallerCli) {
                 .decorations(false)
                 .shadow(false)
                 .maximizable(false)
-                .transparent(true)
+                .transparent(false)
                 .resizable(false)
                 .visible(false)
                 .build()?;
@@ -384,6 +384,7 @@ pub fn run(cli: InstallerCli) {
                 !crate::theme::apps_use_light_theme(),
             );
             let _ = win.show();
+            window::refresh_window_corners(&win);
             let _ = win.set_focus();
             Ok(())
         })

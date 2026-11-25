@@ -1,7 +1,11 @@
-use super::dwm_backdrop::{resolve_backdrop_strategy, windows_build_number, BackdropKind};
+use super::dwm_backdrop::{
+    colorref_rgb, dwm_border_color_for_theme, resolve_backdrop_strategy, windows_build_number,
+    BackdropKind,
+};
 use super::frameless::{
-    frameless_strip_style_mask, WindowRole, WS_CAPTION_BIT, WS_MAXIMIZEBOX_BIT,
-    WS_MINIMIZEBOX_BIT, WS_SYSMENU_BIT, WS_THICKFRAME_BIT,
+    frameless_ensure_style_mask, frameless_strip_style_mask, WindowRole, WS_BORDER_BIT,
+    WS_CAPTION_BIT, WS_DLGFRAME_BIT, WS_MAXIMIZEBOX_BIT, WS_MINIMIZEBOX_BIT, WS_SYSMENU_BIT,
+    WS_THICKFRAME_BIT,
 };
 use super::geometry::{
     clamp_window_to_work_area, compute_anchored_position, compute_expanded_position,
@@ -67,7 +71,7 @@ fn clamp_handles_negative_multi_monitor_work_area() {
 fn backdrop_strategy_matches_os_build_tiers() {
     assert_eq!(
         resolve_backdrop_strategy(19_045, BackdropKind::Acrylic),
-        ("win10_blur", false, true)
+        ("solid", false, false)
     );
     assert_eq!(
         resolve_backdrop_strategy(19_045, BackdropKind::Mica),
@@ -79,7 +83,7 @@ fn backdrop_strategy_matches_os_build_tiers() {
     );
     assert_eq!(
         resolve_backdrop_strategy(22_000, BackdropKind::Acrylic),
-        ("win10_blur", true, true)
+        ("solid_round", true, false)
     );
     assert_eq!(
         resolve_backdrop_strategy(22_000, BackdropKind::Mica),
@@ -87,11 +91,11 @@ fn backdrop_strategy_matches_os_build_tiers() {
     );
     assert_eq!(
         resolve_backdrop_strategy(22_621, BackdropKind::Acrylic),
-        ("win11_acrylic", true, true)
+        ("solid_round", true, false)
     );
     assert_eq!(
         resolve_backdrop_strategy(22_621, BackdropKind::Mica),
-        ("win11_mica", true, true)
+        ("solid_round", true, false)
     );
     assert_eq!(
         resolve_backdrop_strategy(26_100, BackdropKind::None),
@@ -105,33 +109,55 @@ fn backdrop_strategy_matches_os_build_tiers() {
 }
 
 #[test]
-fn frameless_strip_mask_removes_caption_on_win10_and_preserves_win11_workspace() {
-    let win10_pop = frameless_strip_style_mask(19_045, WindowRole::Popover);
-    assert_ne!(win10_pop & WS_CAPTION_BIT, 0);
-    assert_ne!(win10_pop & WS_SYSMENU_BIT, 0);
-    assert_ne!(win10_pop & WS_MINIMIZEBOX_BIT, 0);
-    assert_ne!(win10_pop & WS_MAXIMIZEBOX_BIT, 0);
-    assert_ne!(win10_pop & WS_THICKFRAME_BIT, 0);
+fn frameless_strip_and_ensure_masks_match_os_tiers() {
+    let win10 = 19_045;
+    let pop10 = frameless_strip_style_mask(win10, WindowRole::Popover);
+    assert_ne!(pop10 & WS_CAPTION_BIT, 0);
+    assert_ne!(pop10 & WS_SYSMENU_BIT, 0);
+    assert_ne!(pop10 & WS_MINIMIZEBOX_BIT, 0);
+    assert_ne!(pop10 & WS_MAXIMIZEBOX_BIT, 0);
+    assert_ne!(pop10 & WS_THICKFRAME_BIT, 0);
+    assert_eq!(frameless_ensure_style_mask(win10, WindowRole::Popover), 0);
 
-    let win10_ws = frameless_strip_style_mask(19_045, WindowRole::Workspace);
-    assert_ne!(win10_ws & WS_CAPTION_BIT, 0);
-    assert_ne!(win10_ws & WS_SYSMENU_BIT, 0);
-    assert_ne!(win10_ws & WS_MAXIMIZEBOX_BIT, 0);
-    assert_eq!(win10_ws & WS_THICKFRAME_BIT, 0, "Win10 工作窗需保留边缘调整大小");
-    assert_eq!(
-        win10_ws & WS_MINIMIZEBOX_BIT,
-        0,
-        "Win10 工作窗需保留任务栏最小化/还原"
-    );
+    let ws10 = frameless_strip_style_mask(win10, WindowRole::Workspace);
+    assert_ne!(ws10 & WS_CAPTION_BIT, 0);
+    assert_ne!(ws10 & WS_SYSMENU_BIT, 0);
+    assert_ne!(ws10 & WS_MAXIMIZEBOX_BIT, 0);
+    assert_eq!(ws10 & WS_THICKFRAME_BIT, 0, "工作窗需保留边缘调整大小");
+    assert_eq!(ws10 & WS_MINIMIZEBOX_BIT, 0, "工作窗需保留任务栏最小化/还原");
+    assert_eq!(frameless_ensure_style_mask(win10, WindowRole::Workspace), 0);
 
-    let win10_inst = frameless_strip_style_mask(19_045, WindowRole::Installer);
-    assert_ne!(win10_inst & WS_CAPTION_BIT, 0);
-    assert_ne!(win10_inst & WS_SYSMENU_BIT, 0);
-    assert_eq!(win10_inst & WS_MINIMIZEBOX_BIT, 0);
+    let inst10 = frameless_strip_style_mask(win10, WindowRole::Installer);
+    assert_ne!(inst10 & WS_CAPTION_BIT, 0);
+    assert_ne!(inst10 & WS_SYSMENU_BIT, 0);
+    assert_ne!(inst10 & WS_MAXIMIZEBOX_BIT, 0);
+    assert_ne!(inst10 & WS_THICKFRAME_BIT, 0);
+    assert_eq!(inst10 & WS_MINIMIZEBOX_BIT, 0);
+    assert_eq!(frameless_ensure_style_mask(win10, WindowRole::Installer), 0);
 
-    assert_eq!(
-        frameless_strip_style_mask(22_631, WindowRole::Workspace),
-        0,
-        "Win11 工作窗保留系统标题样式以支持 Mica 与 Snap"
-    );
+    for win11 in [22_631, 26_100] {
+        for role in [
+            WindowRole::Popover,
+            WindowRole::Workspace,
+            WindowRole::Installer,
+        ] {
+            let strip = frameless_strip_style_mask(win11, role);
+            let ensure = frameless_ensure_style_mask(win11, role);
+            assert_ne!(strip & WS_DLGFRAME_BIT, 0, "Win11 必须剥离 WS_DLGFRAME");
+            assert_ne!(strip & WS_SYSMENU_BIT, 0, "Win11 必须剥离 WS_SYSMENU");
+            assert_eq!(strip & WS_BORDER_BIT, 0, "Win11 不得剥离 WS_BORDER");
+            assert_eq!(ensure, WS_BORDER_BIT, "Win11 必须保留 WS_BORDER 以触发圆角");
+            assert_eq!(strip & ensure, 0, "strip 与 ensure 不得存在交集");
+        }
+        let ws11 = frameless_strip_style_mask(win11, WindowRole::Workspace);
+        assert_eq!(ws11 & WS_THICKFRAME_BIT, 0);
+        assert_eq!(ws11 & WS_MINIMIZEBOX_BIT, 0);
+    }
+}
+
+#[test]
+fn colorref_and_theme_border_colors_pack_bgr_bytes() {
+    assert_eq!(colorref_rgb(0x12, 0x34, 0x56), 0x0056_3412);
+    assert_eq!(dwm_border_color_for_theme(true), colorref_rgb(44, 52, 66));
+    assert_eq!(dwm_border_color_for_theme(false), colorref_rgb(203, 212, 224));
 }

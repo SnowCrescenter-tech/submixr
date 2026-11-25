@@ -6,8 +6,8 @@
 /*
  * 全局基础样式与排版规则。
  *
- * 窗口是 DWM 透明的（decorations: false + transparent: true），
- * 因此 html/body 保持透明（审查模式下注入纯色隔离背景），圆角与主体材质由 .app-shell 承担。
+ * 窗口采用不透明纯实底无边框设计，底色由 --surface-window 提供，
+ * 消除透明窗口在不同 Windows 版本下的合成冲突。
  * 全部色值统一来自 styles/tokens.css。
  */
 
@@ -16,7 +16,7 @@ body {
   margin: 0;
   padding: 0;
   height: 100%;
-  background: transparent;
+  background: var(--surface-window);
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;

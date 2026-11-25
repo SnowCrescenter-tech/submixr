@@ -194,7 +194,7 @@
         onClearNotice={clearNotice}
       />
     {:else}
-      <SettingsAppearanceTab {settings} {onSettingsUpdated} />
+      <SettingsAppearanceTab />
     {/if}
   </div>
 </div>

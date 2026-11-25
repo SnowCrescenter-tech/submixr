@@ -9,7 +9,7 @@
   import { api, BROWSER_MOCK } from "./lib/api";
   import { subscribeTauriEvents } from "./lib/tauri-events";
   import { ensureLoop } from "./lib/ticker";
-  import { hydrateGlassOpacity, initTheme } from "./lib/theme";
+  import { initTheme } from "./lib/theme";
   import InstallerWizard from "./components/InstallerWizard.svelte";
   import TrayPopover from "./components/TrayPopover.svelte";
   import WorkspaceWindow from "./components/WorkspaceWindow.svelte";
@@ -47,7 +47,7 @@
   });
 
   onMount(() => {
-    // 识别 Win11 原生 DWM 圆角框并同步持久化毛玻璃透明度 + 全局错误日志转发
+    // 识别 Win11 原生硬件圆角框并启用全局错误日志转发
     if (!BROWSER_MOCK) {
       api
         .getWindowFrameInfo()
@@ -58,17 +58,6 @@
           document.documentElement.dataset.nativeBackdrop = info.native_backdrop ? "true" : "false";
         })
         .catch(() => {});
-
-      if (view !== "installer") {
-        api
-          .getAppSettings()
-          .then((cfg) => {
-            if (typeof cfg.glass_opacity === "number") {
-              hydrateGlassOpacity(cfg.glass_opacity);
-            }
-          })
-          .catch(() => {});
-      }
     }
 
     const onWindowError = (ev: ErrorEvent) => {
@@ -138,36 +127,28 @@
 
 <style>
   .app-shell {
-    border-radius: var(--radius-window);
+    border-radius: 0;
     border-color: var(--border-default);
     border-top-color: var(--border-highlight);
-    /* 系统原生 Mica / BlurBehind 承担模糊，前端绝不使用拖垮 GPU 合成的全屏 backdrop-filter */
+    /* 纯净不透明分层实底，不依赖透明混合与 DWM 毛玻璃 */
     background-color: var(--surface-window);
     background-image: radial-gradient(
       120% 90% at 0% 0%,
       var(--window-ambient-glow) 0%,
       transparent 62%
     );
-    box-shadow: var(--shadow-float);
     transition:
       background-color var(--dur-theme) var(--ease-apple),
       color var(--dur-theme) var(--ease-apple),
       border-color var(--dur-fast) var(--ease-apple);
   }
 
-  /* Win11 DWM 原生承担唯一 8px 抗锯齿圆角与系统阴影时，撤除前端重复圆角/边线/阴影彻底消除双圆角 */
+  /* Win11 由系统原生承担 8px 硬件圆角与阴影时，撤除前端外边框线 */
   :global(:root[data-native-frame="true"]) .app-shell {
-    border-radius: 0;
     border-width: 0;
-    box-shadow: none;
   }
 
-  /* Win10 等无原生 DWM 材质的大工作区使用干净实底，防止背后文字透色发灰且维持拖动满帧 */
-  :global(:root[data-native-backdrop="false"]) .app-shell[data-view="workspace"] {
-    background-color: var(--surface-window-solid);
-  }
-
-  /* 安装/卸载向导不使用毛玻璃，改用纯净底色搭配简约品牌 SVG 动画背景 */
+  /* 安装/卸载向导使用纯净底色搭配简约品牌 SVG 动画背景 */
   .app-shell[data-view="installer"] {
     background-image: none;
     background-color: var(--installer-bg);

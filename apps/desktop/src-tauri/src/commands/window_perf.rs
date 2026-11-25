@@ -11,12 +11,8 @@ use crate::state::AppState;
 use crate::theme;
 use crate::window::{self, PopoverState};
 
-fn backdrop_kind_for_label(label: &str) -> window::BackdropKind {
-    match label {
-        "workspace" => window::BackdropKind::Mica,
-        "popover" => window::BackdropKind::Acrylic,
-        _ => window::BackdropKind::None,
-    }
+fn backdrop_kind_for_label(_label: &str) -> window::BackdropKind {
+    window::BackdropKind::None
 }
 
 #[tauri::command]
@@ -110,7 +106,7 @@ pub fn sync_window_backdrop(
     theme: String,
 ) -> Result<window::WindowFrameInfoDto, String> {
     let is_dark = !theme.eq_ignore_ascii_case("light");
-    let mut last_info = window::current_frame_info(window::BackdropKind::Acrylic);
+    let mut last_info = window::current_frame_info(window::BackdropKind::None);
     for label in ["popover", "workspace"] {
         if let Some(w) = app.get_webview_window(label) {
             last_info = window::apply_window_backdrop(&w, backdrop_kind_for_label(label), is_dark);

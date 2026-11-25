@@ -19,7 +19,7 @@ pub fn build_diagnostic_snapshot_text(state: &Arc<AppState>) -> String {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "<unknown>".into());
     let elevated = system_startup::is_process_elevated();
-    let frame = window::current_frame_info(window::BackdropKind::Mica);
+    let frame = window::current_frame_info(window::BackdropKind::None);
     let startup = system_startup::get_startup_status();
 
     out.push_str(&format!(

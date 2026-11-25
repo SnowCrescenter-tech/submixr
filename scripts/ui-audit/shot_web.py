@@ -450,12 +450,14 @@ JS_ASSERT_TEMPLATE = """
         errors.push(`设置外观页缺少品牌主图标选项 settings-icon-${v}`);
       }
     }
-    if (!document.querySelector('[data-testid="settings-glass-opacity-card"]') || !document.querySelector('[data-testid="slider-glass-opacity"]')) {
-      errors.push('设置外观页缺少毛玻璃透明度调节卡或滑块');
+    for (const t of ['auto', 'dark', 'light']) {
+      if (!document.querySelector(`[data-testid="settings-theme-${t}"]`)) {
+        errors.push(`设置外观页缺少主题切换选项 settings-theme-${t}`);
+      }
     }
   }
   if (sc.id.endsWith('-settings-general')) {
-    for (const tid of ['settings-startup-card', 'switch-autostart', 'switch-autostart-admin', 'settings-hotkeys-card', 'settings-debug-log-card', 'switch-debug-logging', 'debug-log-level-select', 'btn-export-diag', 'btn-open-log-dir']) {
+    for (const tid of ['settings-startup-card', 'switch-autostart', 'switch-autostart-admin', 'settings-hotkeys-card', 'settings-debug-log-card', 'switch-debug-logging', 'debug-log-level-select', 'btn-export-diag', 'btn-open-log-dir', 'settings-app-version']) {
       if (!document.querySelector(`[data-testid="${tid}"]`)) {
         errors.push(`设置常规页缺少核心控件 [data-testid="${tid}"]`);
       }
