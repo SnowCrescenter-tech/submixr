@@ -4,7 +4,7 @@
     一键将仓库文档与宣传官网中的 GitHub 占位仓库标识同步为真实仓库。
 .DESCRIPTION
     在将 Submixr 推送至 GitHub 正式仓库前，运行本脚本可自动更新
-    README.md、README.en.md 与 apps\website\src\config\site.ts 中的
+    README.md、README.en.md 与可选的 private\website\src\config\site.ts 中的
     owner/repo 标识，使动态 Shields.io 徽章、Releases 下载链接、
     Star History 图表与官网跳转按钮全部指向真实仓库。
 .EXAMPLE
@@ -29,7 +29,7 @@ $repoRoot = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $targets = @(
     (Join-Path $repoRoot 'README.md'),
     (Join-Path $repoRoot 'README.en.md'),
-    (Join-Path $repoRoot 'apps\website\src\config\site.ts')
+    (Join-Path $repoRoot 'private\website\src\config\site.ts')
 )
 
 $updatedCount = 0

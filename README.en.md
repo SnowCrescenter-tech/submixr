@@ -24,8 +24,7 @@
 
 <p>
   <strong>A modern per-app multi-device audio splitter and mixer for Windows 10/11.</strong><br/>
-  Powered by Rust + WASAPI + Tauri v2, streaming any app simultaneously to speakers, headphones, and virtual endpoints.<br/>
-  Promotional website source lives in <a href="apps/website/"><code>apps/website/</code></a> (bilingual CN/EN, dual-theme, GSAP scroll theater).
+  Powered by Rust + WASAPI + Tauri v2, streaming any app simultaneously to speakers, headphones, and virtual endpoints.
 </p>
 
 </div>
@@ -135,10 +134,9 @@ cd Submixr
 # 2. Run the full 6-step CI gate (Rust tests, Vite build, cargo-deny, script hygiene)
 pwsh -File scripts\ci.ps1
 
-# 3. Preview the bilingual GSAP promotional website (under apps\website\)
-cd apps\website
+# 3. Install desktop frontend dependencies before local Tauri dev/build
+Set-Location apps\desktop
 npm install
-npm run dev
 ```
 
 Explore more engineering documentation:

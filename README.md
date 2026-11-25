@@ -24,8 +24,7 @@
 
 <p>
   <strong>面向 Windows 10/11 的下一代零学习成本应用级多设备音频分流与混音桌面软件。</strong><br/>
-  由 Rust + WASAPI + Tauri v2 驱动，让单款应用或全局音频同时同步至多副耳机、音箱与虚拟声卡。<br/>
-  宣传官网源码位于 <a href="apps/website/"><code>apps/website/</code></a>（支持中英双语、陶瓷白/黑曜石双色与 GSAP 滚轮动画）。
+  由 Rust + WASAPI + Tauri v2 驱动，让单款应用或全局音频同时同步至多副耳机、音箱与虚拟声卡。
 </p>
 
 </div>
@@ -135,10 +134,9 @@ cd Submixr
 # 2. 运行全量 6 项 CI 门禁（Rust 测试、Vite 构建、cargo-deny 许可审计、脚本规范校验）
 pwsh -File scripts\ci.ps1
 
-# 3. 预览多语双色宣传官网（位于 apps\website\）
-cd apps\website
+# 3. 构建本地桌面端调试/安装包（详见 docs\CI与构建指南.md）
+Set-Location apps\desktop
 npm install
-npm run dev
 ```
 
 更多工程与协议细节请参阅：

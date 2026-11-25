@@ -9,8 +9,6 @@
 /apps/desktop/dist-ci/
 /apps/desktop/dist_probe/
 /apps/desktop/node_modules/
-/apps/website/node_modules/
-/apps/website/dist/
 
 # ---- 本地工具与私有隔离目录 ----
 /.agents/
