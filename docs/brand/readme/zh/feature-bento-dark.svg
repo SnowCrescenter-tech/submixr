@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 440" fill="none">
+  <defs>
+    <linearGradient id="smx-fb-zh-d-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D1017"/>
+      <stop offset="100%" stop-color="#121620"/>
+    </linearGradient>
+    <filter id="smx-fb-zh-d-sh" x="-10%" y="-15%" width="120%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.42"/>
+    </filter>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1119" height="439" rx="26" fill="url(#smx-fb-zh-d-bg)" stroke="#2D3446" stroke-width="1"/>
+
+  <g transform="translate(28, 28)" filter="url(#smx-fb-zh-d-sh)">
+    <rect width="520" height="184" rx="22" fill="#1B202C" stroke="#2D3446" stroke-width="1.2"/>
+    <rect x="24" y="26" width="136" height="132" rx="18" fill="#222836" stroke="#2D3446" stroke-width="1"/>
+    <rect x="40" y="46" width="104" height="22" rx="8" fill="#1B202C" stroke="#2D3446"/>
+    <rect x="48" y="53" width="48" height="8" rx="4" fill="#3B9BFF"/>
+    <rect x="112" y="50" width="24" height="14" rx="7" fill="#0A84FF"/>
+    <circle cx="129" cy="57" r="5" fill="#FFFFFF"/>
+
+    <rect x="40" y="80" width="104" height="22" rx="8" fill="#1B202C" stroke="#2D3446"/>
+    <rect x="48" y="87" width="60" height="8" rx="4" fill="#6E6CF5"/>
+    <rect x="112" y="84" width="24" height="14" rx="7" fill="#0A84FF"/>
+    <circle cx="129" cy="91" r="5" fill="#FFFFFF"/>
+
+    <rect x="40" y="114" width="104" height="22" rx="8" fill="#1B202C" stroke="#2D3446"/>
+    <rect x="48" y="121" width="36" height="8" rx="4" fill="#2B3244"/>
+    <rect x="112" y="118" width="24" height="14" rx="7" fill="#2B3244"/>
+    <circle cx="119" cy="125" r="5" fill="#FFFFFF"/>
+
+    <text x="184" y="54" fill="#5EB8FF" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" letter-spacing="0.6">01 · 多设备矩阵输出</text>
+    <text x="184" y="85" fill="#F5F5F7" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="21" font-weight="700">单音源多设备并行分流</text>
+    <text x="184" y="117" fill="#D0D2DC" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="500">按应用勾选任意物理或虚拟输出组合，</text>
+    <text x="184" y="141" fill="#D0D2DC" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="500">每路支持独立推子增益与毫秒级延迟对齐。</text>
+  </g>
+
+  <g transform="translate(572, 28)" filter="url(#smx-fb-zh-d-sh)">
+    <rect width="520" height="184" rx="22" fill="#1B202C" stroke="#2D3446" stroke-width="1.2"/>
+    <rect x="24" y="26" width="136" height="132" rx="18" fill="#222836" stroke="#2D3446" stroke-width="1"/>
+    <rect x="40" y="44" width="104" height="44" rx="12" fill="#1B202C" stroke="#2A68B8"/>
+    <circle cx="62" cy="66" r="12" fill="rgba(255,69,58,0.18)"/>
+    <path d="M 56,66 L 61,62 V 70 Z M 65,62 L 69,70 M 69,62 L 65,70" stroke="#FF453A" stroke-width="1.8" stroke-linecap="round"/>
+    <rect x="82" y="58" width="48" height="6" rx="3" fill="#F5F5F7" fill-opacity="0.75"/>
+    <rect x="82" y="70" width="34" height="5" rx="2.5" fill="#34C759"/>
+
+    <rect x="40" y="102" width="104" height="38" rx="10" fill="#1B202C" stroke="#2D3446"/>
+    <path d="M 58,112 L 67,115 V 122 C 67,127 63,130 58,132 C 53,130 49,127 49,122 V 115 Z" fill="rgba(10,132,255,0.18)" stroke="#5EB8FF" stroke-width="1.6"/>
+    <rect x="76" y="118" width="54" height="6" rx="3" fill="#737888"/>
+
+    <text x="184" y="54" fill="#45D469" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" letter-spacing="0.6">02 · 会话持久检测</text>
+    <text x="184" y="85" fill="#F5F5F7" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="21" font-weight="700">静音及后台应用持久可控</text>
+    <text x="184" y="117" fill="#D0D2DC" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="500">应用静音或暂停后会话依旧驻留可调；</text>
+    <text x="184" y="141" fill="#D0D2DC" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="500">自动屏蔽 Submixr 自身进程，严防自激回环。</text>
+  </g>
+
+  <g transform="translate(28, 228)" filter="url(#smx-fb-zh-d-sh)">
+    <rect width="520" height="184" rx="22" fill="#1B202C" stroke="#2D3446" stroke-width="1.2"/>
+    <rect x="24" y="26" width="136" height="132" rx="18" fill="#222836" stroke="#2D3446" stroke-width="1"/>
+    <line x1="38" y1="104" x2="146" y2="104" stroke="#3D4760" stroke-width="1" stroke-dasharray="3 3"/>
+    <rect x="44" y="64" width="6" height="68" rx="3" fill="#2B3244"/>
+    <rect x="64" y="64" width="6" height="68" rx="3" fill="#2B3244"/>
+    <rect x="84" y="64" width="6" height="68" rx="3" fill="#2B3244"/>
+    <rect x="104" y="64" width="6" height="68" rx="3" fill="#2B3244"/>
+    <rect x="124" y="64" width="6" height="68" rx="3" fill="#2B3244"/>
+    <path d="M 47,114 C 57,114 58,82 67,82 C 77,82 77,94 87,94 C 97,94 98,74 107,74 C 117,74 117,108 127,108" stroke="#3B9BFF" stroke-width="3" stroke-linecap="round"/>
+    <circle cx="67" cy="82" r="4.5" fill="#FFFFFF" stroke="#3B9BFF" stroke-width="2"/>
+    <circle cx="107" cy="74" r="4.5" fill="#FFFFFF" stroke="#3B9BFF" stroke-width="2"/>
+
+    <text x="184" y="54" fill="#6E6CF5" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" letter-spacing="0.6">03 · 参量均衡与降噪</text>
+    <text x="184" y="85" fill="#F5F5F7" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="21" font-weight="700">10 段参量 EQ 与实时 AI 降噪</text>
+    <text x="184" y="117" fill="#D0D2DC" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="500">内置 31Hz–16kHz 10 段参量均衡器与配方，</text>
+    <text x="184" y="141" fill="#D0D2DC" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="500">结合 nnnoiseless 神经网络与 VAD 门控压制底噪。</text>
+  </g>
+
+  <g transform="translate(572, 228)" filter="url(#smx-fb-zh-d-sh)">
+    <rect width="520" height="184" rx="22" fill="#1B202C" stroke="#2D3446" stroke-width="1.2"/>
+    <rect x="24" y="26" width="136" height="132" rx="18" fill="#222836" stroke="#2D3446" stroke-width="1"/>
+    <path d="M 114,76 A 26,26 0 0 0 70,74 L 64,80" stroke="#FF9F0A" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M 64,68 V 80 H 76" stroke="#FF9F0A" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 70,108 A 26,26 0 0 0 114,110 L 120,104" stroke="#34C759" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M 120,116 V 104 H 108" stroke="#34C759" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="92" cy="92" r="10" fill="rgba(10,132,255,0.18)"/>
+    <circle cx="92" cy="92" r="4.5" fill="#34C759"/>
+
+    <text x="184" y="54" fill="#FFB340" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" letter-spacing="0.6">04 · 热插拔与原生质感</text>
+    <text x="184" y="85" fill="#F5F5F7" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="21" font-weight="700">断连自动流转与无感自愈</text>
+    <text x="184" y="117" fill="#D0D2DC" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="500">耳机或 USB DAC 断连即切回在线通道，重连</text>
+    <text x="184" y="141" fill="#D0D2DC" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="500">无感恢复；纯实底硬件圆角窗口告别渲染伪影。</text>
+  </g>
+</svg>

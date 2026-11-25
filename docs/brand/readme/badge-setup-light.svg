@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="229" height="30" viewBox="0 0 229 30" fill="none">
-  <rect x="0.5" y="0.5" width="228" height="29" rx="9" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1"/>
-  <path d="M 9,1 H 87 V 29 H 9 C 4.5,29 1,25.5 1,21 V 9 C 1,4.5 4.5,1 9,1 Z" fill="#F1F5FA"/>
-  <line x1="87" y1="1" x2="87" y2="29" stroke="#DCE3EE" stroke-width="1"/>
-  <circle cx="14" cy="15" r="3.5" fill="#34C759"/>
-  <text x="55.5" y="19.5" text-anchor="middle" fill="#43434A" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">安装向导</text>
-  <text x="158" y="19.5" text-anchor="middle" fill="#187A32" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif" font-size="12.5" font-weight="650">3.83 MB 现代封装</text>
-</svg>
