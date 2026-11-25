@@ -466,10 +466,15 @@ Submixr 本体：GPL-3.0
 "@ | ForEach-Object { Write-Utf8BomFile -Path (Join-Path $Stage 'README.txt') -Content $_ }
 Write-Ok 'README.txt'
 
-# 3.5 第三方声明（从 M7-A 的许可证扫描生成）
+# 3.5 第三方声明（优先使用仓库根权威 THIRD_PARTY_NOTICES.md，其次回退 M7-A 扫描结果）
+$rootNotices = Join-Path $RepoRoot 'THIRD_PARTY_NOTICES.md'
 $licensesCsv = Join-Path $OutDir 'm7a\licenses.csv'
 $noticesPath = Join-Path $Stage 'THIRD_PARTY_NOTICES.md'
-if (Test-Path $licensesCsv) {
+if (Test-Path -LiteralPath $rootNotices) {
+    $noticesText = [System.IO.File]::ReadAllText($rootNotices, [System.Text.UTF8Encoding]::new($false))
+    Write-Utf8BomFile -Path $noticesPath -Content $noticesText
+    Write-Ok 'THIRD_PARTY_NOTICES.md（来自仓库根完整第三方声明）'
+} elseif (Test-Path -LiteralPath $licensesCsv) {
     $rows = Import-Csv $licensesCsv
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.AppendLine('# 第三方组件声明')
@@ -503,15 +508,14 @@ if (Test-Path $licensesCsv) {
     @"
 # 第三方组件声明
 
-（未找到 M7-A 的许可证扫描结果 out\m7a\licenses.csv，本文件为占位）
+（未找到仓库根 THIRD_PARTY_NOTICES.md 或 M7-A 许可证扫描结果 out\m7a\licenses.csv，本文件为占位）
 
 关键组件：
 - usbip-win2 0.9.8.1 — BSD-2-Clause（虚拟 USB 设备驱动）
 - Virtual Cables 0.5.13 — BSD-2-Clause（参考实现）
 - Tauri 2.11 — MIT OR Apache-2.0
-- 完整清单请运行 M7-A 的 license_scan.ps1 生成
 "@ | ForEach-Object { Write-Utf8BomFile -Path $noticesPath -Content $_ }
-    Write-Warn2 'THIRD_PARTY_NOTICES.md 为占位版本（缺 licenses.csv）'
+    Write-Warn2 'THIRD_PARTY_NOTICES.md 为占位版本（缺仓库根声明与 licenses.csv）'
 }
 
 # 3.6 LICENSE
