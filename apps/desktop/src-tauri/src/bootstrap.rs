@@ -232,7 +232,7 @@ fn init_rule_runtime(
 }
 
 fn log_boot_banner(cfg: &app_settings::AppSettings) {
-    let frame = window::current_frame_info(window::BackdropKind::Mica);
+    let frame = window::current_frame_info(window::BackdropKind::None);
     let exe_s = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "<unknown>".into());
@@ -259,12 +259,12 @@ fn init_windows(app: &tauri::App, wm: &Arc<window::WindowManager>) {
         window::lock_resizable(&w);
         window::install_frameless_chrome_guard(&w, window::WindowRole::Popover);
         window::install_animation(&w, wm);
-        let _ = window::apply_window_backdrop(&w, window::BackdropKind::Acrylic, initial_is_dark);
+        let _ = window::apply_window_backdrop(&w, window::BackdropKind::None, initial_is_dark);
     }
     if let Some(w) = app.get_webview_window("workspace") {
         window::install_frameless_chrome_guard(&w, window::WindowRole::Workspace);
         window::install_workspace_animation(&w, wm);
-        let _ = window::apply_window_backdrop(&w, window::BackdropKind::Mica, initial_is_dark);
+        let _ = window::apply_window_backdrop(&w, window::BackdropKind::None, initial_is_dark);
     }
 }
 
@@ -536,6 +536,7 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         routing::set_app_target_delay,
         routing::reset_app_route,
         routing::clear_all_custom_routes,
+        settings_ops::get_app_version,
         settings_ops::get_app_settings,
         settings_ops::set_apps_view_mode,
         settings_ops::set_engine_settings,

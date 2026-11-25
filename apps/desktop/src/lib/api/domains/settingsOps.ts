@@ -30,6 +30,7 @@ export const settingsOpsApi = {
     message: string,
   ) => invoke<void>("append_frontend_log", { level, module, message }),
 
+  getAppVersion: () => invoke<string>("get_app_version"),
   getAppSettings: () => invoke<AppSettings>("get_app_settings"),
   setAppsViewMode: (mode: "list" | "grid") => invoke<AppSettings>("set_apps_view_mode", { mode }),
   setEngineSettings: (bufferProfile: "low" | "balanced" | "stable", virtualCableCount: number) =>

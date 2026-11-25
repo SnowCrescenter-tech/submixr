@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     脚本卫生检查：PowerShell 脚本的 UTF-8 BOM 与编码一致性。
@@ -249,6 +249,54 @@ foreach ($nsi in $nsiFiles) {
 }
 
 # ---------------------------------------------------------------------------
+# 规则 4：四处版本清单必须满足 X.Y.Z 格式且完全一致（VERSION-SYNC）
+# ---------------------------------------------------------------------------
+$versionTargets = @(
+    @{ Rel = 'Cargo.toml'; Kind = 'toml'; Section = 'workspace.package' },
+    @{ Rel = 'apps\desktop\src-tauri\Cargo.toml'; Kind = 'toml'; Section = 'package' },
+    @{ Rel = 'apps\desktop\src-tauri\tauri.conf.json'; Kind = 'json'; Section = '' },
+    @{ Rel = 'apps\desktop\package.json'; Kind = 'json'; Section = '' }
+)
+$foundVersions = [ordered]@{}
+foreach ($vt in $versionTargets) {
+    $full = Join-Path $RepoRoot $vt.Rel
+    if (-not (Test-Path $full)) {
+        $foundVersions[$vt.Rel] = $null
+        continue
+    }
+    $raw = Read-TextNoBom -Path $full
+    if ($vt.Kind -eq 'toml') {
+        $escSec = [regex]::Escape($vt.Section)
+        $m = [regex]::Match($raw, "(?ms)^\s*\[$escSec\][^\[]*?^\s*version\s*=\s*""([^""]+)""")
+        $foundVersions[$vt.Rel] = if ($m.Success) { $m.Groups[1].Value } else { $null }
+    } else {
+        $m = [regex]::Match($raw, '(?m)^\s*"version"\s*:\s*"([^"]+)"')
+        $foundVersions[$vt.Rel] = if ($m.Success) { $m.Groups[1].Value } else { $null }
+    }
+}
+
+$expectedVer = $foundVersions['Cargo.toml']
+$verMismatch = $false
+foreach ($kv in $foundVersions.GetEnumerator()) {
+    if (-not $kv.Value -or ($kv.Value -notmatch '^\d+\.\d+\.\d+$') -or ($kv.Value -ne $expectedVer)) {
+        $verMismatch = $true
+        break
+    }
+}
+if ($verMismatch) {
+    $summaryStr = ($foundVersions.GetEnumerator() | ForEach-Object {
+        "{0}={1}" -f $_.Key, $(if ($_.Value) { $_.Value } else { '<缺失>' })
+    }) -join '; '
+    $problems.Add([pscustomobject]@{
+        Severity = 'FAIL'
+        Path     = 'Cargo.toml / tauri.conf.json / package.json'
+        Rule     = 'VERSION-SYNC'
+        Detail   = "源码版本清单不一致或非三段数字 X.Y.Z：$summaryStr"
+        Fix      = '运行 pwsh -File scripts/bump-version.ps1 -Version <X.Y.Z> 统一同步。'
+    })
+}
+
+# ---------------------------------------------------------------------------
 # 输出
 # ---------------------------------------------------------------------------
 Write-Host ''
@@ -256,7 +304,7 @@ Write-Host '=== 脚本卫生检查 ===' -ForegroundColor Cyan
 Write-Host ("检查 .ps1 文件：{0} 个｜.nsi 文件：{1} 个" -f $checked, $nsiFiles.Count)
 
 if ($problems.Count -eq 0) {
-    Write-Host '✅ 全部通过（installer/ 有 BOM；scripts/ 有版本声明或 BOM；NSIS 无 StrCmp 误用）' -ForegroundColor Green
+    Write-Host "[OK] 全部通过（installer/ 有 BOM；scripts/ 有版本声明或 BOM；NSIS 无 StrCmp 误用；版本清单一致：$expectedVer）" -ForegroundColor Green
     exit 0
 }
 

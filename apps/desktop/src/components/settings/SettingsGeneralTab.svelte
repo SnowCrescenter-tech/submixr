@@ -2,6 +2,7 @@
   /**
    * 设置中心 · 常规选项卡（启动与权限、全局快捷键、调试日志、重置与清理）。
    */
+  import { onMount } from "svelte";
   import { api } from "../../lib/api";
   import type { AppSettings, DebugLogInfo, DebugLogLevel, HotkeyStatus, StartupStatus } from "../../lib/api";
   import { formatBytes } from "../../lib/utils/format";
@@ -50,6 +51,16 @@
   let hotkeyError = $state<string | null>(null);
   let logBusy = $state(false);
   let confirmClearAll = $state(false);
+  let appVersion = $state<string>("");
+
+  onMount(() => {
+    void api
+      .getAppVersion()
+      .then((v) => {
+        appVersion = v;
+      })
+      .catch(() => {});
+  });
 
   const DEBUG_LEVELS: Array<{ id: DebugLogLevel; label: string }> = [
     { id: "error", label: "ERROR" },
@@ -500,6 +511,15 @@
           </button>
         </div>
       {/if}
+    </div>
+
+    <div class="flex items-center justify-between gap-2 pt-1">
+      <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
+        当前版本
+      </span>
+      <span class="chip chip-neutral tnum" data-testid="settings-app-version">
+        {appVersion ? `v${appVersion}` : "读取中"}
+      </span>
     </div>
   </section>
 </div>

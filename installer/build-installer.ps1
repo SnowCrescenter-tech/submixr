@@ -22,7 +22,7 @@ param(
     [switch]$SkipBuild,
     [switch]$SkipFrontend,
     [string]$NSISPath = '',
-    [string]$Version = '0.1.0'
+    [string]$Version = ''
 )
 
 Set-StrictMode -Version Latest
@@ -40,6 +40,65 @@ function Write-Step { param([string]$Message) Write-Host "`n>>> $Message" -Foreg
 function Write-Ok { param([string]$Message) Write-Host "    OK  $Message" -ForegroundColor Green }
 function Write-Warn2 { param([string]$Message) Write-Host "    !!  $Message" -ForegroundColor Yellow }
 function Write-Fail { param([string]$Message) Write-Host "    XX  $Message" -ForegroundColor Red }
+
+# ─────────────────── 版本单一事实来源与一致性校验 ───────────────────
+function Get-TomlSectionVersion {
+    param([string]$Path, [string]$SectionName)
+    $text = [System.IO.File]::ReadAllText($Path, [System.Text.UTF8Encoding]::new($false))
+    $escaped = [regex]::Escape($SectionName)
+    $m = [regex]::Match($text, "(?ms)^\s*\[$escaped\][^\[]*?^\s*version\s*=\s*""([^""]+)""")
+    if (-not $m.Success) { return $null }
+    return $m.Groups[1].Value
+}
+
+function Get-JsonTopVersion {
+    param([string]$Path)
+    $text = [System.IO.File]::ReadAllText($Path, [System.Text.UTF8Encoding]::new($false))
+    $m = [regex]::Match($text, '(?m)^\s*"version"\s*:\s*"([^"]+)"')
+    if (-not $m.Success) { return $null }
+    return $m.Groups[1].Value
+}
+
+Write-Step '读取并校验版本清单（单一真源：根 Cargo.toml）'
+$RootCargoVer = Get-TomlSectionVersion -Path (Join-Path $RepoRoot 'Cargo.toml') -SectionName 'workspace.package'
+$DesktopCargoVer = Get-TomlSectionVersion -Path (Join-Path $SrcTauri 'Cargo.toml') -SectionName 'package'
+$TauriConfVer = Get-JsonTopVersion -Path (Join-Path $SrcTauri 'tauri.conf.json')
+$PackageJsonVer = Get-JsonTopVersion -Path (Join-Path $DesktopDir 'package.json')
+
+$ManifestMap = [ordered]@{
+    'Cargo.toml' = $RootCargoVer
+    'apps\desktop\src-tauri\Cargo.toml' = $DesktopCargoVer
+    'apps\desktop\src-tauri\tauri.conf.json' = $TauriConfVer
+    'apps\desktop\package.json' = $PackageJsonVer
+}
+
+$VerInvalid = $false
+foreach ($kv in $ManifestMap.GetEnumerator()) {
+    if (-not $kv.Value -or ($kv.Value -notmatch '^\d+\.\d+\.\d+$') -or ($kv.Value -ne $RootCargoVer)) {
+        $VerInvalid = $true
+    }
+}
+if ($VerInvalid) {
+    Write-Fail '源码版本清单不一致或格式不合法（必须同为 X.Y.Z 三段数字）：'
+    foreach ($kv in $ManifestMap.GetEnumerator()) {
+        Write-Fail ("  {0,-40} = {1}" -f $kv.Key, $(if ($kv.Value) { $kv.Value } else { '<缺失>' }))
+    }
+    Write-Fail '请先运行：pwsh -File scripts\bump-version.ps1 -Version <X.Y.Z>'
+    exit 1
+}
+
+if (-not [string]::IsNullOrWhiteSpace($Version)) {
+    $Version = $Version.Trim()
+    if ($Version -ne $RootCargoVer) {
+        Write-Fail "显式传入 -Version '$Version' 与源码清单版本 '$RootCargoVer' 不一致，禁止打出版本分裂的安装包。"
+        Write-Fail '如需升版请先运行：pwsh -File scripts\bump-version.ps1 -Version <X.Y.Z>'
+        exit 1
+    }
+} else {
+    $Version = $RootCargoVer
+}
+
+Write-Ok "版本号校验通过：$Version（四处清单一致）"
 
 # ─────────────────── 写文本文件（编码必须确定）───────────────────
 #

@@ -24,9 +24,15 @@
     <div class="min-w-0 flex-1">
       <div class="flex flex-wrap items-center gap-2.5">
         <h1 class="wiz-hero-title">安装 Submixr</h1>
-        <span class="chip chip-neutral tnum">v{ctx.version}</span>
+        {#if ctx.version}
+          <span class="chip chip-neutral tnum">v{ctx.version}</span>
+        {/if}
         {#if ctx.existing_version}
-          <span class="chip chip-accent">升级自 v{ctx.existing_version}</span>
+          {#if ctx.version && ctx.existing_version === ctx.version}
+            <span class="chip chip-neutral">已安装同版本（覆盖修复）</span>
+          {:else}
+            <span class="chip chip-accent">升级自 v{ctx.existing_version}</span>
+          {/if}
         {/if}
       </div>
       <p class="mt-2 text-[length:var(--text-base)]" style:color="var(--text-secondary)">

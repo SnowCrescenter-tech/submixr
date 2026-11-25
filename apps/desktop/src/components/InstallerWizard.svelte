@@ -42,7 +42,7 @@
 
   let ctx = $state<InstallerContext>({
     mode: "install",
-    version: "0.1.0",
+    version: "",
     default_install_dir: "C:\\Program Files\\Submixr",
     existing_install_dir: null,
     existing_version: null,

@@ -17,6 +17,12 @@ use crate::{
     system_startup,
 };
 
+/// 读取当前编译期嵌入的应用版本号（来自 `Cargo.toml`）。
+#[tauri::command]
+pub fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
 /// 读取持久化应用全局设置。
 #[tauri::command]
 pub fn get_app_settings(state: tauri::State<'_, Arc<AppState>>) -> app_settings::AppSettings {

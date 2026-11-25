@@ -20,7 +20,7 @@ SetCompressor /SOLID lzma
 ManifestDPIAware true
 
 !ifndef VERSION
-    !define VERSION "0.1.0"
+    !error "必须通过 /DVERSION=X.Y.Z 传入版本号，请通过 installer\build-installer.ps1 构建"
 !endif
 !ifndef ARCH
     !define ARCH "x64"

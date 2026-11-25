@@ -1,6 +1,6 @@
 {
   "productName": "Submixr",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "identifier": "app.submixr.desktop",
   "build": { "frontendDist": "../dist" },
   "app": {
@@ -13,7 +13,7 @@
         "visible": false, "decorations": false,
         "shadow": false, "minimizable": false, "maximizable": false,
         "alwaysOnTop": true, "skipTaskbar": true,
-        "resizable": false, "transparent": true,
+        "resizable": false, "transparent": false,
         "url": "index.html?view=popover"
       },
       {
@@ -24,7 +24,7 @@
         "visible": false, "decorations": false,
         "shadow": false, "maximizable": false,
         "alwaysOnTop": false, "skipTaskbar": false,
-        "resizable": true, "transparent": true,
+        "resizable": true, "transparent": false,
         "url": "index.html?view=workspace"
       }
     ]
