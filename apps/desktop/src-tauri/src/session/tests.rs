@@ -119,6 +119,51 @@ fn snapshot_default_has_zero_meters() {
 }
 
 #[test]
+fn self_process_filter_catches_pid_and_exe_names() {
+    use crate::platform::process::is_self_process;
+
+    assert!(is_self_process(1234, Some("anything.exe"), 1234, Some("submixr-desktop.exe")));
+    assert!(is_self_process(5678, Some("submixr-desktop.exe"), 1234, None));
+    assert!(is_self_process(5678, Some("  Submixr-Desktop.EXE "), 1234, None));
+    assert!(is_self_process(5678, Some("submixr.exe"), 1234, None));
+    assert!(is_self_process(5678, Some("custom-bin.exe"), 1234, Some("custom-bin.exe")));
+    assert!(!is_self_process(5678, Some("cloudmusic.exe"), 1234, Some("submixr-desktop.exe")));
+    assert!(!is_self_process(0, None, 1234, Some("submixr-desktop.exe")));
+}
+
+#[test]
+fn session_state_rank_and_active_count_exclude_inactive() {
+    assert!(SessionState::Active.sort_rank() < SessionState::GracePeriod.sort_rank());
+    assert!(SessionState::GracePeriod.sort_rank() < SessionState::Inactive.sort_rank());
+    assert!(SessionState::Inactive.sort_rank() < SessionState::Expired.sort_rank());
+
+    let mk = |exe: &str, state: SessionState| AggregatedApp {
+        exe_name: exe.into(),
+        exe_path: None,
+        exe_readable: true,
+        primary_hash: 1,
+        pid: 100,
+        pids: vec![100],
+        volume: 0.8,
+        muted: state == SessionState::Inactive,
+        session_count: 1,
+        state,
+        child_hashes: vec![1],
+        child_volumes: vec![0.8],
+        peak: 0.0,
+    };
+    let snap = SessionSnapshot {
+        apps: vec![
+            mk("spotify.exe", SessionState::Active),
+            mk("discord.exe", SessionState::GracePeriod),
+            mk("cloudmusic.exe", SessionState::Inactive),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(snap.active_count(), 1, "active_count 只统计正在发声的 Active 会话");
+}
+
+#[test]
 fn meter_sample_is_send_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<MeterSample>();

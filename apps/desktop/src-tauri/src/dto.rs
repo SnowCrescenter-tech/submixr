@@ -115,6 +115,10 @@ pub struct AppRow {
     pub routed_endpoint_id: Option<String>,
     /// 是否 Active
     pub active: bool,
+    /// 是否已存在真实 WASAPI 会话（`false` 表示后台已选输出设备待机中，待发声后开放音量调节）
+    pub has_session: bool,
+    /// 会话状态标识：`"active"` | `"inactive"` | `"standby"`
+    pub session_state: String,
     /// 端点级会话音量 0.0–1.0（总输入音量）
     pub session_volume: f32,
     /// 端点级静音

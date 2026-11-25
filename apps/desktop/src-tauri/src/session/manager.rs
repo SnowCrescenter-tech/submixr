@@ -7,9 +7,11 @@ use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{eCapture, eRender, ISimpleAudioVolume};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
+use crate::platform::process::is_current_app_process;
+
 use super::dto::{AggregatedApp, MeterSample, SessionState, INACTIVE_GRACE, RAMP_MS};
 use super::smoother::{PeakSmoothers, PEAK_DECAY};
-use super::wasapi_enum::{activate_endpoint_meter, enumerate_sessions};
+use super::wasapi_enum::{activate_endpoint_meter, enumerate_sessions, RawSessionState};
 
 /// 活动会话实体（仅存在于专属 COM 线程）。
 pub(super) struct LiveSession {
@@ -78,17 +80,28 @@ impl LiveSession {
 
     fn set_mute_ramped(&self, mute: bool) {
         if mute {
-            self.set_volume_ramped(0.0);
-            // SAFETY: 渐降静音后写入静音状态标志。
+            let restore_vol = self.current_volume();
+            if restore_vol > 0.001 {
+                self.set_volume_ramped(0.0);
+            }
+            // SAFETY: 渐降静音后写入静音状态标志，并写回原音量以便取消静音时恢复真实响度。
             unsafe {
                 let _ = self.volume.SetMute(true, std::ptr::null());
+                if restore_vol > 0.001 {
+                    let _ = self
+                        .volume
+                        .SetMasterVolume(restore_vol.clamp(0.0, 1.0), std::ptr::null());
+                }
             }
         } else {
-            // SAFETY: 取消静音标记后再斜坡拉回。
+            let current = self.current_volume();
+            let target_vol = if current <= 0.001 { 1.0 } else { current };
+            // SAFETY: 先归零并解除静音标记，随后斜坡恢复原音量。
             unsafe {
+                let _ = self.volume.SetMasterVolume(0.0, std::ptr::null());
                 let _ = self.volume.SetMute(false, std::ptr::null());
             }
-            self.set_volume_ramped(1.0);
+            self.set_volume_ramped(target_vol);
         }
     }
 
@@ -155,15 +168,14 @@ impl SessionManager {
                 .find(|s| s.session_id == r.session_id)
                 .and_then(|s| s.last_active);
 
-            let (state, last_active) = if r.is_active {
-                (SessionState::Active, Some(now))
-            } else {
-                match prev_active {
+            let (state, last_active) = match r.raw_state {
+                RawSessionState::Active => (SessionState::Active, Some(now)),
+                RawSessionState::Inactive => match prev_active {
                     Some(t) if now.duration_since(t) <= INACTIVE_GRACE => {
                         (SessionState::GracePeriod, Some(t))
                     }
-                    _ => (SessionState::Expired, prev_active),
-                }
+                    _ => (SessionState::Inactive, prev_active),
+                },
             };
 
             live.push(LiveSession {
@@ -252,7 +264,9 @@ impl SessionManager {
     fn rebuild_aggregate(&mut self) {
         let mut map: HashMap<String, Vec<&LiveSession>> = HashMap::new();
         for s in &self.live {
-            if s.state == SessionState::Expired {
+            if s.state == SessionState::Expired
+                || is_current_app_process(s.pid, s.exe_name.as_deref())
+            {
                 continue;
             }
             let key = s
@@ -268,12 +282,16 @@ impl SessionManager {
                 let primary = group
                     .iter()
                     .find(|s| s.state == SessionState::Active)
+                    .or_else(|| group.iter().find(|s| s.state == SessionState::GracePeriod))
+                    .or_else(|| group.iter().find(|s| s.current_mute()))
                     .copied()
                     .unwrap_or(group[0]);
                 let state = if group.iter().any(|s| s.state == SessionState::Active) {
                     SessionState::Active
-                } else {
+                } else if group.iter().any(|s| s.state == SessionState::GracePeriod) {
                     SessionState::GracePeriod
+                } else {
+                    SessionState::Inactive
                 };
                 let exe_readable = !exe.starts_with("PID ");
                 let exe_path = group.iter().find_map(|s| s.exe_path.clone());
@@ -302,9 +320,9 @@ impl SessionManager {
             .collect();
 
         rows.sort_by(|a, b| {
-            let rank = |s: SessionState| if s == SessionState::Active { 0 } else { 1 };
-            rank(a.state)
-                .cmp(&rank(b.state))
+            a.state
+                .sort_rank()
+                .cmp(&b.state.sort_rank())
                 .then_with(|| a.exe_name.to_lowercase().cmp(&b.exe_name.to_lowercase()))
         });
 
@@ -315,16 +333,43 @@ impl SessionManager {
         self.aggregated.clone()
     }
 
+    fn collect_target_hashes(&self, hash: u32) -> Vec<u32> {
+        if let Some(row) = self
+            .aggregated
+            .iter()
+            .find(|a| a.primary_hash == hash || a.child_hashes.contains(&hash))
+        {
+            if !row.child_hashes.is_empty() {
+                return row.child_hashes.clone();
+            }
+        }
+        vec![hash]
+    }
+
     pub(super) fn set_volume(&mut self, hash: u32, target: f32) {
-        if let Some(s) = self.live.iter().find(|s| s.hash_id() == hash) {
-            s.set_volume_ramped(target);
+        let hashes = self.collect_target_hashes(hash);
+        let mut touched = false;
+        for s in &self.live {
+            if hashes.contains(&s.hash_id()) {
+                s.set_volume_ramped(target);
+                touched = true;
+            }
+        }
+        if touched {
             self.rebuild_aggregate();
         }
     }
 
     pub(super) fn set_mute(&mut self, hash: u32, mute: bool) {
-        if let Some(s) = self.live.iter().find(|s| s.hash_id() == hash) {
-            s.set_mute_ramped(mute);
+        let hashes = self.collect_target_hashes(hash);
+        let mut touched = false;
+        for s in &self.live {
+            if hashes.contains(&s.hash_id()) {
+                s.set_mute_ramped(mute);
+                touched = true;
+            }
+        }
+        if touched {
             self.rebuild_aggregate();
         }
     }

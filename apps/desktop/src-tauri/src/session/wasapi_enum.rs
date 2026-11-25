@@ -1,19 +1,31 @@
 //! WASAPI 音频会话与物理端点电平表枚举。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use windows::core::{Interface, PCWSTR};
+use windows::Win32::Foundation::S_OK;
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, AudioSessionStateActive, EDataFlow, IAudioSessionControl2,
-    IAudioSessionEnumerator, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
-    ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    eConsole, eRender, AudioSessionStateActive, AudioSessionStateExpired,
+    AudioSessionStateInactive, EDataFlow, IAudioSessionControl2, IAudioSessionEnumerator,
+    IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+    DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
+use crate::platform::process::{is_current_app_process, running_processes_snapshot};
 use crate::platform::win_str::to_wide;
 
 use super::proc_lookup::{exe_name_from_pid, exe_path_from_pid};
+
+/// WASAPI 返回的原始有效会话态（已过滤 `Expired` 与自身进程）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RawSessionState {
+    /// 正在播放音频流。
+    Active,
+    /// 已注册音频会话但当前处于静音、暂停或等待播放状态。
+    Inactive,
+}
 
 /// 一次全量 WASAPI 枚举产出的原始会话数据。
 pub(super) struct RawSession {
@@ -23,7 +35,7 @@ pub(super) struct RawSession {
     pub(super) exe_path: Option<String>,
     pub(super) volume: ISimpleAudioVolume,
     pub(super) meter: Option<IAudioMeterInformation>,
-    pub(super) is_active: bool,
+    pub(super) raw_state: RawSessionState,
 }
 
 /// 激活指定物理端点（或回退系统默认端点）的电平测量接口。
@@ -101,6 +113,7 @@ pub(super) fn enumerate_sessions() -> Result<Vec<RawSession>, String> {
             devices
         };
 
+        let alive_procs = running_processes_snapshot();
         let mut out: Vec<RawSession> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
 
@@ -116,7 +129,7 @@ pub(super) fn enumerate_sessions() -> Result<Vec<RawSession>, String> {
             };
 
             for i in 0..count {
-                if let Some(s) = read_one_session(&list, i) {
+                if let Some(s) = read_one_session(&list, i, &alive_procs) {
                     if seen.insert(s.session_id.clone()) {
                         out.push(s);
                     }
@@ -140,15 +153,50 @@ unsafe fn take_com_pwstr(res: windows::core::Result<windows::core::PWSTR>) -> Op
 }
 
 /// 从枚举器提取单个会话信息与缓存接口；调用方须确保线程已初始化 COM。
-unsafe fn read_one_session(list: &IAudioSessionEnumerator, index: i32) -> Option<RawSession> {
+unsafe fn read_one_session(
+    list: &IAudioSessionEnumerator,
+    index: i32,
+    alive_procs: &HashMap<u32, String>,
+) -> Option<RawSession> {
     let ctrl = list.GetSession(index).ok()?;
     let ctrl2 = ctrl.cast::<IAudioSessionControl2>().ok()?;
 
     let pid = ctrl2.GetProcessId().unwrap_or(0);
-    let is_active = ctrl2
-        .GetState()
-        .map(|s| s == AudioSessionStateActive)
-        .unwrap_or(false);
+    // 最早阶段排除 Submixr 自身 PID，避免占用冗余 COM 音量/电平句柄
+    if pid != 0 && pid == std::process::id() {
+        return None;
+    }
+
+    let raw_state = match ctrl2.GetState() {
+        Ok(s) if s == AudioSessionStateActive => RawSessionState::Active,
+        Ok(s) if s == AudioSessionStateInactive => RawSessionState::Inactive,
+        Ok(s) if s == AudioSessionStateExpired => return None,
+        _ => return None,
+    };
+
+    // 过滤每个物理端点常驻的休眠态系统提示音会话（PID 0）
+    let is_sys_sounds = ctrl2.IsSystemSoundsSession() == S_OK;
+    if is_sys_sounds && raw_state == RawSessionState::Inactive {
+        return None;
+    }
+
+    // 若非活跃会话的宿主进程已退出，则属于 WASAPI 残留僵尸会话，直接过滤
+    if raw_state == RawSessionState::Inactive && pid > 0 && !alive_procs.contains_key(&pid) {
+        return None;
+    }
+
+    let exe_name = if pid > 0 {
+        alive_procs
+            .get(&pid)
+            .cloned()
+            .or_else(|| exe_name_from_pid(pid))
+    } else {
+        None
+    };
+
+    if is_current_app_process(pid, exe_name.as_deref()) {
+        return None;
+    }
 
     // 必须优先采用实例级别 ID 区分同 exe 的多个独立音频流
     let sid = take_com_pwstr(ctrl2.GetSessionInstanceIdentifier()).unwrap_or_else(|| {
@@ -162,10 +210,10 @@ unsafe fn read_one_session(list: &IAudioSessionEnumerator, index: i32) -> Option
     Some(RawSession {
         session_id: sid,
         pid,
-        exe_name: exe_name_from_pid(pid),
+        exe_name,
         exe_path: exe_path_from_pid(pid),
         volume,
         meter,
-        is_active,
+        raw_state,
     })
 }

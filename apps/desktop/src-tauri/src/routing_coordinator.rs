@@ -14,6 +14,9 @@ use crate::debug_log;
 use crate::driver_status;
 use crate::dto::{AppRow, AppTargetStatusDto, BranchGain, DeviceOption, VirtualAudioStatusDto};
 use crate::matrix_engine;
+use crate::platform::process::{
+    exe_path_for_pid, is_current_app_process, running_processes_snapshot,
+};
 use crate::policy;
 use crate::profiles;
 use crate::runtime_util::lock_unpoison;
@@ -130,6 +133,28 @@ pub fn online_physical_from_eps(
         .collect()
 }
 
+/// 收集当前后台在途进程按小写可执行文件名分组的 `(原始名, 已排序去重 PID 列表)`（已排除 Submixr 自身）。
+fn collect_running_exe_pids() -> HashMap<String, (String, Vec<u32>)> {
+    let mut map: HashMap<String, (String, Vec<u32>)> = HashMap::new();
+    for (pid, name) in running_processes_snapshot() {
+        if pid == 0 || is_current_app_process(pid, Some(&name)) {
+            continue;
+        }
+        let key = app_routing::normalize_exe_key(&name);
+        if key.is_empty() {
+            continue;
+        }
+        let entry = map.entry(key).or_insert_with(|| (name, Vec::new()));
+        if !entry.1.contains(&pid) {
+            entry.1.push(pid);
+        }
+    }
+    for (_, pids) in map.values_mut() {
+        pids.sort_unstable();
+    }
+    map
+}
+
 /// 解析默认物理设备并组装面向前端的 `AppRow` 视图对象。
 pub fn build_app_row(
     state: &Arc<AppState>,
@@ -202,6 +227,12 @@ pub fn build_app_row(
         .collect();
 
     let multi_out = desired_targets.len() >= 2 || effective_targets.len() >= 2;
+    let session_state = if a.state == SessionState::Active {
+        "active"
+    } else {
+        "inactive"
+    }
+    .to_string();
 
     AppRow {
         hash: a.primary_hash,
@@ -214,6 +245,8 @@ pub fn build_app_row(
         pid: a.pid,
         routed_endpoint_id,
         active: a.state == SessionState::Active,
+        has_session: true,
+        session_state,
         session_volume: a.volume,
         session_muted: a.muted,
         multi_out,
@@ -291,16 +324,55 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
 
     {
         let mgr = lock_unpoison(&state.app_routes);
+        let mut route_subjects: Vec<(String, Vec<u32>)> = Vec::new();
+        let mut seen_keys: HashSet<String> = HashSet::new();
+
         for app in &snap.apps {
-            let resolved = mgr.resolve_for(&app.exe_name, &online_phys, default_phys.as_ref());
-            let is_custom = mgr.get(&app.exe_name).is_some();
+            if is_current_app_process(app.pid, Some(&app.exe_name)) {
+                continue;
+            }
+            let key = app_routing::normalize_exe_key(&app.exe_name);
+            if !key.is_empty() {
+                seen_keys.insert(key);
+            }
+            let pids = if !app.pids.is_empty() {
+                app.pids.iter().copied().filter(|&p| p > 0).collect()
+            } else if app.pid > 0 {
+                vec![app.pid]
+            } else {
+                Vec::new()
+            };
+            route_subjects.push((app.exe_name.clone(), pids));
+        }
+
+        let all_routes = mgr.all_routes();
+        if !all_routes.is_empty() {
+            let running_map = collect_running_exe_pids();
+            for route in all_routes {
+                let key = app_routing::normalize_exe_key(&route.exe_name);
+                if key.is_empty()
+                    || is_current_app_process(0, Some(&route.exe_name))
+                    || !seen_keys.insert(key.clone())
+                {
+                    continue;
+                }
+                if let Some((_, pids)) = running_map.get(&key) {
+                    route_subjects.push((route.exe_name, pids.clone()));
+                }
+            }
+        }
+
+        for (exe_name, pids) in route_subjects {
+            let resolved = mgr.resolve_for(&exe_name, &online_phys, default_phys.as_ref());
+            let is_custom = mgr.get(&exe_name).is_some();
+            let first_pid = pids.first().copied().unwrap_or(0);
 
             let mut waiting_virtual_ep = false;
             let target_win_ep: Option<String> = match resolved.mode {
                 app_routing::RouteMode::Default => None,
                 app_routing::RouteMode::Fallback => {
                     if let (Some(c), Some(Some(prev_ep))) =
-                        (resolved.assigned_cable, applied_snap.get(&app.pid))
+                        (resolved.assigned_cable, applied_snap.get(&first_pid))
                     {
                         if cable_ep_map.get(&c) == Some(prev_ep) {
                             if let Some(def) = &default_phys {
@@ -338,7 +410,7 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                                 "route",
                                 format!(
                                     "应用 {} 的虚拟通道 {:02} 尚未在 WASAPI 中出现，暂保留已有进程绑定等待注册完成",
-                                    app.exe_name,
+                                    exe_name,
                                     c + 1
                                 ),
                             );
@@ -351,14 +423,10 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
             };
 
             if !waiting_virtual_ep {
-                if !app.pids.is_empty() {
-                    for &p in &app.pids {
-                        if p > 0 {
-                            desired_policy.push((p, target_win_ep.clone(), is_custom));
-                        }
+                for p in pids {
+                    if p > 0 {
+                        desired_policy.push((p, target_win_ep.clone(), is_custom));
                     }
-                } else if app.pid > 0 {
-                    desired_policy.push((app.pid, target_win_ep, is_custom));
                 }
             }
         }
@@ -423,7 +491,7 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
     }
 }
 
-/// 获取在线物理设备与默认物理设备快照并生成全部应用行视图（不触碰 WASAPI 枚举）。
+/// 获取在线物理设备与默认物理设备快照并生成全部应用行视图（合并 WASAPI 会话与后台已选输出设备待机应用）。
 #[must_use]
 pub fn build_current_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
     let eps = lock_unpoison(&state.device_cache).clone();
@@ -439,20 +507,174 @@ pub fn build_current_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
     let applied = lock_unpoison(&state.last_applied_bindings).clone();
     let mgr = lock_unpoison(&state.app_routes);
 
-    snap.apps
-        .iter()
-        .map(|a| {
-            let bound = applied.get(&a.pid).cloned().flatten();
-            build_app_row(
-                state,
-                a,
-                &mgr,
-                &online_phys,
-                default_phys.as_ref(),
-                bound,
-            )
-        })
-        .collect()
+    let mut rows: Vec<AppRow> = Vec::with_capacity(snap.apps.len());
+    let mut seen_exe: HashSet<String> = HashSet::new();
+
+    for a in &snap.apps {
+        if is_current_app_process(a.pid, Some(&a.exe_name)) {
+            continue;
+        }
+        let key = app_routing::normalize_exe_key(&a.exe_name);
+        if !key.is_empty() {
+            seen_exe.insert(key);
+        }
+        let bound = applied.get(&a.pid).cloned().flatten();
+        rows.push(build_app_row(
+            state,
+            a,
+            &mgr,
+            &online_phys,
+            default_phys.as_ref(),
+            bound,
+        ));
+    }
+
+    let running_map = collect_running_exe_pids();
+
+    // 补充通道 A：已在 Submixr 配置自定义输出路线且当前在后台运行的应用（即使尚未开始发声）
+    for route in mgr.all_routes() {
+        let key = app_routing::normalize_exe_key(&route.exe_name);
+        if key.is_empty()
+            || is_current_app_process(0, Some(&route.exe_name))
+            || seen_exe.contains(&key)
+        {
+            continue;
+        }
+        let Some((live_name, pids)) = running_map.get(&key) else {
+            continue;
+        };
+        let pid = pids
+            .iter()
+            .copied()
+            .find(|&p| exe_path_for_pid(p).is_some())
+            .unwrap_or(pids[0]);
+        let exe_path = exe_path_for_pid(pid);
+        let synthetic = AggregatedApp {
+            exe_name: if route.exe_name.trim().is_empty() {
+                live_name.clone()
+            } else {
+                route.exe_name.clone()
+            },
+            exe_path,
+            exe_readable: true,
+            primary_hash: 0,
+            pid,
+            pids: pids.clone(),
+            volume: 1.0,
+            muted: false,
+            session_count: 0,
+            state: SessionState::Inactive,
+            child_hashes: Vec::new(),
+            child_volumes: Vec::new(),
+            peak: 0.0,
+        };
+        let bound = applied.get(&pid).cloned().flatten();
+        let mut row = build_app_row(
+            state,
+            &synthetic,
+            &mgr,
+            &online_phys,
+            default_phys.as_ref(),
+            bound,
+        );
+        row.has_session = false;
+        row.session_state = "standby".to_string();
+        rows.push(row);
+        seen_exe.insert(key);
+    }
+
+    // 补充通道 B：已在 Windows「应用音量和设备首选项」指定物理输出设备且正在后台运行的应用
+    for entry in policy::list_windows_persisted_render_endpoints() {
+        let key = app_routing::normalize_exe_key(&entry.exe_name);
+        if key.is_empty()
+            || is_current_app_process(0, Some(&entry.exe_name))
+            || seen_exe.contains(&key)
+        {
+            continue;
+        }
+        let Some((live_name, pids)) = running_map.get(&key) else {
+            continue;
+        };
+        let mut matched_pid: Option<(u32, Option<String>)> = None;
+        let mut any_path_readable = false;
+        for &p in pids {
+            if let Some(dos_path) = exe_path_for_pid(p) {
+                any_path_readable = true;
+                if policy::same_nt_and_dos_exe_path(&entry.nt_exe_path, &dos_path) {
+                    matched_pid = Some((p, Some(dos_path)));
+                    break;
+                }
+            }
+        }
+        if matched_pid.is_none() && !any_path_readable {
+            matched_pid = Some((pids[0], None));
+        }
+        let Some((pid, exe_path)) = matched_pid else {
+            continue;
+        };
+        let Some(dev) = online_phys
+            .iter()
+            .find(|d| d.fingerprint.endpoint_id.eq_ignore_ascii_case(&entry.endpoint_id))
+        else {
+            continue;
+        };
+
+        let icon_data_url = state.icon_cache.get_or_extract(exe_path.as_deref());
+        rows.push(AppRow {
+            hash: 0,
+            exe_name: live_name.clone(),
+            display_name: display_name_from_exe(live_name),
+            exe_readable: true,
+            exe_path,
+            icon_data_url,
+            session_count: 0,
+            pid,
+            routed_endpoint_id: Some(dev.fingerprint.endpoint_id.clone()),
+            active: false,
+            has_session: false,
+            session_state: "standby".to_string(),
+            session_volume: 1.0,
+            session_muted: false,
+            multi_out: false,
+            route_mode: "single".to_string(),
+            assigned_cable: None,
+            active_labels: vec![dev.label.clone()],
+            offline_labels: Vec::new(),
+            effective_targets: vec![AppTargetStatusDto {
+                endpoint_id: dev.fingerprint.endpoint_id.clone(),
+                label: dev.label.clone(),
+                gain: 1.0,
+                delay_ms: 0,
+                online: true,
+                is_fallback: false,
+            }],
+            desired_targets: Vec::new(),
+            degraded: false,
+            notice: Some(
+                "检测到该应用已在系统中指定输出设备，勾选下方设备可交由 Submixr 统一管理或多设备同播"
+                    .to_string(),
+            ),
+            branch_gains: Vec::new(),
+        });
+        seen_exe.insert(key);
+    }
+
+    rows.sort_by(|a, b| {
+        let rank = |st: &str| match st {
+            "active" => 0u8,
+            "inactive" => 1,
+            "standby" => 2,
+            _ => 3,
+        };
+        rank(&a.session_state)
+            .cmp(&rank(&b.session_state))
+            .then_with(|| {
+                a.exe_name
+                    .to_ascii_lowercase()
+                    .cmp(&b.exe_name.to_ascii_lowercase())
+            })
+    });
+    rows
 }
 
 /// 从 `VirtualAudioSubsystem` 状态构建前端 DTO。

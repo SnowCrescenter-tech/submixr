@@ -46,6 +46,8 @@ export interface AppRow {
   /** 该应用当前实际绑定的端点 ID（null 表示跟随系统默认） */
   routed_endpoint_id: string | null;
   active: boolean;
+  has_session: boolean;
+  session_state: "active" | "inactive" | "standby";
   session_volume: number;
   session_muted: boolean;
   multi_out: boolean;

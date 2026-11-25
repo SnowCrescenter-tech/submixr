@@ -10,7 +10,7 @@ use crate::debug_log;
 use crate::dto::{AppRow, DeviceOption, OutputDevice};
 use crate::policy;
 use crate::routing_coordinator::{
-    build_app_row, build_current_app_rows, cached_device_options, online_physical_from_eps,
+    build_current_app_rows, cached_device_options, online_physical_from_eps,
     reconcile_routes_inner, refresh_device_cache, schedule_routes_save,
 };
 use crate::runtime_util::lock_unpoison;
@@ -139,24 +139,9 @@ pub async fn set_app_custom_route(
         let _ = app.emit("routes-updated", ());
         sync_tray_icon(&app);
 
-        let online_phys = online_physical_from_eps(&all_eps);
-        let def_id_opt = lock_unpoison(&st.default_render_cache).clone();
-        let default_phys = def_id_opt
-            .as_ref()
-            .and_then(|id| online_phys.iter().find(|d| &d.fingerprint.endpoint_id == id))
-            .or_else(|| online_phys.first())
-            .cloned();
-        let snap = st.sessions.snapshot();
-        let applied = lock_unpoison(&st.last_applied_bindings).clone();
-        let mgr = lock_unpoison(&st.app_routes);
-        let found = snap
-            .apps
-            .iter()
-            .find(|a| a.exe_name.eq_ignore_ascii_case(&exe_name))
-            .map(|a| {
-                let bound = applied.get(&a.pid).cloned().flatten();
-                build_app_row(&st, a, &mgr, &online_phys, default_phys.as_ref(), bound)
-            });
+        let found = build_current_app_rows(&st)
+            .into_iter()
+            .find(|a| a.exe_name.eq_ignore_ascii_case(&exe_name));
         Ok(found)
     })
     .await

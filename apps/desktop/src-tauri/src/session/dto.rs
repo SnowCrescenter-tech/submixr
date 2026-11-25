@@ -24,8 +24,23 @@ pub enum SessionState {
     Active,
     /// 静默但处于 15s 宽限期内。
     GracePeriod,
-    /// 超过宽限期不再展示。
+    /// 进程仍存活且音频会话仍存在（静音、暂停或已选输出设备待播放）。
+    Inactive,
+    /// 会话已过期或进程已退出，不再展示。
     Expired,
+}
+
+impl SessionState {
+    /// 多媒体控制列表排序权重：正在发声靠前，宽限期次之，静音/待机随后。
+    #[must_use]
+    pub const fn sort_rank(self) -> u8 {
+        match self {
+            Self::Active => 0,
+            Self::GracePeriod => 1,
+            Self::Inactive => 2,
+            Self::Expired => 3,
+        }
+    }
 }
 
 /// 同一 `.exe` 聚合后的一行应用会话状态。

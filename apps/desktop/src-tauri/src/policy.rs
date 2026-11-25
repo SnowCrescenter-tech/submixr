@@ -17,6 +17,7 @@ pub use probe::{
     probe_slot, probe_slot_clear_sig, probe_slot_variant, self_test_write,
 };
 pub use store::{
-    clear_all_persisted, get_persisted_endpoint, restore_system_default, route_to_device,
-    set_persisted_endpoint,
+    clear_all_persisted, get_persisted_endpoint, list_windows_persisted_render_endpoints,
+    restore_system_default, route_to_device, same_nt_and_dos_exe_path, set_persisted_endpoint,
+    PersistedAppEndpoint,
 };

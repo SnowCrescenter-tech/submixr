@@ -116,3 +116,221 @@ pub fn get_persisted_endpoint(pid: u32) -> Result<Option<String>, String> {
     unsafe { release(ptr) };
     out
 }
+
+/// Windows 系统「应用音量和设备首选项」持久化记录中的已选输出设备条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedAppEndpoint {
+    /// 注册表中保存的 NT 设备路径（例如 `\Device\HarddiskVolume3\...\cloudmusic.exe`）。
+    pub nt_exe_path: String,
+    /// 提取的可执行文件名（如 `cloudmusic.exe`）。
+    pub exe_name: String,
+    /// 纯 WASAPI 渲染端点 ID（如 `{0.0.0.00000000}.{guid}`）。
+    pub endpoint_id: String,
+}
+
+/// 从注册表 SWD 设备路径中提取纯 WASAPI 渲染端点 ID（过滤空串与采集端点 `{0.0.1.`）。
+#[must_use]
+pub fn extract_render_endpoint_id(swd_value: &str) -> Option<String> {
+    let trimmed = swd_value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let start = lower.find("{0.0.0.")?;
+    let rest = &trimmed[start..];
+    let end = rest.find('#').unwrap_or(rest.len());
+    let candidate = rest[..end].trim();
+    if candidate.contains('.') && candidate.ends_with('}') {
+        Some(candidate.to_string())
+    } else {
+        None
+    }
+}
+
+/// 比对注册表 NT 设备路径（`\Device\HarddiskVolume...`）与 DOS 盘符路径（`C:\...`）是否指向同一可执行文件。
+#[must_use]
+pub fn same_nt_and_dos_exe_path(nt_or_reg_path: &str, dos_path: &str) -> bool {
+    let reg = nt_or_reg_path.trim().to_ascii_lowercase();
+    let dos = dos_path.trim().to_ascii_lowercase();
+    if reg.is_empty() || dos.is_empty() {
+        return false;
+    }
+    if reg == dos {
+        return true;
+    }
+    let Some(rest) = dos.find('\\').map(|i| &dos[i..]) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    reg.ends_with(rest)
+}
+
+#[cfg(windows)]
+unsafe fn read_reg_sz_value(
+    hkey: windows::Win32::System::Registry::HKEY,
+    value_name: windows::core::PCWSTR,
+) -> Option<String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegQueryValueExW, REG_SZ, REG_VALUE_TYPE};
+
+    let mut buf = [0u8; 2048];
+    let mut len = buf.len() as u32;
+    let mut ty = REG_VALUE_TYPE::default();
+    let rc = RegQueryValueExW(
+        hkey,
+        value_name,
+        None,
+        Some(&mut ty),
+        Some(buf.as_mut_ptr()),
+        Some(&mut len),
+    );
+    if rc != ERROR_SUCCESS || ty != REG_SZ || len < 2 {
+        return None;
+    }
+    let wide: Vec<u16> = buf[..len as usize]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&c| c != 0)
+        .collect();
+    let s = String::from_utf16_lossy(&wide);
+    (!s.trim().is_empty()).then_some(s)
+}
+
+/// 只读枚举 `HKCU\Software\Microsoft\Multimedia\Audio\DefaultEndpoint` 中已配置非默认输出设备的应用列表。
+#[must_use]
+pub fn list_windows_persisted_render_endpoints() -> Vec<PersistedAppEndpoint> {
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+    #[cfg(windows)]
+    {
+        use windows::core::{PCWSTR, PWSTR};
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+        };
+
+        const SUBKEY: &str = "Software\\Microsoft\\Multimedia\\Audio\\DefaultEndpoint\0";
+        let subkey_w: Vec<u16> = SUBKEY.encode_utf16().collect();
+        let val_console: Vec<u16> = "000_000\0".encode_utf16().collect();
+        let val_multimedia: Vec<u16> = "001_000\0".encode_utf16().collect();
+        let mut results = Vec::new();
+
+        // SAFETY: 所有注册表句柄均在函数内部及时关闭，缓冲区均为定长栈数组。
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey_w.as_ptr()),
+                None,
+                KEY_READ,
+                &mut hkey,
+            ) != ERROR_SUCCESS
+            {
+                return results;
+            }
+
+            let mut index = 0u32;
+            loop {
+                let mut name_buf = [0u16; 256];
+                let mut name_len = name_buf.len() as u32;
+                if RegEnumKeyExW(
+                    hkey,
+                    index,
+                    Some(PWSTR(name_buf.as_mut_ptr())),
+                    &mut name_len,
+                    None,
+                    None,
+                    None,
+                    None,
+                ) != ERROR_SUCCESS
+                {
+                    break;
+                }
+                index += 1;
+
+                let sub_w: Vec<u16> = name_buf[..name_len as usize]
+                    .iter()
+                    .copied()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let mut sub_hkey = HKEY::default();
+                if RegOpenKeyExW(
+                    hkey,
+                    PCWSTR(sub_w.as_ptr()),
+                    None,
+                    KEY_READ,
+                    &mut sub_hkey,
+                ) != ERROR_SUCCESS
+                {
+                    continue;
+                }
+
+                if let Some(nt_path) = read_reg_sz_value(sub_hkey, PCWSTR::null()) {
+                    let endpoint = read_reg_sz_value(sub_hkey, PCWSTR(val_multimedia.as_ptr()))
+                        .or_else(|| read_reg_sz_value(sub_hkey, PCWSTR(val_console.as_ptr())))
+                        .and_then(|swd| extract_render_endpoint_id(&swd));
+                    if let Some(endpoint_id) = endpoint {
+                        let exe_name = nt_path
+                            .rsplit(['\\', '/'])
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if !exe_name.is_empty() {
+                            results.push(PersistedAppEndpoint {
+                                nt_exe_path: nt_path,
+                                exe_name,
+                                endpoint_id,
+                            });
+                        }
+                    }
+                }
+                let _ = RegCloseKey(sub_hkey);
+            }
+            let _ = RegCloseKey(hkey);
+        }
+        results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_render_endpoint_from_swd_and_raw_ids() {
+        let swd = r"\\?\SWD#MMDEVAPI#{0.0.0.00000000}.{2ccc2bf5-1111-2222-3333-444455556666}#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+        assert_eq!(
+            extract_render_endpoint_id(swd).as_deref(),
+            Some("{0.0.0.00000000}.{2ccc2bf5-1111-2222-3333-444455556666}")
+        );
+        assert_eq!(
+            extract_render_endpoint_id("{0.0.0.00000000}.{abcd-ef01}").as_deref(),
+            Some("{0.0.0.00000000}.{abcd-ef01}")
+        );
+        assert_eq!(extract_render_endpoint_id(""), None);
+        assert_eq!(
+            extract_render_endpoint_id(
+                r"\\?\SWD#MMDEVAPI#{0.0.1.00000000}.{mic-guid}#{2eef81be-33fa-4800-9670-1cd474972c3f}"
+            ),
+            None,
+            "采集输入端点不得被当作输出渲染端点"
+        );
+    }
+
+    #[test]
+    fn matches_nt_and_dos_exe_paths_safely() {
+        assert!(same_nt_and_dos_exe_path(
+            r"\Device\HarddiskVolume4\Program Files (x86)\Netease\CloudMusic\cloudmusic.exe",
+            r"D:\Program Files (x86)\Netease\CloudMusic\cloudmusic.exe"
+        ));
+        assert!(!same_nt_and_dos_exe_path(
+            r"\Device\HarddiskVolume4\Tools\app.exe",
+            r"D:\Other\app.exe"
+        ));
+    }
+}

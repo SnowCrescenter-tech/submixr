@@ -91,8 +91,15 @@
         <span class="truncate text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
           {app.display_name}
         </span>
+        {#if app.has_session && app.session_muted}
+          <span class="chip chip-danger shrink-0">已静音</span>
+        {:else if app.session_state === "inactive"}
+          <span class="chip chip-neutral shrink-0">待机</span>
+        {:else if !app.has_session}
+          <span class="chip chip-info shrink-0">已选设备</span>
+        {/if}
         {#if app.session_count > 1}
-          <span class="tnum chip chip-neutral">{app.session_count} 会话</span>
+          <span class="tnum chip chip-neutral shrink-0">{app.session_count} 会话</span>
         {/if}
       </div>
       <div class="mt-0.5 flex min-w-0 items-center gap-1.5">
@@ -107,11 +114,16 @@
         source={{ session: app.hash }}
         value={app.session_volume}
         muted={app.session_muted}
+        disabled={!app.has_session}
         compact={true}
-        mutedLabel="0%"
+        mutedLabel="静音"
         labelSecondary={true}
         ariaLabel="{app.display_name} 会话音量与响度"
-        muteTitle={app.session_muted ? "取消静音" : "静音此应用"}
+        muteTitle={!app.has_session
+          ? "应用暂未发声，可点击卡片预先切换输出设备"
+          : app.session_muted
+            ? "取消静音"
+            : "静音此应用"}
         muteAriaLabel="静音 {app.display_name}"
         onToggleMute={(e) => onToggleMute(app, e)}
         onInput={(v) => onSessionVolChange(app, v)}
@@ -146,8 +158,17 @@
         </span>
       </div>
 
-      <div class="mt-2 truncate text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-        {app.display_name}
+      <div class="mt-2 flex items-center gap-1.5">
+        <span class="truncate text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+          {app.display_name}
+        </span>
+        {#if app.has_session && app.session_muted}
+          <span class="chip chip-danger shrink-0">已静音</span>
+        {:else if app.session_state === "inactive"}
+          <span class="chip chip-neutral shrink-0">待机</span>
+        {:else if !app.has_session}
+          <span class="chip chip-info shrink-0">已选设备</span>
+        {/if}
       </div>
 
       <div class="mt-1 flex min-w-0 flex-wrap gap-1">
@@ -162,11 +183,17 @@
         source={{ session: app.hash }}
         value={app.session_volume}
         muted={app.session_muted}
+        disabled={!app.has_session}
         compact={true}
         small={true}
-        mutedLabel="0%"
+        mutedLabel="静音"
         labelSecondary={true}
         ariaLabel="{app.display_name} 会话音量与响度"
+        muteTitle={!app.has_session
+          ? "应用暂未发声，可点击卡片预先切换输出设备"
+          : app.session_muted
+            ? "取消静音"
+            : "静音此应用"}
         muteAriaLabel="静音 {app.display_name}"
         onToggleMute={(e) => onToggleMute(app, e)}
         onInput={(v) => onSessionVolChange(app, v)}

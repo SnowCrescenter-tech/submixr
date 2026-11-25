@@ -58,17 +58,20 @@
   });
 
   function onSessionVolChange(app: AppRow, v: number) {
+    if (!app.has_session || app.hash === 0) return;
     app.session_volume = v;
     sessionVolUpdater.scheduleThrottled(app.hash, v);
   }
 
   function onSessionVolCommit(app: AppRow, v: number) {
+    if (!app.has_session || app.hash === 0) return;
     app.session_volume = v;
     sessionVolUpdater.commitNow(app.hash, v);
   }
 
   function onToggleMute(app: AppRow, e: MouseEvent) {
     e.stopPropagation();
+    if (!app.has_session || app.hash === 0) return;
     const next = !app.session_muted;
     app.session_muted = next;
     void api.setSessionMute(app.hash, next).then(() => onAppMutated());
@@ -175,10 +178,10 @@
     <div class="card flex flex-1 flex-col items-center justify-center p-6 text-center" data-testid="apps-empty-state">
       <HarmonicGlyph size={56} class="text-[var(--text-tertiary)]" />
       <p class="mt-3 text-[length:var(--text-base)] font-medium" style:color="var(--text-primary)">
-        {query.trim() ? "没有匹配的应用" : "暂无活跃音频应用"}
+        {query.trim() ? "没有匹配的应用" : "暂无已检测到的音频应用"}
       </p>
       <p class="mt-1 text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
-        应用播放声音后将自动显示在此处
+        应用发声、静音待机或在后台选定输出设备后将显示在此处
       </p>
       <button type="button" class="btn btn-secondary mt-3" onclick={onRefresh}>
         <UiIcon name="refresh" size={12} />

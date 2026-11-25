@@ -1,6 +1,8 @@
 //! Windows 进程、权限、SID 查询与 UAC 提权执行工具。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -165,6 +167,81 @@ pub fn find_pids_by_exe(exe_name: &str) -> Vec<u32> {
         let _ = CloseHandle(snap);
     }
     pids
+}
+
+/// 通过单次 `CreateToolhelp32Snapshot` 获取全部在途进程的 `pid -> exe_name` 映射（排除系统 Idle PID 0）。
+#[must_use]
+pub fn running_processes_snapshot() -> HashMap<u32, String> {
+    let mut map = HashMap::new();
+    // SAFETY: `CreateToolhelp32Snapshot` 返回的快照句柄在函数返回前关闭。
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return map;
+        };
+        let mut pe = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut pe).is_ok() {
+            loop {
+                if pe.th32ProcessID != 0 {
+                    let name = utf16_nul_terminated_to_string(&pe.szExeFile);
+                    if !name.is_empty() {
+                        map.insert(pe.th32ProcessID, name);
+                    }
+                }
+                if Process32NextW(snap, &mut pe).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    map
+}
+
+/// 缓存并返回当前可执行文件名（例如 `submixr-desktop.exe`）。
+#[must_use]
+pub fn current_exe_file_name() -> Option<&'static str> {
+    static SELF_EXE: OnceLock<Option<String>> = OnceLock::new();
+    SELF_EXE
+        .get_or_init(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        })
+        .as_deref()
+}
+
+/// 纯判定函数：判断指定 `(pid, exe_name)` 是否属于 Submixr 自身进程。
+#[must_use]
+pub fn is_self_process(
+    pid: u32,
+    exe_name: Option<&str>,
+    self_pid: u32,
+    self_exe_name: Option<&str>,
+) -> bool {
+    if pid != 0 && pid == self_pid {
+        return true;
+    }
+    let Some(name) = exe_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if name.eq_ignore_ascii_case("submixr-desktop.exe")
+        || name.eq_ignore_ascii_case("submixr.exe")
+    {
+        return true;
+    }
+    self_exe_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|self_name| name.eq_ignore_ascii_case(self_name))
+}
+
+/// 判断给定 `(pid, exe_name)` 是否为当前 Submixr 应用自身进程。
+#[must_use]
+pub fn is_current_app_process(pid: u32, exe_name: Option<&str>) -> bool {
+    is_self_process(pid, exe_name, std::process::id(), current_exe_file_name())
 }
 
 /// 终止系统中所有同名的其他进程实例（可选排除当前自身 PID），返回成功终止的数量。

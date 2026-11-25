@@ -156,16 +156,19 @@
   }
 
   function onSessionVolInput(v: number) {
+    if (!app.has_session || app.hash === 0) return;
     app.session_volume = v;
     sessionVolUpdater.scheduleThrottled(v);
   }
 
   function onSessionVolCommit(v: number) {
+    if (!app.has_session || app.hash === 0) return;
     app.session_volume = v;
     sessionVolUpdater.commitNow(v);
   }
 
   function onToggleSessionMute() {
+    if (!app.has_session || app.hash === 0) return;
     const next = !app.session_muted;
     app.session_muted = next;
     void api.setSessionMute(app.hash, next).then(() => onChanged());
@@ -315,7 +318,11 @@
           应用音量
         </h3>
         <span class="tnum text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-          {app.session_muted ? "已静音" : `${Math.round(app.session_volume * 100)}%`}
+          {#if !app.has_session}
+            待发声
+          {:else}
+            {app.session_muted ? "已静音" : `${Math.round(app.session_volume * 100)}%`}
+          {/if}
         </span>
       </div>
 
@@ -323,7 +330,8 @@
         <button
           type="button"
           class="btn btn-secondary btn-icon h-7 w-7"
-          class:mute-active={app.session_muted}
+          class:mute-active={app.has_session && app.session_muted}
+          disabled={!app.has_session}
           onclick={onToggleSessionMute}
           aria-label={app.session_muted ? "取消应用静音" : "静音应用"}
         >
@@ -335,6 +343,7 @@
             source={{ session: app.hash }}
             value={app.session_volume}
             muted={app.session_muted}
+            disabled={!app.has_session}
             tone="output"
             ariaLabel="应用输入总音量"
             testId="detail-session-volume"
@@ -343,6 +352,12 @@
           />
         </div>
       </div>
+
+      {#if !app.has_session}
+        <p class="mt-2 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+          该应用当前在后台尚未建立音频流，现在即可预先勾选下方输出设备；开始播放或暂停后将自动开放音量调节。
+        </p>
+      {/if}
     </section>
 
     <!-- 2. 输出设备与分路音量 -->
