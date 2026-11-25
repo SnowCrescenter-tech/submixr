@@ -29,30 +29,65 @@ pub async fn list_physical_outputs(
 ) -> Result<Vec<PhysicalDeviceDto>, String> {
     let st = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        let eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+        let eps = match submixr_audio::PhysicalEndpoint::enumerate() {
+            Ok(list) => list,
+            Err(e) => {
+                debug_log::warn(
+                    "sysaudio",
+                    format!("PhysicalEndpoint::enumerate 失败：{e}，回退基础渲染枚举"),
+                );
+                Vec::new()
+            }
+        };
         *lock_unpoison(&st.device_cache) = eps.clone();
         let def_id = system_audio::get_default_render();
         let phys_only: Vec<&submixr_audio::EndpointInfo> = eps
             .iter()
             .filter(|e| audio_engine::is_target_endpoint(e.name()))
             .collect();
-        let effective_def = def_id
-            .as_ref()
-            .filter(|id| phys_only.iter().any(|e| &e.device.endpoint_id == *id))
-            .cloned()
-            .or_else(|| phys_only.first().map(|e| e.device.endpoint_id.clone()));
-        *lock_unpoison(&st.default_render_cache) = effective_def.clone();
 
-        phys_only
-            .into_iter()
+        let mut dtos: Vec<PhysicalDeviceDto> = phys_only
+            .iter()
             .map(|e| PhysicalDeviceDto {
                 endpoint_id: e.device.endpoint_id.clone(),
                 friendly_name: e.device.friendly_name.clone(),
                 format: format!("{}", e.mix_format),
                 container_id: e.device.container_id.clone(),
-                is_default: effective_def.as_ref() == Some(&e.device.endpoint_id),
+                is_default: false,
             })
-            .collect()
+            .collect();
+
+        // 若某些物理输出因独占占用等原因在主枚举中缺失，通过基础渲染枚举补齐展示，避免面板找不到设备
+        for (id, name) in system_audio::list_render_devices() {
+            if !audio_engine::is_target_endpoint(&name) {
+                continue;
+            }
+            if !dtos.iter().any(|d| d.endpoint_id == id) {
+                debug_log::warn(
+                    "sysaudio",
+                    format!("物理输出端点「{name}」(id={id}) 未在主枚举中出现，使用基础枚举补齐"),
+                );
+                dtos.push(PhysicalDeviceDto {
+                    endpoint_id: id,
+                    friendly_name: name,
+                    format: "48kHz / 32bit".to_string(),
+                    container_id: String::new(),
+                    is_default: false,
+                });
+            }
+        }
+
+        let effective_def = def_id
+            .as_ref()
+            .filter(|id| dtos.iter().any(|d| &d.endpoint_id == *id))
+            .cloned()
+            .or_else(|| dtos.first().map(|d| d.endpoint_id.clone()));
+        *lock_unpoison(&st.default_render_cache) = effective_def.clone();
+
+        for dto in &mut dtos {
+            dto.is_default = effective_def.as_ref() == Some(&dto.endpoint_id);
+        }
+        dtos
     })
     .await
     .map_err(|e| format!("枚举物理输出设备失败：{e}"))

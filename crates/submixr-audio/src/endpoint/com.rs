@@ -17,6 +17,7 @@ use crate::AudioError;
 ///
 /// `RPC_E_CHANGED_MODE` 表示本线程已用别的模式初始化过 COM ——
 /// 这不是错误，沿用它即可。
+#[cfg(test)]
 pub(crate) fn com_init() -> Result<(), AudioError> {
     let _ = com_init_tracked()?;
     Ok(())

@@ -5,6 +5,7 @@ use crate::fingerprint::DeviceId;
 use crate::format::SampleBits;
 
 use super::com::com_init;
+use super::enumerate::enumerate_render_endpoints;
 use super::render::next_sleep_ms;
 use super::waveformat::{default_mix_format, waveformat_to_audio_format};
 use super::{EndpointInfo, PhysicalEndpoint, TimerResolutionGuard};
@@ -18,7 +19,7 @@ fn wavformat_float32_is_detected() {
         wBitsPerSample: 32,
         ..Default::default()
     };
-    let af = waveformat_to_audio_format(&fmt).unwrap();
+    let af = unsafe { waveformat_to_audio_format(&fmt) }.unwrap();
     assert_eq!(af.bits, SampleBits::Float32);
     assert_eq!(af.sample_rate, 48_000);
     assert_eq!(af.channels, 2);
@@ -33,7 +34,7 @@ fn wavformat_int16_is_detected() {
         wBitsPerSample: 16,
         ..Default::default()
     };
-    let af = waveformat_to_audio_format(&fmt).unwrap();
+    let af = unsafe { waveformat_to_audio_format(&fmt) }.unwrap();
     assert_eq!(af.bits, SampleBits::Int16);
 }
 
@@ -47,7 +48,7 @@ fn wavformat_rejects_32bit_integer() {
         wBitsPerSample: 32,
         ..Default::default()
     };
-    assert!(waveformat_to_audio_format(&fmt).is_err());
+    assert!(unsafe { waveformat_to_audio_format(&fmt) }.is_err());
 }
 
 #[test]
@@ -59,7 +60,12 @@ fn wavformat_rejects_unsupported_bit_depth() {
         wBitsPerSample: 8,
         ..Default::default()
     };
-    assert!(waveformat_to_audio_format(&fmt).is_err());
+    assert!(unsafe { waveformat_to_audio_format(&fmt) }.is_err());
+}
+
+#[test]
+fn waveformat_rejects_null_pointer() {
+    assert!(unsafe { waveformat_to_audio_format(std::ptr::null()) }.is_err());
 }
 
 #[test]
@@ -94,16 +100,42 @@ fn waveformat_extensible_subformat_is_checked() {
     ext_f32.Format.wBitsPerSample = 32;
     ext_f32.Format.cbSize = 22;
     ext_f32.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
-    let af = waveformat_to_audio_format(&ext_f32.Format).unwrap();
+    let af = unsafe { waveformat_to_audio_format(&ext_f32.Format) }.unwrap();
     assert_eq!(af.sample_rate, 44_100);
     assert_eq!(af.bits, SampleBits::Float32);
 
     let mut ext_int32 = ext_f32;
     ext_int32.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
     assert!(
-        waveformat_to_audio_format(&ext_int32.Format).is_err(),
+        unsafe { waveformat_to_audio_format(&ext_int32.Format) }.is_err(),
         "32-bit 整数扩展 PCM 必须拒绝，绝不能误当 float32"
     );
+}
+
+#[test]
+fn waveformat_extensible_24_in_32_pcm_is_accepted() {
+    const KSDATAFORMAT_SUBTYPE_PCM: GUID =
+        GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+
+    let mut ext_24_in_32 = WAVEFORMATEXTENSIBLE::default();
+    ext_24_in_32.Format.wFormatTag = 0xFFFE;
+    ext_24_in_32.Format.nChannels = 2;
+    ext_24_in_32.Format.nSamplesPerSec = 48_000;
+    ext_24_in_32.Format.wBitsPerSample = 32;
+    ext_24_in_32.Format.cbSize = 22;
+    ext_24_in_32.Samples.wValidBitsPerSample = 24;
+    ext_24_in_32.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+
+    let af = unsafe { waveformat_to_audio_format(&ext_24_in_32.Format) }.unwrap();
+    assert_eq!(af.sample_rate, 48_000);
+    assert_eq!(af.channels, 2);
+    assert_eq!(af.bits, SampleBits::Int24);
+}
+
+#[test]
+fn enumerate_render_endpoints_returns_ok() {
+    let res = enumerate_render_endpoints();
+    assert!(res.is_ok(), "enumerate_render_endpoints 不应报错：{res:?}");
 }
 
 #[test]

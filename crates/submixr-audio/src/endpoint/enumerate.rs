@@ -6,7 +6,7 @@ use std::sync::Arc;
 use windows::Win32::Devices::FunctionDiscovery::{PKEY_Device_ContainerId, PKEY_Device_FriendlyName};
 use windows::Win32::Media::Audio::{
     eCapture, eRender, EDataFlow, IAudioClient, IMMDeviceCollection, IMMDeviceEnumerator,
-    MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    MMDeviceEnumerator, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 
@@ -14,7 +14,7 @@ use crate::fingerprint::{DeviceFingerprint, DeviceId};
 use crate::format::AudioFormat;
 use crate::{AudioError, SAMPLE_RATE};
 
-use super::com::{com_init, read_device_id, read_property_string, MixFormatGuard};
+use super::com::{read_device_id, read_property_string, ComGuard, MixFormatGuard};
 use super::waveformat::waveformat_to_audio_format;
 
 /// 一个已枚举到的音频端点（纯数据，可跨线程传递）。
@@ -75,17 +75,13 @@ impl std::fmt::Debug for PhysicalEndpoint {
 /// PRD §9.2 铁律 4：实测每帧重枚举会劣化 **5.6×**。
 /// 本函数只应在启动/设备变更时调用。
 pub fn enumerate_render_endpoints() -> Result<Vec<EndpointInfo>, AudioError> {
-    com_init()?;
-    let result = enumerate_impl(eRender);
-    // 注意：这里**不** CoUninitialize —— 调用方可能还要用 COM。
-    // 由调用方在自己的生命周期结束时调用 com_uninit（或干脆不调，
-    // 进程退出时系统会清理）。
-    result
+    let _com = ComGuard::enter()?;
+    enumerate_impl(eRender)
 }
 
 /// 枚举所有活跃的采集端点（M3 降噪链路会用）。
 pub fn enumerate_capture_endpoints() -> Result<Vec<EndpointInfo>, AudioError> {
-    com_init()?;
+    let _com = ComGuard::enter()?;
     enumerate_impl(eCapture)
 }
 
@@ -114,19 +110,37 @@ fn enumerate_impl(flow: EDataFlow) -> Result<Vec<EndpointInfo>, AudioError> {
             let container_id = read_property_string(&device, &PKEY_Device_ContainerId);
             let friendly_name = read_property_string(&device, &PKEY_Device_FriendlyName);
 
-            // 拿混音格式；失败则跳过该设备（例如独占模式被占用）
+            // 拿混音格式；直接把完整 GetMixFormat 指针交给 waveformat_to_audio_format 避免截断拷贝。
             let mix_format = match device.Activate::<IAudioClient>(CLSCTX_ALL, None) {
                 Ok(client) => match client.GetMixFormat() {
                     Ok(pfmt) => {
                         let _guard = MixFormatGuard(pfmt);
-                        match waveformat_to_audio_format(&*pfmt) {
+                        match waveformat_to_audio_format(pfmt as *const WAVEFORMATEX) {
                             Ok(f) => f,
-                            Err(_) => continue,
+                            Err(e) => {
+                                eprintln!(
+                                    "[audio:enum] 跳过端点 '{}' (id={}): 格式解析失败: {e}",
+                                    friendly_name, endpoint_id
+                                );
+                                continue;
+                            }
                         }
                     }
-                    Err(_) => continue,
+                    Err(e) => {
+                        eprintln!(
+                            "[audio:enum] 跳过端点 '{}' (id={}): GetMixFormat 失败: {e}",
+                            friendly_name, endpoint_id
+                        );
+                        continue;
+                    }
                 },
-                Err(_) => continue,
+                Err(e) => {
+                    eprintln!(
+                        "[audio:enum] 跳过端点 '{}' (id={}): Activate(IAudioClient) 失败: {e}",
+                        friendly_name, endpoint_id
+                    );
+                    continue;
+                }
             };
 
             out.push(EndpointInfo {

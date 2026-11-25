@@ -188,17 +188,20 @@ unsafe fn capture_loop(
             .map_err(|e| AudioError::wasapi("IAudioClient Activate", e.code().0))?;
 
         // 获取并校验原生混音格式，使用完立即释放 GetMixFormat 分配的 COM 内存
-        let (mix_ch, native_bits) = {
+        let (mix_ch, mix_container_bits, native_bits) = {
             let mix = client
                 .GetMixFormat()
                 .map_err(|e| AudioError::wasapi("GetMixFormat", e.code().0))?;
             let _mix_guard = MixFormatGuard(mix);
             let ch = (*mix).nChannels;
-            let parsed = waveformat_to_audio_format(&*mix).ok().map(|af| af.bits);
+            let container_bits = (*mix).wBitsPerSample;
+            let parsed = waveformat_to_audio_format(mix.cast_const())
+                .ok()
+                .map(|af| af.bits);
             client
                 .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mix, None)
                 .map_err(|e| AudioError::wasapi("Initialize(mic)", e.code().0))?;
-            (ch, parsed)
+            (ch, container_bits, parsed)
         };
 
         let _buffer_frames = client
@@ -285,6 +288,10 @@ unsafe fn capture_loop(
                     Some(SampleBits::Int16) => {
                         let src = std::slice::from_raw_parts(data as *const i16, total_samples);
                         scratch.extend(src.iter().map(|v| *v as f32 / 32_768.0));
+                    }
+                    Some(SampleBits::Int24) if mix_container_bits == 32 => {
+                        let src = std::slice::from_raw_parts(data as *const i32, total_samples);
+                        scratch.extend(src.iter().map(|&v| v as f32 / 2_147_483_648.0));
                     }
                     Some(SampleBits::Int24) => {
                         let src = std::slice::from_raw_parts(data as *const u8, total_samples * 3);

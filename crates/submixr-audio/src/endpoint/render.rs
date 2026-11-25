@@ -127,7 +127,7 @@ where
             .map_err(|e| AudioError::wasapi("GetMixFormat", e.code().0))?;
         let _mix_guard = MixFormatGuard(mix);
 
-        let native_fmt = waveformat_to_audio_format(&*mix)?;
+        let native_fmt = waveformat_to_audio_format(mix as *const WAVEFORMATEX)?;
         let autoconvert = native_fmt != format;
         let requested_wfx = build_waveformat(format);
         let fmt_ptr: *const WAVEFORMATEX = if autoconvert {

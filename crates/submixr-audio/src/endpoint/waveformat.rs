@@ -26,26 +26,38 @@ fn map_pcm_bits(bits_per_sample: u16, ctx: &str) -> Result<SampleBits, AudioErro
     }
 }
 
-/// 把 `WAVEFORMATEX` 转成本 crate 的 [`AudioFormat`]。
+/// 把 `WAVEFORMATEX` 指针转成本 crate 的 [`AudioFormat`]。
 ///
 /// * `wFormatTag == 3`（`WAVE_FORMAT_IEEE_FLOAT`）→ [`SampleBits::Float32`]
 /// * `wFormatTag == 0xFFFE`（`WAVE_FORMAT_EXTENSIBLE`）→ 检查 `SubFormat` GUID
-///   （区分 `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT` 与 `KSDATAFORMAT_SUBTYPE_PCM`）
+///   （区分 `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT` 与 `KSDATAFORMAT_SUBTYPE_PCM`，并兼容 24-in-32 容器）
 /// * 否则按位深映射（16/24 整数）
-pub(crate) fn waveformat_to_audio_format(fmt: &WAVEFORMATEX) -> Result<AudioFormat, AudioError> {
-    // WAVEFORMATEX 是 packed 结构，直接取字段会碰到「引用未对齐字段」（E0793）。
-    let tag = fmt.wFormatTag;
-    let bits_per_sample = fmt.wBitsPerSample;
-    let sample_rate = fmt.nSamplesPerSec;
-    let channels = fmt.nChannels;
-    let cb_size = fmt.cbSize;
+///
+/// # Safety
+///
+/// 若 `wFormatTag == WAVE_FORMAT_EXTENSIBLE (0xFFFE)` 且 `cbSize >= 22`，
+/// `fmt` 必须指向至少 `size_of::<WAVEFORMATEXTENSIBLE>()` 字节的有效可读内存；
+/// 其余情况必须至少指向 `size_of::<WAVEFORMATEX>()` 字节的有效可读内存。
+pub(crate) unsafe fn waveformat_to_audio_format(
+    fmt: *const WAVEFORMATEX,
+) -> Result<AudioFormat, AudioError> {
+    if fmt.is_null() {
+        return Err(AudioError::InvalidFormat("WAVEFORMATEX 指针为空".into()));
+    }
+
+    // WAVEFORMATEX 是 packed 结构，用 read_unaligned 读完整 18 字节头部并拷出字段（避免 E0793）。
+    // SAFETY: 调用方保证 fmt 至少指向有效的 WAVEFORMATEX 头部。
+    let header = unsafe { std::ptr::read_unaligned(fmt) };
+    let tag = header.wFormatTag;
+    let bits_per_sample = header.wBitsPerSample;
+    let sample_rate = header.nSamplesPerSec;
+    let channels = header.nChannels;
+    let cb_size = header.cbSize;
 
     let bits = if tag == WAVE_FORMAT_EXTENSIBLE {
         if cb_size >= 22 {
-            // SAFETY: 调用方持有合法扩展结构（GetMixFormat / WAVEFORMATEXTENSIBLE），使用未对齐读取。
-            let ext = unsafe {
-                std::ptr::read_unaligned((fmt as *const WAVEFORMATEX).cast::<WAVEFORMATEXTENSIBLE>())
-            };
+            // SAFETY: 调用方保证 cbSize >= 22 时 fmt 指向完整的 WAVEFORMATEXTENSIBLE。
+            let ext = unsafe { std::ptr::read_unaligned(fmt.cast::<WAVEFORMATEXTENSIBLE>()) };
             let sub = ext.SubFormat;
             if sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT {
                 if bits_per_sample == 32 {
@@ -56,7 +68,15 @@ pub(crate) fn waveformat_to_audio_format(fmt: &WAVEFORMATEX) -> Result<AudioForm
                     )));
                 }
             } else if sub == KSDATAFORMAT_SUBTYPE_PCM {
-                map_pcm_bits(bits_per_sample, "PCM 扩展")?
+                let samples = ext.Samples;
+                // SAFETY: SubFormat 为 PCM 且 cbSize >= 22，读取联合体有效位深字段。
+                let valid_bits = unsafe { samples.wValidBitsPerSample };
+                if bits_per_sample == 32 && valid_bits == 24 {
+                    // 兼容部分 USB DAC / HDMI 的 24-in-32 容器格式，渲染端由 AUTOCONVERTPCM 转换。
+                    SampleBits::Int24
+                } else {
+                    map_pcm_bits(bits_per_sample, "PCM 扩展")?
+                }
             } else {
                 return Err(AudioError::UnsupportedFormat(format!(
                     "未知音频 SubFormat（{sub:?}，bits={bits_per_sample}）"

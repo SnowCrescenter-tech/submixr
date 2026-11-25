@@ -40,6 +40,20 @@ fn can_list_render_devices() {
 }
 
 #[test]
+fn physical_endpoint_enumerate_matches_system_render_devices() {
+    let raw = list_render_devices();
+    let eps = submixr_audio::PhysicalEndpoint::enumerate()
+        .expect("PhysicalEndpoint::enumerate 不应返回错误");
+    if !raw.is_empty() {
+        assert!(
+            !eps.is_empty(),
+            "系统存在 {} 个渲染设备，但 PhysicalEndpoint::enumerate 返回空列表",
+            raw.len()
+        );
+    }
+}
+
+#[test]
 fn can_read_and_restore_volume() {
     let devs = list_render_devices();
     let Some((id, _)) = devs.first() else {
