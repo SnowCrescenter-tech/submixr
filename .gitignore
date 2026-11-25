@@ -9,9 +9,11 @@
 /apps/desktop/dist-ci/
 /apps/desktop/dist_probe/
 /apps/desktop/node_modules/
-/内部文档
-/内部文档**/target/
-/build/brandtools/node_modules/
+
+# ---- 本地工具与私有隔离目录 ----
+/.agents/
+/build/
+/_vbaudio_uninstall_snapshot/
 
 # ---- 安装器暂存（由 build-installer.ps1 重新生成）----
 /installer/dist_stage/
@@ -19,14 +21,13 @@
 # ---- 交付产物（体积大，按需本地保留；不纳入版本库）----
 /out/
 
-# ---- 运行时日志 ----
+# ---- 运行时日志与临时文件 ----
 /logs/
 *.log
 *.err
 *.bgra
-
-# ---- 但 evidence 类日志要留（它们在 内部归档 下）----
-!/内部归档*.log
+*.tmp
+*.bak
 
 # ---- 编辑器 / 系统 ----
 .vscode/
@@ -40,10 +41,6 @@ desktop.ini
 *.pdb
 *.rlib
 *.rmeta
-
-# ---- 临时脚本 ----
-/out/_*.py
-/out/_*.cs
 
 # ---- 本地环境 ----
 .env

@@ -39,7 +39,7 @@
 | `crates\submixr-dsp` | 10 段均衡器与音频数字信号处理管线 | Apache-2.0 |
 | `apps\desktop` | Tauri v2 桌面端宿主与 Svelte 5 + Tailwind v4 前端 | GPL-3.0-only |
 | `installer` | NSIS 安装包脚本与 `usbip-win2` 驱动部署检查工具 | — |
-| `docs` | 设计规范、协议文档、重构方案与各阶段验收记录 | — |
+| `docs` | CI 与构建指南、USB/IP 与 UAC 1.0 协议规格、品牌视觉规范与矢量资产 | — |
 
 ---
 
@@ -69,7 +69,7 @@ npm run dev
 pwsh -NoProfile -File E:\Submixr\scripts\ci.ps1
 ```
 
-更多工程规格、协议细节与验收文档请参阅 [docs\README.md](docs/README.md)。
+更多工程规格、协议细节与构建指南请参阅 [docs\README.md](docs/README.md)。
 
 ---
 
