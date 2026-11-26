@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use submixr_audio::DeviceFingerprint;
 
 use crate::app_settings::{config_dir, DEFAULT_CABLE_COUNT_SETTING, MAX_CABLE_COUNT, MIN_CABLE_COUNT};
-use crate::device_memory::{is_usable_container_id, same_physical_device};
+use crate::device_memory::is_usable_container_id;
 use crate::router::StoredFingerprint;
 
 /// 每应用单个目标输出设备配置。
@@ -149,21 +149,45 @@ pub fn normalize_exe_key(exe_name: &str) -> String {
 }
 
 /// 判断期望指纹是否匹配某台当前在线的物理设备。
+///
+/// 严格三阶段匹配：
+/// 1. 优先全量精确匹配 `endpoint_id`（杜绝共享 `container_id` 的多端点设备被抢占）；
+/// 2. 精确 ID 不在线且 `container_id` 有效时，在同容器设备中唯一匹配或结合友好名区分（如 HDMI+DP、耳机双声道）；
+/// 3. 无可用 `container_id` 时按 `friendly_alias` 精确兜底。
 #[must_use]
 pub fn match_online_device<'a>(
     wanted: &StoredFingerprint,
     online: &'a [OnlinePhysicalDevice],
 ) -> Option<&'a OnlinePhysicalDevice> {
-    let want_fp = DeviceFingerprint::from(wanted.clone());
-    // 1. 端点 ID / container_id 匹配（含 USB 换口恢复）
-    if let Some(found) = online
+    if let Some(exact) = online
         .iter()
-        .find(|d| same_physical_device(&d.fingerprint, &want_fp))
+        .find(|d| d.fingerprint.endpoint_id == wanted.endpoint_id)
     {
-        return Some(found);
+        return Some(exact);
     }
-    // 2. 若双方均无可用 container_id 且端点 ID 变化（如蓝牙/虚拟驱动重注册），按完整名称精确兜底
-    if !is_usable_container_id(&wanted.container_id) && !wanted.friendly_alias.trim().is_empty() {
+
+    if is_usable_container_id(&wanted.container_id) {
+        let same_container: Vec<&OnlinePhysicalDevice> = online
+            .iter()
+            .filter(|d| {
+                is_usable_container_id(&d.fingerprint.container_id)
+                    && d.fingerprint
+                        .container_id
+                        .eq_ignore_ascii_case(&wanted.container_id)
+            })
+            .collect();
+        if same_container.len() == 1 {
+            return Some(same_container[0]);
+        }
+        if same_container.len() > 1 && !wanted.friendly_alias.trim().is_empty() {
+            return same_container
+                .into_iter()
+                .find(|d| d.label.eq_ignore_ascii_case(&wanted.friendly_alias));
+        }
+        return None;
+    }
+
+    if !wanted.friendly_alias.trim().is_empty() {
         return online
             .iter()
             .find(|d| d.label.eq_ignore_ascii_case(&wanted.friendly_alias));
@@ -469,17 +493,20 @@ impl AppRouteManager {
         };
 
         let mut effective = Vec::new();
+        let mut seen_ep_ids = HashSet::new();
         let mut offline_labels = Vec::new();
         for t in &route.targets {
             if let Some(dev) = match_online_device(&t.fingerprint, online) {
-                effective.push(ResolvedTarget {
-                    endpoint_id: dev.fingerprint.endpoint_id.clone(),
-                    label: dev.label.clone(),
-                    gain: t.gain,
-                    delay_ms: t.delay_ms,
-                    is_fallback: false,
-                    online: true,
-                });
+                if seen_ep_ids.insert(dev.fingerprint.endpoint_id.clone()) {
+                    effective.push(ResolvedTarget {
+                        endpoint_id: dev.fingerprint.endpoint_id.clone(),
+                        label: dev.label.clone(),
+                        gain: t.gain,
+                        delay_ms: t.delay_ms,
+                        is_fallback: false,
+                        online: true,
+                    });
+                }
             } else {
                 offline_labels.push(t.label.clone());
             }
@@ -714,5 +741,43 @@ mod tests {
             .set_route("app3.exe", vec![spec(&dev_a, 1.0), spec(&dev_b, 1.0)])
             .unwrap();
         assert_eq!(c3, Some(0), "释放后的空闲槽位应被复用");
+    }
+
+    #[test]
+    fn shared_container_and_null_guid_devices_resolve_independently() {
+        // 场景 A：共享同一个有效 container_id（如显卡 HDMI+DP、双通道耳机 Game+Chat）
+        let shared_cid = "{11111111-2222-3333-4444-555555555555}";
+        let dev_game = phys("{ep-game}", shared_cid, "Headset Game");
+        let dev_chat = phys("{ep-chat}", shared_cid, "Headset Chat");
+        // 场景 B：均上报全零 GUID_NULL 的两个不相关设备
+        let null_guid = "{00000000-0000-0000-0000-000000000000}";
+        let dev_null_1 = phys("{ep-null-1}", null_guid, "Speakers A");
+        let dev_null_2 = phys("{ep-null-2}", null_guid, "Speakers B");
+
+        let online = vec![
+            dev_game.clone(),
+            dev_chat.clone(),
+            dev_null_1.clone(),
+            dev_null_2.clone(),
+        ];
+
+        let mut mgr = AppRouteManager::new(4);
+        mgr.set_route(
+            "dual.exe",
+            vec![
+                spec(&dev_game, 0.8),
+                spec(&dev_chat, 0.6),
+                spec(&dev_null_1, 1.0),
+                spec(&dev_null_2, 0.5),
+            ],
+        )
+        .unwrap();
+
+        let resolved = mgr.resolve_for("dual.exe", &online, Some(&dev_game));
+        assert_eq!(resolved.effective_targets.len(), 4);
+        assert_eq!(resolved.effective_targets[0].endpoint_id, "{ep-game}");
+        assert_eq!(resolved.effective_targets[1].endpoint_id, "{ep-chat}");
+        assert_eq!(resolved.effective_targets[2].endpoint_id, "{ep-null-1}");
+        assert_eq!(resolved.effective_targets[3].endpoint_id, "{ep-null-2}");
     }
 }

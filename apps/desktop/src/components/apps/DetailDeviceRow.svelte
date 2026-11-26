@@ -58,7 +58,10 @@
         class="cbx"
         checked={dev.checked}
         disabled={busy || pidZero}
-        onchange={() => onToggleDevice(dev.endpoint_id)}
+        onchange={(e) => {
+          (e.currentTarget as HTMLInputElement).checked = dev.checked;
+          onToggleDevice(dev.endpoint_id);
+        }}
       />
       <DeviceIcon kind={inferDeviceKind(dev.label)} size={14} />
       <span class="truncate text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">

@@ -51,7 +51,6 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
 
 use windows::core::{implement, PCWSTR};
 use windows::Win32::Media::Audio::{

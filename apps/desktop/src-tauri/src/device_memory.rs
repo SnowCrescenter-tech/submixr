@@ -36,15 +36,10 @@ pub const SENTINEL_CONTAINER_ID: &str = "{00000000-0000-0000-ffff-ffffffffffff}"
 
 /// 判断 container_id 是否可用于匹配。
 ///
-/// 空串、全零哨兵值都不可用 —— 此时只能退化为按 `endpoint_id` 匹配。
+/// 复用核心音频库判定：空串、全零 GUID（`{00000000-0000-0000-0000-000000000000}`）及
+/// 微软哨兵值（`{00000000-0000-0000-ffff-ffffffffffff}`）均不可用，退化为按 `endpoint_id` 匹配。
 pub fn is_usable_container_id(cid: &str) -> bool {
-    let c = cid.trim();
-    if c.is_empty() {
-        return false;
-    }
-    // 大小写不敏感比较（Windows 返回的 GUID 大小写不稳定）
-    !c.eq_ignore_ascii_case(SENTINEL_CONTAINER_ID)
-        && !c.eq_ignore_ascii_case("{00000000-0000-0000-ffff-ffffffffffff}")
+    submixr_audio::fingerprint::is_usable_container_id(cid)
 }
 
 /// 一个应用的路由记忆。

@@ -319,11 +319,18 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
     let snap = state.sessions.snapshot();
 
     let mut plan = matrix_engine::MatrixPlan::new();
-    let mut desired_policy: Vec<(u32, Option<String>, bool)> = Vec::new();
+    let mut desired_policy: Vec<(u32, Option<String>, bool, bool)> = Vec::new();
     let applied_snap = lock_unpoison(&state.last_applied_bindings).clone();
 
     {
         let mgr = lock_unpoison(&state.app_routes);
+        let all_routes = mgr.all_routes();
+        let running_map = if all_routes.is_empty() {
+            HashMap::new()
+        } else {
+            collect_running_exe_pids()
+        };
+
         let mut route_subjects: Vec<(String, Vec<u32>)> = Vec::new();
         let mut seen_keys: HashSet<String> = HashSet::new();
 
@@ -332,22 +339,30 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                 continue;
             }
             let key = app_routing::normalize_exe_key(&app.exe_name);
-            if !key.is_empty() {
-                seen_keys.insert(key);
-            }
-            let pids = if !app.pids.is_empty() {
+            let mut pids: Vec<u32> = if !app.pids.is_empty() {
                 app.pids.iter().copied().filter(|&p| p > 0).collect()
             } else if app.pid > 0 {
                 vec![app.pid]
             } else {
                 Vec::new()
             };
+            // 若该应用配置了自定义路由，合并全系统在途同名进程全部 PID（防止切流后派生的新音频子进程漏绑定）
+            if !key.is_empty() {
+                seen_keys.insert(key.clone());
+                if mgr.get(&key).is_some() {
+                    if let Some((_, live_pids)) = running_map.get(&key) {
+                        for &lp in live_pids {
+                            if lp > 0 && !pids.contains(&lp) {
+                                pids.push(lp);
+                            }
+                        }
+                    }
+                }
+            }
             route_subjects.push((app.exe_name.clone(), pids));
         }
 
-        let all_routes = mgr.all_routes();
         if !all_routes.is_empty() {
-            let running_map = collect_running_exe_pids();
             for route in all_routes {
                 let key = app_routing::normalize_exe_key(&route.exe_name);
                 if key.is_empty()
@@ -368,6 +383,7 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
             let first_pid = pids.first().copied().unwrap_or(0);
 
             let mut waiting_virtual_ep = false;
+            let mut is_virtual_target = false;
             let target_win_ep: Option<String> = match resolved.mode {
                 app_routing::RouteMode::Default => None,
                 app_routing::RouteMode::Fallback => {
@@ -403,6 +419,7 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                                 });
                         }
                         if let Some(vep) = cable_ep_map.get(&c) {
+                            is_virtual_target = true;
                             Some(vep.clone())
                         } else {
                             waiting_virtual_ep = true;
@@ -425,21 +442,23 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
             if !waiting_virtual_ep {
                 for p in pids {
                     if p > 0 {
-                        desired_policy.push((p, target_win_ep.clone(), is_custom));
+                        desired_policy.push((p, target_win_ep.clone(), is_custom, is_virtual_target));
                     }
                 }
             }
         }
     }
 
-    state.matrix_engine.apply_plan(plan, &all_render_eps);
-
     let mut updates: Vec<(u32, Option<String>)> = Vec::new();
     let mut update_descs: Vec<String> = Vec::new();
-    for (pid, want_ep, is_custom) in desired_policy {
+    let apply_one_policy = |pid: u32,
+                            want_ep: Option<&String>,
+                            is_custom: bool,
+                            updates: &mut Vec<(u32, Option<String>)>,
+                            update_descs: &mut Vec<String>| {
         let prev = applied_snap.get(&pid).cloned().flatten();
         match (want_ep, is_custom) {
-            (Some(ref target_ep), _) => {
+            (Some(target_ep), _) => {
                 if prev.as_ref() != Some(target_ep) {
                     if let Err(e) = policy::set_persisted_endpoint(pid, target_ep) {
                         eprintln!("[routing] pid={pid} 定向失败：{e}");
@@ -472,6 +491,21 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                     updates.push((pid, None));
                 }
             }
+        }
+    };
+
+    // 先将切入多设备的应用迁至虚拟线缆释放原物理设备（避免独占应用在矩阵打开瞬间触发 DEVICE_IN_USE）
+    for &(pid, ref want_ep, is_custom, is_virtual_target) in &desired_policy {
+        if is_virtual_target {
+            apply_one_policy(pid, want_ep.as_ref(), is_custom, &mut updates, &mut update_descs);
+        }
+    }
+
+    state.matrix_engine.apply_plan(plan, &all_render_eps);
+
+    for (pid, want_ep, is_custom, is_virtual_target) in desired_policy {
+        if !is_virtual_target {
+            apply_one_policy(pid, want_ep.as_ref(), is_custom, &mut updates, &mut update_descs);
         }
     }
 
@@ -1034,6 +1068,7 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                 sig.bind_extra_wake(Arc::clone(&watcher_wake));
             }
             st_watch.sessions.bind_watcher_wake(Arc::clone(&watcher_wake));
+            st_watch.matrix_engine.bind_failure_wake(Arc::clone(&watcher_wake));
 
             let mut last_dev_seq = engine_watch.device_event_seq().unwrap_or(0);
             let mut last_sess_seq = st_watch.sessions.change_seq();

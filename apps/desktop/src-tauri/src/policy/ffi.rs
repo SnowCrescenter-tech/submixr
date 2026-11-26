@@ -19,6 +19,8 @@ pub(super) const E_RENDER: i32 = 0;
 pub(super) const E_CONSOLE: i32 = 0;
 /// `ERole::eMultimedia`。
 pub(super) const E_MULTIMEDIA: i32 = 1;
+/// `ERole::eCommunications`。
+pub(super) const E_COMMUNICATIONS: i32 = 2;
 
 /// `IMMDevice` 设备接口类 GUID（render 方向）。
 pub const DEVINTERFACE_AUDIO_RENDER: &str = "#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
