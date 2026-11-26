@@ -21,6 +21,7 @@ use super::runtime::{read_branch_state, PhysOutRuntime};
 pub struct MatrixEngine {
     inner: Arc<Mutex<MatrixInner>>,
     stop: Arc<AtomicBool>,
+    outputs_active: Arc<AtomicBool>,
     wake: Arc<(Mutex<()>, Condvar)>,
     puller_tx: Mutex<Option<mpsc::Sender<PullerCmd>>>,
     puller: Mutex<Option<JoinHandle<()>>>,
@@ -45,6 +46,7 @@ impl MatrixEngine {
                 outputs: BTreeMap::new(),
             })),
             stop: Arc::new(AtomicBool::new(false)),
+            outputs_active: Arc::new(AtomicBool::new(false)),
             wake: Arc::new((Mutex::new(()), Condvar::new())),
             puller_tx: Mutex::new(None),
             puller: Mutex::new(None),
@@ -228,6 +230,12 @@ impl MatrixEngine {
             }
         }
 
+        let active_now = {
+            let g = self.lock_inner();
+            !g.outputs.is_empty()
+        };
+        self.outputs_active.store(active_now, Ordering::Release);
+
         let _ = cmd_tx.send(PullerCmd::SyncPlan {
             registry: reg_opt,
             plan,
@@ -274,6 +282,7 @@ impl MatrixEngine {
     /// 停止全部后台线程与渲染输出。
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
+        self.outputs_active.store(false, Ordering::Release);
         self.wake.1.notify_all();
         if let Ok(mut tx_slot) = self.puller_tx.lock() {
             if let Some(tx) = tx_slot.take() {
@@ -324,10 +333,11 @@ impl MatrixEngine {
             if m.is_none() {
                 let inner = Arc::clone(&self.inner);
                 let stop = Arc::clone(&self.stop);
+                let outputs_active = Arc::clone(&self.outputs_active);
                 let wake = Arc::clone(&self.wake);
                 *m = std::thread::Builder::new()
                     .name("submixr-matrix-monitor".into())
-                    .spawn(move || run_monitor_loop(inner, stop, wake))
+                    .spawn(move || run_monitor_loop(inner, stop, outputs_active, wake))
                     .ok();
             }
         }

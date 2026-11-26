@@ -34,13 +34,34 @@ pub(super) fn device_by_id(
     }
 }
 
+struct PwstrGuard(windows::core::PWSTR);
+
+impl Drop for PwstrGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: 释放由 COM `IMMDevice::GetId()` 通过 `CoTaskMemAlloc` 分配的字符串内存。
+            unsafe {
+                windows::Win32::System::Com::CoTaskMemFree(Some(self.0.0.cast()));
+            }
+        }
+    }
+}
+
+fn read_device_id_owned(dev: &IMMDevice) -> Option<String> {
+    // SAFETY: GetId 返回的 PWSTR 交由 PwstrGuard 离开作用域立即 CoTaskMemFree。
+    unsafe {
+        let pw = dev.GetId().ok()?;
+        let _guard = PwstrGuard(pw);
+        pw.to_string().ok()
+    }
+}
+
 fn get_default_for_flow(flow: EDataFlow) -> Option<String> {
     let _com = ComGuard::new_mta();
     let ep = enumerator().ok()?;
     unsafe {
         let dev = ep.GetDefaultAudioEndpoint(flow, eConsole).ok()?;
-        let id = dev.GetId().ok()?;
-        id.to_string().ok()
+        read_device_id_owned(&dev)
     }
 }
 
@@ -130,8 +151,7 @@ fn list_devices_for_flow(flow: EDataFlow, unnamed_label: &str) -> Vec<(String, S
         };
         for i in 0..count {
             let Ok(dev) = coll.Item(i) else { continue };
-            let Ok(id) = dev.GetId() else { continue };
-            let Ok(id) = id.to_string() else { continue };
+            let Some(id) = read_device_id_owned(&dev) else { continue };
             let name = friendly_name(&dev).unwrap_or_else(|| unnamed_label.into());
             out.push((id, name));
         }

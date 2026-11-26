@@ -1,7 +1,8 @@
 //! 会话子系统纯数据快照、线程命令与跨线程控制句柄（全部 `Send + Sync`，绝不含 COM 指针）。
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -117,6 +118,8 @@ impl SessionSnapshot {
 pub enum SessionCmd {
     /// 全量重新枚举音频会话。
     Refresh,
+    /// 防抖后的事件驱动全量刷新（合并 250ms 内的多次会话创建/销毁）。
+    DebouncedRefresh,
     /// 设置某会话音量（带斜坡）。
     SetVolume {
         /// 会话 hash。
@@ -152,9 +155,34 @@ pub enum SessionCmd {
 pub struct SessionHandle {
     pub(super) tx: Sender<SessionCmd>,
     pub(super) snap: Arc<Mutex<SessionSnapshot>>,
+    pub(super) change_seq: Arc<AtomicU64>,
+    pub(super) watcher_wake: Arc<Mutex<Option<Arc<(Mutex<()>, Condvar)>>>>,
 }
 
 impl SessionHandle {
+    /// 绑定应用列表/PID 集合变更时的唤醒通知器。
+    pub fn bind_watcher_wake(&self, w: Arc<(Mutex<()>, Condvar)>) {
+        *lock_unpoison(&self.watcher_wake) = Some(w);
+    }
+
+    /// 聚合应用或进程 PID 集合变更版本号（单调递增）。
+    #[must_use]
+    pub fn change_seq(&self) -> u64 {
+        self.change_seq.load(Ordering::Acquire)
+    }
+
+    /// 请求在防抖窗口后刷新会话列表（仅由会话事件桥接线程触发）。
+    pub(super) fn request_debounced_refresh(&self) {
+        let _ = self.tx.send(SessionCmd::DebouncedRefresh);
+    }
+
+    /// 标记应用或 PID 集合发生变更并唤醒外部监视器。
+    pub(super) fn notify_apps_changed(&self) {
+        self.change_seq.fetch_add(1, Ordering::Release);
+        if let Some(w) = lock_unpoison(&self.watcher_wake).as_ref() {
+            w.1.notify_all();
+        }
+    }
     /// 获取当前快照克隆。
     pub fn snapshot(&self) -> SessionSnapshot {
         lock_unpoison(&self.snap).clone()

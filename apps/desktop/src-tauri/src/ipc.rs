@@ -44,12 +44,11 @@ use crate::window::WindowManager;
 /// 结果是：同一份采样值会被连续 publish 约 3 次（16ms × 3 ≈ 48ms）。
 /// 这是**有意的**——帧序号仍逐帧递增，前端 `poll_meter` 每 50ms 取一次，
 /// 总能取到「不比上一次旧」的帧，而不会有「取到空槽」的空窗。
+#[allow(dead_code)]
 pub const PUSH_INTERVAL_MS: u64 = 16;
 
-/// 隐藏态轮询间隔（2Hz）。
-///
-/// 隐藏时不推帧，但线程仍需感知"何时变成可见"。
-/// 用 500ms 而非 16.6ms：60Hz 的线程唤醒在常驻态是纯浪费。
+/// 旧版隐藏态轮询间隔常量（现已改为 `WindowManager::wait_until_visible` 纯条件变量 0 Hz 阻塞）。
+#[allow(dead_code)]
 pub const HIDDEN_POLL_MS: u64 = 500;
 
 /// 一帧电平数据（host 侧内部表示）。
@@ -222,20 +221,15 @@ pub fn spawn_pusher(telemetry: Arc<Telemetry>, wm: Arc<WindowManager>, sessions:
     std::thread::Builder::new()
         .name("submixr-telemetry".into())
         .spawn(move || loop {
-            // ⚠ 隐藏态用 **500ms** 的慢轮询，而不是 16.6ms。
-            //
-            // 早期实现无论显隐都 sleep 16.6ms 醒一次（60 次/秒 × 全程），
-            // 即使 `continue` 不推送，60Hz 的线程唤醒本身也要消耗调度器时间
-            // （本机实测这项约占常驻 CPU 的 1/3）。
-            // 现在隐藏时降到 2Hz，可见时保持 60Hz。
-            let hidden = !wm.any_visible();
-            std::thread::sleep(std::time::Duration::from_millis(if hidden {
-                HIDDEN_POLL_MS
-            } else {
-                PUSH_INTERVAL_MS
-            }));
+            if !wm.any_visible() {
+                wm.wait_until_visible();
+                continue;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(
+                crate::session::METER_TICK_MS,
+            ));
 
-            if hidden {
+            if !wm.any_visible() {
                 continue;
             }
 

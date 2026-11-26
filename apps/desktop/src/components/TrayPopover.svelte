@@ -123,6 +123,7 @@
     if (footerEl) ro.observe(footerEl);
 
     let dirtyRefresh = false;
+    let dirtyCounts = false;
     const offEvents = subscribeTauriEvents([
       [
         "routes-updated",
@@ -134,12 +135,38 @@
           void refreshAll();
         },
       ],
+      [
+        "apps-updated",
+        () => {
+          if (!visible()) {
+            dirtyCounts = true;
+            return;
+          }
+          void api
+            .getPopoverAppCounts()
+            .then((c) => {
+              totalAppCount = c.total;
+              customAppCount = c.custom;
+            })
+            .catch(() => {});
+        },
+      ],
     ]);
 
     const offVis = onVisibilityChange((v) => {
       if (v && dirtyRefresh) {
         dirtyRefresh = false;
+        dirtyCounts = false;
         void refreshAll();
+      } else if (v && dirtyCounts) {
+        dirtyCounts = false;
+        void api
+          .getPopoverAppCounts()
+          .then((c) => {
+            totalAppCount = c.total;
+            customAppCount = c.custom;
+          })
+          .catch(() => {});
       } else if (v) {
         syncPopoverHeight();
       }
@@ -157,14 +184,14 @@
 
   async function refreshAll() {
     try {
-      const [outs, ins, defOut, defIn, sup, dsp, appList, mx, micSt] = await Promise.all([
+      const [outs, ins, defOut, defIn, sup, dsp, counts, mx, micSt] = await Promise.all([
         api.listPhysicalOutputs(),
         api.listPhysicalInputs(),
         api.getDefaultOutput(),
         api.getDefaultInput(),
         api.probeSystemAudio(),
         api.getDspSettings().catch(() => null),
-        api.listApps().catch(() => []),
+        api.getPopoverAppCounts().catch(() => ({ total: 0, custom: 0 })),
         api.getMatrixStatus().catch(() => null),
         api.getMicChainStatus().catch(() => null),
       ]);
@@ -182,8 +209,8 @@
 
       defInId = ins.some((i) => i.endpoint_id === defIn) ? defIn : (ins[0]?.endpoint_id ?? null);
       sysAudio = sup;
-      totalAppCount = appList.length;
-      customAppCount = appList.filter((a) => a.desired_targets.length > 0).length;
+      totalAppCount = counts.total;
+      customAppCount = counts.custom;
       matrixStatus = mx;
       micChain = micSt;
 
@@ -233,15 +260,15 @@
     return gatedInterval(async () => {
       if (showOnboarding) return;
       try {
-        const [appList, mx, dsp, micSt, defOut] = await Promise.all([
-          api.listApps(),
+        const [counts, mx, dsp, micSt, defOut] = await Promise.all([
+          api.getPopoverAppCounts(),
           api.getMatrixStatus(),
           api.getDspSettings(),
           api.getMicChainStatus(),
           api.getDefaultOutput().catch(() => systemDefaultOutId),
         ]);
-        totalAppCount = appList.length;
-        customAppCount = appList.filter((a) => a.desired_targets.length > 0).length;
+        totalAppCount = counts.total;
+        customAppCount = counts.custom;
         matrixStatus = mx;
         denoiseOn = dsp.denoise_enabled;
         denoiseMix = dsp.denoise_mix;

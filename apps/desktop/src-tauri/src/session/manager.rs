@@ -120,6 +120,7 @@ impl LiveSession {
 pub struct SessionManager {
     pub(super) live: Vec<LiveSession>,
     aggregated: Vec<AggregatedApp>,
+    pid_cache: HashMap<u32, (String, Option<String>)>,
     com_owned: bool,
     pub(super) last_refresh_us: u64,
     output_meter: Option<IAudioMeterInformation>,
@@ -140,6 +141,7 @@ impl SessionManager {
         let mut mgr = Self {
             live: Vec::new(),
             aggregated: Vec::new(),
+            pid_cache: HashMap::new(),
             com_owned,
             last_refresh_us: 0,
             output_meter: None,
@@ -156,7 +158,7 @@ impl SessionManager {
     /// 重新执行全量 WASAPI 会话枚举并刷新聚合视图与端点电平表。
     pub(super) fn refresh(&mut self) -> Result<(), String> {
         let t0 = Instant::now();
-        let raw = enumerate_sessions()?;
+        let raw = enumerate_sessions(&mut self.pid_cache)?;
         self.last_refresh_us = t0.elapsed().as_micros() as u64;
         let now = Instant::now();
 
@@ -331,6 +333,26 @@ impl SessionManager {
 
     pub(super) fn apps(&self) -> Vec<AggregatedApp> {
         self.aggregated.clone()
+    }
+
+    /// 计算当前聚合应用及进程 PID 集合的稳定指纹，用于零开销检测会话拓扑是否真正变更。
+    pub(super) fn apps_signature(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |acc: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *acc ^= b as u64;
+                *acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        for app in &self.aggregated {
+            mix(&mut h, app.exe_name.as_bytes());
+            mix(&mut h, &[0xff]);
+            for &p in &app.pids {
+                mix(&mut h, &p.to_le_bytes());
+            }
+            mix(&mut h, &[0xfe]);
+        }
+        h
     }
 
     fn collect_target_hashes(&self, hash: u32) -> Vec<u32> {

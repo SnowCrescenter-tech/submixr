@@ -50,7 +50,8 @@
 //!   接口只活在本线程内。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use windows::core::{implement, PCWSTR};
 use windows::Win32::Media::Audio::{
@@ -122,9 +123,18 @@ pub struct DeviceEventSignal {
     state_changed: AtomicU64,
     removed: AtomicU64,
     default_changed: AtomicU64,
+    /// 供路由监视器等消费者零轮询阻塞等待设备事件变更。
+    wake: (Mutex<()>, Condvar),
+    /// 可选的外部汇总唤醒器（用于把设备事件与会话变更合并到同一路由监视器）。
+    extra_wake: Mutex<Option<Arc<(Mutex<()>, Condvar)>>>,
 }
 
 impl DeviceEventSignal {
+    /// 绑定外部共享唤醒器（例如 `submixr-route-watcher` 的多源等待器）。
+    pub fn bind_extra_wake(&self, w: Arc<(Mutex<()>, Condvar)>) {
+        *self.extra_wake.lock().unwrap_or_else(|p| p.into_inner()) = Some(w);
+    }
+
     /// 投递一个事件（**在 COM 回调里调用，必须极轻**）。
     fn post(&self, ev: DeviceEvent) {
         self.seq.fetch_add(1, Ordering::Release);
@@ -135,6 +145,12 @@ impl DeviceEventSignal {
             DeviceEvent::DefaultChanged => &self.default_changed,
         };
         ctr.fetch_add(1, Ordering::Relaxed);
+        self.wake.1.notify_all();
+        if let Ok(g) = self.extra_wake.try_lock() {
+            if let Some(w) = g.as_ref() {
+                w.1.notify_all();
+            }
+        }
     }
 
     /// 当前事件序号（引擎用来判断"上次之后有没有新事件"）。
@@ -214,6 +230,7 @@ impl IMMNotificationClient_Impl for DeviceEventSink_Impl {
 /// 监听线程句柄。
 pub struct DeviceEventListener {
     stop: Arc<AtomicBool>,
+    stop_wake: Arc<(Mutex<bool>, Condvar)>,
     signal: Arc<DeviceEventSignal>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -226,15 +243,17 @@ impl DeviceEventListener {
     /// 而不是让整个音频引擎起不来。
     pub fn spawn() -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
+        let stop_wake = Arc::new((Mutex::new(false), Condvar::new()));
         let signal = Arc::new(DeviceEventSignal::default());
         let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
 
         let stop_thread = Arc::clone(&stop);
+        let stop_wake_thread = Arc::clone(&stop_wake);
         let signal_thread = Arc::clone(&signal);
         let handle = std::thread::Builder::new()
             .name("submixr-device-events".into())
             .spawn(move || {
-                run_listener(stop_thread, signal_thread, tx);
+                run_listener(stop_thread, stop_wake_thread, signal_thread, tx);
             })
             .map_err(|e| format!("启动设备事件线程失败：{e}"))?;
 
@@ -242,15 +261,20 @@ impl DeviceEventListener {
         match rx.recv_timeout(std::time::Duration::from_secs(5)) {
             Ok(Ok(())) => Ok(Self {
                 stop,
+                stop_wake,
                 signal,
                 handle: Some(handle),
             }),
             Ok(Err(e)) => {
                 stop.store(true, Ordering::Release);
+                *stop_wake.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                stop_wake.1.notify_all();
                 Err(e)
             }
             Err(_) => {
                 stop.store(true, Ordering::Release);
+                *stop_wake.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                stop_wake.1.notify_all();
                 Err("设备事件监听注册超时（5s）".into())
             }
         }
@@ -265,8 +289,9 @@ impl DeviceEventListener {
     /// 停止监听并 join。
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        *self.stop_wake.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.stop_wake.1.notify_all();
         if let Some(h) = self.handle.take() {
-            // 线程在轮询 stop 时用的是 50ms 粒度，join 不会久等
             let _ = h.join();
         }
     }
@@ -281,6 +306,7 @@ impl Drop for DeviceEventListener {
 /// 监听线程主体（COM 单元生命周期都在这里）。
 fn run_listener(
     stop: Arc<AtomicBool>,
+    stop_wake: Arc<(Mutex<bool>, Condvar)>,
     signal: Arc<DeviceEventSignal>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
@@ -331,19 +357,14 @@ fn run_listener(
         // 注册成功 → 告诉调用方可以继续
         let _ = ready.send(Ok(()));
 
-        // 阻塞等待停止信号。
-        //
-        // # 为什么这里必须"阻塞"而不是跑个循环
-        //
-        // 回调由系统投递到本线程的 COM 单元。MULTITHREADED 单元的回调
-        // 可能来自 RPC 线程池，所以严格说本线程即使空转也不影响回调送达。
-        // 但**必须保持 COM 单元存活**，否则 `sink` 的引用计数与单元绑定会失效。
-        //
-        // 用带超时的 `recv` 而不是 `park()`：停止信号是 `AtomicBool`，
-        // 没有对应的 condvar；50ms 粒度的等待让 stop() 不必等太久。
-        while !stop.load(Ordering::Acquire) {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        // 真正零轮询阻塞等待停止信号（稳态 0 Hz 唤醒）。
+        let guard = stop_wake.0.lock().unwrap_or_else(|p| p.into_inner());
+        drop(
+            stop_wake
+                .1
+                .wait_while(guard, |stopped| !*stopped && !stop.load(Ordering::Acquire))
+                .unwrap_or_else(|p| p.into_inner()),
+        );
 
         let _ = enumerator.UnregisterEndpointNotificationCallback(&sink);
         CoUninitialize();

@@ -21,10 +21,11 @@ pub(super) struct MatrixInner {
     pub(super) outputs: BTreeMap<String, PhysOutRuntime>,
 }
 
-/// 200ms 状态提升、PI 漂移闭环监控与诊断日志采样。
+/// 200ms 状态提升、PI 漂移闭环监控与诊断日志采样（无激活物理输出时彻底 0 Hz 阻塞休眠）。
 pub(super) fn run_monitor_loop(
     inner: Arc<Mutex<MatrixInner>>,
     stop: Arc<AtomicBool>,
+    outputs_active: Arc<AtomicBool>,
     wake: Arc<(Mutex<()>, Condvar)>,
 ) {
     let mut last_tick = Instant::now();
@@ -32,8 +33,26 @@ pub(super) fn run_monitor_loop(
     let mut prev_events: HashMap<String, (u64, u64)> = HashMap::new();
 
     while !stop.load(Ordering::Acquire) {
+        if !outputs_active.load(Ordering::Acquire) {
+            prev_events.clear();
+            let g = wake.0.lock().unwrap_or_else(|p| p.into_inner());
+            drop(
+                wake.1
+                    .wait_while(g, |_| {
+                        !stop.load(Ordering::Acquire) && !outputs_active.load(Ordering::Acquire)
+                    })
+                    .unwrap_or_else(|p| p.into_inner()),
+            );
+            last_tick = Instant::now();
+            continue;
+        }
+
         if let Ok(g) = wake.0.lock() {
-            let _ = wake.1.wait_timeout(g, MONITOR_TICK);
+            drop(
+                wake.1
+                    .wait_timeout(g, MONITOR_TICK)
+                    .unwrap_or_else(|p| p.into_inner()),
+            );
         }
         if stop.load(Ordering::Acquire) {
             break;

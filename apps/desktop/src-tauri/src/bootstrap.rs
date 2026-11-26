@@ -535,6 +535,7 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         routing::list_devices_cached,
         cmd_sysaudio::list_physical_outputs,
         cmd_sysaudio::list_physical_inputs,
+        routing::get_popover_app_counts,
         routing::list_apps,
         routing::set_session_volume,
         routing::set_session_mute,

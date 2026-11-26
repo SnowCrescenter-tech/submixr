@@ -20,8 +20,10 @@ function () {
   window.__tickHandlers = [];
   window.__lastFpsAt = performance.now();
   window.__fpsAcc = 0;
+  window.__rafId = 0;
 
   window.__tickRef = function tick(now) {
+    window.__rafId = 0;
     window.__frames++;
     if (!window.__run) { return; }
 
@@ -36,9 +38,14 @@ function () {
       window.__fpsAcc = 0;
       window.__lastFpsAt = now;
     }
-    requestAnimationFrame(window.__tickRef);
+    window.__scheduleTick();
   };
-  requestAnimationFrame(window.__tickRef);
+
+  window.__scheduleTick = function() {
+    if (window.__run && !window.__rafId) {
+      window.__rafId = requestAnimationFrame(window.__tickRef);
+    }
+  };
   return "installed";
 }
 "#;
@@ -62,20 +69,22 @@ pub fn install_workspace_animation(w: &WebviewWindow, wm: &Arc<WindowManager>) {
     let _ = w.eval(format!("(function(){{ {} }})();", ANIM_JS));
 }
 
-/// 恢复动画与可见标记，重新拉起前端受控 `tick` 链。
+/// 恢复动画与可见标记，防重入拉起唯一受控 `tick` 链。
 pub fn resume_animation(w: &WebviewWindow) {
     let _ = w.eval(format!(
         "window.__run = true; \
-         if (window.__submixr_anim && window.__tickRef) {{ requestAnimationFrame(window.__tickRef); }} \
+         if (window.__submixr_anim && window.__scheduleTick) {{ window.__scheduleTick(); }} \
          {} (true);",
         SET_VISIBLE_JS
     ));
 }
 
-/// 暂停前端动画与可见标记，确保窗口隐藏态常驻 CPU 归零。
+/// 暂停前端动画与可见标记，立刻取消待定 rAF 确保窗口隐藏态常驻 CPU 归零。
 pub fn pause_animation(w: &WebviewWindow) {
     let _ = w.eval(format!(
-        "window.__run = false; {} (false);",
+        "window.__run = false; \
+         if (window.__rafId) {{ cancelAnimationFrame(window.__rafId); window.__rafId = 0; }} \
+         {} (false);",
         SET_VISIBLE_JS
     ));
 }
