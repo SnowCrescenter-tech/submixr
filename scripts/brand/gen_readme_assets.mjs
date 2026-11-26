@@ -150,7 +150,7 @@ function copy(lang, version) {
     return {
       sans: SANS_EN,
       hero: {
-        status: `v${version} · Windows 10/11 Open Source`,
+        status: "Windows 10/11 x64 · Open Source",
         tagline: "One Audio Stream. Every Device in Sync.",
         sub: "Skip complex virtual mixers and routing cables. Just check your output devices.",
         pills: [
@@ -265,7 +265,7 @@ function copy(lang, version) {
   return {
     sans: SANS_ZH,
     hero: {
-      status: `v${version} · Windows 10/11 开源免费`,
+      status: "Windows 10/11 x64 · 开源免费",
       tagline: "同一路声音，同时流向多台设备。",
       sub: "无需理解复杂总线与硬件调音台，勾选输出设备即刻同步分流。",
       pills: [
@@ -425,7 +425,7 @@ function buildHeroBanner(lang, mode, version, squirclePath, height = 440) {
     pillX += pill.w + 11;
   });
 
-  const statusWidth = lang === "en" ? 310 : 288;
+  const statusWidth = lang === "en" ? 296 : 272;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 ${height}" fill="none">
