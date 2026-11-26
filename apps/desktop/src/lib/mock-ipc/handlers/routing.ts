@@ -23,11 +23,18 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
       }));
     case "get_popover_app_counts": {
       if (mockStore.emptyOverride) return { total: 0, custom: 0 };
-      const custom = mockStore.apps.filter((a) => a.desired.length > 0).length;
-      return { total: mockStore.apps.length, custom };
+      const bl = new Set(mockStore.settings.blacklisted_apps.map((x) => x.toLowerCase()));
+      const visible = mockStore.apps.filter((a) => !bl.has(a.exe_name.toLowerCase()));
+      const custom = visible.filter((a) => a.desired.length > 0).length;
+      return { total: visible.length, custom };
     }
-    case "list_apps":
-      return mockStore.emptyOverride ? [] : mockStore.apps.map(resolveAppRow);
+    case "list_apps": {
+      if (mockStore.emptyOverride) return [];
+      const bl = new Set(mockStore.settings.blacklisted_apps.map((x) => x.toLowerCase()));
+      return mockStore.apps
+        .filter((a) => !bl.has(a.exe_name.toLowerCase()))
+        .map(resolveAppRow);
+    }
     case "set_session_volume": {
       const a = mockStore.apps.find((x) => x.hash === args?.hash);
       if (a) a.session_volume = Math.max(0, Math.min(1, Number(args?.volume ?? 1)));
@@ -40,6 +47,9 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
     }
     case "set_app_custom_route": {
       const exeName = String(args?.exeName ?? "").toLowerCase();
+      if (mockStore.settings.blacklisted_apps.some((x) => x.toLowerCase() === exeName)) {
+        throw new Error(`应用 ${exeName} 已加入软件黑名单，请先在设置中移除后再配置路由`);
+      }
       const ids = (args?.endpointIds as string[]) ?? [];
       const app = mockStore.apps.find((x) => x.exe_name.toLowerCase() === exeName);
       if (!app) return null;

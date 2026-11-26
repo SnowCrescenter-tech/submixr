@@ -15,6 +15,7 @@
     onSessionVolChange: (app: AppRow, v: number) => void;
     onSessionVolCommit: (app: AppRow, v: number) => void;
     onToggleMute: (app: AppRow, e: MouseEvent) => void;
+    onBlacklistApp?: (exeName: string) => void;
   }
 
   let {
@@ -24,6 +25,7 @@
     onSessionVolChange,
     onSessionVolCommit,
     onToggleMute,
+    onBlacklistApp,
   }: Props = $props();
 
   const badge = $derived.by(() => {
@@ -131,6 +133,23 @@
       />
     </div>
 
+    {#if app.exe_readable && onBlacklistApp}
+      <button
+        type="button"
+        class="btn btn-ghost btn-icon h-7 w-7 shrink-0 opacity-75 hover:opacity-100"
+        data-stop-detail
+        data-testid="blacklist-app-btn-{app.exe_name}"
+        title="加入软件黑名单（不再显示于此列表）"
+        aria-label="将 {app.display_name} 加入软件黑名单"
+        onclick={(e) => {
+          e.stopPropagation();
+          onBlacklistApp(app.exe_name);
+        }}
+      >
+        <UiIcon name="eye-off" size={13} />
+      </button>
+    {/if}
+
     <span class="shrink-0 pl-1" style:color="var(--text-tertiary)" aria-hidden="true">
       <UiIcon name="chevron-right" size={14} />
     </span>
@@ -153,9 +172,27 @@
           active={app.active}
           size="md"
         />
-        <span style:color="var(--text-tertiary)" aria-hidden="true">
-          <UiIcon name="chevron-right" size={14} />
-        </span>
+        <div class="flex items-center gap-0.5">
+          {#if app.exe_readable && onBlacklistApp}
+            <button
+              type="button"
+              class="btn btn-ghost btn-icon h-6 w-6 opacity-75 hover:opacity-100"
+              data-stop-detail
+              data-testid="blacklist-app-tile-btn-{app.exe_name}"
+              title="加入软件黑名单（不再显示于此列表）"
+              aria-label="将 {app.display_name} 加入软件黑名单"
+              onclick={(e) => {
+                e.stopPropagation();
+                onBlacklistApp(app.exe_name);
+              }}
+            >
+              <UiIcon name="eye-off" size={12} />
+            </button>
+          {/if}
+          <span style:color="var(--text-tertiary)" aria-hidden="true">
+            <UiIcon name="chevron-right" size={14} />
+          </span>
+        </div>
       </div>
 
       <div class="mt-2 flex items-center gap-1.5">

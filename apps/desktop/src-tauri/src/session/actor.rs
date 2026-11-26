@@ -141,6 +141,12 @@ fn session_thread(
                 }
                 publish_meters(&snap, &mut mgr);
             }
+            SessionCmd::SetBlacklist(set) => {
+                if let Ok(m) = mgr.as_mut() {
+                    m.set_blacklist(set);
+                }
+                publish(&snap, &mgr, &handle, &mut last_sig);
+            }
             SessionCmd::SetVolume { hash, volume } => {
                 if let Ok(m) = mgr.as_mut() {
                     m.set_volume(hash, volume);

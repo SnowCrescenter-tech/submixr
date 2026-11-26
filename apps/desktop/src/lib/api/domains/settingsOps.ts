@@ -44,4 +44,9 @@ export const settingsOpsApi = {
   getHotkeyStatus: () => invoke<HotkeyStatus>("get_hotkey_status"),
   setHotkeys: (micMute: string, outMute: string) =>
     invoke<HotkeyStatus>("set_hotkeys", { micMute, outMute }),
+  addBlacklistedApp: (exeName: string) => invoke<AppSettings>("add_blacklisted_app", { exeName }),
+  removeBlacklistedApp: (exeName: string) =>
+    invoke<AppSettings>("remove_blacklisted_app", { exeName }),
+  clearBlacklistedApps: () => invoke<AppSettings>("clear_blacklisted_apps"),
+  listRunningProcessNames: () => invoke<string[]>("list_running_process_names"),
 };

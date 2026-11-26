@@ -129,6 +129,20 @@ pub struct AppSettings {
     /// 调试日志记录级别（`"error"` | `"warn"` | `"info"` | `"debug"` | `"trace"`）。
     #[serde(default = "default_debug_log_level")]
     pub debug_log_level: String,
+    /// 应用黑名单（小写可执行文件名列表，如 `["nahimicsvc64.exe"]`）。
+    #[serde(default)]
+    pub blacklisted_apps: Vec<String>,
+}
+
+/// 规范化黑名单应用名：剥离路径前缀、去除首尾空白并统一转为小写。
+#[must_use]
+pub fn normalize_blacklist_entry(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let file_part = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed).trim();
+    file_part.to_ascii_lowercase()
 }
 
 impl Default for AppSettings {
@@ -151,6 +165,7 @@ impl Default for AppSettings {
             glass_opacity: default_glass_opacity(),
             debug_logging: false,
             debug_log_level: default_debug_log_level(),
+            blacklisted_apps: Vec::new(),
         }
     }
 }
@@ -204,6 +219,32 @@ impl AppSettings {
             self.glass_opacity.clamp(MIN_GLASS_OPACITY, MAX_GLASS_OPACITY)
         };
         self.debug_log_level = normalize_debug_log_level(&self.debug_log_level);
+
+        let mut seen_bl = std::collections::HashSet::with_capacity(self.blacklisted_apps.len());
+        let mut clean_bl = Vec::with_capacity(self.blacklisted_apps.len());
+        for raw in &self.blacklisted_apps {
+            let norm = normalize_blacklist_entry(raw);
+            if !norm.is_empty()
+                && !crate::platform::process::is_current_app_process(0, Some(&norm))
+                && seen_bl.insert(norm.clone())
+            {
+                clean_bl.push(norm);
+                if clean_bl.len() >= 256 {
+                    break;
+                }
+            }
+        }
+        self.blacklisted_apps = clean_bl;
+    }
+
+    /// 返回规范化后的黑名单可执行文件名集合（小写），供热路径快速判定。
+    #[must_use]
+    pub fn blacklist_set(&self) -> std::collections::HashSet<String> {
+        self.blacklisted_apps
+            .iter()
+            .map(|s| normalize_blacklist_entry(s))
+            .filter(|s| !s.is_empty())
+            .collect()
     }
 
     /// 把缓冲档位名映射到目标缓冲毫秒数。
@@ -297,8 +338,15 @@ mod tests {
             glass_opacity: 0.12,
             debug_logging: true,
             debug_log_level: "TRACE".into(),
+            blacklisted_apps: vec![
+                " C:\\Tools\\NahimicSvc64.EXE ".into(),
+                "nahimicsvc64.exe".into(),
+                "  ".into(),
+                "Submixr-Desktop.exe".into(),
+            ],
         };
         s.sanitize();
+        assert_eq!(s.blacklisted_apps, vec!["nahimicsvc64.exe".to_string()]);
         assert_eq!(s.apps_view_mode, "list");
         assert_eq!(s.virtual_cable_count, MAX_CABLE_COUNT);
         assert_eq!(s.buffer_profile, "balanced");

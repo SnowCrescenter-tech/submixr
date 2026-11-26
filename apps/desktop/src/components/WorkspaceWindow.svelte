@@ -59,6 +59,7 @@
     glass_opacity: 0.78,
     debug_logging: false,
     debug_log_level: "info",
+    blacklisted_apps: [],
   });
   let matrixStatus = $state<MatrixStatus | null>(null);
   let virtualStatus = $state<VirtualAudioStatus | null>(null);
@@ -99,6 +100,21 @@
       apps = apps.map((a, i) => (i === idx ? updated : a));
     } else {
       apps = [...apps, updated];
+    }
+  }
+
+  async function handleBlacklistApp(exeName: string) {
+    try {
+      const next = await api.addBlacklistedApp(exeName);
+      appSettings = next;
+      const lower = exeName.toLowerCase();
+      if (selectedExe?.toLowerCase() === lower) {
+        selectedExe = null;
+      }
+      apps = apps.filter((a) => a.exe_name.toLowerCase() !== lower);
+      await refreshData(false, false);
+    } catch (e) {
+      console.error("[workspace] blacklist app failed:", e);
     }
   }
 
@@ -337,6 +353,7 @@
             void refreshData(true);
           }}
           onAppPatched={handleAppPatched}
+          onBlacklistApp={handleBlacklistApp}
           onChanged={() => refreshData(false, false)}
         />
       {:else}
@@ -348,6 +365,7 @@
           onRefresh={() => void refreshData(true)}
           onSelectApp={(exe) => (selectedExe = exe)}
           onAppMutated={() => void refreshData(false)}
+          onBlacklistApp={handleBlacklistApp}
         />
       {/if}
     {:else}

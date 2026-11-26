@@ -212,6 +212,45 @@ export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown
             dynamic_mode: true,
             port: 3240,
           } satisfies VirtualAudioStatus);
+    case "add_blacklisted_app": {
+      const raw = String(args?.exeName ?? "").trim();
+      const base = (raw.split(/[\\/]/).pop() ?? raw).trim().toLowerCase();
+      if (!base) throw new Error("请输入有效的应用可执行文件名");
+      if (base === "submixr.exe" || base === "submixr-desktop.exe") {
+        throw new Error("不能将 Submixr 自身加入黑名单");
+      }
+      if (!mockStore.settings.blacklisted_apps.includes(base)) {
+        mockStore.settings.blacklisted_apps = [...mockStore.settings.blacklisted_apps, base];
+      }
+      const matched = mockStore.apps.find((a) => a.exe_name.toLowerCase() === base);
+      if (matched) {
+        matched.desired = [];
+        matched.assigned_cable = null;
+      }
+      return { ...mockStore.settings };
+    }
+    case "remove_blacklisted_app": {
+      const raw = String(args?.exeName ?? "").trim();
+      const base = (raw.split(/[\\/]/).pop() ?? raw).trim().toLowerCase();
+      mockStore.settings.blacklisted_apps = mockStore.settings.blacklisted_apps.filter(
+        (x) => x.toLowerCase() !== base,
+      );
+      return { ...mockStore.settings };
+    }
+    case "clear_blacklisted_apps":
+      mockStore.settings.blacklisted_apps = [];
+      return { ...mockStore.settings };
+    case "list_running_process_names": {
+      const bl = new Set(mockStore.settings.blacklisted_apps.map((x) => x.toLowerCase()));
+      const candidates = [
+        ...mockStore.apps.map((a) => a.exe_name),
+        "NahimicSvc64.exe",
+        "RtkAudUService64.exe",
+        "WavesSvc64.exe",
+      ];
+      const uniq = Array.from(new Set(candidates)).filter((n) => !bl.has(n.toLowerCase()));
+      return uniq.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    }
     default:
       return UNHANDLED;
   }

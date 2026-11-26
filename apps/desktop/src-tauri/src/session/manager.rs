@@ -129,6 +129,7 @@ pub struct SessionManager {
     pub(super) focus_input_id: Option<String>,
     meter_error: Option<String>,
     smoothers: PeakSmoothers,
+    blacklist: std::collections::HashSet<String>,
 }
 
 impl SessionManager {
@@ -150,6 +151,7 @@ impl SessionManager {
             focus_input_id: None,
             meter_error: None,
             smoothers: PeakSmoothers::new(PEAK_DECAY),
+            blacklist: std::collections::HashSet::new(),
         };
         mgr.refresh()?;
         Ok(mgr)
@@ -233,7 +235,7 @@ impl SessionManager {
 
         let mut per_session: Vec<(u32, f32)> = Vec::with_capacity(self.live.len());
         for s in &self.live {
-            if s.state != SessionState::Active {
+            if s.state != SessionState::Active || self.is_blacklisted(s.exe_name.as_deref()) {
                 continue;
             }
             per_session.push((s.hash_id(), s.current_peak()));
@@ -262,12 +264,30 @@ impl SessionManager {
         }
     }
 
+    /// 更新应用黑名单集合并立即重建聚合视图，隐藏被屏蔽应用的会话。
+    pub(super) fn set_blacklist(&mut self, blacklist: std::collections::HashSet<String>) {
+        self.blacklist = blacklist;
+        self.rebuild_aggregate();
+    }
+
+    fn is_blacklisted(&self, exe_name: Option<&str>) -> bool {
+        if self.blacklist.is_empty() {
+            return false;
+        }
+        let Some(name) = exe_name else {
+            return false;
+        };
+        let key = crate::app_settings::normalize_blacklist_entry(name);
+        !key.is_empty() && self.blacklist.contains(&key)
+    }
+
     /// 按 executable 名把同应用会话聚合成一行展示视图。
     fn rebuild_aggregate(&mut self) {
         let mut map: HashMap<String, Vec<&LiveSession>> = HashMap::new();
         for s in &self.live {
             if s.state == SessionState::Expired
                 || is_current_app_process(s.pid, s.exe_name.as_deref())
+                || self.is_blacklisted(s.exe_name.as_deref())
             {
                 continue;
             }

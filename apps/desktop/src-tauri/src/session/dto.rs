@@ -148,6 +148,8 @@ pub enum SessionCmd {
         /// 焦点输入端点 ID。
         input_id: Option<String>,
     },
+    /// 同步应用黑名单集合（小写可执行文件名），聚合列表与电平采样均忽略这些应用。
+    SetBlacklist(std::collections::HashSet<String>),
 }
 
 /// 提供给 UI/规则等跨线程调用方的安全句柄。
@@ -226,6 +228,16 @@ impl SessionHandle {
         let _ = self
             .tx
             .send(SessionCmd::SetMeterFocus { output_id, input_id });
+    }
+
+    /// 同步应用黑名单集合，会话聚合列表与电平采样将忽略黑名单中的应用。
+    pub fn set_blacklist(&self, items: &[String]) {
+        let set = items
+            .iter()
+            .map(|s| crate::app_settings::normalize_blacklist_entry(s))
+            .filter(|s| !s.is_empty())
+            .collect();
+        let _ = self.tx.send(SessionCmd::SetBlacklist(set));
     }
 
     /// 当前活跃应用数。

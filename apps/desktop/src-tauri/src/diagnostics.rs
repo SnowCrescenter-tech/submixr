@@ -37,7 +37,7 @@ pub fn build_diagnostic_snapshot_text(state: &Arc<AppState>) -> String {
 
     if let Ok(cfg) = state.settings.lock() {
         out.push_str(&format!(
-            "全局设置: buffer={} ({}ms), max_cables={}, denoise={} ({}%), eq={}, log_enabled={}, log_level={}\n\n",
+            "全局设置: buffer={} ({}ms), max_cables={}, denoise={} ({}%), eq={}, log_enabled={}, log_level={}, blacklisted_apps={}\n\n",
             cfg.buffer_profile,
             cfg.buffer_ms(),
             cfg.virtual_cable_count,
@@ -45,7 +45,8 @@ pub fn build_diagnostic_snapshot_text(state: &Arc<AppState>) -> String {
             cfg.denoise_mix,
             cfg.eq_enabled,
             cfg.debug_logging,
-            cfg.debug_log_level
+            cfg.debug_log_level,
+            cfg.blacklisted_apps.len()
         ));
     }
 
