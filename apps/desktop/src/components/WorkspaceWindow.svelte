@@ -65,6 +65,7 @@
   let loading = $state(false);
   let selectedExe = $state<string | null>(null);
   let settingsSection = $state<SettingsSection>("general");
+  let refreshSeq = 0;
 
   let theme = $state<ResolvedTheme>("dark");
   let brandIcon = $state<BrandIconVariant>("dark");
@@ -85,11 +86,38 @@
     selectedExe ? apps.find((a) => a.exe_name === selectedExe) ?? null : null,
   );
 
-  async function refreshData(forceSessionScan = false) {
+  function handleAppPatched(updated: AppRow | null) {
+    refreshSeq += 1;
+    if (!updated) {
+      void refreshData(false, false);
+      return;
+    }
+    const idx = apps.findIndex(
+      (a) => a.exe_name.toLowerCase() === updated.exe_name.toLowerCase(),
+    );
+    if (idx >= 0) {
+      apps = apps.map((a, i) => (i === idx ? updated : a));
+    } else {
+      apps = [...apps, updated];
+    }
+  }
+
+  async function refreshData(forceSessionScan = false, includeOutputs = true) {
+    const seq = ++refreshSeq;
     loading = true;
     try {
       if (forceSessionScan) {
         await api.refreshSessions().catch(() => 0);
+      }
+      if (!includeOutputs) {
+        const [appList, mx] = await Promise.all([
+          api.listApps(),
+          api.getMatrixStatus().catch(() => null),
+        ]);
+        if (seq !== refreshSeq) return;
+        apps = appList;
+        matrixStatus = mx;
+        return;
       }
       const [appList, outList, cfg, mx, virt] = await Promise.all([
         api.listApps(),
@@ -98,6 +126,7 @@
         api.getMatrixStatus().catch(() => null),
         api.getVirtualAudioStatus().catch(() => null),
       ]);
+      if (seq !== refreshSeq) return;
       apps = appList;
       outputs = outList;
       appSettings = cfg;
@@ -106,7 +135,9 @@
     } catch (e) {
       console.error("工作区数据加载失败", e);
     } finally {
-      loading = false;
+      if (seq === refreshSeq) {
+        loading = false;
+      }
     }
   }
 
@@ -305,7 +336,8 @@
             virtualStatus = nextVirt;
             void refreshData(true);
           }}
-          onChanged={() => void refreshData(false)}
+          onAppPatched={handleAppPatched}
+          onChanged={() => refreshData(false, false)}
         />
       {:else}
         <AppAudioPanel

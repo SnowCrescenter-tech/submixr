@@ -1,7 +1,7 @@
 //! 单个物理输出端点的常驻 WASAPI 渲染线程与 Pre-roll 起播门限管理。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -56,6 +56,7 @@ pub(super) struct PhysOutRuntime {
     pub(super) drift: DriftCompensator,
     pub(super) feed_count: usize,
     stop: Arc<AtomicBool>,
+    stopped: bool,
     render_handle: Option<JoinHandle<()>>,
     cmd_tx: mpsc::Sender<PullerCmd>,
 }
@@ -68,6 +69,7 @@ impl PhysOutRuntime {
         buffer_ms: u32,
         feed_count: usize,
         cmd_tx: mpsc::Sender<PullerCmd>,
+        failure_wake: Option<Arc<(Mutex<()>, Condvar)>>,
     ) -> Result<Self, String> {
         let clamped_ms = buffer_ms.clamp(80, 400);
         let cap_samples = cap_samples_for_ms(clamped_ms);
@@ -109,10 +111,12 @@ impl PhysOutRuntime {
                 label.chars().take(12).collect::<String>()
             ))
             .spawn(move || {
+                const RUNTIME_RECONNECT_DELAYS_MS: &[u64] = &[150, 500, 1_500];
                 let mut primed = false;
                 let mut last_reason = String::new();
+                let mut runtime_reconnects = 0usize;
 
-                for (attempt, delay) in RENDER_RETRY_DELAYS_MS.iter().enumerate() {
+                'retry: for (attempt, delay) in RENDER_RETRY_DELAYS_MS.iter().enumerate() {
                     sleep_interruptible(&stop_t, Duration::from_millis(*delay), MONITOR_SLICE);
                     if stop_t.load(Ordering::Acquire) {
                         set_branch_state(&state_t, BranchState::Stopped);
@@ -120,90 +124,118 @@ impl PhysOutRuntime {
                     }
                     attempts_t.store(attempt as u32 + 1, Ordering::Release);
 
-                    let disconnected = Arc::new(AtomicBool::new(false));
-                    let ff = Arc::clone(&first_fill_t);
-                    let st_ref = Arc::clone(&stats_t);
-                    let label_diag = label_t.clone();
+                    loop {
+                        let disconnected = Arc::new(AtomicBool::new(false));
+                        let ff = Arc::clone(&first_fill_t);
+                        let st_ref = Arc::clone(&stats_t);
+                        let label_diag = label_t.clone();
 
-                    let res = run_render_thread_with_info(
-                        &ep_id_t,
-                        STREAM_FORMAT,
-                        Arc::clone(&stop_t),
-                        disconnected,
-                        move |info| {
-                            crate::debug_log::info(
-                                "matrix",
-                                format!(
-                                    "物理混音输出「{label_diag}」已就绪：原生={}，流格式={}，系统重采样={}，事件驱动={}，驱动缓冲={} 帧 ({:.1}ms)",
-                                    info.native_format,
-                                    info.stream_format,
-                                    info.autoconvert,
-                                    info.event_driven,
-                                    info.buffer_frames,
-                                    PhysicalEndpoint::buffer_latency_ms_at(
+                        let res = run_render_thread_with_info(
+                            &ep_id_t,
+                            STREAM_FORMAT,
+                            Arc::clone(&stop_t),
+                            disconnected,
+                            move |info| {
+                                crate::debug_log::info(
+                                    "matrix",
+                                    format!(
+                                        "物理混音输出「{label_diag}」已就绪：原生={}，流格式={}，系统重采样={}，事件驱动={}，驱动缓冲={} 帧 ({:.1}ms)",
+                                        info.native_format,
+                                        info.stream_format,
+                                        info.autoconvert,
+                                        info.event_driven,
                                         info.buffer_frames,
-                                        info.stream_format.sample_rate
+                                        PhysicalEndpoint::buffer_latency_ms_at(
+                                            info.buffer_frames,
+                                            info.stream_format.sample_rate
+                                        ),
                                     ),
-                                ),
-                            );
-                        },
-                        |out: &mut [u8]| {
-                            let max_frames = out.len() / 8;
-                            if max_frames == 0 {
-                                return 0;
-                            }
-                            let avail_samples = (consumer.slots() / STEREO_CH) * STEREO_CH;
-
-                            if !primed {
-                                st_ref
-                                    .fill_samples
-                                    .store(avail_samples as u32, Ordering::Relaxed);
-                                if avail_samples < preroll_samples {
+                                );
+                            },
+                            |out: &mut [u8]| {
+                                let max_frames = out.len() / 8;
+                                if max_frames == 0 {
                                     return 0;
                                 }
-                                primed = true;
-                                st_ref.primed.store(true, Ordering::Release);
-                                ff.store(true, Ordering::Release);
-                            }
+                                let avail_samples = (consumer.slots() / STEREO_CH) * STEREO_CH;
 
-                            let max_samples = max_frames * STEREO_CH;
-                            let want_samples = max_samples.min(avail_samples);
-                            if want_samples == 0 {
-                                st_ref.fill_samples.store(0, Ordering::Relaxed);
-                                st_ref.underflows.fetch_add(1, Ordering::Relaxed);
-                                primed = false;
-                                st_ref.primed.store(false, Ordering::Release);
-                                return 0;
-                            }
+                                if !primed {
+                                    st_ref
+                                        .fill_samples
+                                        .store(avail_samples as u32, Ordering::Relaxed);
+                                    if avail_samples < preroll_samples {
+                                        return 0;
+                                    }
+                                    primed = true;
+                                    st_ref.primed.store(true, Ordering::Release);
+                                    ff.store(true, Ordering::Release);
+                                }
 
-                            let taken_samples =
-                                copy_f32_samples_to_wasapi_bytes(&mut consumer, out, want_samples);
-                            let remaining = avail_samples.saturating_sub(taken_samples);
-                            st_ref
-                                .fill_samples
-                                .store(remaining as u32, Ordering::Relaxed);
-                            if taken_samples > 0 {
-                                ff.store(true, Ordering::Release);
+                                let max_samples = max_frames * STEREO_CH;
+                                let want_samples = max_samples.min(avail_samples);
+                                if want_samples == 0 {
+                                    st_ref.fill_samples.store(0, Ordering::Relaxed);
+                                    st_ref.underflows.fetch_add(1, Ordering::Relaxed);
+                                    primed = false;
+                                    st_ref.primed.store(false, Ordering::Release);
+                                    return 0;
+                                }
+
+                                let taken_samples =
+                                    copy_f32_samples_to_wasapi_bytes(&mut consumer, out, want_samples);
+                                let remaining = avail_samples.saturating_sub(taken_samples);
                                 st_ref
-                                    .consumed_frames
-                                    .fetch_add((taken_samples / STEREO_CH) as u64, Ordering::Relaxed);
-                            }
-                            if taken_samples < max_samples && taken_samples > 0 {
-                                st_ref.underflows.fetch_add(1, Ordering::Relaxed);
-                            }
-                            taken_samples * 4
-                        },
-                    );
+                                    .fill_samples
+                                    .store(remaining as u32, Ordering::Relaxed);
+                                if taken_samples > 0 {
+                                    ff.store(true, Ordering::Release);
+                                    st_ref
+                                        .consumed_frames
+                                        .fetch_add((taken_samples / STEREO_CH) as u64, Ordering::Relaxed);
+                                }
+                                if taken_samples < max_samples && taken_samples > 0 {
+                                    st_ref.underflows.fetch_add(1, Ordering::Relaxed);
+                                }
+                                taken_samples * 4
+                            },
+                        );
 
-                    match res {
-                        Ok(()) => {
-                            if stop_t.load(Ordering::Acquire) {
-                                crate::debug_log::debug(
-                                    "matrix",
-                                    format!("物理输出「{label_t}」按指令停止"),
-                                );
-                                set_branch_state(&state_t, BranchState::Stopped);
-                            } else {
+                        match res {
+                            Ok(()) => {
+                                if stop_t.load(Ordering::Acquire) {
+                                    crate::debug_log::debug(
+                                        "matrix",
+                                        format!("物理输出「{label_t}」按指令停止"),
+                                    );
+                                    set_branch_state(&state_t, BranchState::Stopped);
+                                    return;
+                                }
+                                // 切流或驱动重置触发瞬时 EndpointDisconnected：做有限次快速自愈重试，不立即判死
+                                if let Some(&re_delay) =
+                                    RUNTIME_RECONNECT_DELAYS_MS.get(runtime_reconnects)
+                                {
+                                    runtime_reconnects += 1;
+                                    primed = false;
+                                    stats_t.primed.store(false, Ordering::Release);
+                                    crate::debug_log::warn(
+                                        "matrix",
+                                        format!(
+                                            "物理输出「{label_t}」流瞬时中断，{}ms 后自动重连（第 {runtime_reconnects} 次）",
+                                            re_delay
+                                        ),
+                                    );
+                                    sleep_interruptible(
+                                        &stop_t,
+                                        Duration::from_millis(re_delay),
+                                        MONITOR_SLICE,
+                                    );
+                                    if stop_t.load(Ordering::Acquire) {
+                                        set_branch_state(&state_t, BranchState::Stopped);
+                                        return;
+                                    }
+                                    continue;
+                                }
+
                                 let msg = format!("物理设备「{label_t}」已断开连接");
                                 crate::debug_log::warn("matrix", &msg);
                                 set_branch_state(
@@ -213,18 +245,22 @@ impl PhysOutRuntime {
                                         attempts: attempts_t.load(Ordering::Relaxed),
                                     },
                                 );
+                                if let Some(w) = failure_wake.as_ref() {
+                                    w.1.notify_all();
+                                }
+                                return;
                             }
-                            return;
-                        }
-                        Err(e) => {
-                            last_reason = explain_audio_error(&e);
-                            crate::debug_log::warn(
-                                "matrix",
-                                format!(
-                                    "物理输出「{label_t}」（原生格式 {}）启动/运行异常：{last_reason}",
-                                    native_format
-                                ),
-                            );
+                            Err(e) => {
+                                last_reason = explain_audio_error(&e);
+                                crate::debug_log::warn(
+                                    "matrix",
+                                    format!(
+                                        "物理输出「{label_t}」（原生格式 {}）启动/运行异常：{last_reason}",
+                                        native_format
+                                    ),
+                                );
+                                continue 'retry;
+                            }
                         }
                     }
                 }
@@ -240,6 +276,9 @@ impl PhysOutRuntime {
                         attempts: attempts_t.load(Ordering::Relaxed),
                     },
                 );
+                if let Some(w) = failure_wake.as_ref() {
+                    w.1.notify_all();
+                }
             })
             .map_err(|e| format!("启动 {label} 渲染线程失败：{e}"))?;
 
@@ -247,6 +286,7 @@ impl PhysOutRuntime {
             endpoint_id,
             label,
             stop,
+            stopped: false,
             state,
             first_fill,
             stats,
@@ -258,6 +298,10 @@ impl PhysOutRuntime {
     }
 
     pub(super) fn stop(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
         let _ = self.cmd_tx.send(PullerCmd::RemoveBranch {
             endpoint_id: self.endpoint_id.clone(),
         });

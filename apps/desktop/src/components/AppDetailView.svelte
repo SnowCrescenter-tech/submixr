@@ -27,7 +27,8 @@
     onBack: () => void;
     onGoEngineSettings: () => void;
     onVirtualUpdated?: (next: VirtualAudioStatus) => void;
-    onChanged: () => void;
+    onAppPatched?: (updated: AppRow | null) => void;
+    onChanged: () => Promise<void> | void;
   }
 
   let {
@@ -38,6 +39,7 @@
     onBack,
     onGoEngineSettings,
     onVirtualUpdated,
+    onAppPatched,
     onChanged,
   }: Props = $props();
 
@@ -45,6 +47,8 @@
   let virtBusy = $state(false);
   let routeError = $state<string | null>(null);
   let virtNotice = $state<string | null>(null);
+  const pendingToggleQueue: string[] = [];
+  let toggleDrainRunning = false;
 
   const selectedIds = $derived(new Set(app.desired_targets.map((t) => t.endpoint_id)));
 
@@ -121,22 +125,37 @@
   }
 
   async function toggleDevice(epId: string) {
-    if (busy || app.pid === 0) return;
-    routeError = null;
-    const next = new Set(selectedIds);
-    if (next.has(epId)) next.delete(epId);
-    else next.add(epId);
+    if (app.pid === 0) return;
+    pendingToggleQueue.push(epId);
+    if (toggleDrainRunning) return;
 
+    toggleDrainRunning = true;
     busy = true;
+    routeError = null;
     try {
-      await api.setAppCustomRoute(app.exe_name, app.pid, [...next]);
-      onChanged();
+      let currentIds = new Set(selectedIds);
+      while (pendingToggleQueue.length > 0) {
+        // 合并当前批次所有连续点击，确保任意勾选顺序均基于最新状态累加而非覆写
+        const batch = pendingToggleQueue.splice(0, pendingToggleQueue.length);
+        for (const id of batch) {
+          if (currentIds.has(id)) currentIds.delete(id);
+          else currentIds.add(id);
+        }
+        const updated = await api.setAppCustomRoute(app.exe_name, app.pid, [...currentIds]);
+        onAppPatched?.(updated);
+        if (updated) {
+          currentIds = new Set(updated.desired_targets.map((t) => t.endpoint_id));
+        }
+      }
+      await onChanged();
     } catch (e) {
+      pendingToggleQueue.length = 0;
       const msg = String(e);
       if (!isDuplicateVirtualDriverError(msg, virtualStatus)) {
         routeError = msg;
       }
     } finally {
+      toggleDrainRunning = false;
       busy = false;
     }
   }
@@ -147,7 +166,7 @@
     routeError = null;
     try {
       await api.resetAppRoute(app.exe_name, app.pid);
-      onChanged();
+      await onChanged();
     } catch (e) {
       routeError = String(e);
     } finally {

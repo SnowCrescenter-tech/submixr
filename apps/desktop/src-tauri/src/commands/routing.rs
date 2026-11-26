@@ -82,14 +82,20 @@ pub async fn set_app_custom_route(
             for ep_id in &endpoint_ids {
                 if let Some(ep) = phys_eps.iter().find(|e| &e.device.endpoint_id == ep_id) {
                     let fp = submixr_audio::DeviceFingerprint::from_device(&ep.device);
-                    let prev = prev_targets.iter().find(|t| {
-                        t.fingerprint.endpoint_id == *ep_id
-                            || (!t.fingerprint.container_id.is_empty()
-                                && crate::device_memory::same_physical_device(
-                                    &submixr_audio::DeviceFingerprint::from(t.fingerprint.clone()),
-                                    &fp,
-                                ))
-                    });
+                    let prev = prev_targets
+                        .iter()
+                        .find(|t| t.fingerprint.endpoint_id == *ep_id)
+                        .or_else(|| {
+                            prev_targets.iter().find(|t| {
+                                crate::device_memory::is_usable_container_id(
+                                    &t.fingerprint.container_id,
+                                ) && t
+                                    .fingerprint
+                                    .container_id
+                                    .eq_ignore_ascii_case(&fp.container_id)
+                                    && t.label.eq_ignore_ascii_case(&ep.device.friendly_name)
+                            })
+                        });
                     specs.push(app_routing::AppTargetSpec::new(
                         crate::router::StoredFingerprint::from(&fp),
                         ep.device.friendly_name.clone(),
@@ -108,14 +114,15 @@ pub async fn set_app_custom_route(
         }
 
         let spec_labels: Vec<String> = specs.iter().map(|s| s.label.clone()).collect();
-        {
+        let assigned_cable = {
             let mut mgr = lock_unpoison(&st.app_routes);
-            mgr.set_route(&exe_name, specs)?;
+            let cable = mgr.set_route(&exe_name, specs)?;
             if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
                 eprintln!("[routing] 保存应用路由失败：{e}");
                 debug_log::error("route", format!("保存应用路由失败：{e}"));
             }
-        }
+            cable
+        };
         debug_log::info(
             "route",
             format!(
@@ -131,10 +138,14 @@ pub async fn set_app_custom_route(
             }
         }
 
-        let force_virtual_refresh = endpoint_ids.len() >= 2
-            && !all_eps
-                .iter()
-                .any(|e| audio_engine::is_our_endpoint_name(e.name()));
+        let force_virtual_refresh = if let Some(cable_idx) = assigned_cable {
+            let prod = submixr_virt::branding::product_name(cable_idx + 1);
+            !all_eps.iter().any(|e| {
+                audio_engine::is_our_endpoint_name(e.name()) && e.name().contains(&prod)
+            })
+        } else {
+            false
+        };
         reconcile_routes_inner(&st, force_virtual_refresh);
         let _ = app.emit("routes-updated", ());
         sync_tray_icon(&app);

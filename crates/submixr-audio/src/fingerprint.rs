@@ -233,7 +233,7 @@ impl DeviceFingerprint {
 /// 识别规则：去掉分隔符后，GUID 的**前 8 字节**全零即视为哨兵。
 /// 真实设备的 Container ID 由系统按硬件信息哈希生成，前 8 字节不会全零。
 fn is_non_container_sentinel(cid: &str) -> bool {
-    if cid.is_empty() {
+    if cid.trim().is_empty() {
         return true;
     }
     let digits: String = cid.chars().filter(|c| c.is_ascii_hexdigit()).collect();

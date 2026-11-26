@@ -23,6 +23,7 @@ pub struct MatrixEngine {
     stop: Arc<AtomicBool>,
     outputs_active: Arc<AtomicBool>,
     wake: Arc<(Mutex<()>, Condvar)>,
+    failure_wake: Mutex<Option<Arc<(Mutex<()>, Condvar)>>>,
     puller_tx: Mutex<Option<mpsc::Sender<PullerCmd>>>,
     puller: Mutex<Option<JoinHandle<()>>>,
     monitor: Mutex<Option<JoinHandle<()>>>,
@@ -48,10 +49,16 @@ impl MatrixEngine {
             stop: Arc::new(AtomicBool::new(false)),
             outputs_active: Arc::new(AtomicBool::new(false)),
             wake: Arc::new((Mutex::new(()), Condvar::new())),
+            failure_wake: Mutex::new(None),
             puller_tx: Mutex::new(None),
             puller: Mutex::new(None),
             monitor: Mutex::new(None),
         }
+    }
+
+    /// 绑定物理输出分支失败时的外部唤醒器（供事件驱动监视器进入 5s 兜底自愈周期）。
+    pub fn bind_failure_wake(&self, w: Arc<(Mutex<()>, Condvar)>) {
+        *lock_unpoison(&self.failure_wake) = Some(w);
     }
 
     /// 绑定虚拟设备注册表并启动后台 Puller 与 PI 监控线程（幂等）。
@@ -192,6 +199,7 @@ impl MatrixEngine {
         let Some(cmd_tx) = tx_opt else {
             return;
         };
+        let failure_wake_opt = lock_unpoison(&self.failure_wake).clone();
         let mut started = Vec::with_capacity(to_start.len());
         for (ep_id, label, native_fmt, feed_count) in to_start {
             match PhysOutRuntime::start(
@@ -201,6 +209,7 @@ impl MatrixEngine {
                 buffer_ms,
                 feed_count,
                 cmd_tx.clone(),
+                failure_wake_opt.clone(),
             ) {
                 Ok(rt) => {
                     crate::debug_log::info(

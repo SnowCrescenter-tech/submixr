@@ -4,9 +4,12 @@ use std::ffi::c_void;
 
 use windows::core::HRESULT;
 
+use crate::platform::com::ComGuard;
+
 use super::ffi::{
     hstr, probe_ptr, read_default_endpoint_for_pid, release, DEVINTERFACE_AUDIO_RENDER,
-    IAudioPolicyConfigFactoryVtbl, MMDEVAPI_TOKEN, E_CONSOLE, E_MULTIMEDIA, E_RENDER,
+    IAudioPolicyConfigFactoryVtbl, MMDEVAPI_TOKEN, E_COMMUNICATIONS, E_CONSOLE, E_MULTIMEDIA,
+    E_RENDER,
 };
 
 /// 构造 SWD 设备路径。
@@ -25,18 +28,29 @@ pub fn build_swd_path(imm_device_id: &str) -> String {
     format!("{MMDEVAPI_TOKEN}{id}{DEVINTERFACE_AUDIO_RENDER}")
 }
 
-/// 将指定 pid 的 `eMultimedia` 与 `eConsole` 两个角色同步设置为同一原始 `HSTRING`（允许 null）。
+/// 将指定 pid 的 `eMultimedia`、`eConsole` 与 `eCommunications` 角色同步设置为同一原始 `HSTRING`（允许 null）。
 fn apply_persisted_roles(pid: u32, raw_hstring: *mut c_void) -> Result<(HRESULT, HRESULT), String> {
+    let _com = ComGuard::new_mta();
     let ptr = probe_ptr()?;
-    // SAFETY: 指针由 `probe_ptr` 返回，按 `IAudioPolicyConfigFactoryVtbl` 调用两个 role 并在返回前释放接口指针。
-    let (hr_mul, hr_con) = unsafe {
+    // SAFETY: 指针由 `probe_ptr` 返回，按 `IAudioPolicyConfigFactoryVtbl` 调用三个 role 并在返回前释放接口指针。
+    let (hr_mul, hr_con, hr_comm) = unsafe {
         let vtbl = *(ptr as *mut *const IAudioPolicyConfigFactoryVtbl);
         let set_fn = (*vtbl).set_persisted_default_audio_endpoint;
         let hr_mul = set_fn(ptr, pid, E_RENDER, E_MULTIMEDIA, raw_hstring);
         let hr_con = set_fn(ptr, pid, E_RENDER, E_CONSOLE, raw_hstring);
+        let hr_comm = set_fn(ptr, pid, E_RENDER, E_COMMUNICATIONS, raw_hstring);
         release(ptr);
-        (hr_mul, hr_con)
+        (hr_mul, hr_con, hr_comm)
     };
+    if !hr_comm.is_ok() {
+        crate::debug_log::debug(
+            "policy",
+            format!(
+                "pid={pid} eCommunications 定向非致命返回 0x{:08X}",
+                hr_comm.0 as u32
+            ),
+        );
+    }
     Ok((hr_mul, hr_con))
 }
 
@@ -92,6 +106,7 @@ pub fn route_to_device(pid: u32, imm_device_id: &str) -> Result<(), String> {
 
 /// 清除所有应用的持久化默认端点（恢复系统默认）。
 pub fn clear_all_persisted() -> Result<(), String> {
+    let _com = ComGuard::new_mta();
     let ptr = probe_ptr()?;
     let result = unsafe {
         let vtbl = *(ptr as *mut *const IAudioPolicyConfigFactoryVtbl);
@@ -111,6 +126,7 @@ pub fn clear_all_persisted() -> Result<(), String> {
 
 /// 读某进程的持久化默认渲染端点。
 pub fn get_persisted_endpoint(pid: u32) -> Result<Option<String>, String> {
+    let _com = ComGuard::new_mta();
     let ptr = probe_ptr()?;
     let out = unsafe { read_default_endpoint_for_pid(ptr, pid) };
     unsafe { release(ptr) };
