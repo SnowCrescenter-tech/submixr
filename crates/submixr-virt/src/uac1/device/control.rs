@@ -103,6 +103,8 @@ impl Device {
                         INTERFACE_STREAMING_CAPTURE => self.reset_capture_state(),
                         _ => {}
                     }
+                } else if interface == INTERFACE_STREAMING_CAPTURE && self.configuration == 1 {
+                    self.capture_wake.1.notify_all();
                 }
                 ok()
             }

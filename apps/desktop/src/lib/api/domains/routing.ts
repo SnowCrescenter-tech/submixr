@@ -8,6 +8,7 @@ import type {
   AudioEngineStatus,
   DeviceOption,
   OutputDevice,
+  PopoverAppCounts,
   RouteResult,
   RouteSupport,
 } from "../types";
@@ -17,6 +18,8 @@ export const routingApi = {
   listDevices: () => invoke<DeviceOption[]>("list_devices"),
   /** 读设备缓存（零 WASAPI 开销） */
   listDevicesCached: () => invoke<DeviceOption[]>("list_devices_cached"),
+  /** 托盘浮窗轻量计数（零进程快照/图标解码开销） */
+  getPopoverAppCounts: () => invoke<PopoverAppCounts>("get_popover_app_counts"),
   listApps: () => invoke<AppRow[]>("list_apps"),
   enumerateOutputs: () => invoke<OutputDevice[]>("enumerate_outputs"),
   refreshSessions: () => invoke<number>("refresh_sessions"),

@@ -156,7 +156,7 @@ impl Drop for MmcssGuard {
     }
 }
 
-pub(super) struct EventGuard(pub(super) HANDLE);
+pub(crate) struct EventGuard(pub(crate) HANDLE);
 
 impl Drop for EventGuard {
     fn drop(&mut self) {
@@ -169,6 +169,6 @@ impl Drop for EventGuard {
 
 /// 检查无害引用的辅助占位：允许 `PCWSTR` 导入保持与 `windows` 版本一致。
 #[allow(dead_code)]
-pub(super) fn null_pcwstr() -> PCWSTR {
+pub(crate) fn null_pcwstr() -> PCWSTR {
     PCWSTR::null()
 }

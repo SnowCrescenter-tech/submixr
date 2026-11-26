@@ -271,6 +271,38 @@ pub async fn clear_all_custom_routes(
     .map_err(|e| format!("清空应用路由失败：{e}"))?
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PopoverAppCounts {
+    /// 可见应用总条目数（读取当前会话快照与已配路由，零进程/注册表/图标开销）
+    pub total: usize,
+    /// 已配置自定义多设备/指定路由的应用数
+    pub custom: usize,
+}
+
+#[tauri::command]
+pub fn get_popover_app_counts(state: tauri::State<'_, Arc<AppState>>) -> PopoverAppCounts {
+    let snap = state.sessions.snapshot();
+    let mgr = lock_unpoison(&state.app_routes);
+    let mut seen = std::collections::HashSet::with_capacity(snap.apps.len());
+    let mut custom = 0usize;
+    for a in &snap.apps {
+        if crate::platform::process::is_current_app_process(a.pid, Some(&a.exe_name)) {
+            continue;
+        }
+        let key = app_routing::normalize_exe_key(&a.exe_name);
+        if key.is_empty() || !seen.insert(key.clone()) {
+            continue;
+        }
+        if mgr.get(&key).is_some_and(|r| !r.targets.is_empty()) {
+            custom += 1;
+        }
+    }
+    PopoverAppCounts {
+        total: seen.len(),
+        custom,
+    }
+}
+
 #[tauri::command]
 pub async fn list_apps(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<AppRow>, String> {
     let st = Arc::clone(&state);

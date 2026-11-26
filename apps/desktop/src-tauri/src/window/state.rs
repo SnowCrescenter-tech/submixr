@@ -1,7 +1,7 @@
 //! 窗口状态机常量、浮窗可见态定义与跨线程共享状态管理。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::runtime_util::lock_unpoison;
@@ -51,6 +51,7 @@ pub struct WindowManager {
     pub(super) auto_hide_on_blur: AtomicBool,
     pub(super) last_popover_show_at: Mutex<Option<Instant>>,
     pub(super) last_blur_hide_at: Mutex<Option<Instant>>,
+    pub(super) vis_wake: (Mutex<()>, Condvar),
 }
 
 impl WindowManager {
@@ -70,7 +71,27 @@ impl WindowManager {
             auto_hide_on_blur: AtomicBool::new(true),
             last_popover_show_at: Mutex::new(None),
             last_blur_hide_at: Mutex::new(None),
+            vis_wake: (Mutex::new(()), Condvar::new()),
         }
+    }
+
+    /// 通知可见性等待者（托盘浮窗或工作主窗口弹出时触发）。
+    pub fn notify_visibility(&self) {
+        self.vis_wake.1.notify_all();
+    }
+
+    /// 若全部窗口均隐藏，则零轮询阻塞直至任意窗口变为可见。
+    pub fn wait_until_visible(&self) {
+        if self.any_visible() {
+            return;
+        }
+        let guard = self.vis_wake.0.lock().unwrap_or_else(|p| p.into_inner());
+        drop(
+            self.vis_wake
+                .1
+                .wait_while(guard, |_| !self.any_visible())
+                .unwrap_or_else(|p| p.into_inner()),
+        );
     }
 
     /// 设置托盘浮窗失焦时是否自动隐藏（自动化验收与截图模式需关闭）。

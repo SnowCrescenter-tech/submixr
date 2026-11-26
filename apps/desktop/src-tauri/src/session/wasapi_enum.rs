@@ -81,8 +81,10 @@ pub(super) fn activate_endpoint_meter(
     }
 }
 
-/// 遍历全部活跃渲染端点并枚举去重后的音频会话（含虚拟线缆）。
-pub(super) fn enumerate_sessions() -> Result<Vec<RawSession>, String> {
+/// 遍历全部活跃渲染端点并枚举去重后的音频会话（含虚拟线缆），对已缓存 PID 跳过重复进程路径/内核查询。
+pub(super) fn enumerate_sessions(
+    pid_cache: &mut HashMap<u32, (String, Option<String>)>,
+) -> Result<Vec<RawSession>, String> {
     // SAFETY: 在专属 COM 线程内只读调用 WASAPI 枚举接口。
     unsafe {
         let enumerator: IMMDeviceEnumerator =
@@ -114,6 +116,8 @@ pub(super) fn enumerate_sessions() -> Result<Vec<RawSession>, String> {
         };
 
         let alive_procs = running_processes_snapshot();
+        pid_cache.retain(|pid, _| alive_procs.contains_key(pid));
+
         let mut out: Vec<RawSession> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
 
@@ -129,7 +133,7 @@ pub(super) fn enumerate_sessions() -> Result<Vec<RawSession>, String> {
             };
 
             for i in 0..count {
-                if let Some(s) = read_one_session(&list, i, &alive_procs) {
+                if let Some(s) = read_one_session(&list, i, &alive_procs, pid_cache) {
                     if seen.insert(s.session_id.clone()) {
                         out.push(s);
                     }
@@ -157,6 +161,7 @@ unsafe fn read_one_session(
     list: &IAudioSessionEnumerator,
     index: i32,
     alive_procs: &HashMap<u32, String>,
+    pid_cache: &mut HashMap<u32, (String, Option<String>)>,
 ) -> Option<RawSession> {
     let ctrl = list.GetSession(index).ok()?;
     let ctrl2 = ctrl.cast::<IAudioSessionControl2>().ok()?;
@@ -185,13 +190,22 @@ unsafe fn read_one_session(
         return None;
     }
 
-    let exe_name = if pid > 0 {
-        alive_procs
-            .get(&pid)
-            .cloned()
-            .or_else(|| exe_name_from_pid(pid))
+    let (exe_name, exe_path) = if pid > 0 {
+        if let Some((cached_name, cached_path)) = pid_cache.get(&pid) {
+            (Some(cached_name.clone()), cached_path.clone())
+        } else {
+            let name = alive_procs
+                .get(&pid)
+                .cloned()
+                .or_else(|| exe_name_from_pid(pid));
+            let path = exe_path_from_pid(pid);
+            if let Some(ref n) = name {
+                pid_cache.insert(pid, (n.clone(), path.clone()));
+            }
+            (name, path)
+        }
     } else {
-        None
+        (None, None)
     };
 
     if is_current_app_process(pid, exe_name.as_deref()) {
@@ -211,7 +225,7 @@ unsafe fn read_one_session(
         session_id: sid,
         pid,
         exe_name,
-        exe_path: exe_path_from_pid(pid),
+        exe_path,
         volume,
         meter,
         raw_state,

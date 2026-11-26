@@ -70,6 +70,7 @@ pub fn show_popover(app: &tauri::AppHandle) -> Duration {
     } else {
         PopoverState::VisibleCollapsed
     };
+    wm.notify_visibility();
 
     wm.warm_show_micros
         .store(elapsed.as_micros() as u64, Ordering::SeqCst);

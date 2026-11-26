@@ -15,6 +15,11 @@ export interface DeviceOption {
   online: boolean;
 }
 
+export interface PopoverAppCounts {
+  total: number;
+  custom: number;
+}
+
 export interface BranchGain {
   index: number;
   label: string;

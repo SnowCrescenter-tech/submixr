@@ -149,6 +149,16 @@
         },
       ],
       [
+        "apps-updated",
+        () => {
+          if (!visible()) {
+            dirtyRoutes = true;
+            return;
+          }
+          void refreshData(false);
+        },
+      ],
+      [
         "settings-updated",
         () => {
           if (!visible()) {
@@ -188,20 +198,6 @@
         /* ignore */
       }
     }, POLL_MS);
-  });
-
-  // 2s 低频应用列表/热插拔增量对齐（仅在多媒体控制页运行）
-  $effect(() => {
-    if (activeTab !== "apps") return;
-    return gatedInterval(async () => {
-      try {
-        const [appList, mx] = await Promise.all([api.listApps(), api.getMatrixStatus()]);
-        apps = appList;
-        matrixStatus = mx;
-      } catch {
-        /* ignore */
-      }
-    }, 2000);
   });
 
   async function handleChangeViewMode(mode: "list" | "grid") {

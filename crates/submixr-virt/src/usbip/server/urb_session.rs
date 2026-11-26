@@ -1,10 +1,11 @@
-//! USB/IP URB 主循环、等时异步工作线程及控制/音频数据面分发。
+//! USB/IP URB 主循环、单线程等时最小堆调度器及控制/音频数据面分发。
 
-use std::collections::HashMap;
+use std::cmp::{Ordering as CmpOrdering, Reverse};
+use std::collections::{BinaryHeap, HashSet};
 use std::io::{self, BufReader, BufWriter};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -16,20 +17,278 @@ use super::super::protocol::{
 };
 use super::config::{
     lock, SharedDevice, DEFAULT_MAX_ISO_INFLIGHT, ENDPOINT_CAPTURE, ENDPOINT_CONTROL,
-    ENDPOINT_PLAYBACK,
+    ENDPOINT_PLAYBACK, TIMER_IDLE_RELEASE,
 };
 use super::handshake::send_frame;
 use super::timeline::IsoTimeline;
-use super::timer::{wait_until, InflightGate, WinTimerGuard};
+use super::timer::{InflightGate, WinTimerGuard};
 
-/// URB 会话状态：等时完成时刻时间轴、未完成 URB 取消标志与并发闸门。
+/// 待调度等时 URB 任务（按完成截止时刻与入队序号严格保序）。
+struct ScheduledIso {
+    deadline: Instant,
+    order: u64,
+    submit: SubmitRequest,
+    precomputed: Option<(i32, u32, Vec<u8>)>,
+}
+
+impl Eq for ScheduledIso {}
+
+impl PartialEq for ScheduledIso {
+    fn eq(&self, other: &Self) -> bool {
+        self.deadline == other.deadline && self.order == other.order
+    }
+}
+
+impl Ord for ScheduledIso {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        self.deadline
+            .cmp(&other.deadline)
+            .then_with(|| self.order.cmp(&other.order))
+    }
+}
+
+impl PartialOrd for ScheduledIso {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// 等时调度器共享队列状态。
+struct IsoQueueState {
+    heap: BinaryHeap<Reverse<ScheduledIso>>,
+    active_seqs: HashSet<u32>,
+    cancelled: HashSet<u32>,
+    next_order: u64,
+    closed: bool,
+}
+
+impl IsoQueueState {
+    fn new() -> Self {
+        Self {
+            heap: BinaryHeap::new(),
+            active_seqs: HashSet::new(),
+            cancelled: HashSet::new(),
+            next_order: 0,
+            closed: false,
+        }
+    }
+}
+
+/// 单连接常驻等时调度器（取代每 URB 创建 OS 线程与 2ms 切片轮询，消除无界泄漏）。
+pub(super) struct IsoScheduler {
+    shared: Arc<(Mutex<IsoQueueState>, Condvar)>,
+    gate: Arc<InflightGate>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl IsoScheduler {
+    pub(super) fn spawn(
+        writer: Arc<Mutex<BufWriter<TcpStream>>>,
+        device: SharedDevice,
+        gate: Arc<InflightGate>,
+        shutdown: Arc<AtomicBool>,
+        verbose: bool,
+    ) -> Self {
+        let shared = Arc::new((Mutex::new(IsoQueueState::new()), Condvar::new()));
+        let shared_worker = Arc::clone(&shared);
+        let gate_worker = Arc::clone(&gate);
+        let worker = thread::Builder::new()
+            .name("submixr-virt-iso".into())
+            .spawn(move || {
+                run_iso_scheduler(shared_worker, writer, device, gate_worker, shutdown, verbose);
+            })
+            .expect("无法启动 USB/IP 等时调度线程");
+
+        Self {
+            shared,
+            gate,
+            worker: Some(worker),
+        }
+    }
+
+    pub(super) fn enqueue(
+        &self,
+        submit: SubmitRequest,
+        deadline: Instant,
+        precomputed: Option<(i32, u32, Vec<u8>)>,
+    ) {
+        self.gate.acquire();
+        let (ref mtx, ref cv) = *self.shared;
+        let mut st = lock(mtx);
+        if st.closed {
+            drop(st);
+            self.gate.release();
+            return;
+        }
+        let seq = submit.header.sequence;
+        let order = st.next_order;
+        st.next_order = st.next_order.wrapping_add(1);
+        st.active_seqs.insert(seq);
+        st.heap.push(Reverse(ScheduledIso {
+            deadline,
+            order,
+            submit,
+            precomputed,
+        }));
+        cv.notify_one();
+    }
+
+    pub(super) fn cancel(&self, sequence: u32) -> bool {
+        let (ref mtx, ref cv) = *self.shared;
+        let mut st = lock(mtx);
+        if st.active_seqs.contains(&sequence) {
+            st.cancelled.insert(sequence);
+            cv.notify_one();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn drain(mut self) {
+        {
+            let (ref mtx, ref cv) = *self.shared;
+            let mut st = lock(mtx);
+            st.closed = true;
+            cv.notify_one();
+        }
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn active_len(&self) -> (usize, usize) {
+        let st = lock(&self.shared.0);
+        (st.active_seqs.len(), st.cancelled.len())
+    }
+}
+
+fn run_iso_scheduler(
+    shared: Arc<(Mutex<IsoQueueState>, Condvar)>,
+    writer: Arc<Mutex<BufWriter<TcpStream>>>,
+    device: SharedDevice,
+    gate: Arc<InflightGate>,
+    shutdown: Arc<AtomicBool>,
+    verbose: bool,
+) {
+    let (ref mtx, ref cv) = *shared;
+    let mut timer_guard: Option<WinTimerGuard> = None;
+    let mut empty_since: Option<Instant> = None;
+
+    loop {
+        let mut st = lock(mtx);
+        if st.closed || shutdown.load(Ordering::SeqCst) {
+            while let Some(Reverse(mut job)) = st.heap.pop() {
+                st.active_seqs.remove(&job.submit.header.sequence);
+                st.cancelled.remove(&job.submit.header.sequence);
+                drop(st);
+                let (status, actual_length, data) = cancelled(&mut job.submit);
+                let error_count = job.submit.packets.len() as u32;
+                let frame = protocol::encode_ret_submit(
+                    &job.submit,
+                    status,
+                    actual_length,
+                    &data,
+                    &job.submit.packets,
+                    error_count,
+                );
+                let _ = send_frame(&writer, &frame);
+                gate.release();
+                st = lock(mtx);
+            }
+            st.active_seqs.clear();
+            st.cancelled.clear();
+            break;
+        }
+
+        let Some(top_deadline) = st.heap.peek().map(|Reverse(item)| item.deadline) else {
+            if timer_guard.is_some() {
+                let since = *empty_since.get_or_insert_with(Instant::now);
+                let elapsed = since.elapsed();
+                if elapsed >= TIMER_IDLE_RELEASE {
+                    timer_guard = None;
+                    empty_since = None;
+                    drop(cv.wait(st).unwrap_or_else(|p| p.into_inner()));
+                } else {
+                    drop(
+                        cv.wait_timeout(st, TIMER_IDLE_RELEASE - elapsed)
+                            .unwrap_or_else(|p| p.into_inner()),
+                    );
+                }
+            } else {
+                drop(cv.wait(st).unwrap_or_else(|p| p.into_inner()));
+            }
+            continue;
+        };
+
+        empty_since = None;
+        if timer_guard.is_none() {
+            timer_guard = Some(WinTimerGuard::acquire());
+        }
+
+        let top_seq = st
+            .heap
+            .peek()
+            .map(|Reverse(item)| item.submit.header.sequence)
+            .unwrap_or(0);
+        let is_cancelled = st.cancelled.remove(&top_seq);
+        let now = Instant::now();
+
+        if is_cancelled || now >= top_deadline {
+            let Some(Reverse(mut job)) = st.heap.pop() else {
+                continue;
+            };
+            st.active_seqs.remove(&job.submit.header.sequence);
+            st.cancelled.remove(&job.submit.header.sequence);
+            drop(st);
+
+            let (status, actual_length, data) = if is_cancelled || shutdown.load(Ordering::SeqCst) {
+                cancelled(&mut job.submit)
+            } else if let Some(pre) = job.precomputed.take() {
+                pre
+            } else {
+                // 录音等时 IN 等到完成时刻再读取 capture_ring，避免超前采样导致漂移
+                process_data_urb(&device, &mut job.submit)
+            };
+
+            let error_count = if status == STATUS_OK {
+                0
+            } else {
+                job.submit.packets.len() as u32
+            };
+            let frame = protocol::encode_ret_submit(
+                &job.submit,
+                status,
+                actual_length,
+                &data,
+                &job.submit.packets,
+                error_count,
+            );
+            if let Err(error) = send_frame(&writer, &frame) {
+                if verbose {
+                    eprintln!(
+                        "submixr-virt: 等时回复失败 seq={}: {error}",
+                        job.submit.header.sequence
+                    );
+                }
+            }
+            gate.release();
+        } else {
+            drop(
+                cv.wait_timeout(st, top_deadline.saturating_duration_since(now))
+                    .unwrap_or_else(|p| p.into_inner()),
+            );
+        }
+    }
+}
+
+/// URB 会话状态：等时完成时刻时间轴与单线程等时调度器。
 struct UrbSession {
     writer: Arc<Mutex<BufWriter<TcpStream>>>,
     device: SharedDevice,
     timeline: IsoTimeline,
-    pending: HashMap<u32, Arc<AtomicBool>>,
-    handles: Vec<JoinHandle<()>>,
-    gate: Arc<InflightGate>,
+    scheduler: IsoScheduler,
     shutdown: Arc<AtomicBool>,
     verbose: bool,
 }
@@ -64,14 +323,13 @@ impl UrbSession {
         self.reply(&submit, status, actual_length, &data, 0)
     }
 
-    /// 调度等时 URB：在单线程上下文预留时间轴，并在必要时立即顺序写入播放缓冲。
+    /// 调度等时 URB：在单线程上下文预留时间轴并就地顺序写入播放缓冲，再投递至单线程最小堆调度器。
     fn spawn_iso(&mut self, mut submit: SubmitRequest) -> Result<(), UsbIpError> {
-        let sequence = submit.header.sequence;
         let endpoint = endpoint_number(submit.header.ep);
         let deadline =
             self.timeline
                 .reserve(endpoint, submit.body.number_of_packets, Instant::now());
-        // 播放 OUT 在单线程调度阶段就地入队，防止并发工作线程抢锁造成帧序错乱
+        // 播放 OUT 在主循环阶段就地入队，防止并发或延迟写入造成帧序错乱
         let is_playback =
             endpoint == ENDPOINT_PLAYBACK && effective_direction(&submit) == DIRECTION_OUT;
         let precomputed = if is_playback {
@@ -80,23 +338,7 @@ impl UrbSession {
             None
         };
 
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.pending.insert(sequence, cancel.clone());
-
-        let job = IsoJob {
-            writer: self.writer.clone(),
-            device: self.device.clone(),
-            gate: self.gate.clone(),
-            cancel,
-            shutdown: self.shutdown.clone(),
-            deadline,
-            submit,
-            precomputed,
-            verbose: self.verbose,
-        };
-        self.gate.acquire();
-        self.handles.push(thread::spawn(move || job.run()));
-        self.handles.retain(|handle| !handle.is_finished());
+        self.scheduler.enqueue(submit, deadline, precomputed);
         Ok(())
     }
 
@@ -133,76 +375,11 @@ impl UrbSession {
     }
 
     fn cancel(&mut self, sequence: u32) -> bool {
-        match self.pending.remove(&sequence) {
-            Some(cancel) => {
-                cancel.store(true, Ordering::SeqCst);
-                true
-            }
-            None => false,
-        }
+        self.scheduler.cancel(sequence)
     }
 
     fn drain(self) {
-        for cancel in self.pending.values() {
-            cancel.store(true, Ordering::SeqCst);
-        }
-        drop(self.pending);
-        for handle in self.handles {
-            let _ = handle.join();
-        }
-    }
-}
-
-/// 等时 URB 工作线程上下文。
-struct IsoJob {
-    writer: Arc<Mutex<BufWriter<TcpStream>>>,
-    device: SharedDevice,
-    gate: Arc<InflightGate>,
-    cancel: Arc<AtomicBool>,
-    shutdown: Arc<AtomicBool>,
-    deadline: Instant,
-    submit: SubmitRequest,
-    precomputed: Option<(i32, u32, Vec<u8>)>,
-    verbose: bool,
-}
-
-impl IsoJob {
-    fn run(mut self) {
-        let (status, actual_length, data) = if let Some(pre) = self.precomputed.take() {
-            if wait_until(self.deadline, &self.cancel, &self.shutdown) {
-                pre
-            } else {
-                cancelled(&mut self.submit)
-            }
-        } else if !wait_until(self.deadline, &self.cancel, &self.shutdown) {
-            cancelled(&mut self.submit)
-        } else {
-            // 录音等时 IN 等到完成时刻再读取 capture_ring，避免超前采样导致漂移
-            process_data_urb(&self.device, &mut self.submit)
-        };
-
-        let error_count = if status == STATUS_OK {
-            0
-        } else {
-            self.submit.packets.len() as u32
-        };
-        let frame = protocol::encode_ret_submit(
-            &self.submit,
-            status,
-            actual_length,
-            &data,
-            &self.submit.packets,
-            error_count,
-        );
-        if let Err(error) = send_frame(&self.writer, &frame) {
-            if self.verbose {
-                eprintln!(
-                    "submixr-virt: 等时回复失败 seq={}: {error}",
-                    self.submit.header.sequence
-                );
-            }
-        }
-        self.gate.release();
+        self.scheduler.drain();
     }
 }
 
@@ -211,7 +388,7 @@ fn cancelled(submit: &mut SubmitRequest) -> (i32, u32, Vec<u8>) {
     (STATUS_CONN_RESET, 0, Vec::new())
 }
 
-/// URB 主循环：读命令并分发同步控制或异步等时执行。
+/// URB 主循环：读命令并分发同步控制或单调度器等时执行。
 pub(super) fn urb_loop(
     mut reader: BufReader<TcpStream>,
     writer: Arc<Mutex<BufWriter<TcpStream>>>,
@@ -219,14 +396,19 @@ pub(super) fn urb_loop(
     shutdown: Arc<AtomicBool>,
     verbose: bool,
 ) -> Result<(), UsbIpError> {
-    let _timer_guard = WinTimerGuard::acquire();
+    let gate = Arc::new(InflightGate::new(DEFAULT_MAX_ISO_INFLIGHT));
+    let scheduler = IsoScheduler::spawn(
+        writer.clone(),
+        device.clone(),
+        gate,
+        shutdown.clone(),
+        verbose,
+    );
     let mut session = UrbSession {
         writer,
         device,
         timeline: IsoTimeline::new(),
-        pending: HashMap::new(),
-        handles: Vec::new(),
-        gate: Arc::new(InflightGate::new(DEFAULT_MAX_ISO_INFLIGHT)),
+        scheduler,
         shutdown,
         verbose,
     };

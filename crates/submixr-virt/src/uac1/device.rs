@@ -16,6 +16,9 @@ pub use setup::{
     VOLUME_MAX_Q8, VOLUME_MIN_Q8, VOLUME_STEP_Q8,
 };
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+
 use crate::ring::AudioRing;
 
 use super::descriptors::{
@@ -58,6 +61,12 @@ pub struct Device {
     pub(super) capture_carry: usize,
     /// 是否有一帧尚未发完。
     pub(super) capture_has_frame: bool,
+    /// 录音端点激活状态变更通知（供上游麦克风链路在暂停态零轮询唤醒）。
+    pub(super) capture_wake: Arc<(Mutex<()>, Condvar)>,
+    /// 播放缓冲写入通知（供多路拉流在静音空闲时零忙等唤醒）。
+    pub(super) playback_wake: Arc<(Mutex<()>, Condvar)>,
+    /// 当前正在等待播放数据通知的消费者数量（无等待者时跳过锁通知，热路径零锁）。
+    pub(super) playback_waiters: Arc<AtomicUsize>,
 }
 
 impl Device {
@@ -87,7 +96,20 @@ impl Device {
             capture_frame: [0u8; FRAME_BYTES],
             capture_carry: 0,
             capture_has_frame: false,
+            capture_wake: Arc::new((Mutex::new(()), Condvar::new())),
+            playback_wake: Arc::new((Mutex::new(()), Condvar::new())),
+            playback_waiters: Arc::new(AtomicUsize::new(0)),
         })
+    }
+
+    /// 获取录音端点激活状态变更的条件变量句柄。
+    pub fn capture_wake_handle(&self) -> Arc<(Mutex<()>, Condvar)> {
+        Arc::clone(&self.capture_wake)
+    }
+
+    /// 获取播放缓冲数据写入的条件变量与等待者计数句柄。
+    pub fn playback_wake_handle(&self) -> (Arc<(Mutex<()>, Condvar)>, Arc<AtomicUsize>) {
+        (Arc::clone(&self.playback_wake), Arc::clone(&self.playback_waiters))
     }
 
     /// USB/IP 总线 ID，形如 `1-3`（`busnum-devnum`）。
@@ -153,7 +175,11 @@ impl Device {
         if !self.playback_active() {
             return data.len();
         }
-        self.playback_ring.write(data)
+        let written = self.playback_ring.write(data);
+        if written > 0 && self.playback_waiters.load(Ordering::Relaxed) > 0 {
+            self.playback_wake.1.notify_all();
+        }
+        written
     }
 
     /// 上层从播放缓冲取走音频数据（设备 -> 上层），空缓冲返回 0 且不补静音。

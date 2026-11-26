@@ -21,6 +21,11 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
         friendly_name: d.friendly_name,
         format: d.format,
       }));
+    case "get_popover_app_counts": {
+      if (mockStore.emptyOverride) return { total: 0, custom: 0 };
+      const custom = mockStore.apps.filter((a) => a.desired.length > 0).length;
+      return { total: mockStore.apps.length, custom };
+    }
     case "list_apps":
       return mockStore.emptyOverride ? [] : mockStore.apps.map(resolveAppRow);
     case "set_session_volume": {

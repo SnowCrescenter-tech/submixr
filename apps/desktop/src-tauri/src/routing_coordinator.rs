@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::Emitter;
@@ -732,8 +732,10 @@ pub fn spawn_virtual_audio_subsystem(
     let h_topo = app.clone();
     let topo_cb: virtual_audio::TopologyCallback = Arc::new(move || {
         std::thread::sleep(Duration::from_millis(1200));
+        st_topo.sessions.refresh();
         reconcile_routes_inner(&st_topo, true);
         let _ = h_topo.emit("routes-updated", ());
+        let _ = h_topo.emit("apps-updated", ());
         sync_tray_icon(&h_topo);
     });
     virtual_audio::start_dynamic(
@@ -1019,7 +1021,7 @@ pub fn apply_profile_impl(state: &Arc<AppState>, name: &str) -> Result<String, S
     Ok(out)
 }
 
-/// 后台路由监视器线程：在设备拓扑变化、失败重试周期到期或新音频应用出现时触发坐标重算。
+/// 后台路由监视器线程（纯事件驱动唤醒，仅在存在失败物理输出分支时按 5s 兜底重连）。
 pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
     let st_watch = Arc::clone(state);
     let h_watch = app.clone();
@@ -1027,21 +1029,16 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
     std::thread::Builder::new()
         .name("submixr-route-watcher".into())
         .spawn(move || {
-            let mut last_seq = engine_watch.device_event_seq().unwrap_or(0);
-            let mut last_pids: HashSet<u32> = st_watch
-                .sessions
-                .snapshot()
-                .apps
-                .iter()
-                .filter(|a| a.pid > 0)
-                .map(|a| a.pid)
-                .collect();
-            let mut last_failed_retry = Instant::now();
+            let watcher_wake = Arc::new((Mutex::new(()), Condvar::new()));
+            if let Some(sig) = engine_watch.device_event_signal() {
+                sig.bind_extra_wake(Arc::clone(&watcher_wake));
+            }
+            st_watch.sessions.bind_watcher_wake(Arc::clone(&watcher_wake));
+
+            let mut last_dev_seq = engine_watch.device_event_seq().unwrap_or(0);
+            let mut last_sess_seq = st_watch.sessions.change_seq();
 
             loop {
-                std::thread::sleep(Duration::from_millis(300));
-                let cur_seq = engine_watch.device_event_seq().unwrap_or(last_seq);
-                let seq_changed = cur_seq != last_seq;
                 let (limit, active) = st_watch
                     .app_routes
                     .lock()
@@ -1053,46 +1050,65 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                     .outputs
                     .iter()
                     .any(|o| o.state == "failed");
-                let retry_due =
-                    has_failed && last_failed_retry.elapsed() >= Duration::from_secs(5);
 
-                if seq_changed || retry_due {
-                    last_seq = cur_seq;
-                    if seq_changed {
-                        debug_log::info(
-                            "events",
-                            format!("检测到音频设备拓扑变更（seq -> {cur_seq}），重新协调多设备路由"),
-                        );
-                    }
-                    if retry_due {
-                        last_failed_retry = Instant::now();
-                    }
+                let should_wait = || {
+                    engine_watch.device_event_seq().unwrap_or(last_dev_seq) == last_dev_seq
+                        && st_watch.sessions.change_seq() == last_sess_seq
+                };
+
+                let guard = watcher_wake.0.lock().unwrap_or_else(|p| p.into_inner());
+                if has_failed {
+                    drop(
+                        watcher_wake
+                            .1
+                            .wait_timeout_while(guard, Duration::from_secs(5), |_| should_wait())
+                            .unwrap_or_else(|p| p.into_inner()),
+                    );
+                } else {
+                    drop(
+                        watcher_wake
+                            .1
+                            .wait_while(guard, |_| should_wait())
+                            .unwrap_or_else(|p| p.into_inner()),
+                    );
+                }
+
+                let cur_dev_seq = engine_watch.device_event_seq().unwrap_or(last_dev_seq);
+                let dev_changed = cur_dev_seq != last_dev_seq;
+                let cur_sess_seq = st_watch.sessions.change_seq();
+                let sess_changed = cur_sess_seq != last_sess_seq;
+
+                let has_failed_now = st_watch
+                    .matrix_engine
+                    .status(limit, active)
+                    .outputs
+                    .iter()
+                    .any(|o| o.state == "failed");
+
+                if dev_changed {
+                    last_dev_seq = cur_dev_seq;
+                    debug_log::info(
+                        "events",
+                        format!("检测到音频设备拓扑变更（seq -> {cur_dev_seq}），重新协调多设备路由"),
+                    );
                     std::thread::sleep(Duration::from_millis(200));
+                    st_watch.sessions.refresh();
+                    last_sess_seq = st_watch.sessions.change_seq();
+                    reconcile_routes_inner(&st_watch, true);
+                    let _ = h_watch.emit("routes-updated", ());
+                    let _ = h_watch.emit("apps-updated", ());
+                    sync_tray_icon(&h_watch);
+                } else if has_failed_now && !sess_changed {
                     reconcile_routes_inner(&st_watch, true);
                     let _ = h_watch.emit("routes-updated", ());
                     sync_tray_icon(&h_watch);
                 }
 
-                let cur_pids: HashSet<u32> = st_watch
-                    .sessions
-                    .snapshot()
-                    .apps
-                    .iter()
-                    .flat_map(|a| {
-                        if !a.pids.is_empty() {
-                            a.pids.clone()
-                        } else if a.pid > 0 {
-                            vec![a.pid]
-                        } else {
-                            Vec::new()
-                        }
-                    })
-                    .filter(|&p| p > 0)
-                    .collect();
-                if cur_pids != last_pids {
-                    last_pids = cur_pids;
+                if sess_changed {
+                    last_sess_seq = cur_sess_seq;
                     reconcile_routes_inner(&st_watch, false);
                     let _ = h_watch.emit("routes-updated", ());
+                    let _ = h_watch.emit("apps-updated", ());
                     sync_tray_icon(&h_watch);
                 }
             }

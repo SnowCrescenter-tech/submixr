@@ -82,6 +82,7 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     ));
 
     wm.workspace_visible.store(true, Ordering::SeqCst);
+    wm.notify_visibility();
     st.sessions.set_fast_poll(true);
 
     if wm.state() != PopoverState::Hidden {
@@ -132,6 +133,7 @@ pub fn resume_workspace_on_restore(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("workspace") {
         resume_webview(&w);
     }
+    wm.notify_visibility();
     st.sessions.set_fast_poll(true);
 }
 

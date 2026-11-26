@@ -171,7 +171,7 @@ pub(super) fn dynamic_pool_manager_loop(
 
     while !shutdown.load(Ordering::Relaxed) {
         let now = Instant::now();
-        let (to_attach, to_detach, mut local_port_map, has_pending_detach) = {
+        let next_detach_wait = {
             let mut g = lock_unpoison(&pool_state.0);
             let desired = g.desired_cables.clone();
             let attached = g.attached_cables.clone();
@@ -182,8 +182,15 @@ pub(super) fn dynamic_pool_manager_loop(
                 now,
                 IDLE_DETACH_GRACE,
             );
-            (att, det, g.port_map.clone(), !g.pending_detach.is_empty())
+            let min_wait = g
+                .pending_detach
+                .values()
+                .map(|since| IDLE_DETACH_GRACE.saturating_sub(now.saturating_duration_since(*since)))
+                .min()
+                .map(|d| d.max(Duration::from_millis(50)));
+            (att, det, g.port_map.clone(), min_wait)
         };
+        let (to_attach, to_detach, mut local_port_map, next_detach_wait) = next_detach_wait;
 
         let mut topology_dirty = false;
 
@@ -236,22 +243,35 @@ pub(super) fn dynamic_pool_manager_loop(
             }
         }
 
-        let wait_dur = if has_pending_detach {
-            Duration::from_millis(500)
-        } else {
-            Duration::from_secs(2)
-        };
         let guard = lock_unpoison(&pool_state.0);
-        let (_g, _) = pool_state
-            .1
-            .wait_timeout_while(guard, wait_dur, |g| {
-                !shutdown.load(Ordering::Relaxed)
-                    && g.desired_cables.iter().all(|i| g.attached_cables.contains(i))
-                    && !g
-                        .attached_cables
-                        .iter()
-                        .any(|i| *i != 0 && !g.desired_cables.contains(i))
-            })
-            .unwrap_or_else(|p| p.into_inner());
+        if let Some(wait_dur) = next_detach_wait {
+            drop(
+                pool_state
+                    .1
+                    .wait_timeout_while(guard, wait_dur, |g| {
+                        !shutdown.load(Ordering::Relaxed)
+                            && g.desired_cables.iter().all(|i| g.attached_cables.contains(i))
+                            && !g
+                                .attached_cables
+                                .iter()
+                                .any(|i| *i != 0 && !g.desired_cables.contains(i))
+                    })
+                    .unwrap_or_else(|p| p.into_inner()),
+            );
+        } else {
+            drop(
+                pool_state
+                    .1
+                    .wait_while(guard, |g| {
+                        !shutdown.load(Ordering::Relaxed)
+                            && g.desired_cables.iter().all(|i| g.attached_cables.contains(i))
+                            && !g
+                                .attached_cables
+                                .iter()
+                                .any(|i| *i != 0 && !g.desired_cables.contains(i))
+                    })
+                    .unwrap_or_else(|p| p.into_inner()),
+            );
+        }
     }
 }

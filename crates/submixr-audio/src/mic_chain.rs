@@ -49,6 +49,7 @@ use submixr_dsp::eq::DynamicEq;
 use submixr_dsp::{DENOISE_FRAME_SIZE, SAMPLE_RATE};
 use submixr_virt::uac1::{CaptureWriteResult, Device};
 
+use crate::endpoint::com::{null_pcwstr, EventGuard};
 use crate::endpoint::{waveformat_to_audio_format, ComGuard, MixFormatGuard};
 use crate::{lock_unpoison, AudioError, AudioFormat, SampleBits};
 
@@ -167,11 +168,13 @@ unsafe fn capture_loop(
     eq: &mut Option<DynamicEq>,
 ) -> Result<(), AudioError> {
     use windows::core::HSTRING;
+    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Media::Audio::{
         IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-        AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
     };
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
     // SAFETY: 本函数体内所有 COM 调用都在同一线程完成，接口不跨线程移动。
     unsafe {
@@ -183,11 +186,13 @@ unsafe fn capture_loop(
             .GetDevice(&HSTRING::from(config.endpoint_id.as_str()))
             .map_err(|e| AudioError::wasapi("GetDevice(mic)", e.code().0))?;
 
-        let client: IAudioClient = device
+        let mut client: IAudioClient = device
             .Activate(CLSCTX_ALL, None)
             .map_err(|e| AudioError::wasapi("IAudioClient Activate", e.code().0))?;
 
-        // 获取并校验原生混音格式，使用完立即释放 GetMixFormat 分配的 COM 内存
+        // 获取并校验原生混音格式，使用完立即释放 GetMixFormat 分配的 COM 内存；
+        // 优先启用 EVENTCALLBACK 事件驱动唤醒，驱动不支持时重激活回退普通共享模式。
+        let mut event_guard: Option<EventGuard> = None;
         let (mix_ch, mix_container_bits, native_bits) = {
             let mix = client
                 .GetMixFormat()
@@ -198,9 +203,34 @@ unsafe fn capture_loop(
             let parsed = waveformat_to_audio_format(mix.cast_const())
                 .ok()
                 .map(|af| af.bits);
-            client
-                .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mix, None)
-                .map_err(|e| AudioError::wasapi("Initialize(mic)", e.code().0))?;
+
+            let ev_try = client
+                .Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                    0,
+                    0,
+                    mix,
+                    None,
+                )
+                .and_then(|()| {
+                    let ev = CreateEventW(None, false, false, null_pcwstr())?;
+                    if let Err(e) = client.SetEventHandle(ev) {
+                        let _ = CloseHandle(ev);
+                        return Err(e);
+                    }
+                    event_guard = Some(EventGuard(ev));
+                    Ok(())
+                });
+
+            if ev_try.is_err() {
+                client = device
+                    .Activate(CLSCTX_ALL, None)
+                    .map_err(|e| AudioError::wasapi("IAudioClient Re-Activate(mic)", e.code().0))?;
+                client
+                    .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mix, None)
+                    .map_err(|e| AudioError::wasapi("Initialize(mic)", e.code().0))?;
+            }
             (ch, container_bits, parsed)
         };
 
@@ -237,8 +267,9 @@ unsafe fn capture_loop(
 
         // 处理计数
         let format_skipped = &stats.format_skipped;
-        // 端点长期未激活时暂停 DSP（省 CPU）
+        // 端点长期未激活时暂停物理麦捕获与 DSP（省 CPU）
         let mut paused = false;
+        let capture_wake = lock_unpoison(virtual_device).capture_wake_handle();
 
         stats.running.store(true, Ordering::Release);
 
@@ -246,10 +277,41 @@ unsafe fn capture_loop(
         let mut scratch: Vec<f32> = Vec::new();
 
         while !stop.load(Ordering::Acquire) {
+            if paused {
+                let active_now = lock_unpoison(virtual_device).capture_active();
+                if active_now {
+                    if client.Start().is_err() {
+                        return Err(AudioError::EndpointDisconnected);
+                    }
+                    paused = false;
+                    stats.paused.store(false, Ordering::Relaxed);
+                    stats.inactive_streak.store(0, Ordering::Relaxed);
+                    if let Some(ns) = denoiser.as_mut() {
+                        // 暂停期间模型历史已过时，恢复瞬间重置以防边界杂音
+                        ns.reset();
+                    }
+                } else {
+                    stats.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                    stats.skipped_dsp_frames.fetch_add(1, Ordering::Relaxed);
+                    let g = lock_unpoison(&capture_wake.0);
+                    drop(
+                        capture_wake
+                            .1
+                            .wait_timeout(g, Duration::from_millis(250))
+                            .unwrap_or_else(|p| p.into_inner()),
+                    );
+                    continue;
+                }
+            }
+
             // 取一个包
             let _packet = match capture.GetNextPacketSize() {
                 Ok(0) => {
-                    std::thread::sleep(Duration::from_millis(2));
+                    if let Some(ev) = event_guard.as_ref() {
+                        let _ = WaitForSingleObject(ev.0, 50);
+                    } else {
+                        std::thread::sleep(Duration::from_millis(4));
+                    }
                     continue;
                 }
                 Ok(n) => n,
@@ -321,29 +383,6 @@ unsafe fn capture_loop(
 
                     // 攒够一帧就处理
                     if mono_acc.len() >= DENOISE_FRAME_SIZE {
-                        // 先处理暂停态探活：未激活期间彻底跳过 DSP（杜绝白烧 CPU）
-                        if paused {
-                            let probe = lock_unpoison(virtual_device).write_capture_data(&[]);
-                            match probe {
-                                CaptureWriteResult::Inactive => {
-                                    stats.dropped_frames.fetch_add(1, Ordering::Relaxed);
-                                    stats.skipped_dsp_frames.fetch_add(1, Ordering::Relaxed);
-                                    mono_acc.drain(..DENOISE_FRAME_SIZE);
-                                    continue;
-                                }
-                                CaptureWriteResult::Written(_)
-                                | CaptureWriteResult::Overflow { .. } => {
-                                    paused = false;
-                                    stats.paused.store(false, Ordering::Relaxed);
-                                    stats.inactive_streak.store(0, Ordering::Relaxed);
-                                    if let Some(ns) = denoiser.as_mut() {
-                                        // 暂停期间模型历史已过时，恢复瞬间重置以防边界杂音
-                                        ns.reset();
-                                    }
-                                }
-                            }
-                        }
-
                         // f32(-1..1) → i16 量级（nnnoiseless 的契约）
                         for (i, v) in mono_acc[..DENOISE_FRAME_SIZE].iter().enumerate() {
                             frame_i16[i] = (v.clamp(-1.0, 1.0) * 32_767.0) as i16;
@@ -389,6 +428,10 @@ unsafe fn capture_loop(
                                 if streak >= INACTIVE_PAUSE_FRAMES && !paused {
                                     paused = true;
                                     stats.paused.store(true, Ordering::Relaxed);
+                                    let _ = client.Stop();
+                                    let _ = client.Reset();
+                                    mono_acc.clear();
+                                    break;
                                 }
                             }
                             CaptureWriteResult::Overflow { written } => {

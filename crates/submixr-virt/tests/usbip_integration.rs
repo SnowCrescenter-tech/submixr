@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream as ClientStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -103,6 +103,7 @@ fn read_reply(stream: &mut ClientStream, request_direction: u32) -> Reply {
 
 struct TestServer {
     address: SocketAddr,
+    server: Arc<Server>,
     shutdown: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -132,6 +133,7 @@ impl TestServer {
         });
         Self {
             address,
+            server,
             shutdown,
             thread: Some(thread),
         }
@@ -149,7 +151,7 @@ impl TestServer {
 
 impl Drop for TestServer {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        self.server.wake_shutdown(&self.shutdown);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

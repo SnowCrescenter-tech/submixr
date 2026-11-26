@@ -36,6 +36,8 @@ pub struct VirtualAudioSubsystem {
     pool_state: Arc<(Mutex<DynamicPoolState>, Condvar)>,
     /// 当前实际挂载的虚拟设备条数
     attached_count: Arc<AtomicUsize>,
+    /// USB/IP 服务端实例（用于关机时唤醒阻塞中的 accept）
+    server: Option<Arc<Server>>,
     /// 服务端端口
     #[allow(dead_code)]
     port: u16,
@@ -62,6 +64,7 @@ impl VirtualAudioSubsystem {
             registry,
             pool_state,
             attached_count,
+            server: None,
             port,
             cleaned_on_exit: AtomicBool::new(false),
             server_thread: None,
@@ -120,6 +123,9 @@ impl VirtualAudioSubsystem {
             return;
         }
         self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(srv) = &self.server {
+            srv.wake_shutdown(&self.shutdown);
+        }
         let (ref lock, ref cv) = *self.pool_state;
         cv.notify_all();
 
@@ -158,7 +164,11 @@ impl VirtualAudioSubsystem {
     /// 主动停止（幂等）。
     #[allow(dead_code)]
     pub fn stop(&self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(srv) = &self.server {
+            srv.wake_shutdown(&self.shutdown);
+        } else {
+            self.shutdown.store(true, Ordering::SeqCst);
+        }
         self.pool_state.1.notify_all();
     }
 }
@@ -273,7 +283,7 @@ pub fn start_dynamic(
         .shared_devices();
     let cfg = ServerConfig::new(devices).with_port(port);
     let server = match Server::new(cfg) {
-        Ok(s) => s,
+        Ok(s) => Arc::new(s),
         Err(e) => {
             set_status(
                 &status,
@@ -312,10 +322,11 @@ pub fn start_dynamic(
     // ---- 第 4 步：serve 线程 ----
     let st = Arc::clone(&status);
     let sd = Arc::clone(&shutdown);
+    let srv_run = Arc::clone(&server);
     let server_thread = std::thread::Builder::new()
         .name("submixr-virt".into())
         .spawn(move || {
-            if let Err(e) = server.serve(sd) {
+            if let Err(e) = srv_run.serve(sd) {
                 crate::debug_log::error("virt", format!("USB/IP 服务端异常退出：{e}"));
                 set_status(
                     &st,
@@ -353,6 +364,7 @@ pub fn start_dynamic(
         registry,
         pool_state,
         attached_count,
+        server: Some(server),
         port,
         cleaned_on_exit: AtomicBool::new(false),
         server_thread,

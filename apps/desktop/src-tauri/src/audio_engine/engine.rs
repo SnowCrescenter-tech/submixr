@@ -449,6 +449,14 @@ impl AudioEngine {
             .map(|l| l.signal().seq())
     }
 
+    /// 获取设备事件信号句柄（供事件驱动监听阻塞等待）。
+    #[must_use]
+    pub fn device_event_signal(&self) -> Option<Arc<crate::device_events::DeviceEventSignal>> {
+        lock_unpoison(&self.device_events)
+            .as_ref()
+            .map(|l| Arc::clone(l.signal()))
+    }
+
     /// 设备事件细分计数 `(added, state_changed, removed, default_changed)`。
     #[allow(dead_code)]
     #[must_use]

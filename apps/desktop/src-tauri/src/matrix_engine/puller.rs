@@ -1,7 +1,7 @@
 //! N×M 矩阵直连无锁拉流混音主循环（热路径彻底无阻塞互斥锁）。
 
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
@@ -98,7 +98,15 @@ fn apply_puller_cmd(
     }
 }
 
-/// N×M 矩阵直连无锁拉流混音主循环（热路径彻底无 `Mutex` 锁）。
+struct WaiterGuard<'a>(&'a AtomicUsize);
+
+impl Drop for WaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// N×M 矩阵直连无锁拉流混音主循环（热路径彻底无 `Mutex` 锁、零堆分配、空闲 0 Hz 阻塞）。
 pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBool>) {
     let mut registry: Option<Arc<DeviceRegistry>> = None;
     let mut plan = MatrixPlan::new();
@@ -109,8 +117,10 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
     let mut delays: HashMap<(usize, String), FeedDelayLine> = HashMap::new();
     let mut accum_buf: Vec<f32> = Vec::with_capacity(MAX_PULL_BYTES / 2);
     let mut resampled_buf: Vec<f32> = Vec::with_capacity(MAX_PULL_BYTES / 2 + 64);
+    let mut active_cables: Vec<usize> = Vec::with_capacity(8);
     let mut cable_pcm: HashMap<usize, Vec<f32>> = HashMap::new();
     let mut timer_guard: Option<TimerResolutionGuard> = None;
+    let mut idle_streak: u32 = 0;
 
     while !stop.load(Ordering::Acquire) {
         while let Ok(cmd) = rx.try_recv() {
@@ -122,8 +132,9 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
         let active = registry.is_some() && !plan.is_empty() && !branches.is_empty();
         if !active {
             timer_guard = None;
+            idle_streak = 0;
             delays.clear();
-            match rx.recv_timeout(Duration::from_millis(250)) {
+            match rx.recv() {
                 Ok(cmd) => {
                     if !apply_puller_cmd(
                         cmd,
@@ -135,8 +146,7 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
                         return;
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(_) => return,
             }
             continue;
         }
@@ -149,10 +159,12 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
             continue;
         };
 
-        let mut active_cables = HashSet::new();
+        active_cables.clear();
         for feeds in plan.values() {
             for f in feeds {
-                active_cables.insert(f.cable_idx);
+                if !active_cables.contains(&f.cable_idx) {
+                    active_cables.push(f.cable_idx);
+                }
             }
         }
 
@@ -166,11 +178,30 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
         }
 
         if want_chunk == 0 {
+            idle_streak = idle_streak.saturating_add(1);
+            if idle_streak >= 10 {
+                if let Some(wake_dev) = active_cables.first().and_then(|&idx| reg.device(idx)) {
+                    let (wake, waiters) = lock_unpoison(&wake_dev).playback_wake_handle();
+                    waiters.fetch_add(1, Ordering::Relaxed);
+                    let _wg = WaiterGuard(&waiters);
+                    let g = wake.0.lock().unwrap_or_else(|p| p.into_inner());
+                    drop(
+                        wake.1
+                            .wait_timeout(g, Duration::from_millis(20))
+                            .unwrap_or_else(|p| p.into_inner()),
+                    );
+                    continue;
+                }
+            }
             std::thread::sleep(PULLER_ACTIVE_SLEEP);
             continue;
         }
+        idle_streak = 0;
 
-        cable_pcm.clear();
+        for buf in cable_pcm.values_mut() {
+            buf.clear();
+        }
+        let mut any_pcm = false;
         for &c_idx in &active_cables {
             let Some(dev) = reg.device(c_idx) else {
                 continue;
@@ -180,15 +211,18 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
             if aligned == 0 {
                 continue;
             }
-            let mut samples = Vec::with_capacity(aligned / 2);
+            let samples = cable_pcm
+                .entry(c_idx)
+                .or_insert_with(|| Vec::with_capacity(MAX_PULL_BYTES / 2));
+            samples.clear();
             for pair in read_scratch[..aligned].chunks_exact(2) {
                 let s = i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32_768.0;
                 samples.push(s);
             }
-            cable_pcm.insert(c_idx, samples);
+            any_pcm = true;
         }
 
-        if cable_pcm.is_empty() {
+        if !any_pcm {
             std::thread::sleep(PULLER_ACTIVE_SLEEP);
             continue;
         }
