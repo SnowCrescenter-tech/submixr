@@ -947,6 +947,19 @@ try {
     }
     Write-Ok2 "usbip.exe + devnode.exe + libusbip.dll + resources.dll → $usbipDir"
 
+    # ── 降低内核驱动常驻 IFR 日志级别，避免 VerboseOn=1 对 USB 3.0 根集线器带来额外跟踪负担 ──
+    foreach ($svcName in @('usbip2_filter', 'usbip2_ude')) {
+        $paramKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$svcName\Parameters"
+        if (Test-Path -LiteralPath $paramKey) {
+            try {
+                Set-ItemProperty -LiteralPath $paramKey -Name 'VerboseOn' -Value 0 -Type DWord -ErrorAction Stop
+                Write-DriverLog -Level 'INFO' -Message "已将内核驱动服务 $svcName 的 VerboseOn 设为 0"
+            } catch {
+                Write-Warn2 "调整 $svcName VerboseOn 失败（非致命）：$($_.Exception.Message)"
+            }
+        }
+    }
+
     # ── 端到端健康自检 ──
     Write-Step2 '执行驱动服务、设备节点与通信端到端自检'
     $udeService = Get-Service -Name 'usbip2_ude' -ErrorAction SilentlyContinue
