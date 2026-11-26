@@ -29,6 +29,12 @@ pub struct WindowFrameInfoDto {
     pub os_build: u32,
 }
 
+/// 判断当前 Windows Build 是否需要由前端透明合成提供软件圆角（仅 Windows 10）。
+#[must_use]
+pub const fn needs_software_rounded_window(build: u32) -> bool {
+    build > 0 && build < 22_000
+}
+
 /// 纯策略函数：根据 Windows Build 号决定 `(mode, native_rounded, native_backdrop)`。
 #[must_use]
 pub fn resolve_backdrop_strategy(build: u32, _kind: BackdropKind) -> (&'static str, bool, bool) {

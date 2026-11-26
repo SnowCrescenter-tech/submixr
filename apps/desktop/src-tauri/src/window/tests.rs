@@ -1,6 +1,6 @@
 use super::dwm_backdrop::{
-    colorref_rgb, dwm_border_color_for_theme, resolve_backdrop_strategy, windows_build_number,
-    BackdropKind,
+    colorref_rgb, dwm_border_color_for_theme, needs_software_rounded_window,
+    resolve_backdrop_strategy, windows_build_number, BackdropKind,
 };
 use super::frameless::{
     frameless_ensure_style_mask, frameless_strip_style_mask, WindowRole, WS_BORDER_BIT,
@@ -160,4 +160,13 @@ fn colorref_and_theme_border_colors_pack_bgr_bytes() {
     assert_eq!(colorref_rgb(0x12, 0x34, 0x56), 0x0056_3412);
     assert_eq!(dwm_border_color_for_theme(true), colorref_rgb(44, 52, 66));
     assert_eq!(dwm_border_color_for_theme(false), colorref_rgb(203, 212, 224));
+}
+
+#[test]
+fn software_rounded_window_only_enabled_on_win10_builds() {
+    assert!(!needs_software_rounded_window(0));
+    assert!(needs_software_rounded_window(17_763));
+    assert!(needs_software_rounded_window(19_045));
+    assert!(!needs_software_rounded_window(22_000));
+    assert!(!needs_software_rounded_window(26_100));
 }

@@ -21,8 +21,8 @@ mod workspace;
 mod tests;
 
 pub use dwm_backdrop::{
-    apply_window_backdrop, current_frame_info, refresh_window_corners, BackdropKind,
-    WindowFrameInfoDto,
+    apply_window_backdrop, current_frame_info, needs_software_rounded_window,
+    refresh_window_corners, windows_build_number, BackdropKind, WindowFrameInfoDto,
 };
 pub use frameless::{install_frameless_chrome_guard, WindowRole};
 pub use geometry::{
