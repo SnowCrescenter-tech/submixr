@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 410" fill="none">
+  <defs>
+    <linearGradient id="smx-ar-zh-l-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBFBFD"/>
+      <stop offset="100%" stop-color="#F4F7FC"/>
+    </linearGradient>
+    <filter id="smx-ar-zh-l-sh" x="-10%" y="-15%" width="120%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.07"/>
+    </filter>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1119" height="409" rx="26" fill="url(#smx-ar-zh-l-bg)" stroke="#E2E8F0" stroke-width="1"/>
+
+  <!-- 顶层：桌面宿主与双色界面 -->
+  <g transform="translate(34, 28)" filter="url(#smx-ar-zh-l-sh)">
+    <rect width="1052" height="96" rx="18" fill="#FFFFFF" stroke="#7BB8FF" stroke-width="1.4"/>
+    <rect x="22" y="19" width="196" height="58" rx="12" fill="rgba(0,122,255,0.11)"/>
+    <text x="120" y="45" text-anchor="middle" fill="#005EC4" font-family="'SF Mono', ui-monospace, Consolas, monospace" font-size="15.5" font-weight="700">apps/desktop</text>
+    <text x="120" y="66" text-anchor="middle" fill="#686872" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="600">GPL-3.0-only</text>
+
+    <text x="242" y="44" fill="#1D1D1F" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="19.5" font-weight="700">Tauri v2 桌面宿主与 Svelte 5 双色界面</text>
+    <text x="242" y="72" fill="#43434A" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15" font-weight="500">托盘控音浮窗 · 多媒体工作区 · 现代安装向导</text>
+  </g>
+
+  <path d="M 210,124 V 154 M 560,124 V 154 M 910,124 V 154" stroke="#007AFF" stroke-width="2.2" stroke-dasharray="4 4"/>
+  <circle cx="210" cy="152" r="4" fill="#007AFF"/>
+  <circle cx="560" cy="152" r="4" fill="#4F4CE0"/>
+  <circle cx="910" cy="152" r="4" fill="#28B84C"/>
+
+  <!-- 中层：三大核心引擎 Crate -->
+  <g transform="translate(34, 154)" filter="url(#smx-ar-zh-l-sh)">
+    
+      <rect x="0" y="0" width="332" height="114" rx="18" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+      <text x="22" y="34" fill="#005EC4" font-family="'SF Mono', ui-monospace, Consolas, monospace" font-size="15" font-weight="700">crates/submixr-audio</text>
+      <rect x="230" y="16" width="84" height="24" rx="12" fill="rgba(52,199,89,0.14)"/>
+      <text x="272" y="32" text-anchor="middle" fill="#187A32" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="650">Apache-2.0</text>
+      <text x="22" y="66" fill="#1D1D1F" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700">WASAPI 采集与多路扇出</text>
+      <text x="22" y="92" fill="#43434A" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="500">静音会话感知 · 热插拔自愈</text>
+      <rect x="360" y="0" width="332" height="114" rx="18" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+      <text x="382" y="34" fill="#4F4CE0" font-family="'SF Mono', ui-monospace, Consolas, monospace" font-size="15" font-weight="700">crates/submixr-dsp</text>
+      <rect x="590" y="16" width="84" height="24" rx="12" fill="rgba(52,199,89,0.14)"/>
+      <text x="632" y="32" text-anchor="middle" fill="#187A32" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="650">Apache-2.0</text>
+      <text x="382" y="66" fill="#1D1D1F" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700">信号处理与语音降噪</text>
+      <text x="382" y="92" fill="#43434A" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="500">10 段均衡器 · nnnoiseless</text>
+      <rect x="720" y="0" width="332" height="114" rx="18" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+      <text x="742" y="34" fill="#187A32" font-family="'SF Mono', ui-monospace, Consolas, monospace" font-size="15" font-weight="700">crates/submixr-virt</text>
+      <rect x="950" y="16" width="84" height="24" rx="12" fill="rgba(52,199,89,0.14)"/>
+      <text x="992" y="32" text-anchor="middle" fill="#187A32" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="650">Apache-2.0</text>
+      <text x="742" y="66" fill="#1D1D1F" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700">用户态虚拟声卡服务端</text>
+      <text x="742" y="92" fill="#43434A" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="500">USB/IP 协议 · UAC 1.0 端点</text>
+  </g>
+
+  <path d="M 910,268 V 296" stroke="#E68A00" stroke-width="2.2" stroke-dasharray="4 4"/>
+  <circle cx="910" cy="294" r="4" fill="#E68A00"/>
+
+  <!-- 底层：驱动与安装分发 -->
+  <g transform="translate(34, 296)" filter="url(#smx-ar-zh-l-sh)">
+    <rect width="1052" height="88" rx="18" fill="#F5F7FB" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="22" y="15" width="196" height="58" rx="12" fill="rgba(255,159,10,0.15)"/>
+    <text x="120" y="41" text-anchor="middle" fill="#9E5C00" font-family="'SF Mono', ui-monospace, Consolas, monospace" font-size="15.5" font-weight="700">installer/driver</text>
+    <text x="120" y="62" text-anchor="middle" fill="#686872" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="600">BSD-2-Clause</text>
+
+    <text x="242" y="41" fill="#1D1D1F" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18.5" font-weight="700">usbip-win2 内核 UDE 驱动 + NSIS 现代向导</text>
+    <text x="242" y="68" fill="#43434A" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="500">零修改保留微软签名 · SHA-256 防篡改校验</text>
+  </g>
+</svg>

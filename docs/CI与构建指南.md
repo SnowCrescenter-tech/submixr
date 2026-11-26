@@ -1,6 +1,6 @@
 # CI 与构建指南
 
-> 版本：2026-11-21 ｜ 适用：`E:\Submixr`（Windows / Rust + Tauri v2 + Svelte 5）
+> 版本：2026-11-21 ｜ 适用：`<repo-root>`（Windows / Rust + Tauri v2 + Svelte 5）
 > 本文的每个命令与数字都在本机实测过，出处见 §7「实测记录」。
 
 ---
@@ -326,9 +326,9 @@ pwsh -File installer\build-installer.ps1
 
 ```
 Submixr CI 门禁
-  仓库      : E:\Submixr
+  仓库      : <repo-root>
   运行 ID    : 20261121-000449
-  日志目录   : E:\Submixr\logs\ci\20261121-000449
+  日志目录   : <repo-root>\logs\ci\20261121-000449
   PowerShell : 7.5.12
   cargo      : cargo 1.88.0 (873a06493 2025-05-10)
   桌面工具链 : 1.95-x86_64-pc-windows-msvc

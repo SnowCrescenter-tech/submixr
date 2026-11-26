@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 112" fill="none">
+  <defs>
+    <linearGradient id="smx-wml-bg" x1="12%" y1="4%" x2="88%" y2="96%">
+      <stop offset="0%" stop-color="#40B0FF"/>
+      <stop offset="48%" stop-color="#007AFF"/>
+      <stop offset="100%" stop-color="#3E44E0"/>
+    </linearGradient>
+    <radialGradient id="smx-wml-glow" cx="28%" cy="14%" r="64%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <!-- 缩放内置超椭圆图标 (88x88) -->
+  <g transform="translate(12, 12) scale(0.171875)">
+    <path d="M 156,16 L 356,16 C 442,16 496,70 496,156 L 496,356 C 496,442 442,496 356,496 L 156,496 C 70,496 16,442 16,356 L 16,156 C 16,70 70,16 156,16 Z" fill="url(#smx-wml-bg)"/>
+    <path d="M 156,16 L 356,16 C 442,16 496,70 496,156 L 496,356 C 496,442 442,496 356,496 L 156,496 C 70,496 16,442 16,356 L 16,156 C 16,70 70,16 156,16 Z" fill="url(#smx-wml-glow)"/>
+    <path d="M 138,256 C 234,256 244,346 368,346" stroke="#FFFFFF" stroke-opacity="0.56" stroke-width="58" stroke-linecap="round"/>
+    <path d="M 138,256 C 234,256 244,166 368,166" stroke="#FFFFFF" stroke-width="58" stroke-linecap="round"/>
+    <circle cx="368" cy="256" r="29" fill="#FFFFFF" fill-opacity="0.9"/>
+  </g>
+  <!-- Apple 风格精致字标 -->
+  <text x="122" y="72" fill="#1D1D1F" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', sans-serif" font-size="56" font-weight="650" letter-spacing="-1.6">Submixr</text>
+</svg>

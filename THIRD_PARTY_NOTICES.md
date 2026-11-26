@@ -332,11 +332,10 @@ warning: nothing to print.
 复现命令：
 
 ```powershell
-# 根 workspace
-cd E:\Submixr
+# 根 workspace（在仓库根目录执行）
 cargo deny check licenses
 
 # 桌面端 workspace
-cd E:\Submixr\apps\desktop\src-tauri
+Set-Location apps\desktop\src-tauri
 cargo deny --config ..\..\..\deny.toml --manifest-path Cargo.toml check licenses
 ```
