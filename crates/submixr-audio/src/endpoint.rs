@@ -26,7 +26,7 @@
 //!
 //! 没有分配、没有重采样、没有锁、没有格式化字符串。
 
-mod com;
+pub mod com;
 mod enumerate;
 mod render;
 #[cfg(test)]
