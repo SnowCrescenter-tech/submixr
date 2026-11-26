@@ -349,13 +349,15 @@ pub fn run(cli: InstallerCli) {
         ])
         .setup(move |app| {
             let url = format!("index.html?view=installer&mode={mode}");
+            let win10_rounded =
+                window::needs_software_rounded_window(window::windows_build_number());
             let win = WebviewWindowBuilder::new(app, "installer", WebviewUrl::App(url.into()))
                 .title("Submixr 安装向导")
                 .inner_size(INSTALLER_WIN_W, INSTALLER_WIN_H)
                 .decorations(false)
                 .shadow(false)
                 .maximizable(false)
-                .transparent(false)
+                .transparent(win10_rounded)
                 .resizable(false)
                 .visible(false)
                 .build()?;

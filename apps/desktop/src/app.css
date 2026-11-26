@@ -32,6 +32,11 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+:root[data-native-frame="false"]:not([data-audit="true"]),
+:root[data-native-frame="false"]:not([data-audit="true"]) body {
+  background: transparent;
+}
+
 :root[data-audit="true"] {
   background: var(--surface-audit-backdrop);
 }

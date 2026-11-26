@@ -47,14 +47,12 @@
   });
 
   onMount(() => {
-    // 识别 Win11 原生硬件圆角框并启用全局错误日志转发
+    // 识别 Win11 原生硬件圆角或 Win10 软件抗锯齿圆角并启用全局错误日志转发
     if (!BROWSER_MOCK) {
       api
         .getWindowFrameInfo()
         .then((info) => {
-          if (info.native_rounded) {
-            document.documentElement.dataset.nativeFrame = "true";
-          }
+          document.documentElement.dataset.nativeFrame = info.native_rounded ? "true" : "false";
           document.documentElement.dataset.nativeBackdrop = info.native_backdrop ? "true" : "false";
         })
         .catch(() => {});
@@ -146,6 +144,11 @@
   /* Win11 由系统原生承担 8px 硬件圆角与阴影时，撤除前端外边框线 */
   :global(:root[data-native-frame="true"]) .app-shell {
     border-width: 0;
+  }
+
+  /* Win10 通过按需透明合成配合前端 10px 抗锯齿圆角与 1px 细边框呈现清晰轮廓 */
+  :global(:root[data-native-frame="false"]) .app-shell {
+    border-radius: 10px;
   }
 
   /* 安装/卸载向导使用纯净底色搭配简约品牌 SVG 动画背景 */

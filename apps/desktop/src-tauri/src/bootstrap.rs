@@ -193,7 +193,17 @@ pub fn run(args: Vec<String>) {
 
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build({
+            let mut ctx = tauri::generate_context!();
+            let win10_rounded =
+                window::needs_software_rounded_window(window::windows_build_number());
+            if win10_rounded {
+                for win_cfg in &mut ctx.config_mut().app.windows {
+                    win_cfg.transparent = true;
+                }
+            }
+            ctx
+        })
         .expect("Tauri 启动失败")
         .run(handle_run_event);
 }
