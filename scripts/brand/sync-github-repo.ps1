@@ -4,9 +4,9 @@
     一键将仓库文档与宣传官网中的 GitHub 占位仓库标识同步为真实仓库。
 .DESCRIPTION
     在将 Submixr 推送至 GitHub 正式仓库前，运行本脚本可自动更新
-    README.md、README.en.md 与可选的 private\website\src\config\site.ts 中的
+    README.md、README.en.md（及可选的 -ExtraFiles 外部文件）中的
     owner/repo 标识，使动态 Shields.io 徽章、Releases 下载链接、
-    Star History 图表与官网跳转按钮全部指向真实仓库。
+    Star History 图表等链接全部指向真实仓库。
 .EXAMPLE
     pwsh -File scripts\brand\sync-github-repo.ps1 -Repo yourname/Submixr
 #>
@@ -18,7 +18,10 @@ param(
 
     [Parameter(Mandatory = $false)]
     [ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')]
-    [string]$From = 'OWNER/Submixr'
+    [string]$From = 'OWNER/Submixr',
+
+    [Parameter(Mandatory = $false)]
+    [string[]]$ExtraFiles = @()
 )
 
 Set-StrictMode -Version Latest
@@ -26,11 +29,20 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 
-$targets = @(
+$targets = [System.Collections.Generic.List[string]]@(
     (Join-Path $repoRoot 'README.md'),
-    (Join-Path $repoRoot 'README.en.md'),
-    (Join-Path $repoRoot 'private\website\src\config\site.ts')
+    (Join-Path $repoRoot 'README.en.md')
 )
+
+foreach ($extra in $ExtraFiles) {
+    if ([string]::IsNullOrWhiteSpace($extra)) { continue }
+    $resolvedExtra = if ([System.IO.Path]::IsPathRooted($extra)) {
+        $extra
+    } else {
+        Join-Path $repoRoot $extra
+    }
+    $targets.Add($resolvedExtra)
+}
 
 $updatedCount = 0
 
