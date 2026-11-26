@@ -25,7 +25,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use submixr_virt::uac1::Device;
@@ -171,7 +171,7 @@ fn main() -> ExitCode {
     cfg.verbose = verbose;
 
     let server = match Server::new(cfg) {
-        Ok(s) => s,
+        Ok(s) => Arc::new(s),
         Err(e) => {
             eprintln!("创建服务端失败：{e}");
             return ExitCode::FAILURE;
@@ -197,7 +197,7 @@ fn main() -> ExitCode {
     println!();
 
     let shutdown = Arc::new(AtomicBool::new(false));
-    let _ = install_ctrlc(Arc::clone(&shutdown));
+    let _ = install_ctrlc(Arc::clone(&server), Arc::clone(&shutdown));
 
     match server.serve(shutdown) {
         Ok(()) => {
@@ -212,16 +212,16 @@ fn main() -> ExitCode {
 }
 
 /// 极简 Ctrl+C 处理（不引入外部 crate）。
-fn install_ctrlc(shutdown: Arc<AtomicBool>) -> Result<(), ()> {
+fn install_ctrlc(server: Arc<Server>, shutdown: Arc<AtomicBool>) -> Result<(), ()> {
     #[cfg(windows)]
     {
         use std::sync::OnceLock;
-        static FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-        let _ = FLAG.set(shutdown);
+        static CTRL_CTX: OnceLock<(Arc<Server>, Arc<AtomicBool>)> = OnceLock::new();
+        let _ = CTRL_CTX.set((server, shutdown));
 
         extern "system" fn handler(_ctrl_type: u32) -> i32 {
-            if let Some(f) = FLAG.get() {
-                f.store(true, Ordering::SeqCst);
+            if let Some((srv, flag)) = CTRL_CTX.get() {
+                srv.wake_shutdown(flag);
             }
             1 // TRUE — 已处理
         }

@@ -1,10 +1,15 @@
+use std::io::BufWriter;
+use std::net::TcpListener;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::uac1::Device;
 
 use super::super::protocol::{self, BasicHeader, SubmitRequest, CMD_SUBMIT, DIRECTION_IN, DIRECTION_OUT, SPEED_FULL};
 use super::handshake::device_info_from;
-use super::urb_session::{effective_direction, endpoint_number};
+use super::urb_session::{effective_direction, endpoint_number, IsoScheduler};
+use super::timer::InflightGate;
 use super::*;
 
 #[test]
@@ -86,4 +91,74 @@ fn config_helpers() {
         parse_address("127.0.0.1:3240").expect("解析").port(),
         DEFAULT_PORT
     );
+}
+
+#[test]
+fn iso_scheduler_releases_pending_entries_without_leak_and_cancels_cleanly() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("绑定测试端口");
+    let addr = listener.local_addr().expect("取地址");
+    let client = std::net::TcpStream::connect(addr).expect("连接回环");
+    let (_server_stream, _) = listener.accept().expect("接受连接");
+
+    let writer = Arc::new(Mutex::new(BufWriter::new(client)));
+    let device = Arc::new(Mutex::new(Device::new(1, 40).expect("创建设备")));
+    let gate = Arc::new(InflightGate::new(64));
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let sched = IsoScheduler::spawn(writer, device, gate, shutdown, false);
+
+    let now = Instant::now();
+    for seq in 1..=1000u32 {
+        let submit = SubmitRequest {
+            header: BasicHeader {
+                command: CMD_SUBMIT,
+                sequence: seq,
+                devid: 1,
+                direction: DIRECTION_OUT,
+                ep: 0x01,
+            },
+            body: protocol::SubmitBody::default(),
+            out: Vec::new(),
+            packets: Vec::new(),
+        };
+        sched.enqueue(submit, now, Some((0, 0, Vec::new())));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if sched.active_len() == (0, 0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(sched.active_len(), (0, 0), "完成后 active_seqs 与 cancelled 必须彻底清空");
+
+    // 验证未来任务可被 cancel 立即取消不卡住
+    let future_submit = SubmitRequest {
+        header: BasicHeader {
+            command: CMD_SUBMIT,
+            sequence: 9999,
+            devid: 1,
+            direction: DIRECTION_OUT,
+            ep: 0x01,
+        },
+        body: protocol::SubmitBody::default(),
+        out: Vec::new(),
+        packets: Vec::new(),
+    };
+    sched.enqueue(
+        future_submit,
+        Instant::now() + Duration::from_secs(10),
+        Some((0, 0, Vec::new())),
+    );
+    assert!(sched.cancel(9999));
+
+    let cancel_deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < cancel_deadline {
+        if sched.active_len() == (0, 0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(sched.active_len(), (0, 0));
+    sched.drain();
 }

@@ -23,13 +23,8 @@ pub const DEFAULT_MAX_ISO_INFLIGHT: usize = 32;
 
 /// 单次等时预留上限（250 ms）。
 pub(super) const MAX_ISO_RESERVATION: Duration = Duration::from_millis(250);
-/// 等待线程检查取消/关机标志的时间切片。
-pub(super) const WAIT_CHUNK: Duration = Duration::from_millis(2);
-
-/// `serve()` 非阻塞 accept 空闲退避最小间隔（2 ms）。
-pub(super) const ACCEPT_POLL_MIN: Duration = Duration::from_millis(2);
-/// `serve()` 非阻塞 accept 空闲退避上限（50 ms）。
-pub(super) const ACCEPT_POLL_MAX: Duration = Duration::from_millis(50);
+/// 调度器空闲后延迟释放 Windows 1ms 系统时钟精度的宽限期，避免短暂停顿反复抖动。
+pub(super) const TIMER_IDLE_RELEASE: Duration = Duration::from_millis(500);
 /// OP 握手阶段读超时，防止恶意/挂死连接长期占用线程。
 pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
