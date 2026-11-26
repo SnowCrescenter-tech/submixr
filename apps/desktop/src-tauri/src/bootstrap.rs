@@ -103,6 +103,7 @@ pub fn run(args: Vec<String>) {
     };
 
     let loaded_settings = app_settings::load_settings();
+    sessions.set_blacklist(&loaded_settings.blacklisted_apps);
     debug_log::init_from_settings(
         loaded_settings.debug_logging,
         &loaded_settings.debug_log_level,
@@ -557,6 +558,10 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         settings_ops::restart_as_admin,
         settings_ops::get_hotkey_status,
         settings_ops::set_hotkeys,
+        settings_ops::add_blacklisted_app,
+        settings_ops::remove_blacklisted_app,
+        settings_ops::clear_blacklisted_apps,
+        settings_ops::list_running_process_names,
         routing::refresh_sessions,
         onboarding::onboarding_begin,
         onboarding::onboarding_step,

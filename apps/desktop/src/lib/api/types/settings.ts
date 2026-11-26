@@ -33,6 +33,7 @@ export interface AppSettings {
   glass_opacity: number;
   debug_logging: boolean;
   debug_log_level: DebugLogLevel;
+  blacklisted_apps: string[];
 }
 
 export interface WindowFrameInfo {

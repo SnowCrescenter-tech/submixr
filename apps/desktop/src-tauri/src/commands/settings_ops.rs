@@ -12,9 +12,10 @@ use crate::routing_coordinator::{
 };
 use crate::runtime_util::lock_unpoison;
 use crate::state::AppState;
+use crate::tray::sync_tray_icon;
 use crate::{
-    app_settings, debug_log, driver_repair, driver_status, hotkeys, matrix_engine,
-    system_startup,
+    app_routing, app_settings, debug_log, driver_repair, driver_status, hotkeys, matrix_engine,
+    platform, policy, system_startup,
 };
 
 /// 读取当前编译期嵌入的应用版本号（来自 `Cargo.toml`）。
@@ -368,4 +369,183 @@ pub async fn repair_virtual_driver(
     })
     .await
     .map_err(|e| format!("驱动修复任务调度失败：{e}"))?
+}
+
+/// 将指定可执行文件名加入软件黑名单：立即从列表屏蔽，清除已有路由并把在途进程恢复回系统默认输出。
+#[tauri::command]
+pub async fn add_blacklisted_app(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+) -> Result<app_settings::AppSettings, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<app_settings::AppSettings, String> {
+        let norm = app_settings::normalize_blacklist_entry(&exe_name);
+        if norm.is_empty() {
+            return Err("请输入有效的应用可执行文件名（例如 NahimicSvc64.exe）".into());
+        }
+        if platform::process::is_current_app_process(0, Some(&norm)) {
+            return Err("不能将 Submixr 自身加入黑名单".into());
+        }
+
+        let updated_cfg = {
+            let mut cfg = lock_unpoison(&st.settings);
+            if !cfg
+                .blacklisted_apps
+                .iter()
+                .any(|x| app_settings::normalize_blacklist_entry(x) == norm)
+            {
+                cfg.blacklisted_apps.push(norm.clone());
+            }
+            cfg.sanitize();
+            app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+            cfg.clone()
+        };
+
+        // 先抓取会话快照，确保稍后更新黑名单隐藏该应用前已完整拿到所有在途音频进程 PID
+        let snap = st.sessions.snapshot();
+        st.sessions.set_blacklist(&updated_cfg.blacklisted_apps);
+
+        let had_custom_route = {
+            let mut mgr = lock_unpoison(&st.app_routes);
+            let existed = mgr.get(&norm).is_some();
+            if existed {
+                let _ = mgr.set_route(&norm, Vec::new());
+                if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
+                    debug_log::warn("route", format!("黑名单移除应用路由持久化失败：{e}"));
+                }
+            }
+            existed
+        };
+
+        let mut target_pids = platform::process::find_pids_by_exe(&norm);
+        for a in &snap.apps {
+            if app_settings::normalize_blacklist_entry(&a.exe_name) == norm {
+                if a.pid > 0 && !target_pids.contains(&a.pid) {
+                    target_pids.push(a.pid);
+                }
+                for &p in &a.pids {
+                    if p > 0 && !target_pids.contains(&p) {
+                        target_pids.push(p);
+                    }
+                }
+            }
+        }
+
+        if !target_pids.is_empty() {
+            let mut bindings = lock_unpoison(&st.last_applied_bindings);
+            for pid in target_pids {
+                let _ = policy::restore_system_default(pid);
+                bindings.remove(&pid);
+            }
+        }
+
+        if had_custom_route {
+            reconcile_routes_inner(&st, false);
+        }
+
+        debug_log::info(
+            "settings",
+            format!("已将应用加入黑名单并清理路由：{norm}（清除已有路线={had_custom_route}）"),
+        );
+        let _ = app.emit("settings-updated", ());
+        let _ = app.emit("routes-updated", ());
+        let _ = app.emit("apps-updated", ());
+        sync_tray_icon(&app);
+        Ok(updated_cfg)
+    })
+    .await
+    .map_err(|e| format!("添加黑名单任务失败：{e}"))?
+}
+
+/// 从软件黑名单移除指定应用并重新刷新可见会话列表。
+#[tauri::command]
+pub fn remove_blacklisted_app(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+) -> Result<app_settings::AppSettings, String> {
+    let norm = app_settings::normalize_blacklist_entry(&exe_name);
+    let updated_cfg = {
+        let mut cfg = lock_unpoison(&state.settings);
+        cfg.blacklisted_apps
+            .retain(|x| app_settings::normalize_blacklist_entry(x) != norm);
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+        cfg.clone()
+    };
+
+    state.sessions.set_blacklist(&updated_cfg.blacklisted_apps);
+    state.sessions.refresh();
+    debug_log::info("settings", format!("已将应用移出黑名单：{norm}"));
+    let _ = app.emit("settings-updated", ());
+    let _ = app.emit("apps-updated", ());
+    Ok(updated_cfg)
+}
+
+/// 清空软件黑名单。
+#[tauri::command]
+pub fn clear_blacklisted_apps(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<app_settings::AppSettings, String> {
+    let updated_cfg = {
+        let mut cfg = lock_unpoison(&state.settings);
+        cfg.blacklisted_apps.clear();
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+        cfg.clone()
+    };
+
+    state.sessions.set_blacklist(&updated_cfg.blacklisted_apps);
+    state.sessions.refresh();
+    debug_log::info("settings", "已清空软件黑名单");
+    let _ = app.emit("settings-updated", ());
+    let _ = app.emit("apps-updated", ());
+    Ok(updated_cfg)
+}
+
+/// 枚举当前系统中可加入黑名单的运行中可执行文件名（已过滤自身、系统虚拟伪进程与已在黑名单中的项）。
+#[tauri::command]
+pub async fn list_running_process_names(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Vec<String>, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let blacklist = lock_unpoison(&st.settings).blacklist_set();
+        let snap_procs = platform::process::running_processes_snapshot();
+        let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+
+        for (pid, name) in snap_procs {
+            let norm = app_settings::normalize_blacklist_entry(&name);
+            if norm.is_empty()
+                || !norm.ends_with(".exe")
+                || blacklist.contains(&norm)
+                || platform::process::is_current_app_process(pid, Some(&norm))
+            {
+                continue;
+            }
+            seen.entry(norm).or_insert_with(|| name.trim().to_string());
+        }
+
+        let session_snap = st.sessions.snapshot();
+        for a in session_snap.apps {
+            let norm = app_settings::normalize_blacklist_entry(&a.exe_name);
+            if norm.is_empty()
+                || !norm.ends_with(".exe")
+                || blacklist.contains(&norm)
+                || platform::process::is_current_app_process(a.pid, Some(&norm))
+            {
+                continue;
+            }
+            seen.entry(norm)
+                .or_insert_with(|| a.exe_name.trim().to_string());
+        }
+
+        let mut list: Vec<String> = seen.into_values().collect();
+        list.sort_by_cached_key(|s| s.to_ascii_lowercase());
+        list
+    })
+    .await
+    .map_err(|e| format!("获取运行中进程列表失败：{e}"))
 }

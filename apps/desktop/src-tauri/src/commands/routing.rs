@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tauri::Emitter;
 
 use crate::app_routing;
+use crate::app_settings;
 use crate::audio_engine;
 use crate::debug_log;
 use crate::dto::{AppRow, DeviceOption, OutputDevice};
@@ -27,6 +28,12 @@ pub async fn set_app_custom_route(
 ) -> Result<Option<AppRow>, String> {
     let st = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || -> Result<Option<AppRow>, String> {
+        let exe_key = app_settings::normalize_blacklist_entry(&exe_name);
+        if !exe_key.is_empty() && lock_unpoison(&st.settings).blacklist_set().contains(&exe_key) {
+            return Err(format!(
+                "应用 {exe_name} 已加入软件黑名单，请先在设置中移除后再配置路由"
+            ));
+        }
         if endpoint_ids.len() >= 2 {
             let virt_err = st
                 .virt_audio
@@ -293,6 +300,7 @@ pub struct PopoverAppCounts {
 #[tauri::command]
 pub fn get_popover_app_counts(state: tauri::State<'_, Arc<AppState>>) -> PopoverAppCounts {
     let snap = state.sessions.snapshot();
+    let blacklist = lock_unpoison(&state.settings).blacklist_set();
     let mgr = lock_unpoison(&state.app_routes);
     let mut seen = std::collections::HashSet::with_capacity(snap.apps.len());
     let mut custom = 0usize;
@@ -301,7 +309,7 @@ pub fn get_popover_app_counts(state: tauri::State<'_, Arc<AppState>>) -> Popover
             continue;
         }
         let key = app_routing::normalize_exe_key(&a.exe_name);
-        if key.is_empty() || !seen.insert(key.clone()) {
+        if key.is_empty() || blacklist.contains(&key) || !seen.insert(key.clone()) {
             continue;
         }
         if mgr.get(&key).is_some_and(|r| !r.targets.is_empty()) {

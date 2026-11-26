@@ -28,6 +28,7 @@
     onGoEngineSettings: () => void;
     onVirtualUpdated?: (next: VirtualAudioStatus) => void;
     onAppPatched?: (updated: AppRow | null) => void;
+    onBlacklistApp?: (exeName: string) => Promise<void> | void;
     onChanged: () => Promise<void> | void;
   }
 
@@ -40,11 +41,13 @@
     onGoEngineSettings,
     onVirtualUpdated,
     onAppPatched,
+    onBlacklistApp,
     onChanged,
   }: Props = $props();
 
   let busy = $state(false);
   let virtBusy = $state(false);
+  let confirmBlacklist = $state(false);
   let routeError = $state<string | null>(null);
   let virtNotice = $state<string | null>(null);
   const pendingToggleQueue: string[] = [];
@@ -205,6 +208,24 @@
     targetGainUpdater.commitNow(epId, v);
   }
 
+  async function handleBlacklistClick() {
+    if (!onBlacklistApp || busy) return;
+    if (app.desired_targets.length > 0 && !confirmBlacklist) {
+      confirmBlacklist = true;
+      return;
+    }
+    busy = true;
+    routeError = null;
+    try {
+      await onBlacklistApp(app.exe_name);
+      confirmBlacklist = false;
+    } catch (e) {
+      routeError = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   function stepTargetDelay(epId: string, curDelay: number, delta: number) {
     const next = Math.max(-100, Math.min(100, curDelay + delta));
     const t = app.desired_targets.find((x) => x.endpoint_id === epId);
@@ -250,15 +271,53 @@
       </div>
     </div>
 
-    <button
-      type="button"
-      class="btn btn-secondary btn-sm"
-      disabled={busy || app.desired_targets.length === 0 || app.pid === 0}
-      data-testid="detail-reset-default"
-      onclick={handleResetDefault}
-    >
-      恢复跟随系统默认
-    </button>
+    <div class="flex flex-wrap items-center gap-2">
+      {#if app.exe_readable && onBlacklistApp}
+        {#if !confirmBlacklist}
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            disabled={busy}
+            data-testid="detail-blacklist-btn"
+            title="将 {app.exe_name} 加入软件黑名单并释放自定义路由"
+            onclick={handleBlacklistClick}
+          >
+            <UiIcon name="eye-off" size={13} />
+            <span>屏蔽此应用</span>
+          </button>
+        {:else}
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              disabled={busy}
+              onclick={() => (confirmBlacklist = false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="btn btn-danger btn-sm"
+              disabled={busy}
+              data-testid="detail-confirm-blacklist-btn"
+              onclick={handleBlacklistClick}
+            >
+              确认屏蔽并释放路由
+            </button>
+          </div>
+        {/if}
+      {/if}
+
+      <button
+        type="button"
+        class="btn btn-secondary btn-sm"
+        disabled={busy || app.desired_targets.length === 0 || app.pid === 0}
+        data-testid="detail-reset-default"
+        onclick={handleResetDefault}
+      >
+        恢复跟随系统默认
+      </button>
+    </div>
   </header>
 
   <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-1">

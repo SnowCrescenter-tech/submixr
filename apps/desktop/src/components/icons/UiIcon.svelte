@@ -41,7 +41,8 @@
     | "cpu"
     | "folder"
     | "shield-check"
-    | "terminal";
+    | "terminal"
+    | "eye-off";
 
   interface Props {
     name: UiIconName;
@@ -186,5 +187,9 @@
     <rect x="3" y="4.5" width="18" height="15" rx="2.5" stroke="currentColor" stroke-width="1.8" />
     <polyline points="7.5 9.5 10.5 12 7.5 14.5" stroke="currentColor" stroke-width="1.8" />
     <line x1="12.5" y1="14.5" x2="16.5" y2="14.5" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "eye-off"}
+    <path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.77 21.77 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.72 21.72 0 0 1-2.16 3.19" stroke="currentColor" stroke-width="1.8" />
+    <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" stroke="currentColor" stroke-width="1.8" />
+    <line x1="2.5" y1="2.5" x2="21.5" y2="21.5" stroke="currentColor" stroke-width="1.8" />
   {/if}
 </svg>

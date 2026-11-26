@@ -85,6 +85,7 @@ export const mockStore = {
     glass_opacity: 0.78,
     debug_logging: false,
     debug_log_level: "info",
+    blacklisted_apps: [],
   } as AppSettings,
   debugLog: {
     enabled: false,

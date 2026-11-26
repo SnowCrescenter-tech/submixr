@@ -19,6 +19,7 @@
     onRefresh: () => void;
     onSelectApp: (exeName: string) => void;
     onAppMutated: () => void;
+    onBlacklistApp?: (exeName: string) => void;
   }
 
   let {
@@ -29,6 +30,7 @@
     onRefresh,
     onSelectApp,
     onAppMutated,
+    onBlacklistApp,
   }: Props = $props();
 
   let query = $state("");
@@ -198,6 +200,7 @@
           {onSessionVolChange}
           {onSessionVolCommit}
           {onToggleMute}
+          {onBlacklistApp}
         />
       {/each}
     </div>
@@ -214,6 +217,7 @@
           {onSessionVolChange}
           {onSessionVolCommit}
           {onToggleMute}
+          {onBlacklistApp}
         />
       {/each}
     </div>

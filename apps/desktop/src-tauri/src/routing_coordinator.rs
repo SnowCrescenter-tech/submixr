@@ -317,6 +317,7 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
     }
 
     let snap = state.sessions.snapshot();
+    let blacklist = lock_unpoison(&state.settings).blacklist_set();
 
     let mut plan = matrix_engine::MatrixPlan::new();
     let mut desired_policy: Vec<(u32, Option<String>, bool, bool)> = Vec::new();
@@ -346,6 +347,15 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
             } else {
                 Vec::new()
             };
+            // 黑名单应用不参与路由矩阵：若历史上残留自定义端点绑定，同步释放回系统默认
+            if !key.is_empty() && blacklist.contains(&key) {
+                for p in pids {
+                    if applied_snap.get(&p).and_then(|v| v.as_ref()).is_some() {
+                        desired_policy.push((p, None, false, false));
+                    }
+                }
+                continue;
+            }
             // 若该应用配置了自定义路由，合并全系统在途同名进程全部 PID（防止切流后派生的新音频子进程漏绑定）
             if !key.is_empty() {
                 seen_keys.insert(key.clone());
@@ -366,6 +376,7 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
             for route in all_routes {
                 let key = app_routing::normalize_exe_key(&route.exe_name);
                 if key.is_empty()
+                    || blacklist.contains(&key)
                     || is_current_app_process(0, Some(&route.exe_name))
                     || !seen_keys.insert(key.clone())
                 {
@@ -538,6 +549,7 @@ pub fn build_current_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
         .cloned();
 
     let snap = state.sessions.snapshot();
+    let blacklist = lock_unpoison(&state.settings).blacklist_set();
     let applied = lock_unpoison(&state.last_applied_bindings).clone();
     let mgr = lock_unpoison(&state.app_routes);
 
@@ -549,6 +561,9 @@ pub fn build_current_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
             continue;
         }
         let key = app_routing::normalize_exe_key(&a.exe_name);
+        if !key.is_empty() && blacklist.contains(&key) {
+            continue;
+        }
         if !key.is_empty() {
             seen_exe.insert(key);
         }
@@ -569,6 +584,7 @@ pub fn build_current_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
     for route in mgr.all_routes() {
         let key = app_routing::normalize_exe_key(&route.exe_name);
         if key.is_empty()
+            || blacklist.contains(&key)
             || is_current_app_process(0, Some(&route.exe_name))
             || seen_exe.contains(&key)
         {
@@ -621,6 +637,7 @@ pub fn build_current_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
     for entry in policy::list_windows_persisted_render_endpoints() {
         let key = app_routing::normalize_exe_key(&entry.exe_name);
         if key.is_empty()
+            || blacklist.contains(&key)
             || is_current_app_process(0, Some(&entry.exe_name))
             || seen_exe.contains(&key)
         {

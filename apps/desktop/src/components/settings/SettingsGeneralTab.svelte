@@ -51,7 +51,20 @@
   let hotkeyError = $state<string | null>(null);
   let logBusy = $state(false);
   let confirmClearAll = $state(false);
+  let blacklistInput = $state("");
+  let blacklistBusy = $state(false);
+  let confirmClearBlacklist = $state(false);
+  let processPickerOpen = $state(false);
+  let processPickerLoading = $state(false);
+  let processFilter = $state("");
+  let runningProcessNames = $state<string[]>([]);
   let appVersion = $state<string>("");
+
+  const filteredRunningProcesses = $derived.by(() => {
+    const q = processFilter.trim().toLowerCase();
+    if (!q) return runningProcessNames;
+    return runningProcessNames.filter((name) => name.toLowerCase().includes(q));
+  });
 
   onMount(() => {
     void api
@@ -224,6 +237,86 @@
       onNotify("danger", String(e));
     }
   }
+
+  async function refreshRunningProcesses() {
+    processPickerLoading = true;
+    try {
+      runningProcessNames = await api.listRunningProcessNames();
+    } catch (e) {
+      onNotify("danger", String(e));
+    } finally {
+      processPickerLoading = false;
+    }
+  }
+
+  async function toggleProcessPicker() {
+    processPickerOpen = !processPickerOpen;
+    if (processPickerOpen) {
+      processFilter = "";
+      await refreshRunningProcesses();
+    }
+  }
+
+  async function handleAddBlacklist(targetExe: string) {
+    const trimmed = targetExe.trim();
+    if (!trimmed || blacklistBusy) return;
+    blacklistBusy = true;
+    onClearNotice();
+    try {
+      const next = await api.addBlacklistedApp(trimmed);
+      onSettingsUpdated(next);
+      blacklistInput = "";
+      onRefreshEngine();
+      onNotify("ok", `已将 ${trimmed} 加入软件黑名单`);
+      if (processPickerOpen) {
+        const lower = trimmed.toLowerCase();
+        runningProcessNames = runningProcessNames.filter((p) => p.toLowerCase() !== lower);
+      }
+    } catch (e) {
+      onNotify("danger", String(e));
+    } finally {
+      blacklistBusy = false;
+    }
+  }
+
+  async function handleRemoveBlacklist(exeName: string) {
+    if (blacklistBusy) return;
+    blacklistBusy = true;
+    onClearNotice();
+    try {
+      const next = await api.removeBlacklistedApp(exeName);
+      onSettingsUpdated(next);
+      onRefreshEngine();
+      onNotify("ok", `已将 ${exeName} 移出黑名单`);
+      if (processPickerOpen) {
+        await refreshRunningProcesses();
+      }
+    } catch (e) {
+      onNotify("danger", String(e));
+    } finally {
+      blacklistBusy = false;
+    }
+  }
+
+  async function handleClearBlacklist() {
+    if (blacklistBusy) return;
+    blacklistBusy = true;
+    onClearNotice();
+    try {
+      const next = await api.clearBlacklistedApps();
+      onSettingsUpdated(next);
+      confirmClearBlacklist = false;
+      onRefreshEngine();
+      onNotify("ok", "已清空软件黑名单");
+      if (processPickerOpen) {
+        await refreshRunningProcesses();
+      }
+    } catch (e) {
+      onNotify("danger", String(e));
+    } finally {
+      blacklistBusy = false;
+    }
+  }
 </script>
 
 <div class="flex flex-col gap-3" data-testid="settings-general-view">
@@ -377,7 +470,175 @@
     {/if}
   </section>
 
-  <!-- 卡片 3：调试日志 -->
+  <!-- 卡片 3：软件黑名单 -->
+  <section class="card flex flex-col gap-2.5 p-4" data-testid="settings-blacklist-card">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+          软件黑名单
+        </h3>
+        <span
+          class="tnum chip {settings.blacklisted_apps.length > 0 ? 'chip-accent' : 'chip-neutral'}"
+          data-testid="blacklist-count-chip"
+        >
+          {settings.blacklisted_apps.length} 项
+        </span>
+      </div>
+
+      {#if settings.blacklisted_apps.length > 0}
+        {#if !confirmClearBlacklist}
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            disabled={blacklistBusy}
+            data-testid="btn-clear-blacklist"
+            onclick={() => (confirmClearBlacklist = true)}
+          >
+            清空全部
+          </button>
+        {:else}
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              disabled={blacklistBusy}
+              onclick={() => (confirmClearBlacklist = false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="btn btn-danger btn-sm"
+              disabled={blacklistBusy}
+              data-testid="btn-confirm-clear-blacklist"
+              onclick={handleClearBlacklist}
+            >
+              确认清空
+            </button>
+          </div>
+        {/if}
+      {/if}
+    </div>
+
+    <p class="text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
+      加入黑名单的可执行文件（如声卡伴侣或驱动服务）不会出现在音频控制列表中，其自定义多路路由也会自动恢复系统默认。
+    </p>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <input
+        type="text"
+        class="inpx min-w-[180px] flex-1 font-mono text-[length:var(--text-xs)]"
+        placeholder="输入进程名（例如 NahimicSvc64.exe）"
+        bind:value={blacklistInput}
+        disabled={blacklistBusy}
+        data-testid="input-blacklist-exe"
+        onkeydown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            void handleAddBlacklist(blacklistInput);
+          }
+        }}
+      />
+      <button
+        type="button"
+        class="btn btn-primary btn-sm shrink-0"
+        disabled={blacklistBusy || blacklistInput.trim().length === 0}
+        data-testid="btn-add-blacklist"
+        onclick={() => void handleAddBlacklist(blacklistInput)}
+      >
+        添加
+      </button>
+      <button
+        type="button"
+        class="btn btn-secondary btn-sm shrink-0"
+        disabled={blacklistBusy}
+        data-testid="btn-toggle-process-picker"
+        onclick={toggleProcessPicker}
+      >
+        {processPickerOpen ? "收起进程列表" : "从运行中进程选择"}
+      </button>
+    </div>
+
+    {#if processPickerOpen}
+      <div
+        class="flex flex-col gap-2 rounded-lg p-2.5"
+        style:background="var(--surface-inset)"
+        data-testid="blacklist-process-picker"
+      >
+        <div class="flex items-center gap-2">
+          <input
+            type="text"
+            class="inpx flex-1 text-[length:var(--text-xs)]"
+            placeholder="搜索当前运行中的 .exe 进程..."
+            bind:value={processFilter}
+          />
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm shrink-0"
+            disabled={processPickerLoading}
+            onclick={refreshRunningProcesses}
+          >
+            <UiIcon name="refresh" size={12} />
+            <span>刷新</span>
+          </button>
+        </div>
+
+        {#if processPickerLoading}
+          <div class="py-2 text-center text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+            正在读取运行中进程...
+          </div>
+        {:else if filteredRunningProcesses.length === 0}
+          <div class="py-2 text-center text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+            没有匹配的可选进程
+          </div>
+        {:else}
+          <div class="flex max-h-40 flex-col gap-1 overflow-y-auto pr-1">
+            {#each filteredRunningProcesses as proc (proc)}
+              <div class="flex items-center justify-between gap-2 rounded px-2 py-1 hover:bg-black/10 dark:hover:bg-white/5">
+                <span class="truncate font-mono text-[length:var(--text-xs)]" style:color="var(--text-primary)">
+                  {proc}
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm shrink-0"
+                  disabled={blacklistBusy}
+                  onclick={() => void handleAddBlacklist(proc)}
+                >
+                  屏蔽
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
+
+    {#if settings.blacklisted_apps.length > 0}
+      <div class="flex flex-wrap gap-1.5 pt-0.5" data-testid="blacklist-items-list">
+        {#each settings.blacklisted_apps as item (item)}
+          <div
+            class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[length:var(--text-xs)]"
+            style:background="var(--surface-inset)"
+          >
+            <span class="font-mono" style:color="var(--text-primary)">{item}</span>
+            <button
+              type="button"
+              class="btn btn-ghost btn-icon h-5 w-5"
+              disabled={blacklistBusy}
+              data-testid="remove-blacklist-{item}"
+              title="从黑名单移出 {item}"
+              aria-label="从黑名单移出 {item}"
+              onclick={() => void handleRemoveBlacklist(item)}
+            >
+              ×
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </section>
+
+  <!-- 卡片 4：调试日志 -->
   <section class="card flex flex-col gap-2.5 p-4" data-testid="settings-debug-log-card">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
