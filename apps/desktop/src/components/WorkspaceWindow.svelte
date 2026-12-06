@@ -11,6 +11,7 @@
   import type {
     AppRow,
     AppSettings,
+    BluetoothSinkStatus,
     MatrixStatus,
     PhysicalDevice,
     VirtualAudioStatus,
@@ -27,20 +28,22 @@
   } from "../lib/theme";
   import AppAudioPanel from "./AppAudioPanel.svelte";
   import AppDetailView from "./AppDetailView.svelte";
+  import BluetoothSinkPanel from "./BluetoothSinkPanel.svelte";
   import SettingsPanel from "./SettingsPanel.svelte";
   import type { SettingsSection } from "./SettingsPanel.svelte";
   import BrandIcon from "./icons/BrandIcon.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
 
   interface Props {
-    initialTab: "apps" | "settings";
-    activeTab: "apps" | "settings";
+    initialTab: "apps" | "bluetooth" | "settings";
+    activeTab: "apps" | "bluetooth" | "settings";
   }
 
   let { initialTab, activeTab = $bindable(initialTab) }: Props = $props();
 
   let apps = $state<AppRow[]>([]);
   let outputs = $state<PhysicalDevice[]>([]);
+  let btStatus = $state<BluetoothSinkStatus | null>(null);
   let appSettings = $state<AppSettings>({
     onboarding_completed: true,
     apps_view_mode: "list",
@@ -60,6 +63,11 @@
     debug_logging: false,
     debug_log_level: "info",
     blacklisted_apps: [],
+    bt_sink_enabled: false,
+    bt_sink_auto_discover: true,
+    bt_sink_auto_reconnect: true,
+    bt_sink_last_device_id: "",
+    bt_sink_cod_preset: "default",
   });
   let matrixStatus = $state<MatrixStatus | null>(null);
   let virtualStatus = $state<VirtualAudioStatus | null>(null);
@@ -135,12 +143,13 @@
         matrixStatus = mx;
         return;
       }
-      const [appList, outList, cfg, mx, virt] = await Promise.all([
+      const [appList, outList, cfg, mx, virt, bt] = await Promise.all([
         api.listApps(),
         api.listPhysicalOutputs(),
         api.getAppSettings(),
         api.getMatrixStatus().catch(() => null),
         api.getVirtualAudioStatus().catch(() => null),
+        api.getBtSinkStatus().catch(() => null),
       ]);
       if (seq !== refreshSeq) return;
       apps = appList;
@@ -148,6 +157,7 @@
       appSettings = cfg;
       matrixStatus = mx;
       virtualStatus = virt;
+      if (bt) btStatus = bt;
     } catch (e) {
       console.error("工作区数据加载失败", e);
     } finally {
@@ -215,6 +225,16 @@
           void api.getAppSettings().then((s) => (appSettings = s)).catch(() => {});
         },
       ],
+      [
+        "bt-sink-updated",
+        (payload) => {
+          if (payload && typeof payload === "object" && "adapter" in payload) {
+            btStatus = payload as BluetoothSinkStatus;
+          } else {
+            void api.getBtSinkStatus().then((s) => (btStatus = s)).catch(() => {});
+          }
+        },
+      ],
     ]);
 
     const offVis = onVisibilityChange((v) => {
@@ -235,9 +255,9 @@
     };
   });
 
-  // 20Hz 电平采样（仅在多媒体控制页启用，设置页与拖动时零高频 IPC 负担）
+  // 20Hz 电平采样（多媒体控制与蓝牙接收页启用，设置页与拖动时零高频 IPC 负担）
   $effect(() => {
-    if (activeTab !== "apps") return;
+    if (activeTab !== "apps" && activeTab !== "bluetooth") return;
     return gatedInterval(async () => {
       try {
         ingestMeterFrame(await api.pollMeter());
@@ -256,10 +276,13 @@
     }
   }
 
-  function handleTabSwitch(tab: "apps" | "settings") {
+  function handleTabSwitch(tab: "apps" | "bluetooth" | "settings") {
     activeTab = tab;
     if (tab === "apps") {
       void refreshData(false);
+    } else if (tab === "bluetooth") {
+      void api.refreshBtSinkDevices().then((s) => (btStatus = s)).catch(() => {});
+      void api.listPhysicalOutputs().then((o) => (outputs = o)).catch(() => {});
     }
   }
 </script>
@@ -289,6 +312,21 @@
       >
         <UiIcon name="sliders" size={13} />
         <span>多媒体控制</span>
+      </button>
+      <button
+        type="button"
+        class="seg-btn seg-btn-nav"
+        class:seg-btn-active={activeTab === "bluetooth"}
+        data-testid="ws-nav-bluetooth"
+        onclick={() => handleTabSwitch("bluetooth")}
+      >
+        <UiIcon name="bluetooth" size={13} />
+        <span>蓝牙接收</span>
+        {#if btStatus?.overall_state === "streaming"}
+          <span class="h-1.5 w-1.5 rounded-full" style:background="var(--color-success)"></span>
+        {:else if btStatus?.active}
+          <span class="h-1.5 w-1.5 rounded-full" style:background="var(--color-accent)"></span>
+        {/if}
       </button>
       <button
         type="button"
@@ -368,6 +406,17 @@
           onBlacklistApp={handleBlacklistApp}
         />
       {/if}
+    {:else if activeTab === "bluetooth"}
+      <BluetoothSinkPanel
+        {btStatus}
+        settings={appSettings}
+        {outputs}
+        onBtStatusUpdated={(next) => (btStatus = next)}
+        onSettingsUpdated={(next) => (appSettings = next)}
+        onRefreshOutputs={async () => {
+          outputs = await api.listPhysicalOutputs().catch(() => outputs);
+        }}
+      />
     {:else}
       <SettingsPanel
         initialSection={settingsSection}

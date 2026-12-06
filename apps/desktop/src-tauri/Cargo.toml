@@ -73,6 +73,14 @@ windows = { version = "0.61", features = [
     "Win32_System_SystemInformation",
     "Win32_UI_Controls",
     "Win32_Globalization",
+    # 蓝牙虚拟耳机（A2DP Sink / 设备枚举 / 无线电状态 / Win32 蓝牙可见性）
+    "Foundation",
+    "Foundation_Collections",
+    "Devices_Enumeration",
+    "Devices_Bluetooth",
+    "Devices_Radios",
+    "Media_Audio",
+    "Win32_Devices_Bluetooth",
 ] }
 windows-core = "0.61"
 

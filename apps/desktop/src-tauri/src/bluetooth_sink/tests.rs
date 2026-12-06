@@ -1,0 +1,127 @@
+//! 蓝牙接收子系统脱机单元测试（CoD 位域解析、重放/重载判定、备份读写与 CLI 解析）。
+
+use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use super::cod::{compute_pending_reload, ensure_backup_written_at, parse_apply_cod_cli, CodBackupRecord};
+use super::dto::CodProfilePreset;
+use super::radio::{decode_cod_fields, describe_cod, format_bt_address};
+use crate::storage::read_json_opt;
+
+#[test]
+fn cod_bitfield_decode_matches_bluetooth_sig() {
+    // 0x240414: Service=Audio|Rendering(0x24), Major=4(Audio/Video), Minor=5(Loudspeaker)
+    let raw_loudspeaker = (0x24u32 << 16) | (4u32 << 8) | (5u32 << 2);
+    assert_eq!(decode_cod_fields(raw_loudspeaker), (4, 5));
+    assert!(describe_cod(4, 5).contains("蓝牙音箱"));
+
+    // 0x020104: Major=1(Computer), Minor=1(Desktop)
+    let raw_desktop = (1u32 << 8) | (1u32 << 2);
+    assert_eq!(decode_cod_fields(raw_desktop), (1, 1));
+    assert!(describe_cod(1, 1).contains("台式机"));
+
+    // Headphones: Major=4, Minor=6
+    let raw_headphones = (4u32 << 8) | (6u32 << 2);
+    assert_eq!(decode_cod_fields(raw_headphones), (4, 6));
+    assert!(describe_cod(4, 6).contains("头戴式耳机"));
+}
+
+#[test]
+fn bt_address_formatting_works() {
+    assert_eq!(format_bt_address(0), "");
+    assert_eq!(format_bt_address(0x0000_A1B2_C3D4_E5F6), "A1:B2:C3:D4:E5:F6");
+}
+
+#[test]
+fn cod_preset_parsing_and_mapping() {
+    assert_eq!(CodProfilePreset::from_str_opt("default"), Some(CodProfilePreset::Default));
+    assert_eq!(
+        CodProfilePreset::from_str_opt("LOUDSPEAKER"),
+        Some(CodProfilePreset::Loudspeaker)
+    );
+    assert_eq!(
+        CodProfilePreset::from_str_opt("headphones"),
+        Some(CodProfilePreset::Headphones)
+    );
+    assert_eq!(
+        CodProfilePreset::from_str_opt("headset"),
+        Some(CodProfilePreset::WearableHeadset)
+    );
+    assert_eq!(
+        CodProfilePreset::from_str_opt("wearable_headset"),
+        Some(CodProfilePreset::WearableHeadset)
+    );
+    assert_eq!(CodProfilePreset::from_str_opt("invalid"), None);
+
+    assert_eq!(CodProfilePreset::Default.target_major_minor(), None);
+    assert_eq!(CodProfilePreset::Loudspeaker.target_major_minor(), Some((4, 5)));
+    assert_eq!(CodProfilePreset::Headphones.target_major_minor(), Some((4, 6)));
+    assert_eq!(
+        CodProfilePreset::WearableHeadset.target_major_minor(),
+        Some((4, 1))
+    );
+}
+
+#[test]
+fn pending_reload_matrix_matches_live_hardware() {
+    let raw_pc = (1u32 << 8) | (1u32 << 2);
+    let raw_speaker = (4u32 << 8) | (5u32 << 2);
+    let raw_headphones = (4u32 << 8) | (6u32 << 2);
+
+    assert!(!compute_pending_reload(CodProfilePreset::Default, None));
+    assert!(!compute_pending_reload(CodProfilePreset::Default, Some(raw_pc)));
+    assert!(compute_pending_reload(CodProfilePreset::Default, Some(raw_speaker)));
+
+    assert!(compute_pending_reload(CodProfilePreset::Loudspeaker, Some(raw_pc)));
+    assert!(!compute_pending_reload(CodProfilePreset::Loudspeaker, Some(raw_speaker)));
+    assert!(compute_pending_reload(CodProfilePreset::Loudspeaker, Some(raw_headphones)));
+}
+
+#[test]
+fn backup_written_once_preserving_original_state() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("submixr-bt-test-{stamp}"));
+    let path = dir.join("bt_cod_backup.json");
+
+    ensure_backup_written_at(&path, None, None).expect("首次写入空备份应成功");
+    ensure_backup_written_at(&path, Some(4), Some(5)).expect("二次写入应跳过以保留初始状态");
+
+    let rec = read_json_opt::<CodBackupRecord>(&path).expect("应能读回备份文件");
+    assert!(!rec.had_major);
+    assert_eq!(rec.major, None);
+    assert!(!rec.had_type);
+    assert_eq!(rec.minor_type, None);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_apply_cod_parses_valid_and_rejects_invalid() {
+    let args = vec![
+        "submixr.exe".to_string(),
+        "--apply-bt-cod".to_string(),
+        "--preset".to_string(),
+        "loudspeaker".to_string(),
+        "--reload-adapter".to_string(),
+        "--backup".to_string(),
+        r"C:\Temp\bt_cod_backup.json".to_string(),
+    ];
+    let parsed = parse_apply_cod_cli(&args).expect("合法参数应解析成功");
+    assert_eq!(parsed.preset, CodProfilePreset::Loudspeaker);
+    assert!(parsed.reload_adapter);
+    assert_eq!(
+        parsed.backup_path.as_deref(),
+        Some(std::path::Path::new(r"C:\Temp\bt_cod_backup.json"))
+    );
+
+    let bad = vec![
+        "submixr.exe".to_string(),
+        "--apply-bt-cod".to_string(),
+        "--preset".to_string(),
+        "unknown_kind".to_string(),
+    ];
+    assert!(parse_apply_cod_cli(&bad).is_none());
+}

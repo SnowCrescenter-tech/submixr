@@ -15,7 +15,13 @@
   import WorkspaceWindow from "./components/WorkspaceWindow.svelte";
 
   type ViewMode = "popover" | "workspace" | "installer";
-  type WorkspaceTab = "apps" | "settings";
+  type WorkspaceTab = "apps" | "bluetooth" | "settings";
+
+  function normalizeWorkspaceTab(raw: string | null | undefined): WorkspaceTab {
+    if (raw === "settings") return "settings";
+    if (raw === "bluetooth") return "bluetooth";
+    return "apps";
+  }
 
   function parseView(): ViewMode {
     if (typeof window === "undefined") return "popover";
@@ -30,8 +36,7 @@
     if (typeof window === "undefined") return "apps";
     const p = new URLSearchParams(window.location.search);
     const pending = (window as unknown as { __pendingWorkspaceTab?: string }).__pendingWorkspaceTab;
-    const raw = p.get("tab") ?? pending;
-    return raw === "settings" ? "settings" : "apps";
+    return normalizeWorkspaceTab(p.get("tab") ?? pending);
   }
 
   const view = $state<ViewMode>(parseView());
@@ -80,7 +85,7 @@
       __setWorkspaceTab?: (tab: string) => void;
     };
     w.__setWorkspaceTab = (t: string) => {
-      workspaceTab = t === "settings" ? "settings" : "apps";
+      workspaceTab = normalizeWorkspaceTab(t);
     };
 
     // 浏览器调试模式下若带 ?tab=... 参数不覆盖，仅 Tauri 真实窗口主动拉取宿主的 pending tab
@@ -88,7 +93,7 @@
       api
         .getWorkspaceTab()
         .then((t) => {
-          workspaceTab = t === "settings" ? "settings" : "apps";
+          workspaceTab = normalizeWorkspaceTab(t);
         })
         .catch(() => {});
     }
@@ -97,7 +102,7 @@
       [
         "workspace-tab",
         (payload) => {
-          workspaceTab = payload === "settings" ? "settings" : "apps";
+          workspaceTab = normalizeWorkspaceTab(typeof payload === "string" ? payload : null);
         },
       ],
     ]);

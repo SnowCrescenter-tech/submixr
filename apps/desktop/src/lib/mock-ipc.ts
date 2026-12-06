@@ -1,6 +1,7 @@
 /**
  * 浏览器调试与无头截图审查专用 Mock IPC 分发入口（具体实现拆分子模块在 `./mock-ipc/`）。
  */
+import { handleBluetoothSinkMock } from "./mock-ipc/handlers/bluetoothSink";
 import { handleDspProfilesAndInstallerMock } from "./mock-ipc/handlers/dspProfilesInstaller";
 import { handleRoutingMock } from "./mock-ipc/handlers/routing";
 import { handleSettingsOpsMock } from "./mock-ipc/handlers/settingsOps";
@@ -14,6 +15,7 @@ const HANDLERS = [
   handleRoutingMock,
   handleSettingsOpsMock,
   handleDspProfilesAndInstallerMock,
+  handleBluetoothSinkMock,
 ];
 
 export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {

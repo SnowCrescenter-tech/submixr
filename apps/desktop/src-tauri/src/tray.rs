@@ -109,32 +109,80 @@ pub fn sync_tray_icon(app: &tauri::AppHandle) {
     let next_state = compute_tray_state(&st);
     let next_theme =
         art_tokens::TaskbarTheme::from_system_uses_light(theme::system_uses_light_theme());
+    let bt_snap = st.bt_sink.snapshot();
+    let tip: String = match next_state {
+        art_tokens::TrayState::Heal => "Submixr - 连接异常恢复中".to_string(),
+        art_tokens::TrayState::Muted => "Submixr - 已静音".to_string(),
+        art_tokens::TrayState::Active => {
+            if bt_snap.overall_state == "streaming" {
+                let dev = bt_snap
+                    .connected_device_name
+                    .as_deref()
+                    .unwrap_or("蓝牙设备");
+                format!("Submixr - 多路同播中 · 蓝牙：{dev}")
+            } else {
+                "Submixr - 多路同播中".to_string()
+            }
+        }
+        art_tokens::TrayState::Idle => {
+            if bt_snap.overall_state == "streaming" {
+                let dev = bt_snap
+                    .connected_device_name
+                    .as_deref()
+                    .unwrap_or("蓝牙设备");
+                format!("Submixr - 蓝牙播放中（{dev}）")
+            } else if bt_snap.active {
+                "Submixr - 蓝牙接收待命".to_string()
+            } else {
+                "Submixr - 待机".to_string()
+            }
+        }
+    };
+
+    let icon_changed;
+    let tip_changed;
     {
         let mut cache = lock_unpoison(&st.tray_cache);
-        if *cache == Some((next_state, next_theme)) {
-            return;
+        match cache.as_ref() {
+            Some((prev_s, prev_t, prev_tip)) => {
+                icon_changed = *prev_s != next_state || *prev_t != next_theme;
+                tip_changed = prev_tip != &tip;
+                if !icon_changed && !tip_changed {
+                    return;
+                }
+            }
+            None => {
+                icon_changed = true;
+                tip_changed = true;
+            }
         }
-        *cache = Some((next_state, next_theme));
+        *cache = Some((next_state, next_theme, tip.clone()));
     }
 
-    let img = load_tray_icon_for(next_state, next_theme);
-    let tip = match next_state {
-        art_tokens::TrayState::Idle => "Submixr - 待机",
-        art_tokens::TrayState::Active => "Submixr - 多路同播中",
-        art_tokens::TrayState::Muted => "Submixr - 已静音",
-        art_tokens::TrayState::Heal => "Submixr - 连接异常恢复中",
+    let img = if icon_changed {
+        Some(load_tray_icon_for(next_state, next_theme))
+    } else {
+        None
     };
 
     if let Ok(guard) = st.tray_icon.lock() {
         if let Some(tray) = guard.as_ref() {
-            let _ = tray.set_icon(Some(img));
-            let _ = tray.set_tooltip(Some(tip));
+            if let Some(i) = img {
+                let _ = tray.set_icon(Some(i));
+            }
+            if tip_changed {
+                let _ = tray.set_tooltip(Some(tip.as_str()));
+            }
             return;
         }
     }
     if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_icon(Some(img));
-        let _ = tray.set_tooltip(Some(tip));
+        if let Some(i) = img {
+            let _ = tray.set_icon(Some(i));
+        }
+        if tip_changed {
+            let _ = tray.set_tooltip(Some(tip.as_str()));
+        }
     }
 }
 
@@ -142,13 +190,14 @@ pub fn sync_tray_icon(app: &tauri::AppHandle) {
 pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     let show_i = MenuItem::with_id(app, "show", "显示音量面板", true, None::<&str>)?;
     let apps_i = MenuItem::with_id(app, "apps", "多媒体控制", true, None::<&str>)?;
+    let bt_i = MenuItem::with_id(app, "bluetooth", "蓝牙接收", true, None::<&str>)?;
     let settings_i = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let hidden_i = MenuItem::with_id(app, "hide", "隐藏全部窗口", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&show_i, &apps_i, &settings_i, &hidden_i, &sep, &quit_i],
+        &[&show_i, &apps_i, &bt_i, &settings_i, &hidden_i, &sep, &quit_i],
     )?;
 
     let tray = TrayIconBuilder::with_id("main")
@@ -166,6 +215,10 @@ pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
                 window::open_workspace(app, "apps");
                 sync_tray_icon(app);
             }
+            "bluetooth" => {
+                window::open_workspace(app, "bluetooth");
+                sync_tray_icon(app);
+            }
             "settings" => {
                 window::open_workspace(app, "settings");
                 sync_tray_icon(app);
@@ -175,7 +228,9 @@ pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
                 window::hide_workspace(app);
             }
             "quit" => {
-                if let Ok(g) = app.state::<Arc<AppState>>().virt_audio.lock() {
+                let st = app.state::<Arc<AppState>>();
+                st.bt_sink.shutdown();
+                if let Ok(g) = st.virt_audio.lock() {
                     if let Some(sub) = g.as_ref() {
                         sub.detach_all_on_exit();
                     }

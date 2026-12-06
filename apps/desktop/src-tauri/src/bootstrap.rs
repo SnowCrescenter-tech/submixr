@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 use crate::commands::{
-    dsp_profiles, legacy_routing, onboarding, routing, settings_ops, system_audio as cmd_sysaudio,
-    window_perf,
+    bluetooth_sink as cmd_bt_sink, dsp_profiles, legacy_routing, onboarding, routing,
+    settings_ops, system_audio as cmd_sysaudio, window_perf,
 };
 use crate::routing_coordinator::{
     apply_dsp_to_engine, reconcile_routes_inner, spawn_route_watcher,
@@ -19,9 +19,9 @@ use crate::routing_coordinator::{
 use crate::runtime_util::lock_unpoison;
 use crate::state::{AppState, DspSettings, Onboarding};
 use crate::{
-    app_icon, app_routing, app_settings, audio_engine, cli_auto, debug_log, hotkeys, ipc,
-    matrix_engine, router::Router, rule_runtime, session, storage, system_audio, system_startup,
-    theme, tray, ui_audit, window,
+    app_icon, app_routing, app_settings, audio_engine, bluetooth_sink, cli_auto, debug_log,
+    hotkeys, ipc, matrix_engine, router::Router, rule_runtime, session, storage, system_audio,
+    system_startup, theme, tray, ui_audit, window,
 };
 
 struct LaunchOptions {
@@ -41,6 +41,8 @@ impl LaunchOptions {
     fn parse(args: &[String]) -> Self {
         let open_on_launch = if args.iter().any(|a| a == "--open-settings") {
             Some("settings")
+        } else if args.iter().any(|a| a == "--open-bluetooth") {
+            Some("bluetooth")
         } else if args.iter().any(|a| a == "--open-apps") {
             Some("apps")
         } else {
@@ -119,6 +121,11 @@ pub fn run(args: Vec<String>) {
     let loaded_routes =
         app_routing::AppRouteManager::load_from(&app_routing::routes_path(), initial_cable_limit);
 
+    let initial_bt_enabled = loaded_settings.bt_sink_enabled;
+    let initial_bt_auto_discover = loaded_settings.bt_sink_auto_discover;
+    let initial_bt_auto_reconnect = loaded_settings.bt_sink_auto_reconnect;
+    let initial_bt_last_id = loaded_settings.bt_sink_last_device_id.clone();
+
     let app_state = Arc::new(AppState {
         wm: wm.clone(),
         router,
@@ -129,6 +136,7 @@ pub fn run(args: Vec<String>) {
         route_memory: Mutex::new(Vec::new()),
         dsp: Mutex::new(initial_dsp),
         virt_audio: Mutex::new(None),
+        bt_sink: Arc::new(bluetooth_sink::BluetoothSinkManager::new()),
         audio_engine: Arc::new(audio_engine::AudioEngine::new()),
         matrix_engine: Arc::new(matrix_engine::MatrixEngine::new(initial_buffer_ms)),
         app_routes: Mutex::new(loaded_routes),
@@ -171,6 +179,33 @@ pub fn run(args: Vec<String>) {
 
             tray::install_tray(app)?;
             tray::sync_tray_icon(&handle);
+            {
+                let h_bt = handle.clone();
+                let st_bt = app.state::<Arc<AppState>>();
+                st_bt.bt_sink.set_change_listener(Arc::new(move |snap| {
+                    let _ = h_bt.emit("bt-sink-updated", snap);
+                    tray::sync_tray_icon(&h_bt);
+                }));
+                if initial_bt_enabled && !no_audio {
+                    let bt_mgr = Arc::clone(&st_bt.bt_sink);
+                    let last_id = initial_bt_last_id.clone();
+                    std::thread::Builder::new()
+                        .name("submixr-bt-autostart".into())
+                        .spawn(move || {
+                            if let Err(e) = bt_mgr.activate(
+                                initial_bt_auto_discover,
+                                initial_bt_auto_reconnect,
+                                last_id,
+                            ) {
+                                debug_log::warn(
+                                    "bt",
+                                    format!("启动时自动激活蓝牙接收失败：{e}"),
+                                );
+                            }
+                        })
+                        .ok();
+                }
+            }
             init_windows(app, &wm);
             start_audio_pipeline(&handle, no_audio);
 
@@ -495,11 +530,13 @@ fn handle_run_event(app: &tauri::AppHandle, event: RunEvent) {
         }
         RunEvent::ExitRequested { .. } => {}
         RunEvent::Exit => {
-            if let Ok(g) = app.state::<Arc<AppState>>().virt_audio.lock() {
+            let st = Arc::clone(&app.state::<Arc<AppState>>());
+            st.bt_sink.shutdown();
+            if let Ok(g) = st.virt_audio.lock() {
                 if let Some(sub) = g.as_ref() {
                     sub.detach_all_on_exit();
                 }
-            }
+            };
         }
         _ => {}
     }
@@ -609,5 +646,14 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         legacy_routing::set_audio_targets,
         legacy_routing::restart_audio_engine,
         legacy_routing::retry_failed_branches,
+        cmd_bt_sink::get_bt_sink_status,
+        cmd_bt_sink::set_bt_sink_active,
+        cmd_bt_sink::set_bt_discoverable,
+        cmd_bt_sink::refresh_bt_sink_devices,
+        cmd_bt_sink::connect_bt_sink_device,
+        cmd_bt_sink::disconnect_bt_sink_device,
+        cmd_bt_sink::set_bt_sink_preferences,
+        cmd_bt_sink::open_bt_system_settings,
+        cmd_bt_sink::apply_bt_cod_preset,
     ])
 }

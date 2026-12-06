@@ -42,7 +42,11 @@
     | "folder"
     | "shield-check"
     | "terminal"
-    | "eye-off";
+    | "eye-off"
+    | "bluetooth"
+    | "headphones"
+    | "radio"
+    | "external-link";
 
   interface Props {
     name: UiIconName;
@@ -191,5 +195,19 @@
     <path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.77 21.77 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.72 21.72 0 0 1-2.16 3.19" stroke="currentColor" stroke-width="1.8" />
     <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" stroke="currentColor" stroke-width="1.8" />
     <line x1="2.5" y1="2.5" x2="21.5" y2="21.5" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "bluetooth"}
+    <polyline points="6.5 6.5 17.5 17.5 12 22 12 2 17.5 6.5 6.5 17.5" stroke="currentColor" stroke-width="1.85" />
+  {:else if name === "headphones"}
+    <path d="M4 18v-5.5a8 8 0 0 1 16 0V18" stroke="currentColor" stroke-width="1.8" />
+    <rect x="3" y="13.5" width="4" height="6.5" rx="1.6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.8" />
+    <rect x="17" y="13.5" width="4" height="6.5" rx="1.6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "radio"}
+    <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+    <path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4" stroke="currentColor" stroke-width="1.8" />
+    <path d="M19.1 4.9a10 10 0 0 1 0 14.2M4.9 19.1a10 10 0 0 1 0-14.2" stroke="currentColor" stroke-opacity="0.6" stroke-width="1.8" />
+  {:else if name === "external-link"}
+    <path d="M18 13v5.5a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2H11" stroke="currentColor" stroke-width="1.8" />
+    <polyline points="15 3.5 20.5 3.5 20.5 9" stroke="currentColor" stroke-width="1.8" />
+    <line x1="10" y1="14" x2="20.2" y2="3.8" stroke="currentColor" stroke-width="1.8" />
   {/if}
 </svg>
