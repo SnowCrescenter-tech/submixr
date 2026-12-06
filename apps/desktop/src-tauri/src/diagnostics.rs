@@ -137,5 +137,35 @@ pub fn build_diagnostic_snapshot_text(state: &Arc<AppState>) -> String {
             ));
         }
     }
+
+    let bt = state.bt_sink.snapshot();
+    out.push_str(&format!(
+        "\n[蓝牙音频接收 (A2DP Sink)]\nactive: {} | state: {} | mode: {} | os_supported: {} | has_adapter: {} | classic: {} | radio: {} | name: {} | addr: {}\nconnectable: {} | discoverable: {} ({}s)\ncod_preset: {:?} (reg_major={:?}, reg_type={:?}) | live_cod: {} (pending_reload={})\nconnected: {:?} | devices: {}\n",
+        bt.active,
+        bt.overall_state,
+        bt.output_routing_mode,
+        bt.adapter.os_supported,
+        bt.adapter.has_adapter,
+        bt.adapter.classic_supported,
+        bt.adapter.radio_state,
+        bt.adapter.local_name,
+        bt.adapter.local_address,
+        bt.adapter.connectable,
+        bt.adapter.discoverable,
+        bt.adapter.discoverable_remaining_secs,
+        bt.cod.configured_preset,
+        bt.cod.reg_cod_major,
+        bt.cod.reg_cod_type,
+        bt.cod.live_cod_label,
+        bt.cod.pending_reload,
+        bt.connected_device_name,
+        bt.devices.len()
+    ));
+    for d in &bt.devices {
+        out.push_str(&format!(
+            "  - {} | state={} | enabled={} | last={} | err={:?}\n",
+            d.name, d.state, d.is_enabled, d.is_last_connected, d.last_error
+        ));
+    }
     out
 }

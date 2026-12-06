@@ -34,6 +34,11 @@ export interface AppSettings {
   debug_logging: boolean;
   debug_log_level: DebugLogLevel;
   blacklisted_apps: string[];
+  bt_sink_enabled: boolean;
+  bt_sink_auto_discover: boolean;
+  bt_sink_auto_reconnect: boolean;
+  bt_sink_last_device_id: string;
+  bt_sink_cod_preset: string;
 }
 
 export interface WindowFrameInfo {

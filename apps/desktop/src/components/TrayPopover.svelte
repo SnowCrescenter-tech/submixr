@@ -5,6 +5,7 @@
   import { onMount, tick } from "svelte";
   import { api, BROWSER_MOCK } from "../lib/api";
   import type {
+    BluetoothSinkStatus,
     MatrixStatus,
     MicChainStatus,
     PhysicalDevice,
@@ -19,6 +20,7 @@
   import AlertBanner from "./common/AlertBanner.svelte";
   import StatusBadgeIcon from "./icons/StatusBadgeIcon.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
+  import PopoverBluetoothCard from "./popover/PopoverBluetoothCard.svelte";
   import PopoverMicCard from "./popover/PopoverMicCard.svelte";
   import PopoverOutputCard from "./popover/PopoverOutputCard.svelte";
 
@@ -44,6 +46,7 @@
   let customAppCount = $state(0);
   let totalAppCount = $state(0);
   let matrixStatus = $state<MatrixStatus | null>(null);
+  let btStatus = $state<BluetoothSinkStatus | null>(null);
 
   let rootPanelEl: HTMLElement | undefined = $state();
   let headerEl: HTMLElement | undefined = $state();
@@ -64,6 +67,13 @@
     }
     if (matrixStatus?.outputs.some((o) => o.state === "failed")) {
       return { label: `部分设备正在重连 · 默认 ${defShort}`, tone: "warn" as const, kind: "heal" as const };
+    }
+    if (btStatus?.overall_state === "streaming" && btStatus.connected_device_name) {
+      return {
+        label: `蓝牙播放中 · ${btStatus.connected_device_name}`,
+        tone: "active" as const,
+        kind: "active" as const,
+      };
     }
     if (customAppCount > 0 && matrixStatus && matrixStatus.outputs.length > 0) {
       return { label: `默认 ${defShort} · ${customAppCount} 项独立多路输出`, tone: "active" as const, kind: "active" as const };
@@ -151,6 +161,23 @@
             .catch(() => {});
         },
       ],
+      [
+        "bt-sink-updated",
+        (payload) => {
+          if (payload && typeof payload === "object" && "adapter" in payload) {
+            btStatus = payload as BluetoothSinkStatus;
+            syncPopoverHeight();
+          } else {
+            void api
+              .getBtSinkStatus()
+              .then((s) => {
+                btStatus = s;
+                syncPopoverHeight();
+              })
+              .catch(() => {});
+          }
+        },
+      ],
     ]);
 
     const offVis = onVisibilityChange((v) => {
@@ -184,7 +211,7 @@
 
   async function refreshAll() {
     try {
-      const [outs, ins, defOut, defIn, sup, dsp, counts, mx, micSt] = await Promise.all([
+      const [outs, ins, defOut, defIn, sup, dsp, counts, mx, micSt, bt] = await Promise.all([
         api.listPhysicalOutputs(),
         api.listPhysicalInputs(),
         api.getDefaultOutput(),
@@ -194,7 +221,9 @@
         api.getPopoverAppCounts().catch(() => ({ total: 0, custom: 0 })),
         api.getMatrixStatus().catch(() => null),
         api.getMicChainStatus().catch(() => null),
+        api.getBtSinkStatus().catch(() => null),
       ]);
+      if (bt) btStatus = bt;
 
       outputs = outs;
       inputs = ins;
@@ -389,6 +418,24 @@
       actionError = String(e);
     }
   }
+
+  async function onBtQuickAction() {
+    if (!btStatus || busy) return;
+    busy = true;
+    actionError = null;
+    try {
+      if (btStatus.overall_state === "streaming" && btStatus.connected_device_id) {
+        btStatus = await api.disconnectBtSinkDevice(btStatus.connected_device_id);
+      } else {
+        btStatus = await api.setBtSinkActive(false);
+      }
+      syncPopoverHeight();
+    } catch (e) {
+      actionError = String(e);
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 <div
@@ -473,6 +520,15 @@
           {onToggleInMute}
           {onInVolChange}
         />
+
+        {#if btStatus && (btStatus.active || btStatus.overall_state === "streaming")}
+          <PopoverBluetoothCard
+            {btStatus}
+            {busy}
+            onDisconnectOrStop={onBtQuickAction}
+            onOpenBluetoothPage={() => void api.openWorkspace("bluetooth")}
+          />
+        {/if}
 
         {#if actionError}
           <AlertBanner

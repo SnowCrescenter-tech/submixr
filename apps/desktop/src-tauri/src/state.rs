@@ -12,6 +12,7 @@ use crate::app_routing;
 use crate::app_settings;
 use crate::art_tokens;
 use crate::audio_engine;
+use crate::bluetooth_sink;
 use crate::hotkeys;
 use crate::ipc::Telemetry;
 use crate::matrix_engine;
@@ -177,6 +178,8 @@ pub struct AppState {
     pub dsp: Mutex<DspSettings>,
     /// 虚拟音频子系统（USB/IP 服务端 + 动态挂载池）。
     pub virt_audio: Mutex<Option<virtual_audio::VirtualAudioSubsystem>>,
+    /// 蓝牙音频接收子系统（Windows 原生 A2DP Sink + 可选 CoD 伪装）。
+    pub bt_sink: Arc<bluetooth_sink::BluetoothSinkManager>,
     /// 兼容数据面与虚拟麦克风链路宿主。
     pub audio_engine: Arc<audio_engine::AudioEngine>,
     /// N×M 多线缆矩阵混音数据面。
@@ -195,8 +198,8 @@ pub struct AppState {
     pub default_out_muted: AtomicBool,
     /// 系统托盘句柄。
     pub tray_icon: Mutex<Option<tauri::tray::TrayIcon>>,
-    /// 托盘图标状态缓存，仅在 `(TrayState, TaskbarTheme)` 变化时刷新。
-    pub tray_cache: Mutex<Option<(art_tokens::TrayState, art_tokens::TaskbarTheme)>>,
+    /// 托盘图标状态缓存，仅在 `(TrayState, TaskbarTheme, tooltip)` 变化时刷新。
+    pub tray_cache: Mutex<Option<(art_tokens::TrayState, art_tokens::TaskbarTheme, String)>>,
     /// 全局静音快捷键管理器。
     pub hotkey_mgr: hotkeys::HotkeyManager,
     /// 串行化多设备路由规划与策略下发，防止并发更新覆盖 `last_applied_bindings`。

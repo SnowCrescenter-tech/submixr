@@ -16,9 +16,9 @@ export const windowPerfApi = {
   },
 
   hidePopover: () => invoke<void>("hide_popover"),
-  openWorkspace: (tab?: "apps" | "settings") =>
+  openWorkspace: (tab?: "apps" | "bluetooth" | "settings") =>
     invoke<boolean>("open_workspace", { tab: tab ?? "apps" }),
-  getWorkspaceTab: () => invoke<"apps" | "settings">("get_workspace_tab"),
+  getWorkspaceTab: () => invoke<"apps" | "bluetooth" | "settings">("get_workspace_tab"),
   closeWorkspace: () => invoke<void>("close_workspace"),
   minimizeWorkspace: () => invoke<void>("minimize_workspace"),
   setPopoverHeight: (height: number) => invoke<void>("set_popover_height", { height }),

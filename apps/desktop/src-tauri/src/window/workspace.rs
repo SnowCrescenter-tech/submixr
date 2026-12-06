@@ -7,10 +7,10 @@ use tauri::{Emitter, Manager};
 
 use super::geometry::{clamp_window_to_work_area, compute_workspace_centered};
 use super::popover::hide_popover;
-use super::state::PopoverState;
+use super::state::{PopoverState, WindowManager};
 use super::webview_raf::{install_workspace_animation, resume_webview, suspend_webview};
 
-/// 打开并激活独立工作窗口（`tab`: `"apps"` | `"settings"`），按工作区安全界限居中防溢出。
+/// 打开并激活独立工作窗口（`tab`: `"apps"` | `"bluetooth"` | `"settings"`），按工作区安全界限居中防溢出。
 pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     let st = app.state::<Arc<crate::state::AppState>>();
     let wm = st.wm.clone();
@@ -19,7 +19,7 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     };
     install_workspace_animation(&w, &wm);
 
-    let safe_tab = if tab == "settings" { "settings" } else { "apps" };
+    let safe_tab = WindowManager::normalize_workspace_tab(tab);
     wm.set_workspace_tab(safe_tab);
 
     let first_open = !wm.workspace_positioned.load(Ordering::SeqCst);
