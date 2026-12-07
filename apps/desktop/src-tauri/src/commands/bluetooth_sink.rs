@@ -144,6 +144,12 @@ pub fn open_bt_system_settings(state: tauri::State<'_, Arc<AppState>>) -> Result
     state.bt_sink.open_system_settings()
 }
 
+/// 打开 Windows 系统“关于”设置页以便修改计算机名称（本机蓝牙广播名）。
+#[tauri::command]
+pub fn open_bt_about_settings(state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.bt_sink.open_about_settings()
+}
+
 /// 应用蓝牙耳机身份（CoD）伪装预设（需管理员授权写入驱动注册表，并可选立即重载适配器）。
 #[tauri::command]
 pub async fn apply_bt_cod_preset(
@@ -154,9 +160,14 @@ pub async fn apply_bt_cod_preset(
 ) -> Result<BluetoothSinkStatusDto, String> {
     let parsed = CodProfilePreset::from_str_opt(&preset)
         .ok_or_else(|| format!("不支持的蓝牙设备类别预设：{preset}"))?;
+    let (auto_reconnect, last_device_id) = {
+        let cfg = lock_unpoison(&state.settings);
+        (cfg.bt_sink_auto_reconnect, cfg.bt_sink_last_device_id.clone())
+    };
     let st = Arc::clone(&state);
     let dto = tauri::async_runtime::spawn_blocking(move || {
-        st.bt_sink.apply_cod_preset(parsed, reload_adapter)
+        st.bt_sink
+            .apply_cod_preset_with_prefs(parsed, reload_adapter, auto_reconnect, last_device_id)
     })
     .await
     .map_err(|e| format!("蓝牙身份配置任务执行失败：{e}"))??;
@@ -164,6 +175,33 @@ pub async fn apply_bt_cod_preset(
     {
         let mut cfg = lock_unpoison(&state.settings);
         cfg.bt_sink_cod_preset = parsed.as_str().to_string();
+        cfg.sanitize();
+        let _ = app_settings::save_settings_to(&app_settings::settings_path(), &cfg);
+    }
+    let _ = app.emit("settings-updated", ());
+    Ok(dto)
+}
+
+/// 一键重置 CoD 注册表为默认并强行拉起异常/禁用态本机蓝牙适配器。
+#[tauri::command]
+pub async fn recover_bt_adapter(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<BluetoothSinkStatusDto, String> {
+    let (auto_reconnect, last_device_id) = {
+        let cfg = lock_unpoison(&state.settings);
+        (cfg.bt_sink_auto_reconnect, cfg.bt_sink_last_device_id.clone())
+    };
+    let st = Arc::clone(&state);
+    let dto = tauri::async_runtime::spawn_blocking(move || {
+        st.bt_sink.recover_adapter(auto_reconnect, last_device_id)
+    })
+    .await
+    .map_err(|e| format!("恢复蓝牙适配器任务执行失败：{e}"))??;
+
+    {
+        let mut cfg = lock_unpoison(&state.settings);
+        cfg.bt_sink_cod_preset = CodProfilePreset::Default.as_str().to_string();
         cfg.sanitize();
         let _ = app_settings::save_settings_to(&app_settings::settings_path(), &cfg);
     }

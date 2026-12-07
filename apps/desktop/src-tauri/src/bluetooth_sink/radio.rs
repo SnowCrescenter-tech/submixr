@@ -242,3 +242,24 @@ pub fn open_windows_bluetooth_settings() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// 打开 Windows 原生“系统 -> 关于”设置页以便重命名计算机（即本机蓝牙广播名）。
+pub fn open_windows_about_settings() -> Result<(), String> {
+    let uri = to_wide("ms-settings:about");
+    let verb = to_wide("open");
+    // SAFETY: 宽字符串以 `\0` 结尾，调用 Shell 打开系统关于设置页 URI。
+    let rc = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(uri.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (rc.0 as isize) <= 32 {
+        return Err("无法拉起 Windows 系统关于设置页，请手动打开系统设置 -> 系统 -> 关于 -> 重命名此电脑".into());
+    }
+    Ok(())
+}

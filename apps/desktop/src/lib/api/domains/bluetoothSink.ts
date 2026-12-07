@@ -29,6 +29,10 @@ export const bluetoothSinkApi = {
 
   openBtSystemSettings: () => invoke<void>("open_bt_system_settings"),
 
+  openBtAboutSettings: () => invoke<void>("open_bt_about_settings"),
+
   applyBtCodPreset: (preset: CodProfilePreset, reloadAdapter: boolean) =>
     invoke<BluetoothSinkStatus>("apply_bt_cod_preset", { preset, reloadAdapter }),
+
+  recoverBtAdapter: () => invoke<BluetoothSinkStatus>("recover_bt_adapter"),
 };

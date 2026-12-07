@@ -3,7 +3,10 @@
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::cod::{compute_pending_reload, ensure_backup_written_at, parse_apply_cod_cli, CodBackupRecord};
+use super::cod::{
+    build_recover_adapter_ps_script, build_reload_adapter_ps_script, compute_pending_reload,
+    ensure_backup_written_at, parse_apply_cod_cli, CodBackupRecord,
+};
 use super::dto::CodProfilePreset;
 use super::radio::{decode_cod_fields, describe_cod, format_bt_address};
 use crate::storage::read_json_opt;
@@ -112,10 +115,23 @@ fn cli_apply_cod_parses_valid_and_rejects_invalid() {
     let parsed = parse_apply_cod_cli(&args).expect("合法参数应解析成功");
     assert_eq!(parsed.preset, CodProfilePreset::Loudspeaker);
     assert!(parsed.reload_adapter);
+    assert!(!parsed.recover_adapter);
     assert_eq!(
         parsed.backup_path.as_deref(),
         Some(std::path::Path::new(r"C:\Temp\bt_cod_backup.json"))
     );
+
+    let recover_args = vec![
+        "submixr.exe".to_string(),
+        "--apply-bt-cod".to_string(),
+        "--preset".to_string(),
+        "default".to_string(),
+        "--reload-adapter".to_string(),
+        "--recover-adapter".to_string(),
+    ];
+    let parsed_recover = parse_apply_cod_cli(&recover_args).expect("恢复命令应解析成功");
+    assert!(parsed_recover.recover_adapter);
+    assert!(parsed_recover.reload_adapter);
 
     let bad = vec![
         "submixr.exe".to_string(),
@@ -124,4 +140,18 @@ fn cli_apply_cod_parses_valid_and_rejects_invalid() {
         "unknown_kind".to_string(),
     ];
     assert!(parse_apply_cod_cli(&bad).is_none());
+}
+
+#[test]
+fn adapter_ps_scripts_recover_non_ok_and_guard_enable() {
+    let reload = build_reload_adapter_ps_script();
+    assert!(!reload.contains("Where-Object { $_.InstanceId -match '^(USB|PCI|ACPI)\\\\' -and $_.Status -eq 'OK' }"));
+    assert!(reload.contains("try {"));
+    assert!(reload.contains("finally {"));
+    assert!(reload.contains("Enable-PnpDevice"));
+    assert!(reload.contains("bthserv"));
+
+    let recover = build_recover_adapter_ps_script();
+    assert!(recover.contains("Enable-PnpDevice"));
+    assert!(recover.contains("bthserv"));
 }

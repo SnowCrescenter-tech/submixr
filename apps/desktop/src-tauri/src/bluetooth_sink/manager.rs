@@ -8,9 +8,9 @@ use std::time::Duration;
 use crate::runtime_util::lock_unpoison;
 
 use super::actor::{spawn_actor, BtChangeListener, BtCmd, DEFAULT_DISCOVERABLE_SECS};
-use super::cod::apply_cod_preset;
+use super::cod::{apply_cod_preset, recover_bluetooth_adapter};
 use super::dto::{BluetoothSinkStatusDto, CodProfilePreset};
-use super::radio::open_windows_bluetooth_settings;
+use super::radio::{open_windows_about_settings, open_windows_bluetooth_settings};
 
 /// 跨线程安全的蓝牙音频接收管理句柄（挂载于 `AppState`）。
 pub struct BluetoothSinkManager {
@@ -153,18 +153,69 @@ impl BluetoothSinkManager {
     }
 
     /// 写入（并可选立即重载适配器应用）蓝牙耳机 CoD 伪装预设，随后刷新快照。
-    pub fn apply_cod_preset(
+    ///
+    /// 当需要立即重载主控制器时，先平滑停用蓝牙接收释放 WinRT `DeviceWatcher`/连接句柄，
+    /// 再执行注册表写入与 PnP 重载（若不兼容会自动回滚），最后视情况平滑恢复监听。
+    pub fn apply_cod_preset_with_prefs(
         &self,
         preset: CodProfilePreset,
         reload_adapter: bool,
+        auto_reconnect: bool,
+        last_device_id: String,
     ) -> Result<BluetoothSinkStatusDto, String> {
-        apply_cod_preset(preset, reload_adapter)?;
-        Ok(self.refresh())
+        let was_active = self.snapshot().active;
+        if reload_adapter && was_active {
+            let _ = self.deactivate();
+            std::thread::sleep(Duration::from_millis(450));
+        }
+
+        let res = apply_cod_preset(preset, reload_adapter);
+        if reload_adapter {
+            std::thread::sleep(Duration::from_millis(600));
+        }
+
+        let refreshed = self.refresh();
+        if was_active && reload_adapter && refreshed.adapter.radio_state == "on" {
+            let _ = self.activate(false, auto_reconnect, last_device_id);
+        }
+
+        match res {
+            Ok(()) => Ok(self.refresh()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 强行恢复被禁用或异常态的主蓝牙控制器并重置为默认 CoD 类别。
+    pub fn recover_adapter(
+        &self,
+        auto_reconnect: bool,
+        last_device_id: String,
+    ) -> Result<BluetoothSinkStatusDto, String> {
+        let was_active = self.snapshot().active;
+        if was_active {
+            let _ = self.deactivate();
+            std::thread::sleep(Duration::from_millis(450));
+        }
+        let res = recover_bluetooth_adapter();
+        std::thread::sleep(Duration::from_millis(600));
+        let refreshed = self.refresh();
+        if was_active && refreshed.adapter.radio_state == "on" {
+            let _ = self.activate(false, auto_reconnect, last_device_id);
+        }
+        match res {
+            Ok(()) => Ok(self.refresh()),
+            Err(e) => Err(e),
+        }
     }
 
     /// 拉起 Windows 原生蓝牙配对设置页。
     pub fn open_system_settings(&self) -> Result<(), String> {
         open_windows_bluetooth_settings()
+    }
+
+    /// 拉起 Windows 原生“系统 -> 关于”设置页以便重命名计算机（蓝牙广播名）。
+    pub fn open_about_settings(&self) -> Result<(), String> {
+        open_windows_about_settings()
     }
 
     /// 进程退出时幂等关闭全部连接并回收后台线程。
