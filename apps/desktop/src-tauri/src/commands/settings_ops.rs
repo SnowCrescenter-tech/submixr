@@ -64,6 +64,10 @@ pub fn set_engine_settings(
     };
     state.matrix_engine.set_buffer_ms(snapshot.buffer_ms());
     {
+        let eps = lock_unpoison(&state.device_cache).clone();
+        state.mirror_engine.set_buffer_ms(snapshot.buffer_ms(), &eps);
+    }
+    {
         let mut mgr = lock_unpoison(&state.app_routes);
         mgr.set_cable_limit(snapshot.virtual_cable_count);
     }

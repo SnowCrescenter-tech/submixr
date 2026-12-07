@@ -23,6 +23,7 @@ mod hotkeys;
 mod installer_mode;
 mod ipc;
 mod matrix_engine;
+mod mirror_engine;
 mod platform;
 mod policy;
 mod profiles;

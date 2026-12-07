@@ -14,6 +14,7 @@ use crate::debug_log;
 use crate::driver_status;
 use crate::dto::{AppRow, AppTargetStatusDto, BranchGain, DeviceOption, VirtualAudioStatusDto};
 use crate::matrix_engine;
+use crate::mirror_engine;
 use crate::platform::process::{
     exe_path_for_pid, is_current_app_process, running_processes_snapshot,
 };
@@ -233,6 +234,10 @@ pub fn build_app_row(
         "inactive"
     }
     .to_string();
+    let exe_key = app_routing::normalize_exe_key(&a.exe_name);
+    let mirror_st = state.mirror_engine.status_for(&exe_key);
+    let process_loopback_supported =
+        crate::window::windows_build_number() >= submixr_audio::loopback::MIN_PROCESS_LOOPBACK_BUILD;
 
     AppRow {
         hash: a.primary_hash,
@@ -251,7 +256,11 @@ pub fn build_app_row(
         session_muted: a.muted,
         multi_out,
         route_mode: mode_str,
+        multi_out_strategy: resolved.strategy.as_str().to_string(),
         assigned_cable: resolved.assigned_cable,
+        active_render_endpoint_id: a.render_endpoint_id.clone(),
+        loopback_backend: mirror_st.and_then(|s| s.backend),
+        process_loopback_supported,
         active_labels,
         offline_labels: resolved.offline_labels,
         effective_targets,
@@ -318,10 +327,21 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
 
     let snap = state.sessions.snapshot();
     let blacklist = lock_unpoison(&state.settings).blacklist_set();
+    let buffer_ms = lock_unpoison(&state.settings).buffer_ms();
+    let prefer_process_loopback =
+        crate::window::windows_build_number() >= submixr_audio::loopback::MIN_PROCESS_LOOPBACK_BUILD;
 
     let mut plan = matrix_engine::MatrixPlan::new();
+    let mut mirror_plan = mirror_engine::MirrorPlan::new();
     let mut desired_policy: Vec<(u32, Option<String>, bool, bool)> = Vec::new();
     let applied_snap = lock_unpoison(&state.last_applied_bindings).clone();
+    let mut active_render_map: HashMap<String, Option<String>> = HashMap::new();
+    for a in &snap.apps {
+        let key = app_routing::normalize_exe_key(&a.exe_name);
+        if !key.is_empty() {
+            active_render_map.insert(key, a.render_endpoint_id.clone());
+        }
+    }
 
     {
         let mgr = lock_unpoison(&state.app_routes);
@@ -419,7 +439,58 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                     resolved.effective_targets.first().map(|t| t.endpoint_id.clone())
                 }
                 app_routing::RouteMode::Multi => {
-                    if let Some(c) = resolved.assigned_cable {
+                    if resolved.strategy == app_routing::MultiOutStrategy::LoopbackMirror {
+                        let key = app_routing::normalize_exe_key(&exe_name);
+                        // 确定应用原生发声物理主设备（仅接受真实在线物理设备，排除虚拟线缆）
+                        let session_phys_ep = active_render_map
+                            .get(&key)
+                            .and_then(|opt| opt.as_ref())
+                            .filter(|ep_id| {
+                                online_phys
+                                    .iter()
+                                    .any(|d| d.fingerprint.endpoint_id.eq_ignore_ascii_case(ep_id))
+                            })
+                            .cloned();
+                        let source_ep = session_phys_ep
+                            .or_else(|| {
+                                default_phys
+                                    .as_ref()
+                                    .map(|d| d.fingerprint.endpoint_id.clone())
+                            })
+                            .or_else(|| {
+                                resolved
+                                    .effective_targets
+                                    .first()
+                                    .map(|t| t.endpoint_id.clone())
+                            });
+                        let secondary = mirror_engine::resolve_mirror_secondary_targets(
+                            &resolved.effective_targets,
+                            source_ep.as_deref(),
+                        );
+                        if !secondary.is_empty() && (first_pid > 0 || source_ep.is_some()) {
+                            mirror_plan.insert(
+                                key.clone(),
+                                mirror_engine::MirrorTaskSpec {
+                                    exe_key: key,
+                                    exe_name: exe_name.clone(),
+                                    target_pid: first_pid,
+                                    source_endpoint_id: source_ep,
+                                    prefer_process_loopback,
+                                    targets: secondary
+                                        .into_iter()
+                                        .map(|t| mirror_engine::MirrorTargetSpec {
+                                            endpoint_id: t.endpoint_id,
+                                            label: t.label,
+                                            gain: t.gain,
+                                            delay_ms: t.delay_ms,
+                                        })
+                                        .collect(),
+                                },
+                            );
+                        }
+                        // 镜像模式不强迫修改应用自身绑定，释放先前可能写过的虚拟线缆重定向
+                        None
+                    } else if let Some(c) = resolved.assigned_cable {
                         if let Some(vep) = cable_ep_map.get(&c) {
                             for t in &resolved.effective_targets {
                                 plan.entry(t.endpoint_id.clone())
@@ -523,6 +594,9 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
     }
 
     state.matrix_engine.apply_plan(plan, &all_render_eps);
+    state
+        .mirror_engine
+        .apply_plan(mirror_plan, &all_render_eps, buffer_ms);
 
     for (pid, want_ep, is_custom, is_virtual_target) in desired_policy {
         if !is_virtual_target {
@@ -627,6 +701,7 @@ pub fn build_current_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
             child_hashes: Vec::new(),
             child_volumes: Vec::new(),
             peak: 0.0,
+            render_endpoint_id: None,
         };
         let bound = applied.get(&pid).cloned().flatten();
         let mut row = build_app_row(
@@ -681,6 +756,8 @@ pub fn build_current_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
         };
 
         let icon_data_url = state.icon_cache.get_or_extract(exe_path.as_deref());
+        let process_loopback_supported = crate::window::windows_build_number()
+            >= submixr_audio::loopback::MIN_PROCESS_LOOPBACK_BUILD;
         rows.push(AppRow {
             hash: 0,
             exe_name: live_name.clone(),
@@ -698,7 +775,13 @@ pub fn build_current_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
             session_muted: false,
             multi_out: false,
             route_mode: "single".to_string(),
+            multi_out_strategy: app_routing::MultiOutStrategy::VirtualCable
+                .as_str()
+                .to_string(),
             assigned_cable: None,
+            active_render_endpoint_id: Some(dev.fingerprint.endpoint_id.clone()),
+            loopback_backend: None,
+            process_loopback_supported,
             active_labels: vec![dev.label.clone()],
             offline_labels: Vec::new(),
             effective_targets: vec![AppTargetStatusDto {

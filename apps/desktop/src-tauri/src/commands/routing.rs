@@ -35,30 +35,39 @@ pub async fn set_app_custom_route(
             ));
         }
         if endpoint_ids.len() >= 2 {
-            let virt_err = st
-                .virt_audio
-                .lock()
-                .ok()
-                .and_then(|g| g.as_ref().map(|v| v.status()))
-                .and_then(|s| {
-                    if s.is_failure() {
-                        Some(s.detailed_message())
-                    } else {
-                        None
-                    }
-                });
-            if let Some(reason) = virt_err {
-                debug_log::warn(
-                    "route",
-                    format!("应用 {exe_name} 启用多设备输出失败（虚拟音频不可用）：{reason}"),
-                );
-                let friendly = st
+            let is_mirror_strategy = {
+                let mgr = lock_unpoison(&st.app_routes);
+                mgr.get(&exe_name)
+                    .is_some_and(|r| r.strategy == app_routing::MultiOutStrategy::LoopbackMirror)
+            };
+            if !is_mirror_strategy {
+                let virt_err = st
                     .virt_audio
                     .lock()
                     .ok()
-                    .and_then(|g| g.as_ref().map(|v| v.status().user_message().to_string()))
-                    .unwrap_or_else(|| "多设备同时输出暂不可用，请先修复或启用虚拟音频组件".into());
-                return Err(friendly);
+                    .and_then(|g| g.as_ref().map(|v| v.status()))
+                    .and_then(|s| {
+                        if s.is_failure() {
+                            Some(s.detailed_message())
+                        } else {
+                            None
+                        }
+                    });
+                if let Some(reason) = virt_err {
+                    debug_log::warn(
+                        "route",
+                        format!("应用 {exe_name} 启用多设备输出失败（虚拟音频不可用）：{reason}"),
+                    );
+                    let friendly = st
+                        .virt_audio
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|v| v.status().user_message().to_string()))
+                        .unwrap_or_else(|| {
+                            "多设备同时输出暂不可用，请修复虚拟音频或切换为「拷贝镜像」模式".into()
+                        });
+                    return Err(friendly);
+                }
             }
         }
 
@@ -198,6 +207,93 @@ pub async fn set_app_custom_route(
     })
     .await
     .map_err(|e| format!("后台更新路由失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn set_app_route_strategy(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+    pid: Option<u32>,
+    strategy: String,
+) -> Result<Option<AppRow>, String> {
+    let parsed = app_routing::MultiOutStrategy::from_str_opt(&strategy)
+        .ok_or_else(|| format!("不支持的多设备策略：{strategy}"))?;
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<Option<AppRow>, String> {
+        let exe_key = app_settings::normalize_blacklist_entry(&exe_name);
+        if !exe_key.is_empty() && lock_unpoison(&st.settings).blacklist_set().contains(&exe_key) {
+            return Err(format!(
+                "应用 {exe_name} 已加入软件黑名单，请先在设置中移除后再配置策略"
+            ));
+        }
+
+        if parsed == app_routing::MultiOutStrategy::VirtualCable {
+            let has_multi = lock_unpoison(&st.app_routes)
+                .get(&exe_name)
+                .is_some_and(|r| r.targets.len() >= 2);
+            if has_multi {
+                let virt_err = st
+                    .virt_audio
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|v| v.status()))
+                    .and_then(|s| if s.is_failure() { Some(s.user_message().to_string()) } else { None });
+                if let Some(msg) = virt_err {
+                    return Err(msg);
+                }
+            }
+        }
+
+        let assigned_cable = {
+            let mut mgr = lock_unpoison(&st.app_routes);
+            let cable = mgr.set_strategy(&exe_name, parsed)?;
+            if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
+                debug_log::error("route", format!("保存应用策略失败：{e}"));
+            }
+            cable
+        };
+        debug_log::info(
+            "route",
+            format!(
+                "已切换应用多设备策略：exe={exe_name} strategy={} assigned_cable={assigned_cable:?}",
+                parsed.as_str()
+            ),
+        );
+
+        let key = app_routing::normalize_exe_key(&exe_name);
+        let mut clear_pids: Vec<u32> = pid.into_iter().filter(|&p| p > 0).collect();
+        if !key.is_empty() {
+            for (p, name) in crate::platform::process::running_processes_snapshot() {
+                if p > 0 && app_routing::normalize_exe_key(&name) == key && !clear_pids.contains(&p) {
+                    clear_pids.push(p);
+                }
+            }
+        }
+        {
+            let mut bindings = lock_unpoison(&st.last_applied_bindings);
+            for p in clear_pids {
+                if parsed == app_routing::MultiOutStrategy::LoopbackMirror {
+                    let _ = policy::restore_system_default(p);
+                    bindings.insert(p, None);
+                } else {
+                    bindings.remove(&p);
+                }
+            }
+        }
+
+        st.sessions.refresh_sync();
+        reconcile_routes_inner(&st, true);
+        let _ = app.emit("routes-updated", ());
+        sync_tray_icon(&app);
+
+        let found = build_current_app_rows(&st)
+            .into_iter()
+            .find(|a| a.exe_name.eq_ignore_ascii_case(&exe_name));
+        Ok(found)
+    })
+    .await
+    .map_err(|e| format!("切换多设备策略失败：{e}"))?
 }
 
 async fn update_target_param<F>(

@@ -19,6 +19,7 @@ pub(super) struct LiveSession {
     pid: u32,
     exe_name: Option<String>,
     exe_path: Option<String>,
+    endpoint_id: Option<String>,
     volume: ISimpleAudioVolume,
     meter: Option<IAudioMeterInformation>,
     state: SessionState,
@@ -187,6 +188,7 @@ impl SessionManager {
                 pid: r.pid,
                 exe_name: r.exe_name,
                 exe_path: r.exe_path,
+                endpoint_id: r.endpoint_id,
                 volume: r.volume,
                 meter: r.meter,
                 state,
@@ -323,6 +325,10 @@ impl SessionManager {
                         pids.push(s.pid);
                     }
                 }
+                let render_endpoint_id = primary
+                    .endpoint_id
+                    .clone()
+                    .or_else(|| group.iter().find_map(|s| s.endpoint_id.clone()));
                 AggregatedApp {
                     exe_name: exe,
                     exe_path,
@@ -337,6 +343,7 @@ impl SessionManager {
                     child_hashes: group.iter().map(|s| s.hash_id()).collect(),
                     child_volumes: group.iter().map(|s| s.current_volume()).collect(),
                     peak: group.iter().map(|s| s.current_peak()).fold(0.0f32, f32::max),
+                    render_endpoint_id,
                 }
             })
             .collect();
@@ -369,6 +376,9 @@ impl SessionManager {
             mix(&mut h, &[0xff]);
             for &p in &app.pids {
                 mix(&mut h, &p.to_le_bytes());
+            }
+            if let Some(ep) = app.render_endpoint_id.as_deref() {
+                mix(&mut h, ep.as_bytes());
             }
             mix(&mut h, &[0xfe]);
         }

@@ -33,6 +33,7 @@ pub(super) struct RawSession {
     pub(super) pid: u32,
     pub(super) exe_name: Option<String>,
     pub(super) exe_path: Option<String>,
+    pub(super) endpoint_id: Option<String>,
     pub(super) volume: ISimpleAudioVolume,
     pub(super) meter: Option<IAudioMeterInformation>,
     pub(super) raw_state: RawSessionState,
@@ -122,6 +123,7 @@ pub(super) fn enumerate_sessions(
         let mut seen: HashSet<String> = HashSet::new();
 
         for device in devices {
+            let device_ep_id = take_com_pwstr(device.GetId());
             let Ok(mgr) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
                 continue;
             };
@@ -133,7 +135,9 @@ pub(super) fn enumerate_sessions(
             };
 
             for i in 0..count {
-                if let Some(s) = read_one_session(&list, i, &alive_procs, pid_cache) {
+                if let Some(s) =
+                    read_one_session(&list, i, device_ep_id.as_deref(), &alive_procs, pid_cache)
+                {
                     if seen.insert(s.session_id.clone()) {
                         out.push(s);
                     }
@@ -160,6 +164,7 @@ unsafe fn take_com_pwstr(res: windows::core::Result<windows::core::PWSTR>) -> Op
 unsafe fn read_one_session(
     list: &IAudioSessionEnumerator,
     index: i32,
+    device_ep_id: Option<&str>,
     alive_procs: &HashMap<u32, String>,
     pid_cache: &mut HashMap<u32, (String, Option<String>)>,
 ) -> Option<RawSession> {
@@ -226,6 +231,7 @@ unsafe fn read_one_session(
         pid,
         exe_name,
         exe_path,
+        endpoint_id: device_ep_id.map(str::to_string),
         volume,
         meter,
         raw_state,

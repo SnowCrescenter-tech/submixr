@@ -151,6 +151,7 @@ fn session_state_rank_and_active_count_exclude_inactive() {
         child_hashes: vec![1],
         child_volumes: vec![0.8],
         peak: 0.0,
+        render_endpoint_id: None,
     };
     let snap = SessionSnapshot {
         apps: vec![

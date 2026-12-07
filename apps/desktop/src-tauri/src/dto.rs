@@ -127,8 +127,16 @@ pub struct AppRow {
     pub multi_out: bool,
     /// `"default"` | `"single"` | `"multi"` | `"fallback"`
     pub route_mode: String,
+    /// 多设备输出策略：`"virtual_cable"` | `"loopback_mirror"`
+    pub multi_out_strategy: String,
     /// 占用的虚拟线缆索引（`None` = 未占虚拟线缆）
     pub assigned_cable: Option<usize>,
+    /// 该应用当前实际发声的物理渲染端点 ID（由会话枚举获取）
+    pub active_render_endpoint_id: Option<String>,
+    /// 当前拷贝镜像实际激活的后端：`"process_loopback"` | `"device_loopback"` | `None`
+    pub loopback_backend: Option<String>,
+    /// 本机 Windows 版本是否支持进程级精准环回（Build >= 20348）
+    pub process_loopback_supported: bool,
     /// 当前在线输出设备名称列表
     pub active_labels: Vec<String>,
     /// 当前已断开的期望设备名称列表
