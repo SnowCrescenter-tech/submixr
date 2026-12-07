@@ -1,7 +1,7 @@
 /**
  * 浏览器调试与无头 UI 审计专用的虚拟物理设备样本与初始应用配置。
  */
-import type { PhysicalDevice } from "../../api/types";
+import type { MultiOutStrategy, PhysicalDevice } from "../../api/types";
 import { ICON_CHROME, ICON_CLOUDMUSIC, ICON_DISCORD, ICON_SPOTIFY } from "./icons";
 
 export const PHYS_A_ID = "{0.0.0.00000000}.{phys-a-desk}";
@@ -56,6 +56,7 @@ export interface InternalApp {
   session_volume: number;
   session_muted: boolean;
   assigned_cable: number | null;
+  strategy?: MultiOutStrategy;
   desired: Array<{
     endpoint_id: string;
     label: string;

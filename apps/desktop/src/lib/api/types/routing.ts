@@ -38,6 +38,10 @@ export interface AppTargetStatus {
   is_fallback: boolean;
 }
 
+export type MultiOutStrategy = "virtual_cable" | "loopback_mirror";
+
+export type LoopbackBackend = "process_loopback" | "device_loopback";
+
 export interface AppRow {
   hash: number;
   exe_name: string;
@@ -57,7 +61,11 @@ export interface AppRow {
   session_muted: boolean;
   multi_out: boolean;
   route_mode: "default" | "single" | "multi" | "fallback";
+  multi_out_strategy: MultiOutStrategy;
   assigned_cable: number | null;
+  active_render_endpoint_id: string | null;
+  loopback_backend: LoopbackBackend | null;
+  process_loopback_supported: boolean;
   active_labels: string[];
   offline_labels: string[];
   effective_targets: AppTargetStatus[];

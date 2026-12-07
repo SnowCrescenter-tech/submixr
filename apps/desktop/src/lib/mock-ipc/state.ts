@@ -205,7 +205,11 @@ export function resolveAppRow(a: InternalApp): AppRow {
       session_muted: a.session_muted,
       multi_out: false,
       route_mode: "default",
+      multi_out_strategy: a.strategy ?? "virtual_cable",
       assigned_cable: null,
+      active_render_endpoint_id: defPhys.endpoint_id,
+      loopback_backend: null,
+      process_loopback_supported: true,
       active_labels: [defPhys.friendly_name],
       offline_labels: [],
       effective_targets: [
@@ -272,7 +276,11 @@ export function resolveAppRow(a: InternalApp): AppRow {
       session_muted: a.session_muted,
       multi_out: desired_targets.length >= 2,
       route_mode: "fallback",
+      multi_out_strategy: a.strategy ?? "virtual_cable",
       assigned_cable: a.assigned_cable,
+      active_render_endpoint_id: defPhys.endpoint_id,
+      loopback_backend: null,
+      process_loopback_supported: true,
       active_labels: [defPhys.friendly_name],
       offline_labels,
       effective_targets: [
@@ -314,7 +322,14 @@ export function resolveAppRow(a: InternalApp): AppRow {
     session_muted: a.session_muted,
     multi_out: desired_targets.length >= 2 || effective_targets.length >= 2,
     route_mode: a.desired.length >= 2 ? "multi" : "single",
+    multi_out_strategy: a.strategy ?? "virtual_cable",
     assigned_cable: a.assigned_cable,
+    active_render_endpoint_id: effective_targets[0]?.endpoint_id ?? defPhys.endpoint_id,
+    loopback_backend:
+      (a.strategy ?? "virtual_cable") === "loopback_mirror" && a.desired.length >= 2
+        ? "process_loopback"
+        : null,
+    process_loopback_supported: true,
     active_labels: effective_targets.map((e) => e.label),
     offline_labels,
     effective_targets,
