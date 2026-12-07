@@ -139,13 +139,47 @@ pub async fn set_app_custom_route(
         );
 
         if endpoint_ids.is_empty() {
-            if let Some(p) = pid.filter(|&p| p > 0) {
+            let key = app_routing::normalize_exe_key(&exe_name);
+            let mut release_pids: Vec<u32> = pid.into_iter().filter(|&p| p > 0).collect();
+            if !key.is_empty() {
+                for (p, name) in crate::platform::process::running_processes_snapshot() {
+                    if p > 0
+                        && !crate::platform::process::is_current_app_process(p, Some(&name))
+                        && app_routing::normalize_exe_key(&name) == key
+                        && !release_pids.contains(&p)
+                    {
+                        release_pids.push(p);
+                    }
+                }
+            }
+            let mut bindings = lock_unpoison(&st.last_applied_bindings);
+            for p in release_pids {
                 let _ = policy::restore_system_default(p);
-                lock_unpoison(&st.last_applied_bindings).insert(p, None);
+                bindings.insert(p, None);
+            }
+        } else {
+            // 清除目标应用同名全部运行中进程在内存中的端点缓存，强制重新校准 Windows 端点绑定，避免状态滞后
+            let key = app_routing::normalize_exe_key(&exe_name);
+            let mut clear_pids: Vec<u32> = pid.into_iter().filter(|&p| p > 0).collect();
+            if !key.is_empty() {
+                for (p, name) in crate::platform::process::running_processes_snapshot() {
+                    if p > 0 && app_routing::normalize_exe_key(&name) == key && !clear_pids.contains(&p) {
+                        clear_pids.push(p);
+                    }
+                }
+            }
+            let mut bindings = lock_unpoison(&st.last_applied_bindings);
+            for p in clear_pids {
+                bindings.remove(&p);
             }
         }
 
-        let force_virtual_refresh = if let Some(cable_idx) = assigned_cable {
+        // 先同步刷新最新音频会话，确保多进程或刚迁流产生的新子进程 PID 进入本次协调视野
+        st.sessions.refresh_sync();
+
+        let force_virtual_refresh = if endpoint_ids.len() >= 2 {
+            true
+        } else if let Some(cable_idx) = assigned_cable {
             let prod = submixr_virt::branding::product_name(cable_idx + 1);
             !all_eps.iter().any(|e| {
                 audio_engine::is_our_endpoint_name(e.name()) && e.name().contains(&prod)
@@ -248,10 +282,27 @@ pub async fn reset_app_route(
             mgr.save_to(&app_routing::routes_path())?;
             c.is_some()
         };
-        if let Some(p) = pid.filter(|&p| p > 0) {
-            let _ = policy::restore_system_default(p);
-            lock_unpoison(&st.last_applied_bindings).insert(p, None);
+        let key = app_routing::normalize_exe_key(&exe_name);
+        let mut release_pids: Vec<u32> = pid.into_iter().filter(|&p| p > 0).collect();
+        if !key.is_empty() {
+            for (p, name) in crate::platform::process::running_processes_snapshot() {
+                if p > 0
+                    && !crate::platform::process::is_current_app_process(p, Some(&name))
+                    && app_routing::normalize_exe_key(&name) == key
+                    && !release_pids.contains(&p)
+                {
+                    release_pids.push(p);
+                }
+            }
         }
+        {
+            let mut bindings = lock_unpoison(&st.last_applied_bindings);
+            for p in release_pids {
+                let _ = policy::restore_system_default(p);
+                bindings.insert(p, None);
+            }
+        }
+        st.sessions.refresh_sync();
         debug_log::info(
             "route",
             format!("重置应用路由为跟随默认：exe={exe_name} removed={removed}"),
