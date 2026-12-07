@@ -35,6 +35,8 @@ export const settingsOpsApi = {
   setAppsViewMode: (mode: "list" | "grid") => invoke<AppSettings>("set_apps_view_mode", { mode }),
   setEngineSettings: (bufferProfile: "low" | "balanced" | "stable", virtualCableCount: number) =>
     invoke<AppSettings>("set_engine_settings", { bufferProfile, virtualCableCount }),
+  setExperimentalBtSink: (enabled: boolean) =>
+    invoke<AppSettings>("set_experimental_bt_sink", { enabled }),
   getMatrixStatus: () => invoke<MatrixStatus>("get_matrix_status"),
   getStartupStatus: () => invoke<StartupStatus>("get_startup_status"),
   setStartupConfig: (enabled: boolean, runAsAdmin: boolean, delaySecs: number) =>

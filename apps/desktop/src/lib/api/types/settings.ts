@@ -34,6 +34,7 @@ export interface AppSettings {
   debug_logging: boolean;
   debug_log_level: DebugLogLevel;
   blacklisted_apps: string[];
+  experimental_bt_sink: boolean;
   bt_sink_enabled: boolean;
   bt_sink_auto_discover: boolean;
   bt_sink_auto_reconnect: boolean;

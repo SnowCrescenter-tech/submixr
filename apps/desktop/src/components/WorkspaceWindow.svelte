@@ -63,6 +63,7 @@
     debug_logging: false,
     debug_log_level: "info",
     blacklisted_apps: [],
+    experimental_bt_sink: false,
     bt_sink_enabled: false,
     bt_sink_auto_discover: true,
     bt_sink_auto_reconnect: true,
@@ -94,6 +95,13 @@
   const selectedApp = $derived(
     selectedExe ? apps.find((a) => a.exe_name === selectedExe) ?? null : null,
   );
+
+  // 实验性蓝牙开关关闭时，若当前停留在蓝牙页签，自动切回多媒体控制页
+  $effect(() => {
+    if (!appSettings.experimental_bt_sink && activeTab === "bluetooth") {
+      activeTab = "apps";
+    }
+  });
 
   function handleAppPatched(updated: AppRow | null) {
     refreshSeq += 1;
@@ -277,6 +285,9 @@
   }
 
   function handleTabSwitch(tab: "apps" | "bluetooth" | "settings") {
+    if (tab === "bluetooth" && !appSettings.experimental_bt_sink) {
+      return;
+    }
     activeTab = tab;
     if (tab === "apps") {
       void refreshData(false);
@@ -313,21 +324,23 @@
         <UiIcon name="sliders" size={13} />
         <span>多媒体控制</span>
       </button>
-      <button
-        type="button"
-        class="seg-btn seg-btn-nav"
-        class:seg-btn-active={activeTab === "bluetooth"}
-        data-testid="ws-nav-bluetooth"
-        onclick={() => handleTabSwitch("bluetooth")}
-      >
-        <UiIcon name="bluetooth" size={13} />
-        <span>蓝牙接收</span>
-        {#if btStatus?.overall_state === "streaming"}
-          <span class="h-1.5 w-1.5 rounded-full" style:background="var(--color-success)"></span>
-        {:else if btStatus?.active}
-          <span class="h-1.5 w-1.5 rounded-full" style:background="var(--color-accent)"></span>
-        {/if}
-      </button>
+      {#if appSettings.experimental_bt_sink}
+        <button
+          type="button"
+          class="seg-btn seg-btn-nav"
+          class:seg-btn-active={activeTab === "bluetooth"}
+          data-testid="ws-nav-bluetooth"
+          onclick={() => handleTabSwitch("bluetooth")}
+        >
+          <UiIcon name="bluetooth" size={13} />
+          <span>蓝牙接收</span>
+          {#if btStatus?.overall_state === "streaming"}
+            <span class="h-1.5 w-1.5 rounded-full" style:background="var(--color-success)"></span>
+          {:else if btStatus?.active}
+            <span class="h-1.5 w-1.5 rounded-full" style:background="var(--color-accent)"></span>
+          {/if}
+        </button>
+      {/if}
       <button
         type="button"
         class="seg-btn seg-btn-nav"
@@ -406,7 +419,7 @@
           onBlacklistApp={handleBlacklistApp}
         />
       {/if}
-    {:else if activeTab === "bluetooth"}
+    {:else if activeTab === "bluetooth" && appSettings.experimental_bt_sink}
       <BluetoothSinkPanel
         {btStatus}
         settings={appSettings}

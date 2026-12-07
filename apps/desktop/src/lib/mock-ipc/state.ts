@@ -87,6 +87,7 @@ export const mockStore = {
     debug_logging: false,
     debug_log_level: "info",
     blacklisted_apps: [],
+    experimental_bt_sink: false,
     bt_sink_enabled: false,
     bt_sink_auto_discover: true,
     bt_sink_auto_reconnect: true,
@@ -404,4 +405,5 @@ export function initMockBrowserEnvironment() {
   const th = sp.get("theme");
   if (th === "light" || th === "dark") mockStore.mockThemeParam = th;
   if (sp.get("elevated") === "1") mockStore.startup.is_elevated = true;
+  if (sp.get("experimentalBt") === "1") mockStore.settings.experimental_bt_sink = true;
 }

@@ -58,6 +58,7 @@
   let processPickerLoading = $state(false);
   let processFilter = $state("");
   let runningProcessNames = $state<string[]>([]);
+  let expBusy = $state(false);
   let appVersion = $state<string>("");
 
   const filteredRunningProcesses = $derived.by(() => {
@@ -315,6 +316,27 @@
       onNotify("danger", String(e));
     } finally {
       blacklistBusy = false;
+    }
+  }
+
+  async function handleToggleExperimentalBtSink() {
+    if (expBusy) return;
+    expBusy = true;
+    onClearNotice();
+    const nextEnabled = !settings.experimental_bt_sink;
+    try {
+      const updated = await api.setExperimentalBtSink(nextEnabled);
+      onSettingsUpdated(updated);
+      onNotify(
+        "ok",
+        updated.experimental_bt_sink
+          ? "已开启实验性「蓝牙接收」功能，可在窗口顶部标签与托盘菜单访问"
+          : "已关闭实验性「蓝牙接收」功能并同步停用接收服务",
+      );
+    } catch (e) {
+      onNotify("danger", String(e));
+    } finally {
+      expBusy = false;
     }
   }
 </script>
@@ -638,7 +660,43 @@
     {/if}
   </section>
 
-  <!-- 卡片 4：调试日志 -->
+  <!-- 卡片 4：实验性功能 -->
+  <section class="card flex flex-col gap-2.5 p-4" data-testid="settings-experimental-card">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+          实验性功能
+        </h3>
+        <span class="chip chip-warning">实验性</span>
+      </div>
+    </div>
+
+    <div
+      class="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
+      style:background="var(--surface-inset)"
+    >
+      <div class="min-w-0">
+        <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
+          虚拟蓝牙音频接收（A2DP Sink）
+        </div>
+        <div class="mt-0.5 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
+          开启后在顶部导航与托盘菜单显示「蓝牙接收」入口，支持将手机、平板或游戏机声音经蓝牙传入电脑播放；关闭时自动停用接收。
+        </div>
+      </div>
+      <button
+        type="button"
+        class="swx swx-lg swx-glow shrink-0"
+        role="switch"
+        aria-checked={settings.experimental_bt_sink}
+        aria-label="开启实验性虚拟蓝牙音频接收"
+        disabled={expBusy}
+        data-testid="switch-experimental-bt-sink"
+        onclick={handleToggleExperimentalBtSink}
+      ></button>
+    </div>
+  </section>
+
+  <!-- 卡片 5：调试日志 -->
   <section class="card flex flex-col gap-2.5 p-4" data-testid="settings-debug-log-card">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">

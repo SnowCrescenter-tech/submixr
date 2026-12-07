@@ -109,12 +109,13 @@ pub fn sync_tray_icon(app: &tauri::AppHandle) {
     let next_state = compute_tray_state(&st);
     let next_theme =
         art_tokens::TaskbarTheme::from_system_uses_light(theme::system_uses_light_theme());
+    let bt_enabled = lock_unpoison(&st.settings).experimental_bt_sink;
     let bt_snap = st.bt_sink.snapshot();
     let tip: String = match next_state {
         art_tokens::TrayState::Heal => "Submixr - 连接异常恢复中".to_string(),
         art_tokens::TrayState::Muted => "Submixr - 已静音".to_string(),
         art_tokens::TrayState::Active => {
-            if bt_snap.overall_state == "streaming" {
+            if bt_enabled && bt_snap.overall_state == "streaming" {
                 let dev = bt_snap
                     .connected_device_name
                     .as_deref()
@@ -125,13 +126,13 @@ pub fn sync_tray_icon(app: &tauri::AppHandle) {
             }
         }
         art_tokens::TrayState::Idle => {
-            if bt_snap.overall_state == "streaming" {
+            if bt_enabled && bt_snap.overall_state == "streaming" {
                 let dev = bt_snap
                     .connected_device_name
                     .as_deref()
                     .unwrap_or("蓝牙设备");
                 format!("Submixr - 蓝牙播放中（{dev}）")
-            } else if bt_snap.active {
+            } else if bt_enabled && bt_snap.active {
                 "Submixr - 蓝牙接收待命".to_string()
             } else {
                 "Submixr - 待机".to_string()
@@ -186,8 +187,8 @@ pub fn sync_tray_icon(app: &tauri::AppHandle) {
     }
 }
 
-/// 注册系统托盘菜单、左键弹出锚定事件并保存句柄到 `AppState`。
-pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
+/// 构建系统托盘右键菜单（根据实验性功能开关按需包含“蓝牙接收”）。
+fn build_tray_menu(app: &tauri::AppHandle, show_bluetooth: bool) -> tauri::Result<Menu<tauri::Wry>> {
     let show_i = MenuItem::with_id(app, "show", "显示音量面板", true, None::<&str>)?;
     let apps_i = MenuItem::with_id(app, "apps", "多媒体控制", true, None::<&str>)?;
     let bt_i = MenuItem::with_id(app, "bluetooth", "蓝牙接收", true, None::<&str>)?;
@@ -195,10 +196,38 @@ pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     let hidden_i = MenuItem::with_id(app, "hide", "隐藏全部窗口", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[&show_i, &apps_i, &bt_i, &settings_i, &hidden_i, &sep, &quit_i],
-    )?;
+    if show_bluetooth {
+        Menu::with_items(
+            app,
+            &[&show_i, &apps_i, &bt_i, &settings_i, &hidden_i, &sep, &quit_i],
+        )
+    } else {
+        Menu::with_items(app, &[&show_i, &apps_i, &settings_i, &hidden_i, &sep, &quit_i])
+    }
+}
+
+/// 根据设置中“实验性功能”开关动态刷新托盘右键菜单项。
+pub fn sync_tray_menu(app: &tauri::AppHandle) {
+    let st = app.state::<Arc<AppState>>();
+    let show_bluetooth = lock_unpoison(&st.settings).experimental_bt_sink;
+    let Ok(menu) = build_tray_menu(app, show_bluetooth) else {
+        return;
+    };
+    if let Ok(guard) = st.tray_icon.lock() {
+        if let Some(tray) = guard.as_ref() {
+            let _ = tray.set_menu(Some(menu));
+            return;
+        }
+    }
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+/// 注册系统托盘菜单、左键弹出锚定事件并保存句柄到 `AppState`。
+pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show_bluetooth = lock_unpoison(&app.state::<Arc<AppState>>().settings).experimental_bt_sink;
+    let menu = build_tray_menu(&app.handle().clone(), show_bluetooth)?;
 
     let tray = TrayIconBuilder::with_id("main")
         .icon(make_icon())
@@ -216,7 +245,13 @@ pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
                 sync_tray_icon(app);
             }
             "bluetooth" => {
-                window::open_workspace(app, "bluetooth");
+                let st = app.state::<Arc<AppState>>();
+                let target = if lock_unpoison(&st.settings).experimental_bt_sink {
+                    "bluetooth"
+                } else {
+                    "apps"
+                };
+                window::open_workspace(app, target);
                 sync_tray_icon(app);
             }
             "settings" => {

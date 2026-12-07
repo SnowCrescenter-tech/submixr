@@ -23,14 +23,18 @@ pub async fn set_bt_sink_active(
     active: bool,
 ) -> Result<BluetoothSinkStatusDto, String> {
     let st = Arc::clone(&state);
-    let (auto_discover, auto_reconnect, last_id) = {
+    let (experimental_enabled, auto_discover, auto_reconnect, last_id) = {
         let cfg = lock_unpoison(&st.settings);
         (
+            cfg.experimental_bt_sink,
             cfg.bt_sink_auto_discover,
             cfg.bt_sink_auto_reconnect,
             cfg.bt_sink_last_device_id.clone(),
         )
     };
+    if active && !experimental_enabled {
+        return Err("请先在「设置 -> 常规 -> 实验性功能」中开启虚拟蓝牙音频接收".to_string());
+    }
 
     let dto = tauri::async_runtime::spawn_blocking(move || -> Result<BluetoothSinkStatusDto, String> {
         if active {
