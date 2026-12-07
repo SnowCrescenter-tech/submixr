@@ -420,19 +420,20 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                 }
                 app_routing::RouteMode::Multi => {
                     if let Some(c) = resolved.assigned_cable {
-                        for t in &resolved.effective_targets {
-                            plan.entry(t.endpoint_id.clone())
-                                .or_default()
-                                .push(matrix_engine::MatrixFeed {
-                                    cable_idx: c,
-                                    gain: t.gain,
-                                    delay_ms: t.delay_ms,
-                                });
-                        }
                         if let Some(vep) = cable_ep_map.get(&c) {
+                            for t in &resolved.effective_targets {
+                                plan.entry(t.endpoint_id.clone())
+                                    .or_default()
+                                    .push(matrix_engine::MatrixFeed {
+                                        cable_idx: c,
+                                        gain: t.gain,
+                                        delay_ms: t.delay_ms,
+                                    });
+                            }
                             is_virtual_target = true;
                             Some(vep.clone())
                         } else {
+                            // 虚拟线缆尚未在 WASAPI 注册就绪前，不抢跑打开空线缆物理输出分支，待拓扑回调一并切流
                             waiting_virtual_ep = true;
                             debug_log::warn(
                                 "route",
@@ -506,10 +507,19 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
     };
 
     // 先将切入多设备的应用迁至虚拟线缆释放原物理设备（避免独占应用在矩阵打开瞬间触发 DEVICE_IN_USE）
+    let mut migrated_to_virtual = false;
     for &(pid, ref want_ep, is_custom, is_virtual_target) in &desired_policy {
         if is_virtual_target {
+            let before_len = updates.len();
             apply_one_policy(pid, want_ep.as_ref(), is_custom, &mut updates, &mut update_descs);
+            if updates.len() > before_len {
+                migrated_to_virtual = true;
+            }
         }
+    }
+    if migrated_to_virtual {
+        // 给予 Windows AudioSrv 与目标应用短暂迁移窗口以释放原物理输出设备，消除勾选顺序敏感竞态
+        std::thread::sleep(Duration::from_millis(120));
     }
 
     state.matrix_engine.apply_plan(plan, &all_render_eps);

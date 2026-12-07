@@ -118,6 +118,8 @@ impl SessionSnapshot {
 pub enum SessionCmd {
     /// 全量重新枚举音频会话。
     Refresh,
+    /// 同步全量刷新音频会话并通知调用方完成。
+    RefreshSync(Sender<()>),
     /// 防抖后的事件驱动全量刷新（合并 250ms 内的多次会话创建/销毁）。
     DebouncedRefresh,
     /// 设置某会话音量（带斜坡）。
@@ -198,6 +200,14 @@ impl SessionHandle {
     /// 请求全量刷新音频会话。
     pub fn refresh(&self) {
         let _ = self.tx.send(SessionCmd::Refresh);
+    }
+
+    /// 阻塞等待会话线程完成一次全量枚举刷新（最多等待 1.5s），避免刚切流后的旧 PID 快照竞态。
+    pub fn refresh_sync(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if self.tx.send(SessionCmd::RefreshSync(tx)).is_ok() {
+            let _ = rx.recv_timeout(Duration::from_millis(1500));
+        }
     }
 
     /// 设置指定会话音量。

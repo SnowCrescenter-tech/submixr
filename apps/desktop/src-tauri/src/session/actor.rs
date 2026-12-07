@@ -117,6 +117,14 @@ fn session_thread(
                 publish(&snap, &mgr, &handle, &mut last_sig);
                 last_auto = Instant::now();
             }
+            SessionCmd::RefreshSync(reply) => {
+                if let Ok(m) = mgr.as_mut() {
+                    let _ = m.refresh();
+                }
+                publish(&snap, &mgr, &handle, &mut last_sig);
+                last_auto = Instant::now();
+                let _ = reply.send(());
+            }
             SessionCmd::DebouncedRefresh => {
                 if last_debounced.elapsed() >= Duration::from_millis(200) {
                     if let Ok(m) = mgr.as_mut() {

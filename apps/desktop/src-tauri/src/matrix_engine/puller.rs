@@ -180,6 +180,12 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
         if want_chunk == 0 {
             idle_streak = idle_streak.saturating_add(1);
             if idle_streak >= 10 {
+                let wait_timeout = if active_cables.len() <= 1 {
+                    Duration::from_millis(20)
+                } else {
+                    // 多条活跃线缆并存时缩短等待，防止非首条线缆的数据唤醒被拖慢
+                    Duration::from_millis(4)
+                };
                 if let Some(wake_dev) = active_cables.first().and_then(|&idx| reg.device(idx)) {
                     let (wake, waiters) = lock_unpoison(&wake_dev).playback_wake_handle();
                     waiters.fetch_add(1, Ordering::Relaxed);
@@ -187,7 +193,7 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
                     let g = wake.0.lock().unwrap_or_else(|p| p.into_inner());
                     drop(
                         wake.1
-                            .wait_timeout(g, Duration::from_millis(20))
+                            .wait_timeout(g, wait_timeout)
                             .unwrap_or_else(|p| p.into_inner()),
                     );
                     continue;
@@ -246,6 +252,17 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
             push_branch_samples(branch, &resampled_buf, max_samples);
         }
 
-        std::thread::sleep(PULLER_ACTIVE_SLEEP);
+        let mut more_backlog = false;
+        for &c_idx in &active_cables {
+            if let Some(dev) = reg.device(c_idx) {
+                if lock_device_buffered(&dev) >= 1_920 {
+                    more_backlog = true;
+                    break;
+                }
+            }
+        }
+        if !more_backlog {
+            std::thread::sleep(PULLER_ACTIVE_SLEEP);
+        }
     }
 }

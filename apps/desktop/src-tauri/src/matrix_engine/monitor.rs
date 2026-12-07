@@ -69,12 +69,23 @@ pub(super) fn run_monitor_loop(
 
         let mut g = lock_unpoison(&inner);
 
-        let cable_backlog: usize = g
-            .registry
-            .as_ref()
-            .and_then(|r| r.device(0))
-            .map(|d| lock_device_buffered(&d))
-            .unwrap_or(0);
+        let mut active_cable_indices: Vec<usize> = Vec::new();
+        for feeds in g.plan.values() {
+            for f in feeds {
+                if !active_cable_indices.contains(&f.cable_idx) {
+                    active_cable_indices.push(f.cable_idx);
+                }
+            }
+        }
+        let cable_backlog: usize = if let Some(reg) = g.registry.as_ref() {
+            active_cable_indices
+                .iter()
+                .filter_map(|&idx| reg.device(idx))
+                .map(|d| lock_device_buffered(&d))
+                .sum()
+        } else {
+            0
+        };
 
         let mut diag_lines = Vec::new();
         let mut spike_alerts = Vec::new();
@@ -84,6 +95,10 @@ pub(super) fn run_monitor_loop(
                 && matches!(read_branch_state(&rt.state), BranchState::Starting)
             {
                 set_branch_state(&rt.state, BranchState::Running);
+            }
+
+            if rt.stats.drift_reset_needed.swap(false, Ordering::AcqRel) {
+                rt.drift.reset(0);
             }
 
             let fill = rt.stats.fill_ratio();
@@ -131,7 +146,7 @@ pub(super) fn run_monitor_loop(
             crate::debug_log::warn(
                 "matrix",
                 format!(
-                    "检测到缓冲欠载/上溢波动（cable0_backlog={}B）：{}",
+                    "检测到缓冲欠载/上溢波动（cables_backlog={}B）：{}",
                     cable_backlog,
                     spike_alerts.join("; ")
                 ),
@@ -141,7 +156,7 @@ pub(super) fn run_monitor_loop(
             crate::debug_log::debug(
                 "matrix",
                 format!(
-                    "周期健康状态（cable0_backlog={}B）：{}",
+                    "周期健康状态（cables_backlog={}B）：{}",
                     cable_backlog,
                     diag_lines.join(" | ")
                 ),

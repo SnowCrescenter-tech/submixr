@@ -62,6 +62,8 @@ pub(super) struct OutStats {
     pub(super) ratio_ppm: AtomicU32,
     /// Pre-roll 起播门限是否已解锁（未解锁前 PI 监控不积分，防止起播误拉偏）。
     pub(super) primed: AtomicBool,
+    /// 发生真断供并重置 `primed` 时，通知监控线程清零 PI 积分项以防过冲。
+    pub(super) drift_reset_needed: AtomicBool,
 }
 
 impl OutStats {
@@ -74,6 +76,7 @@ impl OutStats {
             overflows: AtomicU64::new(0),
             ratio_ppm: AtomicU32::new(1_000_000),
             primed: AtomicBool::new(false),
+            drift_reset_needed: AtomicBool::new(false),
         }
     }
 

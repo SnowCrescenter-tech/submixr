@@ -6,7 +6,7 @@ use crate::format::SampleBits;
 
 use super::com::com_init;
 use super::enumerate::enumerate_render_endpoints;
-use super::render::next_sleep_ms;
+use super::render::{compute_request_frames, next_sleep_ms};
 use super::waveformat::{default_mix_format, waveformat_to_audio_format};
 use super::{EndpointInfo, PhysicalEndpoint, TimerResolutionGuard};
 
@@ -232,4 +232,14 @@ fn sleep_is_never_below_1ms() {
         let ms = next_sleep_ms(&mut streak, 1, 0.001);
         assert!(ms >= 1.0, "间隔不得小于 1ms（实际 {ms}）");
     }
+}
+
+#[test]
+fn compute_request_frames_caps_burst_to_protect_preroll() {
+    // 24ms 驱动缓冲 (1152 帧) 在全空时单次最多只请求一半 (576 帧 = 12ms)，不一口抽干 40ms Pre-roll
+    assert_eq!(compute_request_frames(1152, 1152, 480), 576);
+    assert_eq!(compute_request_frames(1152, 300, 480), 300);
+    assert_eq!(compute_request_frames(1152, 0, 480), 0);
+    // 10ms 极小驱动缓冲 (480 帧) 下至少保底允许 min_chunk_frames
+    assert_eq!(compute_request_frames(480, 480, 480), 480);
 }

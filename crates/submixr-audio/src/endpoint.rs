@@ -38,6 +38,9 @@ pub use com::TimerResolutionGuard;
 pub use enumerate::{
     enumerate_capture_endpoints, enumerate_render_endpoints, EndpointInfo, PhysicalEndpoint,
 };
-pub use render::{run_render_thread, run_render_thread_with_info, RenderInitInfo};
+pub use render::{
+    run_render_thread, run_render_thread_with_context, run_render_thread_with_info,
+    RenderFillContext, RenderInitInfo,
+};
 pub use waveformat::default_mix_format;
 pub(crate) use waveformat::waveformat_to_audio_format;
