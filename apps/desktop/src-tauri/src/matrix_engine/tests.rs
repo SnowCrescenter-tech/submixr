@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use super::dsp::{mix_cable_feeds_f32, BranchResampler};
 use super::dto::MatrixFeed;
+use super::runtime::evaluate_render_step;
 
 #[test]
 fn mixes_multiple_cables_with_independent_gains_without_overflow() {
@@ -106,4 +107,37 @@ fn resampler_produces_more_or_fewer_frames_continuously_across_chunks() {
         (4772..=4780).contains(&down_total_frames),
         "0.995 减帧总数异常：{down_total_frames}"
     );
+}
+
+#[test]
+fn render_step_ignores_partial_fill_and_buffered_padding_empty_reads() {
+    let mut primed = true;
+    let mut active_preroll = 3840;
+    let mut dry_streak = 0;
+
+    // 1. 有数据时仅部分满足 max_samples，绝不误计 underflow
+    let d1 = evaluate_render_step(&mut primed, &mut active_preroll, &mut dry_streak, 960, 1152, 0, 1920);
+    assert_eq!(d1.should_read_samples, 960);
+    assert!(!d1.count_underflow);
+    assert!(primed);
+
+    // 2. rtrb 读空但硬件 padding_frames > 0，不计 underflow 且不重置 primed
+    let d2 = evaluate_render_step(&mut primed, &mut active_preroll, &mut dry_streak, 0, 1152, 480, 1920);
+    assert_eq!(d2.should_read_samples, 0);
+    assert!(!d2.count_underflow);
+    assert!(!d2.reset_to_reprime);
+    assert!(primed);
+
+    // 3. 硬件彻底见底 (padding_frames == 0) 连续 3 次才回退 re-prime，采用温和门限 1920
+    let d3 = evaluate_render_step(&mut primed, &mut active_preroll, &mut dry_streak, 0, 1152, 0, 1920);
+    assert!(d3.count_underflow);
+    assert!(!d3.reset_to_reprime);
+    let d4 = evaluate_render_step(&mut primed, &mut active_preroll, &mut dry_streak, 0, 1152, 0, 1920);
+    assert!(d4.count_underflow);
+    assert!(!d4.reset_to_reprime);
+    let d5 = evaluate_render_step(&mut primed, &mut active_preroll, &mut dry_streak, 0, 1152, 0, 1920);
+    assert!(d5.count_underflow);
+    assert!(d5.reset_to_reprime);
+    assert!(!primed);
+    assert_eq!(active_preroll, 1920);
 }

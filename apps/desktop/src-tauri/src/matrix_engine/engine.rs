@@ -80,17 +80,52 @@ impl MatrixEngine {
         self.wake.1.notify_all();
     }
 
-    /// 运行期更新目标缓冲延迟（对后续新建或重连通道立即生效，并调整现存队列上限）。
+    /// 运行期更新目标缓冲延迟（同步重建现存物理分支 `rtrb` 队列与 Puller 容量上限）。
     pub fn set_buffer_ms(&self, buffer_ms: u32) {
-        let (reg, plan, max_samples) = {
+        let clamped = buffer_ms.clamp(80, 400);
+        let (reg, plan, max_samples, old_outputs) = {
             let mut g = self.lock_inner();
-            g.buffer_ms = buffer_ms.clamp(80, 400);
+            let changed = g.buffer_ms != clamped;
+            g.buffer_ms = clamped;
+            let old = if changed && !g.outputs.is_empty() {
+                std::mem::take(&mut g.outputs)
+            } else {
+                BTreeMap::new()
+            };
             (
                 g.registry.clone(),
                 g.plan.clone(),
                 cap_samples_for_ms(g.buffer_ms),
+                old,
             )
         };
+
+        if !old_outputs.is_empty() {
+            let mut rebuilt = Vec::with_capacity(old_outputs.len());
+            for (ep_id, mut rt) in old_outputs {
+                match rt.rebuild_with_buffer_ms(clamped) {
+                    Ok(next_rt) => rebuilt.push((ep_id, next_rt)),
+                    Err(e) => {
+                        crate::debug_log::warn(
+                            "matrix",
+                            format!("切换缓冲档位重建分支「{}」失败：{e}", rt.label),
+                        );
+                    }
+                }
+            }
+            if !rebuilt.is_empty() {
+                let mut g = self.lock_inner();
+                for (ep_id, mut next_rt) in rebuilt {
+                    if let Some(feeds) = g.plan.get(&ep_id) {
+                        next_rt.feed_count = feeds.len();
+                        g.outputs.entry(ep_id).or_insert(next_rt);
+                    } else {
+                        next_rt.stop();
+                    }
+                }
+            }
+        }
+
         if let Ok(slot) = self.puller_tx.lock() {
             if let Some(tx) = slot.as_ref() {
                 let _ = tx.send(PullerCmd::SyncPlan {

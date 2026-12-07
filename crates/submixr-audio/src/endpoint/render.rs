@@ -41,6 +41,31 @@ pub struct RenderInitInfo {
     pub buffer_frames: u32,
 }
 
+/// WASAPI 单次渲染填充回调附带的硬件缓冲上下文。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderFillContext {
+    /// 当前 WASAPI 硬件缓冲内尚未播完的排队帧数（`GetCurrentPadding()`）。
+    pub padding_frames: u32,
+    /// WASAPI 驱动缓冲总帧数（`GetBufferSize()`）。
+    pub buffer_frames: u32,
+    /// 本次 `GetBuffer` 提供的最大可写帧数（已限幅防单次抽干上游 `rtrb`）。
+    pub request_frames: u32,
+}
+
+/// 纯逻辑计算单次向 WASAPI 请求的最大帧数，防止起播空缓冲时一口抽干上游 `rtrb`。
+#[must_use]
+pub(crate) fn compute_request_frames(
+    buffer_frames: u32,
+    avail_frames: u32,
+    min_chunk_frames: u32,
+) -> u32 {
+    if avail_frames == 0 {
+        return 0;
+    }
+    let cap = (buffer_frames / 2).max(min_chunk_frames).max(1);
+    avail_frames.min(cap)
+}
+
 /// 在**当前线程**打开一个 WASAPI 渲染客户端，并喂数据回调。
 ///
 /// # 为什么不放在 `PhysicalEndpoint` 上
@@ -78,6 +103,29 @@ where
     F: FnMut(&mut [u8]) -> usize,
     O: FnOnce(&RenderInitInfo),
 {
+    run_render_thread_with_context(
+        endpoint_id,
+        format,
+        stop,
+        disconnected,
+        on_init,
+        move |out, _| fill(out),
+    )
+}
+
+/// 打开 WASAPI 渲染客户端，上报 [`RenderInitInfo`] 并向实时填充回调传递 [`RenderFillContext`]。
+pub fn run_render_thread_with_context<F, O>(
+    endpoint_id: &str,
+    format: AudioFormat,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    disconnected: Arc<std::sync::atomic::AtomicBool>,
+    on_init: O,
+    mut fill: F,
+) -> Result<(), AudioError>
+where
+    F: FnMut(&mut [u8], RenderFillContext) -> usize,
+    O: FnOnce(&RenderInitInfo),
+{
     let _com = ComGuard::enter()?;
 
     // SAFETY: 本函数体内所有 COM 调用都在同一线程（本线程）完成，
@@ -101,10 +149,10 @@ unsafe fn render_loop<F, O>(
     fill: &mut F,
 ) -> Result<(), AudioError>
 where
-    F: FnMut(&mut [u8]) -> usize,
+    F: FnMut(&mut [u8], RenderFillContext) -> usize,
     O: FnOnce(&RenderInitInfo),
 {
-    const RENDER_BUFFER_HNS: i64 = 400_000; // 40ms，足够吸收蓝牙 A2DP 突发抖动
+    const RENDER_BUFFER_HNS: i64 = 240_000; // 24ms，既吸收蓝牙 A2DP 抖动又小于 40ms Pre-roll 防止起播抽干
 
     // SAFETY: 见 `run_render_thread` 说明，所有 COM / Win32 句柄均在同一渲染线程内创建和释放。
     unsafe {
@@ -228,7 +276,8 @@ where
             }
 
             // ---- 实时路径开始 ----
-            let p = match render.GetBuffer(avail) {
+            let req_frames = compute_request_frames(buffer_frames, avail, silence_chunk_frames);
+            let p = match render.GetBuffer(req_frames) {
                 Ok(p) => p,
                 Err(_) => {
                     disconnected.store(true, Ordering::Relaxed);
@@ -236,11 +285,16 @@ where
                 }
             };
 
-            let want_bytes = avail as usize * frame_bytes;
-            // SAFETY: GetBuffer 保证 p 指向至少 avail 帧的可写区，大小为 avail * nBlockAlign 字节。
+            let want_bytes = req_frames as usize * frame_bytes;
+            // SAFETY: GetBuffer 保证 p 指向至少 req_frames 帧的可写区，大小为 req_frames * nBlockAlign 字节。
             let slice = std::slice::from_raw_parts_mut(p as *mut u8, want_bytes);
 
-            let got_bytes = fill(slice).min(want_bytes);
+            let ctx = RenderFillContext {
+                padding_frames: padding,
+                buffer_frames,
+                request_frames: req_frames,
+            };
+            let got_bytes = fill(slice, ctx).min(want_bytes);
             let got_frames = (got_bytes / frame_bytes) as u32;
 
             let ok = if got_frames > 0 {
@@ -250,7 +304,7 @@ where
             } else if padding == 0 {
                 // 仅当硬件缓冲彻底见底时才补充一小块（~10ms）数字静音维持流时钟
                 silent_streak = silent_streak.saturating_add(1);
-                let fill_silence_frames = avail.min(silence_chunk_frames);
+                let fill_silence_frames = req_frames.min(silence_chunk_frames);
                 render.ReleaseBuffer(fill_silence_frames, SILENT_FLAG).is_ok()
             } else {
                 // 硬件尚有排队帧待播，零提交交还缓冲区等待上游补齐
