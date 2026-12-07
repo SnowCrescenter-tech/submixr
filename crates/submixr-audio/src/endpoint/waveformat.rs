@@ -114,7 +114,7 @@ pub(crate) unsafe fn waveformat_to_audio_format(
     AudioFormat::new(sample_rate, channels, bits)
 }
 
-pub(super) fn build_waveformat(format: AudioFormat) -> WAVEFORMATEX {
+pub(crate) fn build_waveformat(format: AudioFormat) -> WAVEFORMATEX {
     let tag = match format.bits {
         SampleBits::Float32 => WAVE_FORMAT_IEEE_FLOAT,
         SampleBits::Int16 | SampleBits::Int24 => WAVE_FORMAT_PCM,

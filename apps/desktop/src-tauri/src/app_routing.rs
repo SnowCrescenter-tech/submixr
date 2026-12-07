@@ -52,6 +52,38 @@ impl AppTargetSpec {
     }
 }
 
+/// 多设备输出策略（默认通过独占虚拟线缆隔离路由，遇到锁死设备池的应用可切换为拷贝镜像模式）。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MultiOutStrategy {
+    /// 虚拟线缆策略：将应用端点重定向至独占虚拟声卡并经矩阵引擎分路混音输出。
+    #[default]
+    VirtualCable,
+    /// 拷贝镜像策略：保持应用原生输出（或锁死设备）不动，按进程/主设备环回拷贝音频到其余副设备。
+    LoopbackMirror,
+}
+
+impl MultiOutStrategy {
+    /// 转换为持久化/前后端稳定标识符。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::VirtualCable => "virtual_cable",
+            Self::LoopbackMirror => "loopback_mirror",
+        }
+    }
+
+    /// 从字符串解析策略（未知值返回 `None`）。
+    #[must_use]
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "virtual_cable" | "virtual" | "cable" => Some(Self::VirtualCable),
+            "loopback_mirror" | "mirror" | "loopback" => Some(Self::LoopbackMirror),
+            _ => None,
+        }
+    }
+}
+
 /// 单个应用的持久化自定义路由记录。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppCustomRoute {
@@ -59,8 +91,11 @@ pub struct AppCustomRoute {
     pub exe_name: String,
     /// 用户期望输出的目标物理设备列表（含离线未连接的设备）。
     pub targets: Vec<AppTargetSpec>,
-    /// 占用的内部虚拟线缆索引（`0..cable_limit`；`None` 表示单设备直连模式不占通道）。
+    /// 占用的内部虚拟线缆索引（`0..cable_limit`；`None` 表示单设备直连或镜像模式不占通道）。
     pub assigned_cable: Option<usize>,
+    /// 多设备输出策略（兼容旧版缺失字段，默认 `VirtualCable`）。
+    #[serde(default)]
+    pub strategy: MultiOutStrategy,
 }
 
 /// 运行时路由形态。
@@ -101,6 +136,8 @@ pub struct ResolvedAppRoute {
     pub exe_name: String,
     /// 当前生效模式。
     pub mode: RouteMode,
+    /// 多设备输出策略。
+    pub strategy: MultiOutStrategy,
     /// 当前占用的虚拟线缆索引（`None` = 不经虚拟线缆）。
     pub assigned_cable: Option<usize>,
     /// 当前实际出声的在线目标（回退时会包含系统默认设备 `is_fallback = true`）。
@@ -256,18 +293,22 @@ impl AppRouteManager {
                 t.gain = t.gain.clamp(0.0, 1.0);
                 t.delay_ms = t.delay_ms.clamp(-100, 100);
             }
-            if let Some(c) = r.assigned_cable {
-                if c < mgr.cable_limit && used_cables.insert(c) {
-                    r.assigned_cable = Some(c);
-                } else {
-                    r.assigned_cable = None;
+            if r.strategy == MultiOutStrategy::LoopbackMirror {
+                r.assigned_cable = None;
+            } else {
+                if let Some(c) = r.assigned_cable {
+                    if c < mgr.cable_limit && used_cables.insert(c) {
+                        r.assigned_cable = Some(c);
+                    } else {
+                        r.assigned_cable = None;
+                    }
                 }
-            }
-            // 多设备配置若缺线缆则尽量补配
-            if r.targets.len() >= 2 && r.assigned_cable.is_none() {
-                if let Some(free) = (0..mgr.cable_limit).find(|idx| !used_cables.contains(idx)) {
-                    used_cables.insert(free);
-                    r.assigned_cable = Some(free);
+                // 多设备配置若缺线缆则尽量补配
+                if r.targets.len() >= 2 && r.assigned_cable.is_none() {
+                    if let Some(free) = (0..mgr.cable_limit).find(|idx| !used_cables.contains(idx)) {
+                        used_cables.insert(free);
+                        r.assigned_cable = Some(free);
+                    }
                 }
             }
             let key = normalize_exe_key(&r.exe_name);
@@ -359,8 +400,14 @@ impl AppRouteManager {
             return Ok(None);
         }
 
-        let existing_cable = self.routes.get(&key).and_then(|r| r.assigned_cable);
-        let assigned_cable = if deduped.len() >= 2 {
+        let existing_route = self.routes.get(&key);
+        let strategy = existing_route
+            .map(|r| r.strategy)
+            .unwrap_or(MultiOutStrategy::VirtualCable);
+        let existing_cable = existing_route.and_then(|r| r.assigned_cable);
+        let assigned_cable = if strategy == MultiOutStrategy::LoopbackMirror {
+            None
+        } else if deduped.len() >= 2 {
             if let Some(c) = existing_cable.filter(|&c| c < self.cable_limit) {
                 Some(c)
             } else if let Some(free) = self.find_free_cable(Some(&key)) {
@@ -383,9 +430,71 @@ impl AppRouteManager {
                 exe_name: exe_name.trim().to_string(),
                 targets: deduped,
                 assigned_cable,
+                strategy,
             },
         );
         Ok(assigned_cable)
+    }
+
+    /// 切换指定应用的多设备策略（虚拟线缆 <-> 拷贝镜像）。
+    ///
+    /// 若该应用尚无自定义路由记录且切向 `LoopbackMirror`，会先创建一条目标为空的策略占位记录。
+    pub fn set_strategy(
+        &mut self,
+        exe_name: &str,
+        strategy: MultiOutStrategy,
+    ) -> Result<Option<usize>, String> {
+        let key = normalize_exe_key(exe_name);
+        if key.is_empty() {
+            return Err("无效的应用标识".to_string());
+        }
+
+        if let Some(existing) = self.routes.get(&key) {
+            if existing.strategy == strategy {
+                return Ok(existing.assigned_cable);
+            }
+            let target_count = existing.targets.len();
+            let current_cable = existing.assigned_cable;
+            let next_cable = match strategy {
+                MultiOutStrategy::LoopbackMirror => None,
+                MultiOutStrategy::VirtualCable => {
+                    if target_count >= 2 {
+                        if let Some(c) = current_cable.filter(|&c| c < self.cable_limit) {
+                            Some(c)
+                        } else if let Some(free) = self.find_free_cable(Some(&key)) {
+                            Some(free)
+                        } else {
+                            return Err(format!(
+                                "虚拟多路通道已全部占用（{}/{}），无法切回虚拟线缆模式，请释放其他应用或调大通道上限",
+                                self.active_cable_count(),
+                                self.cable_limit
+                            ));
+                        }
+                    } else {
+                        current_cable.filter(|&c| c < self.cable_limit)
+                    }
+                }
+            };
+
+            if let Some(route) = self.routes.get_mut(&key) {
+                route.strategy = strategy;
+                route.assigned_cable = next_cable;
+            }
+            return Ok(next_cable);
+        }
+
+        if strategy == MultiOutStrategy::LoopbackMirror {
+            self.routes.insert(
+                key,
+                AppCustomRoute {
+                    exe_name: exe_name.trim().to_string(),
+                    targets: Vec::new(),
+                    assigned_cable: None,
+                    strategy,
+                },
+            );
+        }
+        Ok(None)
     }
 
     /// 就地更新某应用在指定设备上的独立输出音量（0.0..=1.0）。
@@ -483,6 +592,7 @@ impl AppRouteManager {
             return ResolvedAppRoute {
                 exe_name: exe_name.to_string(),
                 mode: RouteMode::Default,
+                strategy: MultiOutStrategy::VirtualCable,
                 assigned_cable: None,
                 effective_targets: effective,
                 desired_targets: Vec::new(),
@@ -491,6 +601,31 @@ impl AppRouteManager {
                 notice: None,
             };
         };
+
+        if route.targets.is_empty() {
+            let effective = match default_device {
+                Some(def) => vec![ResolvedTarget {
+                    endpoint_id: def.fingerprint.endpoint_id.clone(),
+                    label: def.label.clone(),
+                    gain: 1.0,
+                    delay_ms: 0,
+                    is_fallback: false,
+                    online: true,
+                }],
+                None => Vec::new(),
+            };
+            return ResolvedAppRoute {
+                exe_name: route.exe_name.clone(),
+                mode: RouteMode::Default,
+                strategy: route.strategy,
+                assigned_cable: None,
+                effective_targets: effective,
+                desired_targets: Vec::new(),
+                offline_labels: Vec::new(),
+                degraded: false,
+                notice: None,
+            };
+        }
 
         let mut effective = Vec::new();
         let mut seen_ep_ids = HashSet::new();
@@ -543,6 +678,7 @@ impl AppRouteManager {
             return ResolvedAppRoute {
                 exe_name: route.exe_name.clone(),
                 mode: RouteMode::Fallback,
+                strategy: route.strategy,
                 assigned_cable: route.assigned_cable,
                 effective_targets: fallback_vec,
                 desired_targets: route.targets.clone(),
@@ -573,6 +709,7 @@ impl AppRouteManager {
         ResolvedAppRoute {
             exe_name: route.exe_name.clone(),
             mode,
+            strategy: route.strategy,
             assigned_cable: route.assigned_cable,
             effective_targets: effective,
             desired_targets: route.targets.clone(),
@@ -779,5 +916,43 @@ mod tests {
         assert_eq!(resolved.effective_targets[1].endpoint_id, "{ep-chat}");
         assert_eq!(resolved.effective_targets[2].endpoint_id, "{ep-null-1}");
         assert_eq!(resolved.effective_targets[3].endpoint_id, "{ep-null-2}");
+    }
+
+    #[test]
+    fn strategy_switch_releases_and_reclaims_virtual_cable() {
+        let dev_a = phys("{a}", "{cid-a}", "A");
+        let dev_b = phys("{b}", "{cid-b}", "B");
+        let online = vec![dev_a.clone(), dev_b.clone()];
+
+        let mut mgr = AppRouteManager::new(2);
+        let c0 = mgr
+            .set_route("locked_app.exe", vec![spec(&dev_a, 1.0), spec(&dev_b, 0.8)])
+            .unwrap();
+        assert_eq!(c0, Some(0));
+        assert_eq!(mgr.active_cable_count(), 1);
+
+        let c_mirror = mgr
+            .set_strategy("locked_app.exe", MultiOutStrategy::LoopbackMirror)
+            .unwrap();
+        assert_eq!(c_mirror, None, "切为拷贝镜像模式应立即释放虚拟线缆");
+        assert_eq!(mgr.active_cable_count(), 0);
+
+        let r_mirror = mgr.resolve_for("locked_app.exe", &online, Some(&dev_a));
+        assert_eq!(r_mirror.mode, RouteMode::Multi);
+        assert_eq!(r_mirror.strategy, MultiOutStrategy::LoopbackMirror);
+        assert_eq!(r_mirror.assigned_cable, None);
+
+        let c_back = mgr
+            .set_strategy("locked_app.exe", MultiOutStrategy::VirtualCable)
+            .unwrap();
+        assert_eq!(c_back, Some(0), "切回虚拟线缆模式应重新分配通道");
+        assert_eq!(mgr.active_cable_count(), 1);
+    }
+
+    #[test]
+    fn legacy_json_without_strategy_defaults_to_virtual_cable() {
+        let legacy = r#"{"schema_version":2,"routes":[{"exe_name":"a.exe","targets":[],"assigned_cable":null}]}"#;
+        let parsed: PersistedRoutesFile = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.routes[0].strategy, MultiOutStrategy::VirtualCable);
     }
 }

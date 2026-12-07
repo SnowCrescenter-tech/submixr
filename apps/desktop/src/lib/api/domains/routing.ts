@@ -7,6 +7,7 @@ import type {
   AppRow,
   AudioEngineStatus,
   DeviceOption,
+  MultiOutStrategy,
   OutputDevice,
   PopoverAppCounts,
   RouteResult,
@@ -27,6 +28,9 @@ export const routingApi = {
   /** 为单个应用设置任意物理输出设备组合（空数组表示恢复跟随系统默认） */
   setAppCustomRoute: (exeName: string, pid: number | null, endpointIds: string[]) =>
     invoke<AppRow | null>("set_app_custom_route", { exeName, pid, endpointIds }),
+  /** 切换应用多设备策略（虚拟线缆隔离 / 拷贝镜像模式） */
+  setAppRouteStrategy: (exeName: string, pid: number | null, strategy: MultiOutStrategy) =>
+    invoke<AppRow | null>("set_app_route_strategy", { exeName, pid, strategy }),
   /** 调整应用在特定目标设备上的独立输出音量 (0.0..=1.0) */
   setAppTargetGain: (exeName: string, endpointId: string, gain: number) =>
     invoke<boolean>("set_app_target_gain", { exeName, endpointId, gain }),

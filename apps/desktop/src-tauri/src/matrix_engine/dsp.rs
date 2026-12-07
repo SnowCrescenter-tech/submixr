@@ -9,7 +9,7 @@ use crate::audio_common::DELAY_LIMIT_MS;
 use super::dto::{MatrixFeed, STEREO_CH};
 
 /// 单条 `(cable_idx, endpoint_id)` 馈送的延迟缓冲线（48kHz / 立体声归一化 f32）。
-pub(super) struct FeedDelayLine {
+pub(crate) struct FeedDelayLine {
     delay_ms: i32,
     /// 正延迟环形队列（保存交错后的左右声道 f32 样本）。
     fifo: VecDeque<f32>,
@@ -19,7 +19,7 @@ pub(super) struct FeedDelayLine {
 }
 
 impl FeedDelayLine {
-    fn new(delay_ms: i32) -> Self {
+    pub(crate) fn new(delay_ms: i32) -> Self {
         let clamped = delay_ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS);
         let delay_samples = if clamped > 0 {
             (SAMPLE_RATE as usize / 1000) * (clamped as usize) * STEREO_CH
@@ -43,7 +43,7 @@ impl FeedDelayLine {
         }
     }
 
-    fn set_delay_ms(&mut self, delay_ms: i32) {
+    pub(crate) fn set_delay_ms(&mut self, delay_ms: i32) {
         let clamped = delay_ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS);
         if clamped != self.delay_ms {
             *self = Self::new(clamped);
@@ -51,7 +51,7 @@ impl FeedDelayLine {
     }
 
     /// 处理一段连续归一化样本并按 `gain` 直接累加进浮点混音缓冲 `accum`。
-    fn accumulate(&mut self, src: &[f32], gain: f32, accum: &mut [f32]) {
+    pub(crate) fn accumulate(&mut self, src: &[f32], gain: f32, accum: &mut [f32]) {
         if src.is_empty() || gain <= 0.0001 {
             return;
         }
@@ -77,7 +77,7 @@ impl FeedDelayLine {
 }
 
 /// 逐设备轻量可调比率线性插值重采样器（48kHz 立体声交错 `f32`）。
-pub(super) struct BranchResampler {
+pub(crate) struct BranchResampler {
     last_l: f32,
     last_r: f32,
     has_prev: bool,
@@ -86,7 +86,7 @@ pub(super) struct BranchResampler {
 }
 
 impl BranchResampler {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             last_l: 0.0,
             last_r: 0.0,
@@ -96,7 +96,7 @@ impl BranchResampler {
     }
 
     /// 将输入立体声浮点样本 `input` 按 `ratio`（输出帧数/输入帧数）写入 `out`。
-    pub(super) fn process(&mut self, input: &[f32], ratio: f64, out: &mut Vec<f32>) {
+    pub(crate) fn process(&mut self, input: &[f32], ratio: f64, out: &mut Vec<f32>) {
         out.clear();
         let in_frames = input.len() / STEREO_CH;
         if in_frames == 0 {

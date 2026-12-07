@@ -69,9 +69,25 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
             forceOffline: prev?.forceOffline,
           };
         });
-        if (ids.length >= 2 && app.assigned_cable === null) {
+        if (ids.length >= 2 && (app.strategy ?? "virtual_cable") === "virtual_cable" && app.assigned_cable === null) {
           app.assigned_cable = 3;
         }
+      }
+      return resolveAppRow(app);
+    }
+    case "set_app_route_strategy": {
+      const exeName = String(args?.exeName ?? "").toLowerCase();
+      const strategy =
+        String(args?.strategy ?? "virtual_cable") === "loopback_mirror"
+          ? "loopback_mirror"
+          : "virtual_cable";
+      const app = mockStore.apps.find((x) => x.exe_name.toLowerCase() === exeName);
+      if (!app) return null;
+      app.strategy = strategy;
+      if (strategy === "loopback_mirror") {
+        app.assigned_cable = null;
+      } else if (app.desired.length >= 2 && app.assigned_cable === null) {
+        app.assigned_cable = 3;
       }
       return resolveAppRow(app);
     }

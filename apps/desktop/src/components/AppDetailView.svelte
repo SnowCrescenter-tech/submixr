@@ -7,6 +7,7 @@
     AppRow,
     AppTargetStatus,
     MatrixStatus,
+    MultiOutStrategy,
     PhysicalDevice,
     VirtualAudioStatus,
   } from "../lib/api";
@@ -54,6 +55,18 @@
   let toggleDrainRunning = false;
 
   const selectedIds = $derived(new Set(app.desired_targets.map((t) => t.endpoint_id)));
+  const isMirrorMode = $derived(app.multi_out_strategy === "loopback_mirror");
+  const mirrorPrimaryId = $derived.by(() => {
+    if (!isMirrorMode) return null;
+    if (
+      app.active_render_endpoint_id &&
+      outputs.some((o) => o.endpoint_id === app.active_render_endpoint_id)
+    ) {
+      return app.active_render_endpoint_id;
+    }
+    const def = outputs.find((o) => o.is_default);
+    return def?.endpoint_id ?? app.effective_targets[0]?.endpoint_id ?? null;
+  });
 
   const deviceRows: DisplayDeviceRow[] = $derived.by(() => {
     const desiredMap = new Map<string, AppTargetStatus>(
@@ -232,6 +245,21 @@
     if (t) t.delay_ms = next;
     void api.setAppTargetDelay(app.exe_name, epId, next).then(() => onChanged());
   }
+
+  async function handleStrategyChange(next: MultiOutStrategy) {
+    if (busy || app.multi_out_strategy === next) return;
+    busy = true;
+    routeError = null;
+    try {
+      const updated = await api.setAppRouteStrategy(app.exe_name, app.pid, next);
+      onAppPatched?.(updated);
+      await onChanged();
+    } catch (e) {
+      routeError = String(e);
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="app-detail-view">
@@ -349,7 +377,7 @@
       />
     {/if}
 
-    {#if virtualStatus && !virtualStatus.available && virtualStatus.status !== "starting"}
+    {#if virtualStatus && !virtualStatus.available && virtualStatus.status !== "starting" && !isMirrorMode}
       <DriverHealthBanner
         {virtualStatus}
         busy={virtBusy}
@@ -441,16 +469,61 @@
     <!-- 2. 输出设备与分路音量 -->
     <section class="card p-3.5">
       <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-          输出设备
-        </h3>
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+            输出设备
+          </h3>
+          <div
+            class="seg-group"
+            role="group"
+            aria-label="多设备输出模式"
+            data-testid="detail-strategy-switch"
+          >
+            <button
+              type="button"
+              class="seg-item"
+              class:seg-item-active={!isMirrorMode}
+              disabled={busy}
+              data-testid="strategy-virtual-cable"
+              onclick={() => handleStrategyChange("virtual_cable")}
+            >
+              虚拟线缆（独立隔离）
+            </button>
+            <button
+              type="button"
+              class="seg-item"
+              class:seg-item-active={isMirrorMode}
+              disabled={busy}
+              data-testid="strategy-loopback-mirror"
+              onclick={() => handleStrategyChange("loopback_mirror")}
+            >
+              拷贝镜像（兼容锁死设备应用）
+            </button>
+          </div>
+        </div>
 
-        {#if virtualStatus?.available && matrixStatus}
+        {#if !isMirrorMode && virtualStatus?.available && matrixStatus}
           <span class="tnum chip chip-neutral">
             通道 {matrixStatus.active_cables} / {matrixStatus.total_cables}
           </span>
+        {:else if isMirrorMode}
+          <span class="chip chip-accent">
+            {app.loopback_backend === "process_loopback" || (app.process_loopback_supported && !app.loopback_backend)
+              ? "进程级精准镜像"
+              : "主设备环回镜像"}
+          </span>
         {/if}
       </div>
+
+      {#if isMirrorMode}
+        <p class="mb-2.5 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
+          {#if app.loopback_backend === "process_loopback" || (app.process_loopback_supported && !app.loopback_backend)}
+            拷贝镜像模式不会改写该应用的 Windows 端点绑定，直接通过进程级精准环回（Process Loopback）抓取其音频流并镜像到其余勾选副设备；即使软件内部锁死了输出设备也能同步出声。
+          {:else}
+            当前系统版本将通过主设备环回（Device Loopback）实时抓取主输出设备的混合音频并拷贝到其余勾选副设备，不劫持或改变该应用自身的设备选择。
+          {/if}
+        </p>
+      {/if}
 
       <div class="flex flex-col gap-2">
         {#each deviceRows as dev (dev.endpoint_id)}
@@ -461,6 +534,11 @@
             desiredCount={app.desired_targets.length}
             {busy}
             pidZero={app.pid === 0}
+            mirrorRole={isMirrorMode && dev.checked
+              ? dev.endpoint_id === mirrorPrimaryId
+                ? "primary"
+                : "secondary"
+              : null}
             onToggleDevice={toggleDevice}
             {onTargetGainInput}
             {onTargetGainCommit}

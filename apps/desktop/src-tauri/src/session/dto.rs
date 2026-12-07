@@ -73,6 +73,8 @@ pub struct AggregatedApp {
     pub child_volumes: Vec<f32>,
     /// 该 exe 所有子会话瞬时峰值最大值（`0.0..=1.0`）。
     pub peak: f32,
+    /// 当前主/活跃音频会话所在的 WASAPI 渲染端点 ID（供拷贝镜像模式定位原生发声设备）。
+    pub render_endpoint_id: Option<String>,
 }
 
 /// 单次电平采样结果（纯数据快照）。

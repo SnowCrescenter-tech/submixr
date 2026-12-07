@@ -20,8 +20,8 @@ use crate::runtime_util::lock_unpoison;
 use crate::state::{AppState, DspSettings, Onboarding};
 use crate::{
     app_icon, app_routing, app_settings, audio_engine, bluetooth_sink, cli_auto, debug_log,
-    hotkeys, ipc, matrix_engine, router::Router, rule_runtime, session, storage, system_audio,
-    system_startup, theme, tray, ui_audit, window,
+    hotkeys, ipc, matrix_engine, mirror_engine, router::Router, rule_runtime, session, storage,
+    system_audio, system_startup, theme, tray, ui_audit, window,
 };
 
 struct LaunchOptions {
@@ -139,6 +139,7 @@ pub fn run(args: Vec<String>) {
         bt_sink: Arc::new(bluetooth_sink::BluetoothSinkManager::new()),
         audio_engine: Arc::new(audio_engine::AudioEngine::new()),
         matrix_engine: Arc::new(matrix_engine::MatrixEngine::new(initial_buffer_ms)),
+        mirror_engine: Arc::new(mirror_engine::MirrorEngine::new(initial_buffer_ms)),
         app_routes: Mutex::new(loaded_routes),
         settings: Mutex::new(loaded_settings),
         icon_cache: app_icon::IconCache::new(),
@@ -532,6 +533,7 @@ fn handle_run_event(app: &tauri::AppHandle, event: RunEvent) {
         RunEvent::Exit => {
             let st = Arc::clone(&app.state::<Arc<AppState>>());
             st.bt_sink.shutdown();
+            st.mirror_engine.stop();
             if let Ok(g) = st.virt_audio.lock() {
                 if let Some(sub) = g.as_ref() {
                     sub.detach_all_on_exit();
@@ -581,6 +583,7 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         legacy_routing::set_branch_delay,
         legacy_routing::set_app_branches,
         routing::set_app_custom_route,
+        routing::set_app_route_strategy,
         routing::set_app_target_gain,
         routing::set_app_target_delay,
         routing::reset_app_route,

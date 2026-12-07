@@ -16,6 +16,7 @@ use crate::bluetooth_sink;
 use crate::hotkeys;
 use crate::ipc::Telemetry;
 use crate::matrix_engine;
+use crate::mirror_engine;
 use crate::router::Router;
 use crate::runtime_util::lock_unpoison;
 use crate::session::SessionHandle;
@@ -184,6 +185,8 @@ pub struct AppState {
     pub audio_engine: Arc<audio_engine::AudioEngine>,
     /// N×M 多线缆矩阵混音数据面。
     pub matrix_engine: Arc<matrix_engine::MatrixEngine>,
+    /// 拷贝镜像引擎（Process Loopback / Device Loopback，兼容设备池锁死应用）。
+    pub mirror_engine: Arc<mirror_engine::MirrorEngine>,
     /// Per-App 独立多设备路由表与线缆池状态机。
     pub app_routes: Mutex<app_routing::AppRouteManager>,
     /// 持久化设置（引导状态 / 视图模式 / 缓冲延迟 / 高级降噪）。

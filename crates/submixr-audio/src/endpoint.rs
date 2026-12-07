@@ -31,7 +31,7 @@ mod enumerate;
 mod render;
 #[cfg(test)]
 mod tests;
-mod waveformat;
+pub(crate) mod waveformat;
 
 pub(crate) use com::{ComGuard, MixFormatGuard};
 pub use com::TimerResolutionGuard;
