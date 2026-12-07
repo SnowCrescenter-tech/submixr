@@ -107,6 +107,7 @@ pub mod endpoint;
 pub mod fanout;
 pub mod fingerprint;
 pub mod format;
+pub mod loopback;
 pub mod mic_chain;
 pub(crate) mod persist;
 pub mod profile;
