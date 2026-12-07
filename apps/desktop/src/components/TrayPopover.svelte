@@ -47,6 +47,7 @@
   let totalAppCount = $state(0);
   let matrixStatus = $state<MatrixStatus | null>(null);
   let btStatus = $state<BluetoothSinkStatus | null>(null);
+  let experimentalBtSink = $state(false);
 
   let rootPanelEl: HTMLElement | undefined = $state();
   let headerEl: HTMLElement | undefined = $state();
@@ -68,7 +69,7 @@
     if (matrixStatus?.outputs.some((o) => o.state === "failed")) {
       return { label: `部分设备正在重连 · 默认 ${defShort}`, tone: "warn" as const, kind: "heal" as const };
     }
-    if (btStatus?.overall_state === "streaming" && btStatus.connected_device_name) {
+    if (experimentalBtSink && btStatus?.overall_state === "streaming" && btStatus.connected_device_name) {
       return {
         label: `蓝牙播放中 · ${btStatus.connected_device_name}`,
         tone: "active" as const,
@@ -162,6 +163,18 @@
         },
       ],
       [
+        "settings-updated",
+        () => {
+          void api
+            .getAppSettings()
+            .then((s) => {
+              experimentalBtSink = s.experimental_bt_sink;
+              syncPopoverHeight();
+            })
+            .catch(() => {});
+        },
+      ],
+      [
         "bt-sink-updated",
         (payload) => {
           if (payload && typeof payload === "object" && "adapter" in payload) {
@@ -211,7 +224,7 @@
 
   async function refreshAll() {
     try {
-      const [outs, ins, defOut, defIn, sup, dsp, counts, mx, micSt, bt] = await Promise.all([
+      const [outs, ins, defOut, defIn, sup, dsp, counts, mx, micSt, bt, cfg] = await Promise.all([
         api.listPhysicalOutputs(),
         api.listPhysicalInputs(),
         api.getDefaultOutput(),
@@ -222,8 +235,10 @@
         api.getMatrixStatus().catch(() => null),
         api.getMicChainStatus().catch(() => null),
         api.getBtSinkStatus().catch(() => null),
+        api.getAppSettings().catch(() => null),
       ]);
       if (bt) btStatus = bt;
+      if (cfg) experimentalBtSink = cfg.experimental_bt_sink;
 
       outputs = outs;
       inputs = ins;
@@ -521,7 +536,7 @@
           {onInVolChange}
         />
 
-        {#if btStatus && (btStatus.active || btStatus.overall_state === "streaming")}
+        {#if experimentalBtSink && btStatus && (btStatus.active || btStatus.overall_state === "streaming")}
           <PopoverBluetoothCard
             {btStatus}
             {busy}

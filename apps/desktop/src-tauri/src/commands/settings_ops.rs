@@ -12,11 +12,45 @@ use crate::routing_coordinator::{
 };
 use crate::runtime_util::lock_unpoison;
 use crate::state::AppState;
-use crate::tray::sync_tray_icon;
+use crate::tray::{sync_tray_icon, sync_tray_menu};
 use crate::{
     app_routing, app_settings, debug_log, driver_repair, driver_status, hotkeys, matrix_engine,
     platform, policy, system_startup,
 };
+
+/// 开关“虚拟蓝牙音频接收（实验性功能）”入口；关闭时同步停用蓝牙接收并回收连接。
+#[tauri::command]
+pub async fn set_experimental_bt_sink(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<app_settings::AppSettings, String> {
+    let st = Arc::clone(&state);
+    let snapshot = tauri::async_runtime::spawn_blocking(move || -> Result<app_settings::AppSettings, String> {
+        if !enabled {
+            let _ = st.bt_sink.deactivate();
+        }
+        let mut cfg = lock_unpoison(&st.settings);
+        cfg.experimental_bt_sink = enabled;
+        if !enabled {
+            cfg.bt_sink_enabled = false;
+        }
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+        Ok(cfg.clone())
+    })
+    .await
+    .map_err(|e| format!("更新实验性蓝牙开关失败：{e}"))??;
+
+    debug_log::info(
+        "settings",
+        format!("实验性功能「虚拟蓝牙音频接收」已{}", if enabled { "开启" } else { "关闭" }),
+    );
+    sync_tray_menu(&app);
+    sync_tray_icon(&app);
+    let _ = app.emit("settings-updated", ());
+    Ok(snapshot)
+}
 
 /// 读取当前编译期嵌入的应用版本号（来自 `Cargo.toml`）。
 #[tauri::command]

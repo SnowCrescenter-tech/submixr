@@ -474,15 +474,15 @@
             输出设备
           </h3>
           <div
-            class="seg-group"
+            class="seg-ctrl"
             role="group"
             aria-label="多设备输出模式"
             data-testid="detail-strategy-switch"
           >
             <button
               type="button"
-              class="seg-item"
-              class:seg-item-active={!isMirrorMode}
+              class="seg-btn"
+              class:seg-btn-active={!isMirrorMode}
               disabled={busy}
               data-testid="strategy-virtual-cable"
               onclick={() => handleStrategyChange("virtual_cable")}
@@ -491,8 +491,8 @@
             </button>
             <button
               type="button"
-              class="seg-item"
-              class:seg-item-active={isMirrorMode}
+              class="seg-btn"
+              class:seg-btn-active={isMirrorMode}
               disabled={busy}
               data-testid="strategy-loopback-mirror"
               onclick={() => handleStrategyChange("loopback_mirror")}

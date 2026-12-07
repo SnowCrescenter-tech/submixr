@@ -14,7 +14,7 @@ import { mockStore, UNHANDLED } from "../state";
 export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown>): unknown {
   switch (cmd) {
     case "get_app_version":
-      return "0.2.0";
+      return "0.3.0";
     case "get_app_settings":
       return { ...mockStore.settings };
     case "set_apps_view_mode":
@@ -28,6 +28,21 @@ export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown
         Math.min(12, Number(args?.virtualCableCount ?? 4)),
       );
       return { ...mockStore.settings };
+    case "set_experimental_bt_sink": {
+      const enabled = Boolean(args?.enabled);
+      mockStore.settings.experimental_bt_sink = enabled;
+      if (!enabled) {
+        mockStore.settings.bt_sink_enabled = false;
+        mockStore.btSink = {
+          ...mockStore.btSink,
+          active: false,
+          overall_state: "inactive",
+          connected_device_id: null,
+          connected_device_name: null,
+        };
+      }
+      return { ...mockStore.settings };
+    }
     case "get_window_frame_info":
     case "sync_window_backdrop":
       return { ...mockStore.frameInfo };
