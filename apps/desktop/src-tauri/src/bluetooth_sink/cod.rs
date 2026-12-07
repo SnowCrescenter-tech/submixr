@@ -46,6 +46,7 @@ pub struct CodBackupRecord {
 pub struct ApplyCodCli {
     pub preset: CodProfilePreset,
     pub reload_adapter: bool,
+    pub recover_adapter: bool,
     pub backup_path: Option<PathBuf>,
 }
 
@@ -194,38 +195,163 @@ pub fn apply_cod_registry_direct(
     }
 }
 
-/// 重载本机主蓝牙控制器（仅针对 `USB/PCI/ACPI` 总线节点，不触碰子设备和配对关系）。
-pub fn reload_primary_bluetooth_adapter() -> Result<(), String> {
-    let ps = resolve_64bit_powershell();
-    let script = concat!(
+/// 重载本机主蓝牙控制器 PowerShell 脚本（纯函数，便于测试校验）。
+///
+/// 1. 仅匹配真实在位的 `USB/PCI/ACPI` 主控制器（不再要求初始 `Status -eq 'OK'`，从而可拉起异常/禁用态控制器）；
+/// 2. 通过 `try ... finally` 保证任何中断或异常后均执行 `Enable-PnpDevice` 并确保 `bthserv` 服务运行；
+/// 3. 启用后轮询等待最多 15 秒确认控制器恢复 `OK` 状态。
+#[must_use]
+pub(super) fn build_reload_adapter_ps_script() -> &'static str {
+    concat!(
         "$ErrorActionPreference='Stop';",
         "$devs = @(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | ",
-        "Where-Object { $_.InstanceId -match '^(USB|PCI|ACPI)\\\\' -and $_.Status -eq 'OK' });",
-        "if ($devs.Count -eq 0) { throw '未找到可重载的本机蓝牙主控制器' }",
-        "foreach ($d in $devs) { Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false | Out-Null }",
-        "Start-Sleep -Milliseconds 1500;",
-        "foreach ($d in $devs) { Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false | Out-Null }",
-        "Start-Sleep -Milliseconds 1200;",
-        "foreach ($d in $devs) { ",
-        "  $cur = Get-PnpDevice -InstanceId $d.InstanceId -ErrorAction SilentlyContinue;",
-        "  if (-not $cur -or $cur.Status -ne 'OK') { throw ('蓝牙控制器恢复失败: ' + $d.FriendlyName) }",
+        "Where-Object { $_.InstanceId -match '^(USB|PCI|ACPI)\\\\' -and ($_.Present -eq $true -or $null -eq $_.Present) });",
+        "if ($devs.Count -eq 0) { throw '未找到可用的本机蓝牙主控制器（USB/PCI/ACPI）' }",
+        "$failedMsg = $null;",
+        "try {",
+        "  foreach ($d in $devs) {",
+        "    if ($d.Status -eq 'OK') {",
+        "      Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false | Out-Null;",
+        "    }",
+        "  }",
+        "  for ($w = 0; $w -lt 16; $w++) {",
+        "    Start-Sleep -Milliseconds 500;",
+        "    $stillOk = $false;",
+        "    foreach ($d in $devs) {",
+        "      $cur = Get-PnpDevice -InstanceId $d.InstanceId -ErrorAction SilentlyContinue;",
+        "      if ($cur -and $cur.Status -eq 'OK') { $stillOk = $true }",
+        "    }",
+        "    if (-not $stillOk) { break }",
+        "  }",
+        "} catch {",
+        "  $failedMsg = $_.Exception.Message;",
+        "} finally {",
+        "  foreach ($d in $devs) {",
+        "    Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null;",
+        "  }",
+        "  Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue | Out-Null;",
+        "}",
+        "if ($failedMsg) { throw $failedMsg }",
+        "$allOk = $false;",
+        "for ($i = 0; $i -lt 30; $i++) {",
+        "  Start-Sleep -Milliseconds 500;",
+        "  $allOk = $true;",
+        "  foreach ($d in $devs) {",
+        "    $cur = Get-PnpDevice -InstanceId $d.InstanceId -ErrorAction SilentlyContinue;",
+        "    if (-not $cur -or $cur.Status -ne 'OK') { $allOk = $false; break }",
+        "  }",
+        "  if ($allOk) { break }",
+        "}",
+        "if (-not $allOk) {",
+        "  $bad = @($devs | ForEach-Object { $c = Get-PnpDevice -InstanceId $_.InstanceId -ErrorAction SilentlyContinue; if ($c) { \"$($c.FriendlyName):$($c.Status)\" } else { \"$($_.FriendlyName):Missing\" } });",
+        "  throw ('蓝牙控制器未能恢复就绪: ' + ($bad -join '; '));",
         "}"
-    );
+    )
+}
+
+/// 仅执行主蓝牙控制器恢复脚本（用于蓝牙栈异常或禁用后强行拉起）。
+#[must_use]
+pub(super) fn build_recover_adapter_ps_script() -> &'static str {
+    concat!(
+        "$ErrorActionPreference='Stop';",
+        "$devs = @(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | ",
+        "Where-Object { $_.InstanceId -match '^(USB|PCI|ACPI)\\\\' -and ($_.Present -eq $true -or $null -eq $_.Present) });",
+        "if ($devs.Count -eq 0) { throw '未找到本机蓝牙主控制器' }",
+        "foreach ($d in $devs) {",
+        "  Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null;",
+        "}",
+        "Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue | Out-Null;",
+        "$allOk = $false;",
+        "for ($i = 0; $i -lt 24; $i++) {",
+        "  Start-Sleep -Milliseconds 500;",
+        "  $allOk = $true;",
+        "  foreach ($d in $devs) {",
+        "    $cur = Get-PnpDevice -InstanceId $d.InstanceId -ErrorAction SilentlyContinue;",
+        "    if (-not $cur -or $cur.Status -ne 'OK') { $allOk = $false; break }",
+        "  }",
+        "  if ($allOk) { break }",
+        "}",
+        "if (-not $allOk) {",
+        "  foreach ($d in $devs) {",
+        "    Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null;",
+        "  }",
+        "  Start-Sleep -Milliseconds 1200;",
+        "  foreach ($d in $devs) {",
+        "    Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null;",
+        "  }",
+        "  Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue | Out-Null;",
+        "  for ($i = 0; $i -lt 20; $i++) {",
+        "    Start-Sleep -Milliseconds 500;",
+        "    $allOk = $true;",
+        "    foreach ($d in $devs) {",
+        "      $cur = Get-PnpDevice -InstanceId $d.InstanceId -ErrorAction SilentlyContinue;",
+        "      if (-not $cur -or $cur.Status -ne 'OK') { $allOk = $false; break }",
+        "    }",
+        "    if ($allOk) { break }",
+        "  }",
+        "}",
+        "if (-not $allOk) {",
+        "  $bad = @($devs | ForEach-Object { $c = Get-PnpDevice -InstanceId $_.InstanceId -ErrorAction SilentlyContinue; if ($c) { \"$($c.FriendlyName):$($c.Status)\" } else { \"$($_.FriendlyName):Missing\" } });",
+        "  throw ('蓝牙适配器恢复失败: ' + ($bad -join '; '));",
+        "}"
+    )
+}
+
+fn run_bt_powershell(script: &str, action_label: &str) -> Result<(), String> {
+    let ps = resolve_64bit_powershell();
     let out = Command::new(&ps)
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("启动 PowerShell 重载蓝牙适配器失败：{e}"))?;
+        .map_err(|e| format!("启动 PowerShell {action_label}失败：{e}"))?;
 
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let msg = if stderr.is_empty() { stdout } else { stderr };
         return Err(if msg.is_empty() {
-            format!("重载蓝牙适配器失败（退出码 {:?}）", out.status.code())
+            format!("{action_label}失败（退出码 {:?}）", out.status.code())
         } else {
-            format!("重载蓝牙适配器失败：{msg}")
+            format!("{action_label}失败：{msg}")
         });
+    }
+    Ok(())
+}
+
+/// 重载本机主蓝牙控制器（仅针对 `USB/PCI/ACPI` 总线节点，不触碰子设备和配对关系）。
+pub fn reload_primary_bluetooth_adapter() -> Result<(), String> {
+    run_bt_powershell(build_reload_adapter_ps_script(), "重载蓝牙适配器")
+}
+
+/// 强制重新启用并恢复卡死/禁用态的主蓝牙控制器。
+pub fn recover_primary_bluetooth_adapter() -> Result<(), String> {
+    run_bt_powershell(build_recover_adapter_ps_script(), "恢复蓝牙适配器")
+}
+
+/// 进程内提权执行注册表写入与可选重载；若非 `Default` 预设在线重载失败，则自动回滚默认并拉起蓝牙。
+fn apply_cod_elevated_with_rollback(
+    preset: CodProfilePreset,
+    reload_adapter: bool,
+    backup_path: &Path,
+) -> Result<(), String> {
+    apply_cod_registry_direct(preset, backup_path)?;
+    if !reload_adapter {
+        return Ok(());
+    }
+    if let Err(reload_err) = reload_primary_bluetooth_adapter() {
+        if preset != CodProfilePreset::Default {
+            crate::debug_log::warn(
+                "bt",
+                format!("CoD 重载失败（{reload_err}），自动回滚默认蓝牙设备类别并恢复适配器"),
+            );
+            let _ = apply_cod_registry_direct(CodProfilePreset::Default, backup_path);
+            let _ = recover_primary_bluetooth_adapter();
+            return Err(format!(
+                "当前蓝牙驱动或固件不兼容该 CoD 伪装预设（{reload_err}），已自动恢复默认类别并重新拉起蓝牙适配器"
+            ));
+        }
+        let _ = recover_primary_bluetooth_adapter();
+        return Err(reload_err);
     }
     Ok(())
 }
@@ -239,10 +365,7 @@ pub fn apply_cod_preset(preset: CodProfilePreset, reload_adapter: bool) -> Resul
     }
 
     if is_process_elevated() {
-        apply_cod_registry_direct(preset, &backup)?;
-        if reload_adapter {
-            reload_primary_bluetooth_adapter()?;
-        }
+        apply_cod_elevated_with_rollback(preset, reload_adapter, &backup)?;
     } else {
         let exe = std::env::current_exe().map_err(|e| format!("读取主程序路径失败：{e}"))?;
         let mut params = format!(
@@ -257,12 +380,18 @@ pub fn apply_cod_preset(preset: CodProfilePreset, reload_adapter: bool) -> Resul
             &exe,
             &params,
             SW_HIDE.0,
-            30_000,
+            60_000,
             "bt",
             "已取消管理员权限授权，未更改蓝牙设备类别",
             "应用蓝牙设备类别配置超时",
         )?;
         if code != 0 {
+            if code == 3 {
+                return Err(
+                    "当前蓝牙驱动或固件不兼容该 CoD 伪装预设，已自动回滚默认配置并恢复蓝牙适配器"
+                        .to_string(),
+                );
+            }
             return Err(format!("应用蓝牙设备类别失败（助手退出码 {code}）"));
         }
     }
@@ -282,6 +411,38 @@ pub fn apply_cod_preset(preset: CodProfilePreset, reload_adapter: bool) -> Resul
     Ok(())
 }
 
+/// 恢复默认蓝牙类别并强行恢复异常/禁用态蓝牙适配器（带 UAC 自举）。
+pub fn recover_bluetooth_adapter() -> Result<(), String> {
+    let backup = cod_backup_path();
+    if is_process_elevated() {
+        let _ = apply_cod_registry_direct(CodProfilePreset::Default, &backup);
+        recover_primary_bluetooth_adapter()?;
+    } else {
+        let exe = std::env::current_exe().map_err(|e| format!("读取主程序路径失败：{e}"))?;
+        let params = format!(
+            "--apply-bt-cod --preset default --reload-adapter --recover-adapter --backup \"{}\"",
+            backup.display()
+        );
+        let code = shell_execute_runas_wait(
+            &exe,
+            &params,
+            SW_HIDE.0,
+            60_000,
+            "bt",
+            "已取消管理员权限授权，未恢复蓝牙适配器",
+            "恢复蓝牙适配器超时",
+        )?;
+        if code != 0 {
+            return Err(format!("恢复蓝牙适配器失败（助手退出码 {code}）"));
+        }
+    }
+    if backup.is_file() {
+        let _ = std::fs::remove_file(&backup);
+    }
+    crate::debug_log::info("bt", "已完成蓝牙适配器默认类别恢复与控制器重拉起");
+    Ok(())
+}
+
 /// 从命令行解析 `--apply-bt-cod` 提权自举参数。
 #[must_use]
 pub fn parse_apply_cod_cli(args: &[String]) -> Option<ApplyCodCli> {
@@ -297,27 +458,45 @@ pub fn parse_apply_cod_cli(args: &[String]) -> Option<ApplyCodCli> {
     let preset = arg_val("--preset")
         .and_then(|raw| CodProfilePreset::from_str_opt(&raw))?;
     let reload_adapter = args.iter().any(|a| a == "--reload-adapter");
+    let recover_adapter = args.iter().any(|a| a == "--recover-adapter");
     let backup_path = arg_val("--backup")
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
     Some(ApplyCodCli {
         preset,
         reload_adapter,
+        recover_adapter,
         backup_path,
     })
 }
 
-/// 执行提权子命令并退出，返回 OS 退出码（0 = 成功）。
+/// 执行提权子命令并退出，返回 OS 退出码（0 = 成功，3 = 重载不兼容已回滚）。
 #[must_use]
 pub fn run_apply_cod_cli(cli: &ApplyCodCli) -> i32 {
     let backup = cli.backup_path.clone().unwrap_or_else(cod_backup_path);
+    if cli.recover_adapter {
+        let _ = apply_cod_registry_direct(CodProfilePreset::Default, &backup);
+        return match recover_primary_bluetooth_adapter() {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("[bt-cod-helper] {e}");
+                2
+            }
+        };
+    }
     if let Err(e) = apply_cod_registry_direct(cli.preset, &backup) {
         eprintln!("[bt-cod-helper] {e}");
         return 1;
     }
     if cli.reload_adapter {
-        if let Err(e) = reload_primary_bluetooth_adapter() {
-            eprintln!("[bt-cod-helper] {e}");
+        if let Err(reload_err) = reload_primary_bluetooth_adapter() {
+            eprintln!("[bt-cod-helper] {reload_err}");
+            if cli.preset != CodProfilePreset::Default {
+                let _ = apply_cod_registry_direct(CodProfilePreset::Default, &backup);
+                let _ = recover_primary_bluetooth_adapter();
+                return 3;
+            }
+            let _ = recover_primary_bluetooth_adapter();
             return 2;
         }
     }

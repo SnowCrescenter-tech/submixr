@@ -213,6 +213,32 @@
     }
   }
 
+  async function handleOpenSystemAbout() {
+    try {
+      await api.openBtAboutSettings();
+    } catch (e) {
+      notice = { kind: "warn", text: String(e) };
+    }
+  }
+
+  async function handleRecoverAdapter() {
+    if (busy || codBusy) return;
+    codBusy = true;
+    notice = null;
+    try {
+      const updated = await api.recoverBtAdapter();
+      onBtStatusUpdated(updated);
+      notice = {
+        kind: "ok",
+        text: "已重置蓝牙设备类别并重新拉起本机蓝牙适配器",
+      };
+    } catch (e) {
+      notice = { kind: "danger", text: String(e) };
+    } finally {
+      codBusy = false;
+    }
+  }
+
   async function handleConnectDevice(id: string) {
     if (busy || connectingId) return;
     connectingId = id;
@@ -369,11 +395,25 @@
               {stateBadge.text}
             </span>
           </div>
-          <p class="mt-0.5 truncate text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
-            本机蓝牙广播名：<strong style:color="var(--text-primary)">{btStatus?.adapter.local_name || "本机电脑"}</strong>
-            {#if btStatus?.adapter.local_address}
-              <span class="tnum ml-1.5" style:color="var(--text-tertiary)">({btStatus.adapter.local_address})</span>
-            {/if}
+          <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+            <span>
+              本机蓝牙广播名：<strong style:color="var(--text-primary)">{btStatus?.adapter.local_name || "本机电脑"}</strong>
+              {#if btStatus?.adapter.local_address}
+                <span class="tnum ml-1.5" style:color="var(--text-tertiary)">({btStatus.adapter.local_address})</span>
+              {/if}
+            </span>
+            <button
+              type="button"
+              class="text-[length:var(--text-2xs)] underline underline-offset-2"
+              style:color="var(--color-accent-text)"
+              title="Windows 原生蓝牙广播名跟随计算机名称（与蓝牙 MAC 地址无关），需通过重命名此电脑并重启系统更改"
+              onclick={handleOpenSystemAbout}
+            >
+              重命名此电脑
+            </button>
+          </div>
+          <p class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+            Windows 蓝牙广播名固定跟随系统计算机名（并非 MAC 地址绑定），修改需重命名此电脑并重启。
           </p>
         </div>
       </div>
@@ -657,7 +697,7 @@
         <AlertBanner
           kind="info"
           variant="notice"
-          text="立即重载蓝牙适配器需要管理员授权，并会使电脑上已连接的蓝牙键鼠/耳机短暂断开约 3–5 秒；若不希望中断外设，请选择“仅写入（重启电脑后生效）”。"
+          text="立即重载蓝牙适配器前将自动暂停蓝牙接收并释放连接句柄，断连外设约 3–5 秒；若当前蓝牙驱动不兼容导致无法启动，将自动回滚默认并拉起蓝牙。部分无线网卡在未重启系统前可能仍缓存旧类别。"
         />
 
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -682,17 +722,30 @@
             </button>
           </div>
 
-          {#if btStatus?.cod.has_backup || (btStatus && btStatus.cod.configured_preset !== "default")}
-            <button
-              type="button"
-              class="btn btn-ghost"
-              disabled={codBusy}
-              data-testid="bt-cod-restore-btn"
-              onclick={() => handleApplyCod("default", false)}
-            >
-              一键恢复默认
-            </button>
-          {/if}
+          <div class="flex flex-wrap items-center gap-2">
+            {#if !adapterUsable || btStatus?.cod.has_backup || (btStatus && btStatus.cod.configured_preset !== "default")}
+              <button
+                type="button"
+                class="btn btn-secondary"
+                disabled={codBusy}
+                data-testid="bt-cod-recover-btn"
+                onclick={handleRecoverAdapter}
+              >
+                恢复蓝牙适配器
+              </button>
+            {/if}
+            {#if btStatus?.cod.has_backup || (btStatus && btStatus.cod.configured_preset !== "default")}
+              <button
+                type="button"
+                class="btn btn-ghost"
+                disabled={codBusy}
+                data-testid="bt-cod-restore-btn"
+                onclick={() => handleApplyCod("default", false)}
+              >
+                仅恢复默认注册表
+              </button>
+            {/if}
+          </div>
         </div>
       </div>
     {/if}

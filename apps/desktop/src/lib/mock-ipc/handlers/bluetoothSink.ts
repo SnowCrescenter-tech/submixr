@@ -56,6 +56,7 @@ export function handleBluetoothSinkMock(
     case "connect_bt_sink_device":
     case "disconnect_bt_sink_device":
     case "open_bt_system_settings":
+    case "open_bt_about_settings":
       return { ...mockStore.btSink };
 
     case "apply_bt_cod_preset": {
@@ -68,6 +69,26 @@ export function handleBluetoothSinkMock(
           ...mockStore.btSink.cod,
           configured_preset: preset,
           pending_reload: !reloadAdapter && preset !== "default",
+        },
+      };
+      return { ...mockStore.btSink };
+    }
+
+    case "recover_bt_adapter": {
+      mockStore.settings = { ...mockStore.settings, bt_sink_cod_preset: "default" };
+      mockStore.btSink = {
+        ...mockStore.btSink,
+        adapter: {
+          ...mockStore.btSink.adapter,
+          has_adapter: true,
+          radio_state: "on",
+          adapter_error: null,
+        },
+        cod: {
+          ...mockStore.btSink.cod,
+          configured_preset: "default",
+          pending_reload: false,
+          has_backup: false,
         },
       };
       return { ...mockStore.btSink };
