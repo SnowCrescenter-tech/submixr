@@ -476,8 +476,8 @@
       全局快捷键
     </h3>
 
-    <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-      <div class="flex flex-col gap-1.5 rounded-lg p-3" style:background="var(--surface-inset)">
+    <div class="grid-12-tight">
+      <div class="g-col-6 flex flex-col gap-1.5 rounded-lg p-3" style:background="var(--surface-inset)">
         <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-secondary)">
           静音默认麦克风
         </span>
@@ -491,7 +491,7 @@
         />
       </div>
 
-      <div class="flex flex-col gap-1.5 rounded-lg p-3" style:background="var(--surface-inset)">
+      <div class="g-col-6 flex flex-col gap-1.5 rounded-lg p-3" style:background="var(--surface-inset)">
         <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-secondary)">
           静音默认主输出
         </span>
@@ -567,39 +567,43 @@
       加入黑名单的可执行文件（如声卡伴侣或驱动服务）不会出现在音频控制列表中，其自定义多路路由也会自动恢复系统默认。
     </p>
 
-    <div class="flex flex-wrap items-center gap-2">
-      <input
-        type="text"
-        class="inpx min-w-[180px] flex-1 font-mono text-[length:var(--text-xs)]"
-        placeholder="输入进程名（例如 NahimicSvc64.exe）"
-        bind:value={blacklistInput}
-        disabled={blacklistBusy}
-        data-testid="input-blacklist-exe"
-        onkeydown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            void handleAddBlacklist(blacklistInput);
-          }
-        }}
-      />
-      <button
-        type="button"
-        class="btn btn-primary btn-sm shrink-0"
-        disabled={blacklistBusy || blacklistInput.trim().length === 0}
-        data-testid="btn-add-blacklist"
-        onclick={() => void handleAddBlacklist(blacklistInput)}
-      >
-        添加
-      </button>
-      <button
-        type="button"
-        class="btn btn-secondary btn-sm shrink-0"
-        disabled={blacklistBusy}
-        data-testid="btn-toggle-process-picker"
-        onclick={toggleProcessPicker}
-      >
-        {processPickerOpen ? "收起进程列表" : "从运行中进程选择"}
-      </button>
+    <div class="grid-12-tight items-center">
+      <div class="g-col-7">
+        <input
+          type="text"
+          class="inpx font-mono text-[length:var(--text-xs)]"
+          placeholder="输入进程名（例如 NahimicSvc64.exe）"
+          bind:value={blacklistInput}
+          disabled={blacklistBusy}
+          data-testid="input-blacklist-exe"
+          onkeydown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void handleAddBlacklist(blacklistInput);
+            }
+          }}
+        />
+      </div>
+      <div class="g-col-5 flex items-center justify-end gap-1.5">
+        <button
+          type="button"
+          class="btn btn-primary shrink-0"
+          disabled={blacklistBusy || blacklistInput.trim().length === 0}
+          data-testid="btn-add-blacklist"
+          onclick={() => void handleAddBlacklist(blacklistInput)}
+        >
+          添加
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary shrink-0"
+          disabled={blacklistBusy}
+          data-testid="btn-toggle-process-picker"
+          onclick={toggleProcessPicker}
+        >
+          {processPickerOpen ? "收起进程列表" : "从运行中进程选择"}
+        </button>
+      </div>
     </div>
 
     {#if processPickerOpen}
@@ -608,22 +612,31 @@
         style:background="var(--surface-inset)"
         data-testid="blacklist-process-picker"
       >
-        <div class="flex items-center gap-2">
-          <input
-            type="text"
-            class="inpx flex-1 text-[length:var(--text-xs)]"
-            placeholder="搜索当前运行中的 .exe 进程..."
-            bind:value={processFilter}
-          />
-          <button
-            type="button"
-            class="btn btn-ghost btn-sm shrink-0"
-            disabled={processPickerLoading}
-            onclick={refreshRunningProcesses}
-          >
-            <UiIcon name="refresh" size={12} />
-            <span>刷新</span>
-          </button>
+        <div class="grid-12-tight items-center">
+          <div class="g-col-9">
+            <div class="search-field">
+              <span class="search-field-icon" aria-hidden="true">
+                <UiIcon name="search" size={12} />
+              </span>
+              <input
+                type="text"
+                class="inpx inpx-search text-[length:var(--text-xs)]"
+                placeholder="搜索当前运行中的 .exe 进程..."
+                bind:value={processFilter}
+              />
+            </div>
+          </div>
+          <div class="g-col-3 flex justify-end">
+            <button
+              type="button"
+              class="btn btn-secondary shrink-0"
+              disabled={processPickerLoading}
+              onclick={refreshRunningProcesses}
+            >
+              <UiIcon name="refresh" size={12} />
+              <span>刷新</span>
+            </button>
+          </div>
         </div>
 
         {#if processPickerLoading}

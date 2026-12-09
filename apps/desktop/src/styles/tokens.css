@@ -68,15 +68,19 @@
    * 2. 表面层级（深色基线）—— 纯净不透明分层色阶，兼顾对比度与跨版本一致性
    * ------------------------------------------------------------------ */
 
-  --surface-window: #111318;
-  --surface-window-solid: #111318;
-  --surface-drawer: #161920;
-  --surface-card: #1b1f28;
-  --surface-card-hover: #232833;
-  --surface-inset: rgb(255 255 255 / 0.075);
-  --surface-inset-hover: rgb(255 255 255 / 0.13);
-  --surface-float: rgb(28 28 35 / 0.99);
-  --surface-chip-neutral: rgb(255 255 255 / 0.105);
+  --surface-window: #0e1015;
+  --surface-window-solid: #0e1015;
+  --surface-drawer: #14171f;
+  --surface-card: #191d26;
+  --surface-card-hover: #1f242f;
+  /* 奢石铣切一级凹面（比主卡片微沉 2.5% 明度，配合内投影形成无边凹槽） */
+  --surface-inset: #13171f;
+  --surface-inset-hover: #1b202b;
+  /* 二级微浮凸控件表面（凹面内的输入/下拉/次按钮，告别灰套灰） */
+  --surface-control: #1f2430;
+  --surface-control-hover: #262c3a;
+  --surface-float: rgb(26 30 39 / 0.99);
+  --surface-chip-neutral: rgb(255 255 255 / 0.085);
   --surface-audit-backdrop: #18181b;
 
   /* 选中项高对比高亮表面（导航分段、选项卡、下拉选中统一令牌） */
@@ -163,6 +167,19 @@
   --space-5: 16px;
   --space-6: 20px;
 
+  /* 统一控件高度阶梯（保障同排工具栏 / 副导航栏严格等高） */
+  --ctrl-h-sm: 28px;
+  --ctrl-h-md: 32px;
+  --ctrl-h-lg: 36px;
+
+  /* 12 栏栅格系统与标准容器留白 */
+  --grid-columns: 12;
+  --grid-gutter: 12px;
+  --grid-gutter-sm: 8px;
+  --card-pad: 16px;
+  --card-pad-sm: 12px;
+  --section-gap: 12px;
+
   /* 字体栈 */
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
     "Inter", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -197,8 +214,18 @@
   --saturate-glass: 180%;
   --blur-window: var(--blur-glass);
 
-  --shadow-card: 0 2px 10px -2px rgb(0 0 0 / 0.36);
-  --shadow-float: 0 6px 14px rgb(0 0 0 / 0.36), 0 18px 40px -12px rgb(0 0 0 / 0.58);
+  --shadow-card:
+    0 2px 10px -2px rgb(0 0 0 / 0.36),
+    inset 0 1px 0 rgb(255 255 255 / 0.055);
+  /* 奢石无边框凹面内投影（上沿微暗落影 + 下沿极轻反光唇边） */
+  --shadow-inset-well:
+    inset 0 1.5px 4px rgb(0 0 0 / 0.44),
+    inset 0 0.5px 1px rgb(0 0 0 / 0.32),
+    inset 0 -1px 0 rgb(255 255 255 / 0.045);
+  --shadow-control:
+    0 1px 2px rgb(0 0 0 / 0.28),
+    inset 0 1px 0 rgb(255 255 255 / 0.06);
+  --shadow-float: 0 6px 16px rgb(0 0 0 / 0.38), 0 18px 42px -12px rgb(0 0 0 / 0.62);
   --shadow-thumb: 0 1px 3px rgb(0 0 0 / 0.45), 0 0 0 0.5px rgb(0 0 0 / 0.14);
   --shadow-thumb-active: 0 1px 4px rgb(0 0 0 / 0.52), 0 0 0 4px var(--color-accent-softer);
   --shadow-switch-thumb: 0 1px 2px rgb(0 0 0 / 0.35), 0 0 0 0.5px rgb(0 0 0 / 0.08);
@@ -262,16 +289,18 @@
   --color-indigo: #5856d6;
   --color-indigo-soft: rgb(88 86 214 / 0.12);
 
-  /* 浅色纯实底分层表面 */
-  --surface-window: #f3f5f9;
-  --surface-window-solid: #f3f5f9;
+  /* 浅色纯实底奢石分层表面（白瓷主面 + 微色阶铣切凹面 + 精雕浮片控件） */
+  --surface-window: #f1f3f8;
+  --surface-window-solid: #f1f3f8;
   --surface-drawer: #e9edf4;
   --surface-card: #ffffff;
-  --surface-card-hover: #f8fafc;
-  --surface-inset: rgb(15 23 42 / 0.065);
-  --surface-inset-hover: rgb(15 23 42 / 0.11);
+  --surface-card-hover: #fcfdff;
+  --surface-inset: #f6f8fb;
+  --surface-inset-hover: #eef2f7;
+  --surface-control: #ffffff;
+  --surface-control-hover: #f9fbfe;
   --surface-float: rgb(255 255 255 / 0.995);
-  --surface-chip-neutral: rgb(15 23 42 / 0.075);
+  --surface-chip-neutral: rgb(15 23 42 / 0.06);
   --surface-audit-backdrop: #f1f3f7;
 
   /* 安装/卸载向导专用无毛玻璃表面层 */
@@ -319,8 +348,19 @@
   --text-quaternary: #4b4b52;
   --text-disabled: #76767c;
 
-  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.04), 0 4px 12px -4px rgb(15 23 42 / 0.07);
-  --shadow-float: 0 4px 14px rgb(0 0 0 / 0.1), 0 18px 36px -12px rgb(0 0 0 / 0.16);
+  --shadow-card:
+    0 1px 2px rgb(15 23 42 / 0.035),
+    0 6px 18px -6px rgb(15 23 42 / 0.07),
+    inset 0 1px 0 rgb(255 255 255 / 0.95);
+  --shadow-inset-well:
+    inset 0 1.5px 3.5px rgb(15 23 42 / 0.055),
+    inset 0 0.5px 1px rgb(15 23 42 / 0.035),
+    inset 0 -1px 0 rgb(255 255 255 / 0.92);
+  --shadow-control:
+    0 1px 2.5px rgb(15 23 42 / 0.055),
+    0 0 0 0.5px rgb(15 23 42 / 0.045),
+    inset 0 1px 0 rgb(255 255 255 / 0.9);
+  --shadow-float: 0 6px 18px rgb(15 23 42 / 0.10), 0 20px 40px -12px rgb(15 23 42 / 0.18);
   --shadow-thumb: 0 1px 3px rgb(0 0 0 / 0.26), 0 0 0 0.5px rgb(0 0 0 / 0.14);
   --shadow-thumb-active: 0 1px 4px rgb(0 0 0 / 0.3), 0 0 0 4px var(--color-accent-softer);
   --shadow-switch-thumb: 0 1px 3px rgb(0 0 0 / 0.24), 0 0 0 0.5px rgb(0 0 0 / 0.08);

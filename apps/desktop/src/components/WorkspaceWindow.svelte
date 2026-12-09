@@ -323,7 +323,7 @@
     </div>
 
     <!-- 主导航分段：居中放置 + 宽裕左右留白呼吸感 + 高对比蓝实底选中高亮 -->
-    <nav class="seg-ctrl justify-self-center" aria-label="主工作区导航" data-testid="ws-top-nav">
+    <nav class="seg-ctrl seg-ctrl-nav justify-self-center" aria-label="主工作区导航" data-testid="ws-top-nav">
       <button
         type="button"
         class="seg-btn seg-btn-nav"

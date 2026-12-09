@@ -123,12 +123,12 @@
 <div bind:this={profileWrapEl} class="relative">
   <button
     type="button"
-    class="btn btn-secondary btn-sm h-7 gap-1 px-2.5"
+    class="btn btn-secondary gap-1.5 px-2.5"
     data-testid="profile-menu-btn"
     onclick={toggleProfileMenu}
     title="应用或保存设备输出配方"
   >
-    <UiIcon name="layers" size={12} />
+    <UiIcon name="layers" size={13} />
     <span>{activeProfile ?? "设备配方"}</span>
     <UiIcon name={profileMenuOpen ? "chevron-up" : "chevron-down"} size={11} />
   </button>

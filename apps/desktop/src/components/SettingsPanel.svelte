@@ -129,23 +129,25 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="settings-panel">
-  <!-- 设置二级导航胶囊 -->
-  <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
-    <div class="seg-ctrl" role="tablist" aria-label="设置分类">
-      {#each TABS as tab (tab.id)}
-        <button
-          type="button"
-          role="tab"
-          aria-selected={section === tab.id}
-          class="seg-btn"
-          class:seg-btn-active={section === tab.id}
-          data-testid="settings-tab-{tab.id}"
-          onclick={() => selectSection(tab.id)}
-        >
-          <UiIcon name={tab.icon} size={13} />
-          <span>{tab.label}</span>
-        </button>
-      {/each}
+  <!-- 设置二级导航（12 栏栅格，严格 32px 等高对齐） -->
+  <div class="toolbar-grid shrink-0">
+    <div class="g-col-12 flex items-center">
+      <div class="seg-ctrl" role="tablist" aria-label="设置分类">
+        {#each TABS as tab (tab.id)}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === tab.id}
+            class="seg-btn"
+            class:seg-btn-active={section === tab.id}
+            data-testid="settings-tab-{tab.id}"
+            onclick={() => selectSection(tab.id)}
+          >
+            <UiIcon name={tab.icon} size={13} />
+            <span>{tab.label}</span>
+          </button>
+        {/each}
+      </div>
     </div>
   </div>
 

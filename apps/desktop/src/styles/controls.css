@@ -226,14 +226,16 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-1);
-  padding: 6px 13px;
+  height: var(--ctrl-h-md);
+  padding: 0 12px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   font-family: var(--font-sans);
   font-size: var(--text-xs);
   font-weight: 500;
   letter-spacing: var(--tracking-normal);
-  line-height: 1.3;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-apple),
     color var(--dur-fast) var(--ease-apple),
@@ -277,14 +279,15 @@
   background: var(--color-danger-fill-hover);
 }
 
-/* 次按钮（无多余边框，仅靠内凹槽明度区分层级） */
+/* 次按钮（微浮凸奢石瓷片感，嵌套于凹槽内也能呈现清晰层次） */
 .btn-secondary {
-  background: var(--surface-inset);
+  background: var(--surface-control);
   color: var(--text-secondary);
   border-color: transparent;
+  box-shadow: var(--shadow-control);
 }
 .btn-secondary:hover:not(:disabled) {
-  background: var(--surface-inset-hover);
+  background: var(--surface-control-hover);
   color: var(--text-primary);
   border-color: transparent;
 }
@@ -299,19 +302,34 @@
   color: var(--text-primary);
 }
 
-/* 图标方形微按钮 */
+/* 图标方形微按钮（默认 28px，工具栏等高用 btn-icon-md 32px） */
 .btn-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: var(--ctrl-h-sm);
+  height: var(--ctrl-h-sm);
   padding: 0;
   border-radius: var(--radius-sm);
 }
 
+.btn-icon-md {
+  width: var(--ctrl-h-md);
+  height: var(--ctrl-h-md);
+  padding: 0;
+  border-radius: var(--radius-sm);
+}
+
+.btn-icon-sm {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: var(--radius-xs);
+}
+
 .btn-sm {
-  padding: 4px 10px;
+  height: var(--ctrl-h-sm);
+  padding: 0 10px;
   font-size: var(--text-2xs);
   border-radius: var(--radius-xs);
 }
@@ -436,10 +454,12 @@
   gap: 8px;
   width: 100%;
   min-width: 0;
-  padding: 7px 10px;
+  min-height: var(--ctrl-h-md);
+  padding: 0 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  background: var(--surface-inset);
+  background: var(--surface-control);
+  box-shadow: var(--shadow-control);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--text-xs);
@@ -449,10 +469,11 @@
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-apple),
     border-color var(--dur-fast) var(--ease-apple),
+    box-shadow var(--dur-fast) var(--ease-apple),
     transform var(--dur-instant) ease-out;
 }
 .sel-trigger:hover:not(:disabled) {
-  background: var(--surface-inset-hover);
+  background: var(--surface-control-hover);
   border-color: transparent;
 }
 .sel-trigger:active:not(:disabled) {
@@ -526,11 +547,19 @@
 .seg-ctrl {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  height: var(--ctrl-h-md);
   padding: 3px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--surface-inset);
+  box-shadow: var(--shadow-inset-well);
+  box-sizing: border-box;
+}
+
+.seg-ctrl-nav {
+  height: var(--ctrl-h-lg);
+  gap: 4px;
 }
 
 .seg-btn {
@@ -538,7 +567,8 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 6px 15px;
+  height: 100%;
+  padding: 0 12px;
   border: none;
   border-radius: 7px;
   background: transparent;
@@ -546,6 +576,7 @@
   font-family: var(--font-sans);
   font-size: var(--text-xs);
   font-weight: 550;
+  line-height: 1;
   white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-apple),
@@ -554,7 +585,7 @@
     transform var(--dur-instant) ease-out;
 }
 .seg-btn-nav {
-  padding: 6px 22px;
+  padding: 0 18px;
   gap: 7px;
   font-size: var(--text-sm);
 }
@@ -612,21 +643,26 @@
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--surface-inset);
+  box-shadow: var(--shadow-inset-well);
   transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple);
+    border-color var(--dur-fast) var(--ease-apple),
+    box-shadow var(--dur-fast) var(--ease-apple);
 }
 .target-row-selected {
   border-color: var(--selected-border);
   background: var(--selected-surface);
+  box-shadow: none;
 }
 
 .inpx {
   min-width: 0;
   width: 100%;
-  padding: 6px 10px;
+  height: var(--ctrl-h-md);
+  padding: 0 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: var(--surface-inset);
+  box-shadow: var(--shadow-inset-well);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--text-xs);
@@ -634,8 +670,109 @@
   outline: none;
   user-select: text;
   -webkit-user-select: text;
+  box-sizing: border-box;
   transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple);
+    border-color var(--dur-fast) var(--ease-apple),
+    box-shadow var(--dur-fast) var(--ease-apple);
+}
+
+/* 标准带图标搜索输入容器（彻底防止图标与输入文字重叠，与工具栏严格 32px 等高） */
+.search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: var(--ctrl-h-md);
+}
+
+.search-field-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  color: var(--text-tertiary);
+}
+
+.search-field .inpx,
+.inpx-search {
+  height: 100%;
+  padding-left: 32px;
+  padding-right: 28px;
+}
+
+.search-field-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: background-color var(--dur-instant) var(--ease-apple),
+    color var(--dur-instant) var(--ease-apple);
+}
+
+.search-field-clear:hover {
+  background: var(--surface-inset-hover);
+  color: var(--text-primary);
+}
+
+/* ==========================================================================
+ * F3. 12 栏栅格系统（12-Column Grid System）与统一副导航工具栏
+ * ========================================================================== */
+
+.grid-12 {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--grid-gutter);
+}
+
+.grid-12-tight {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--grid-gutter-sm);
+}
+
+.toolbar-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: center;
+  gap: var(--grid-gutter-sm);
+  min-height: var(--ctrl-h-md);
+}
+
+.g-col-1 { grid-column: span 1 / span 1; min-width: 0; }
+.g-col-2 { grid-column: span 2 / span 2; min-width: 0; }
+.g-col-3 { grid-column: span 3 / span 3; min-width: 0; }
+.g-col-4 { grid-column: span 4 / span 4; min-width: 0; }
+.g-col-5 { grid-column: span 5 / span 5; min-width: 0; }
+.g-col-6 { grid-column: span 6 / span 6; min-width: 0; }
+.g-col-7 { grid-column: span 7 / span 7; min-width: 0; }
+.g-col-8 { grid-column: span 8 / span 8; min-width: 0; }
+.g-col-9 { grid-column: span 9 / span 9; min-width: 0; }
+.g-col-10 { grid-column: span 10 / span 10; min-width: 0; }
+.g-col-11 { grid-column: span 11 / span 11; min-width: 0; }
+.g-col-12 { grid-column: span 12 / span 12; min-width: 0; }
+
+.card-pad {
+  padding: var(--card-pad);
+}
+
+.card-pad-sm {
+  padding: var(--card-pad-sm);
 }
 
 .inpx::placeholder {
@@ -657,13 +794,35 @@
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
   transition: background-color var(--dur-theme) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple);
+    border-color var(--dur-fast) var(--ease-apple),
+    box-shadow var(--dur-fast) var(--ease-apple);
+}
+
+/* 奢石无边框凹面子容器：通过微色阶 + 内投影形成优雅铣切凹槽，兼容所有旧版 style:background="var(--surface-inset)" 区块 */
+.surface-well,
+.card [style*="var(--surface-inset)"],
+.device-capsule [style*="var(--surface-inset)"] {
+  box-shadow: var(--shadow-inset-well);
+}
+
+.surface-well {
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+}
+
+/* 凹面内部再次嵌套微浮凸卡片（多重嵌套微色阶过渡，彻底消除灰套灰） */
+.surface-well .inpx,
+.card [style*="var(--surface-inset)"] .inpx {
+  background: var(--surface-control);
+  box-shadow: var(--shadow-control);
 }
 
 .mute-active {
   background: var(--color-danger-soft);
   border-color: var(--border-danger);
   color: var(--color-danger-text);
+  box-shadow: none;
 }
 
 .option-card {
@@ -671,6 +830,7 @@
   border: 1.5px solid transparent;
   border-radius: var(--radius-md);
   background: var(--surface-inset);
+  box-shadow: var(--shadow-inset-well);
   text-align: left;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-apple),

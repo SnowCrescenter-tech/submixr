@@ -82,27 +82,36 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="app-audio-panel">
-  <!-- 顶部过滤、设备配方与列表/网格视图切换 -->
-  <div class="flex flex-wrap items-center justify-between gap-2">
-    <div class="relative min-w-[160px] flex-1 max-w-xs">
-      <span
-        class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2"
-        style:color="var(--text-tertiary)"
-      >
-        <UiIcon name="search" size={13} />
-      </span>
-      <input
-        bind:value={query}
-        type="text"
-        placeholder="搜索应用或设备…"
-        class="inpx inpx-search"
-        aria-label="搜索音频应用"
-        data-testid="apps-search-input"
-      />
+  <!-- 顶部 12 栏栅格副导航栏：全员严格 32px 等高对齐 -->
+  <div class="toolbar-grid shrink-0">
+    <div class="g-col-5">
+      <div class="search-field">
+        <span class="search-field-icon" aria-hidden="true">
+          <UiIcon name="search" size={13} />
+        </span>
+        <input
+          bind:value={query}
+          type="text"
+          placeholder="搜索应用或设备..."
+          class="inpx inpx-search"
+          aria-label="搜索音频应用"
+          data-testid="apps-search-input"
+        />
+        {#if query}
+          <button
+            type="button"
+            class="search-field-clear"
+            aria-label="清空搜索"
+            onclick={() => (query = "")}
+          >
+            <UiIcon name="close" size={11} />
+          </button>
+        {/if}
+      </div>
     </div>
 
-    <div class="flex items-center gap-2">
-      <span class="tnum text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
+    <div class="g-col-7 flex items-center justify-end gap-2">
+      <span class="tnum shrink-0 text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
         共 {filteredApps.length} 个应用
       </span>
 
@@ -115,7 +124,7 @@
         onError={(err) => (profileError = err)}
       />
 
-      <div class="seg-ctrl" role="group" aria-label="视图切换" data-testid="apps-view-switch">
+      <div class="seg-ctrl shrink-0" role="group" aria-label="视图切换" data-testid="apps-view-switch">
         <button
           type="button"
           class="seg-btn"
@@ -144,13 +153,13 @@
 
       <button
         type="button"
-        class="btn btn-secondary btn-icon h-7 w-7"
+        class="btn btn-secondary btn-icon-md shrink-0"
         disabled={loading}
         onclick={onRefresh}
         title="刷新正在播放的应用与设备"
         aria-label="刷新应用列表"
       >
-        <UiIcon name="refresh" size={13} />
+        <UiIcon name="refresh" size={13} class={loading ? "animate-spin" : ""} />
       </button>
     </div>
   </div>
@@ -224,9 +233,3 @@
     </ScrollFadeArea>
   {/if}
 </div>
-
-<style>
-  .inpx-search {
-    padding-left: 30px;
-  }
-</style>
