@@ -51,8 +51,32 @@
 
   let rootPanelEl: HTMLElement | undefined = $state();
   let headerEl: HTMLElement | undefined = $state();
+  let mainScrollEl: HTMLElement | undefined = $state();
   let contentEl: HTMLElement | undefined = $state();
   let footerEl: HTMLElement | undefined = $state();
+  let popCanScrollUp = $state(false);
+  let popCanScrollDown = $state(false);
+  let popScrollRaf: number | null = null;
+
+  function measurePopoverScroll() {
+    if (!mainScrollEl) {
+      popCanScrollUp = false;
+      popCanScrollDown = false;
+      return;
+    }
+    const { scrollTop, clientHeight, scrollHeight } = mainScrollEl;
+    const hasOverflow = scrollHeight - clientHeight > 3;
+    popCanScrollUp = hasOverflow && scrollTop > 2;
+    popCanScrollDown = hasOverflow && scrollTop + clientHeight < scrollHeight - 2;
+  }
+
+  function schedulePopoverScroll() {
+    if (popScrollRaf !== null) return;
+    popScrollRaf = window.requestAnimationFrame(() => {
+      popScrollRaf = null;
+      measurePopoverScroll();
+    });
+  }
 
   const systemDefaultOutName = $derived(
     outputs.find((o) => o.endpoint_id === systemDefaultOutId)?.friendly_name ?? "",
@@ -128,10 +152,15 @@
 
   onMount(() => {
     if (BROWSER_MOCK) return;
-    const ro = new ResizeObserver(() => syncPopoverHeight());
+    const ro = new ResizeObserver(() => {
+      syncPopoverHeight();
+      schedulePopoverScroll();
+    });
+    if (mainScrollEl) ro.observe(mainScrollEl);
     if (contentEl) ro.observe(contentEl);
     if (headerEl) ro.observe(headerEl);
     if (footerEl) ro.observe(footerEl);
+    schedulePopoverScroll();
 
     let dirtyRefresh = false;
     let dirtyCounts = false;
@@ -215,6 +244,7 @@
     return () => {
       ro.disconnect();
       window.clearTimeout(heightSyncTimer);
+      if (popScrollRaf !== null) window.cancelAnimationFrame(popScrollRaf);
       outVolUpdater.cancel();
       inVolUpdater.cancel();
       offVis();
@@ -499,7 +529,12 @@
     </header>
 
     <!-- 核心双设备卡：保持 [data-testid="main-panel"] > main 直接子节点结构 -->
-    <main class="min-h-0 flex-1 overflow-y-auto">
+    <main class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        bind:this={mainScrollEl}
+        class="min-h-0 flex-1 overflow-y-auto"
+        onscroll={schedulePopoverScroll}
+      >
       <div bind:this={contentEl} class="flex flex-col gap-2.5">
         {#if sysAudio && !sysAudio.available && sysAudio.reason}
           <AlertBanner kind="warn" variant="notice" text={sysAudio.reason} />
@@ -557,6 +592,17 @@
           />
         {/if}
       </div>
+      </div>
+      <div
+        class="scroll-fade-top scroll-fade-top-blur pointer-events-none"
+        class:is-visible={popCanScrollUp}
+        aria-hidden="true"
+      ></div>
+      <div
+        class="scroll-fade-bottom-edge pointer-events-none"
+        class:is-visible={popCanScrollDown}
+        aria-hidden="true"
+      ></div>
     </main>
 
     <footer

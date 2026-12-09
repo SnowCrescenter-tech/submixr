@@ -120,6 +120,53 @@ input[type="range"] {
   -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
 }
 
+/* 滚动容器顶部高斯模糊过渡与底部渐隐提示（避开右侧 5px 滚动条） */
+.scroll-fade-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 6px;
+  height: 28px;
+  z-index: 15;
+  opacity: 0;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--scroll-fade-bg, var(--surface-window)) 90%, transparent) 0%,
+    color-mix(in srgb, var(--scroll-fade-bg, var(--surface-window)) 45%, transparent) 52%,
+    transparent 100%
+  );
+  transition: opacity 180ms var(--ease-apple);
+}
+
+.scroll-fade-top-blur {
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 38%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 38%, transparent 100%);
+}
+
+.scroll-fade-bottom-edge {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 6px;
+  height: 32px;
+  z-index: 15;
+  opacity: 0;
+  background: linear-gradient(
+    to top,
+    var(--scroll-fade-bg, var(--surface-window)) 0%,
+    color-mix(in srgb, var(--scroll-fade-bg, var(--surface-window)) 72%, transparent) 42%,
+    transparent 100%
+  );
+  transition: opacity 180ms var(--ease-apple);
+}
+
+.scroll-fade-top.is-visible,
+.scroll-fade-bottom-edge.is-visible {
+  opacity: 1;
+}
+
 /* 无障碍：减弱动态效果 */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -143,15 +190,21 @@ input[type="range"] {
 
 /* 无障碍：减弱透明效果（媒体查询 + 属性双驱动） */
 @media (prefers-reduced-transparency: reduce) {
-  .app-shell {
+  .app-shell,
+  .scroll-fade-top-blur {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+  }
+  .app-shell {
     background-image: none !important;
   }
 }
 
-:root[data-reduced-transparency="true"] .app-shell {
+:root[data-reduced-transparency="true"] .app-shell,
+:root[data-reduced-transparency="true"] .scroll-fade-top-blur {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+:root[data-reduced-transparency="true"] .app-shell {
   background-image: none !important;
 }

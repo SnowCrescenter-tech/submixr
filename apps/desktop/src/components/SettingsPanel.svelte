@@ -15,6 +15,7 @@
   import { basenameOfPath } from "../lib/utils/format";
   import DspPanel from "./DspPanel.svelte";
   import AlertBanner, { type BannerKind } from "./common/AlertBanner.svelte";
+  import ScrollFadeArea from "./common/ScrollFadeArea.svelte";
   import SettingsAppearanceTab from "./settings/SettingsAppearanceTab.svelte";
   import SettingsEngineTab from "./settings/SettingsEngineTab.svelte";
   import SettingsGeneralTab from "./settings/SettingsGeneralTab.svelte";
@@ -159,7 +160,7 @@
   {/if}
 
   <!-- 设置主体 -->
-  <div class="min-h-0 flex-1 overflow-y-auto pr-1">
+  <ScrollFadeArea>
     {#if section === "general"}
       <SettingsGeneralTab
         {settings}
@@ -196,5 +197,5 @@
     {:else}
       <SettingsAppearanceTab />
     {/if}
-  </div>
+  </ScrollFadeArea>
 </div>

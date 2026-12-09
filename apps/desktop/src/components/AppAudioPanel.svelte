@@ -8,6 +8,7 @@
   import AppAudioItem from "./apps/AppAudioItem.svelte";
   import ProfilePopoverMenu from "./apps/ProfilePopoverMenu.svelte";
   import AlertBanner from "./common/AlertBanner.svelte";
+  import ScrollFadeArea from "./common/ScrollFadeArea.svelte";
   import HarmonicGlyph from "./icons/HarmonicGlyph.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
 
@@ -191,7 +192,7 @@
       </button>
     </div>
   {:else if viewMode === "list"}
-    <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1" data-testid="apps-list-view">
+    <ScrollFadeArea contentClass="flex flex-col gap-2" testId="apps-list-view">
       {#each filteredApps as app (app.exe_name)}
         <AppAudioItem
           {app}
@@ -203,11 +204,11 @@
           {onBlacklistApp}
         />
       {/each}
-    </div>
+    </ScrollFadeArea>
   {:else}
-    <div
-      class="grid min-h-0 flex-1 grid-cols-2 gap-2.5 overflow-y-auto pr-1 md:grid-cols-3 content-start"
-      data-testid="apps-grid-view"
+    <ScrollFadeArea
+      contentClass="grid grid-cols-2 gap-2.5 md:grid-cols-3 content-start"
+      testId="apps-grid-view"
     >
       {#each filteredApps as app (app.exe_name)}
         <AppAudioItem
@@ -220,7 +221,7 @@
           {onBlacklistApp}
         />
       {/each}
-    </div>
+    </ScrollFadeArea>
   {/if}
 </div>
 

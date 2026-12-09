@@ -18,6 +18,7 @@
   import AlertBanner from "./common/AlertBanner.svelte";
   import AppAvatarBadge from "./common/AppAvatarBadge.svelte";
   import DriverHealthBanner from "./common/DriverHealthBanner.svelte";
+  import ScrollFadeArea from "./common/ScrollFadeArea.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
 
   interface Props {
@@ -348,7 +349,7 @@
     </div>
   </header>
 
-  <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-1">
+  <ScrollFadeArea contentClass="flex flex-col gap-2.5">
     {#if app.pid === 0}
       <AlertBanner
         kind="warn"
@@ -547,5 +548,5 @@
         {/each}
       </div>
     </section>
-  </div>
+  </ScrollFadeArea>
 </div>
