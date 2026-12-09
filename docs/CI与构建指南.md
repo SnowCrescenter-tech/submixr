@@ -306,27 +306,24 @@ cargo deny --config ../../../deny.toml --manifest-path Cargo.toml check licenses
 
 ---
 
-## 6. 一键构建（出包）、编译自动升版与 CI 的关系
+## 6. 一键构建（出包）、手动升版与 CI 的关系
 
-CI **不做出包，也不改版本号**（`scripts\ci.ps1` 严格只读）。可分发二进制编译与真机出包走以下两条入口，且**每次重新编译默认自动递增 `patch` 版本号（`X.Y.Z -> X.Y.(Z+1)`）**：
+CI 与构建脚本均**不自动修改版本号**，版本号按迭代由开发者手动显式设定：
 
 ```powershell
-# 仅重新编译桌面端 Release 二进制（默认自动 patch + 1）
+# 需要升版时，统一同步全部版本清单与 Cargo.lock
+pwsh -File scripts\bump-version.ps1 -Version 0.4.0
+# 或按语义递增（patch / minor / major）
+pwsh -File scripts\bump-version.ps1 -Bump patch
+
+# 仅编译桌面端 Release 二进制（只校验版本一致）
 pwsh -File scripts\build-desktop.ps1
 
-# 一键编译并打 NSIS 安装包（默认自动 patch + 1）
+# 一键编译并打 NSIS 安装包（只校验版本一致）
 pwsh -File installer\build-installer.ps1
-
-# 按需升级 minor / major 或指定版本
-pwsh -File installer\build-installer.ps1 -Bump minor
-pwsh -File installer\build-installer.ps1 -Version 0.4.0
-
-# 仅排查问题临时复用当前版本（不递增版本号）
-pwsh -File scripts\build-desktop.ps1 -NoBump
-pwsh -File installer\build-installer.ps1 -NoBump
 ```
 
-注意两条入口内部均会先调用 `scripts\bump-version.ps1` 统一同步全部版本清单，再使用 `rustup run 1.95 cargo build --release`（默认 stable 1.88 会失败）。详细工程规则见仓库根目录 `AGENTS.md`。
+注意两条编译入口内部均使用 `rustup run 1.95 cargo build --release`（默认 stable 1.88 会失败）。详细工程规则见仓库根目录 `AGENTS.md`。
 
 > 踩坑预警：本仓库有多个任务并行改代码。跑门禁前若看到 `git status` 有未提交改动，先确认是不是队友的半成品 —— 那种情况下编译失败**不代表你的改动有问题**。
 
