@@ -2,7 +2,14 @@
  * 系统默认输入/输出音频控制、试听音与端点音量/静音 IPC 调用。
  */
 import { invoke } from "../transport";
-import type { EndpointItem, PhysicalDevice, SystemAudioSupport } from "../types";
+import type {
+  AudioDefaultRole,
+  AudioDeviceFlow,
+  EndpointItem,
+  ManagedAudioDevicesResponse,
+  PhysicalDevice,
+  SystemAudioSupport,
+} from "../types";
 
 export const systemAudioApi = {
   /** 拖动设备音量滑块结束时播放短促测试反馈音 */
@@ -13,6 +20,33 @@ export const systemAudioApi = {
   listPhysicalOutputs: () => invoke<PhysicalDevice[]>("list_physical_outputs"),
   /** 枚举全部物理输入设备（已屏蔽 Submixr 自有虚拟麦） */
   listPhysicalInputs: () => invoke<PhysicalDevice[]>("list_physical_inputs"),
+
+  /** 枚举实验性“音频设备管理”页全状态音频端点与无线外设电量 */
+  listManagedAudioDevices: (
+    flow: AudioDeviceFlow,
+    includeInactive: boolean,
+    refreshBattery = false,
+  ) =>
+    invoke<ManagedAudioDevicesResponse>("list_managed_audio_devices", {
+      flow,
+      includeInactive,
+      refreshBattery,
+    }),
+
+  /** 按角色设置默认音频设备（default / communications / all） */
+  setDeviceDefaultRole: (
+    endpointId: string,
+    flow: AudioDeviceFlow,
+    role: AudioDefaultRole,
+  ) => invoke<string>("set_device_default_role", { endpointId, flow, role }),
+
+  /** 一键启用或禁用指定物理音频设备 */
+  setAudioDeviceEnabled: (endpointId: string, enabled: boolean) =>
+    invoke<string>("set_audio_device_enabled", { endpointId, enabled }),
+
+  /** 跳转到 Windows 经典声音控制面板（render=播放页，capture=录制页） */
+  openWindowsSoundPanel: (tab: AudioDeviceFlow = "render") =>
+    invoke<void>("open_windows_sound_panel", { tab }),
 
   listOutputEndpoints: () => invoke<EndpointItem[]>("list_output_endpoints"),
   listInputEndpoints: () => invoke<EndpointItem[]>("list_input_endpoints"),

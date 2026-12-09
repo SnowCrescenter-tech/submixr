@@ -6,7 +6,7 @@
   import UiIcon from "../icons/UiIcon.svelte";
 
   interface Props {
-    source: "output" | "mic" | { session: number };
+    source: "output" | "mic" | "none" | { session: number };
     value: number;
     muted: boolean;
     disabled?: boolean;

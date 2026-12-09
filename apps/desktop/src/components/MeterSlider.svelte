@@ -11,7 +11,7 @@
   import { outputPeak, micPeak, sessionPeak } from "../lib/telemetry";
 
   interface Props {
-    source?: "output" | "mic" | { session: number };
+    source?: "output" | "mic" | "none" | { session: number };
     value: number;
     muted?: boolean;
     disabled?: boolean;
@@ -51,6 +51,7 @@
 
   function readPeak(): number {
     const s = source;
+    if (s === "none") return 0;
     if (s === "output") return outputPeak();
     if (s === "mic") return micPeak();
     return sessionPeak(s.session);
@@ -71,6 +72,16 @@
   let lastPeakVisible = false;
 
   $effect(() => {
+    if (source === "none") {
+      shown = 0;
+      peak = 0;
+      lastScaled = 0;
+      lastPeakScaled = 0;
+      lastPeakVisible = false;
+      if (levelEl) levelEl.style.transform = "scaleX(0)";
+      if (peakEl) peakEl.style.opacity = "0";
+      return;
+    }
     return onTick(() => {
       const raw = currentScale <= 0.002 ? 0 : readPeak();
       shown += (raw - shown) * (raw > shown ? 0.72 : 0.14);

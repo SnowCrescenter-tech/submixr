@@ -93,6 +93,64 @@ export interface SystemAudioSupport {
   reason: string | null;
 }
 
+export type AudioDeviceFlow = "render" | "capture";
+export type AudioDeviceState = "active" | "disabled" | "unplugged";
+export type AudioDefaultRole = "default" | "communications" | "all";
+
+export interface BatteryComponent {
+  name: string;
+  percent: number;
+  charging: boolean;
+  full: boolean;
+}
+
+export interface WirelessBatteryInfo {
+  key: string;
+  name: string;
+  via: string;
+  kind:
+    | "headset"
+    | "speaker"
+    | "microphone"
+    | "mouse"
+    | "keyboard"
+    | "gamepad"
+    | "phone"
+    | "other"
+    | string;
+  percent: number;
+  detail: string;
+  level_text: string;
+  charging: boolean;
+  full: boolean;
+  asleep: boolean;
+  vid: number;
+  batteries: BatteryComponent[];
+}
+
+export interface ManagedAudioDevice {
+  endpoint_id: string;
+  flow: AudioDeviceFlow;
+  friendly_name: string;
+  device_desc: string;
+  container_id: string;
+  state: AudioDeviceState;
+  format: string;
+  volume: number;
+  muted: boolean;
+  is_default: boolean;
+  is_default_comm: boolean;
+  battery: WirelessBatteryInfo | null;
+}
+
+export interface ManagedAudioDevicesResponse {
+  flow: AudioDeviceFlow;
+  devices: ManagedAudioDevice[];
+  other_batteries: WirelessBatteryInfo[];
+  battery_updated_at_ms: number;
+  policy_config_available: boolean;
+}
+
 export interface RouteResult {
   ok: boolean;
   degraded: boolean;

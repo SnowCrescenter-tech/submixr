@@ -187,30 +187,42 @@ pub fn sync_tray_icon(app: &tauri::AppHandle) {
     }
 }
 
-/// 构建系统托盘右键菜单（根据实验性功能开关按需包含“蓝牙接收”）。
-fn build_tray_menu(app: &tauri::AppHandle, show_bluetooth: bool) -> tauri::Result<Menu<tauri::Wry>> {
+/// 构建系统托盘右键菜单（根据实验性功能开关按需包含“设备管理”与“蓝牙接收”）。
+fn build_tray_menu(
+    app: &tauri::AppHandle,
+    show_bluetooth: bool,
+    show_audio_devices: bool,
+) -> tauri::Result<Menu<tauri::Wry>> {
     let show_i = MenuItem::with_id(app, "show", "显示音量面板", true, None::<&str>)?;
     let apps_i = MenuItem::with_id(app, "apps", "多媒体控制", true, None::<&str>)?;
+    let devices_i = MenuItem::with_id(app, "devices", "音频设备管理", true, None::<&str>)?;
     let bt_i = MenuItem::with_id(app, "bluetooth", "蓝牙接收", true, None::<&str>)?;
     let settings_i = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let hidden_i = MenuItem::with_id(app, "hide", "隐藏全部窗口", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    if show_bluetooth {
-        Menu::with_items(
-            app,
-            &[&show_i, &apps_i, &bt_i, &settings_i, &hidden_i, &sep, &quit_i],
-        )
-    } else {
-        Menu::with_items(app, &[&show_i, &apps_i, &settings_i, &hidden_i, &sep, &quit_i])
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&show_i, &apps_i];
+    if show_audio_devices {
+        items.push(&devices_i);
     }
+    if show_bluetooth {
+        items.push(&bt_i);
+    }
+    items.push(&settings_i);
+    items.push(&hidden_i);
+    items.push(&sep);
+    items.push(&quit_i);
+    Menu::with_items(app, &items)
 }
 
 /// 根据设置中“实验性功能”开关动态刷新托盘右键菜单项。
 pub fn sync_tray_menu(app: &tauri::AppHandle) {
     let st = app.state::<Arc<AppState>>();
-    let show_bluetooth = lock_unpoison(&st.settings).experimental_bt_sink;
-    let Ok(menu) = build_tray_menu(app, show_bluetooth) else {
+    let (show_bluetooth, show_audio_devices) = {
+        let cfg = lock_unpoison(&st.settings);
+        (cfg.experimental_bt_sink, cfg.experimental_audio_devices)
+    };
+    let Ok(menu) = build_tray_menu(app, show_bluetooth, show_audio_devices) else {
         return;
     };
     if let Ok(guard) = st.tray_icon.lock() {
@@ -226,8 +238,12 @@ pub fn sync_tray_menu(app: &tauri::AppHandle) {
 
 /// 注册系统托盘菜单、左键弹出锚定事件并保存句柄到 `AppState`。
 pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show_bluetooth = lock_unpoison(&app.state::<Arc<AppState>>().settings).experimental_bt_sink;
-    let menu = build_tray_menu(&app.handle().clone(), show_bluetooth)?;
+    let (show_bluetooth, show_audio_devices) = {
+        let st = app.state::<Arc<AppState>>();
+        let cfg = lock_unpoison(&st.settings);
+        (cfg.experimental_bt_sink, cfg.experimental_audio_devices)
+    };
+    let menu = build_tray_menu(&app.handle().clone(), show_bluetooth, show_audio_devices)?;
 
     let tray = TrayIconBuilder::with_id("main")
         .icon(make_icon())
@@ -242,6 +258,16 @@ pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
             }
             "apps" => {
                 window::open_workspace(app, "apps");
+                sync_tray_icon(app);
+            }
+            "devices" => {
+                let st = app.state::<Arc<AppState>>();
+                let target = if lock_unpoison(&st.settings).experimental_audio_devices {
+                    "devices"
+                } else {
+                    "apps"
+                };
+                window::open_workspace(app, target);
                 sync_tray_icon(app);
             }
             "bluetooth" => {
@@ -264,6 +290,7 @@ pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
             }
             "quit" => {
                 let st = app.state::<Arc<AppState>>();
+                st.wireless_battery.shutdown();
                 st.bt_sink.shutdown();
                 if let Ok(g) = st.virt_audio.lock() {
                     if let Some(sub) = g.as_ref() {

@@ -56,6 +56,10 @@
     <rect x="3.5" y="4.5" width="17" height="15" rx="3.5" fill="var(--color-indigo)" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8" />
     <circle cx="12" cy="12" r="2.2" fill="var(--color-accent-hover)" />
     <path d="M 8.2,9.2 A 4.8,4.8 0 0 0 8.2,14.8 M 15.8,9.2 A 4.8,4.8 0 0 1 15.8,14.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+  {:else if kind === "microphone"}
+    <rect x="8.8" y="3" width="6.4" height="11" rx="3.2" fill="var(--color-success)" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8" />
+    <path d="M 5.5,11 A 6.5,6.5 0 0 0 18.5,11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+    <path d="M 12,17.5 V 21 M 8.5,21 H 15.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
   {:else}
     <rect x="5" y="2.8" width="14" height="18.4" rx="3.5" fill="var(--color-accent)" fill-opacity="0.13" stroke="currentColor" stroke-width="1.8" />
     <circle cx="12" cy="7.5" r="1.35" fill="currentColor" />

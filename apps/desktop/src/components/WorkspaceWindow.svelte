@@ -28,15 +28,18 @@
   } from "../lib/theme";
   import AppAudioPanel from "./AppAudioPanel.svelte";
   import AppDetailView from "./AppDetailView.svelte";
+  import AudioDevicesPanel from "./AudioDevicesPanel.svelte";
   import BluetoothSinkPanel from "./BluetoothSinkPanel.svelte";
   import SettingsPanel from "./SettingsPanel.svelte";
   import type { SettingsSection } from "./SettingsPanel.svelte";
   import BrandIcon from "./icons/BrandIcon.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
 
+  type WorkspaceTab = "apps" | "devices" | "bluetooth" | "settings";
+
   interface Props {
-    initialTab: "apps" | "bluetooth" | "settings";
-    activeTab: "apps" | "bluetooth" | "settings";
+    initialTab: WorkspaceTab;
+    activeTab: WorkspaceTab;
   }
 
   let { initialTab, activeTab = $bindable(initialTab) }: Props = $props();
@@ -64,6 +67,7 @@
     debug_log_level: "info",
     blacklisted_apps: [],
     experimental_bt_sink: false,
+    experimental_audio_devices: false,
     bt_sink_enabled: false,
     bt_sink_auto_discover: true,
     bt_sink_auto_reconnect: true,
@@ -96,9 +100,12 @@
     selectedExe ? apps.find((a) => a.exe_name === selectedExe) ?? null : null,
   );
 
-  // 实验性蓝牙开关关闭时，若当前停留在蓝牙页签，自动切回多媒体控制页
+  // 实验性开关关闭时，若当前停留在对应实验页签，自动切回多媒体控制页
   $effect(() => {
-    if (!appSettings.experimental_bt_sink && activeTab === "bluetooth") {
+    if (
+      (!appSettings.experimental_bt_sink && activeTab === "bluetooth") ||
+      (!appSettings.experimental_audio_devices && activeTab === "devices")
+    ) {
       activeTab = "apps";
     }
   });
@@ -263,9 +270,9 @@
     };
   });
 
-  // 20Hz 电平采样（多媒体控制与蓝牙接收页启用，设置页与拖动时零高频 IPC 负担）
+  // 20Hz 电平采样（多媒体控制、设备管理与蓝牙接收页启用，设置页与拖动时零高频 IPC 负担）
   $effect(() => {
-    if (activeTab !== "apps" && activeTab !== "bluetooth") return;
+    if (activeTab !== "apps" && activeTab !== "devices" && activeTab !== "bluetooth") return;
     return gatedInterval(async () => {
       try {
         ingestMeterFrame(await api.pollMeter());
@@ -284,8 +291,11 @@
     }
   }
 
-  function handleTabSwitch(tab: "apps" | "bluetooth" | "settings") {
+  function handleTabSwitch(tab: WorkspaceTab) {
     if (tab === "bluetooth" && !appSettings.experimental_bt_sink) {
+      return;
+    }
+    if (tab === "devices" && !appSettings.experimental_audio_devices) {
       return;
     }
     activeTab = tab;
@@ -324,6 +334,18 @@
         <UiIcon name="sliders" size={13} />
         <span>多媒体控制</span>
       </button>
+      {#if appSettings.experimental_audio_devices}
+        <button
+          type="button"
+          class="seg-btn seg-btn-nav"
+          class:seg-btn-active={activeTab === "devices"}
+          data-testid="ws-nav-devices"
+          onclick={() => handleTabSwitch("devices")}
+        >
+          <UiIcon name="speaker-wave" size={13} />
+          <span>设备管理</span>
+        </button>
+      {/if}
       {#if appSettings.experimental_bt_sink}
         <button
           type="button"
@@ -419,6 +441,12 @@
           onBlacklistApp={handleBlacklistApp}
         />
       {/if}
+    {:else if activeTab === "devices" && appSettings.experimental_audio_devices}
+      <AudioDevicesPanel
+        onDevicesChanged={() => {
+          void refreshData(false);
+        }}
+      />
     {:else if activeTab === "bluetooth" && appSettings.experimental_bt_sink}
       <BluetoothSinkPanel
         {btStatus}

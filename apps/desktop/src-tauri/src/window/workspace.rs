@@ -10,7 +10,7 @@ use super::popover::hide_popover;
 use super::state::{PopoverState, WindowManager};
 use super::webview_raf::{install_workspace_animation, resume_webview, suspend_webview};
 
-/// 打开并激活独立工作窗口（`tab`: `"apps"` | `"bluetooth"` | `"settings"`），按工作区安全界限居中防溢出。
+/// 打开并激活独立工作窗口（`tab`: `"apps"` | `"devices"` | `"bluetooth"` | `"settings"`），按工作区安全界限居中防溢出。
 pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     let st = app.state::<Arc<crate::state::AppState>>();
     let wm = st.wm.clone();
@@ -20,9 +20,11 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     install_workspace_animation(&w, &wm);
 
     let mut safe_tab = WindowManager::normalize_workspace_tab(tab);
-    if safe_tab == "bluetooth"
-        && !crate::runtime_util::lock_unpoison(&st.settings).experimental_bt_sink
-    {
+    let (exp_bt, exp_devices) = {
+        let cfg = crate::runtime_util::lock_unpoison(&st.settings);
+        (cfg.experimental_bt_sink, cfg.experimental_audio_devices)
+    };
+    if (safe_tab == "bluetooth" && !exp_bt) || (safe_tab == "devices" && !exp_devices) {
         safe_tab = "apps";
     }
     wm.set_workspace_tab(safe_tab);
