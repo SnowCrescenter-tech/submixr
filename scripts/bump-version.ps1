@@ -39,7 +39,9 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $RootCargoPath = Join-Path $RepoRoot 'Cargo.toml'
+$RootCargoLockPath = Join-Path $RepoRoot 'Cargo.lock'
 $DesktopCargoPath = Join-Path $RepoRoot 'apps\desktop\src-tauri\Cargo.toml'
+$DesktopCargoLockPath = Join-Path $RepoRoot 'apps\desktop\src-tauri\Cargo.lock'
 $TauriConfPath = Join-Path $RepoRoot 'apps\desktop\src-tauri\tauri.conf.json'
 $PackageJsonPath = Join-Path $RepoRoot 'apps\desktop\package.json'
 $PackageLockPath = Join-Path $RepoRoot 'apps\desktop\package-lock.json'
@@ -113,6 +115,20 @@ function Set-PackageLockVersions {
         throw '未找到 package-lock.json packages[""] 下的 version 字段'
     }
     return $reRoot.Replace($updated, "`${1}$NewVersion`${3}", 1)
+}
+
+function Set-CargoLockLocalVersions {
+    param([string]$Text, [string[]]$PackageNames, [string]$NewVersion)
+    $updated = $Text
+    foreach ($name in $PackageNames) {
+        $esc = [regex]::Escape($name)
+        $pattern = "(?ms)(\[\[package\]\]\r?\nname\s*=\s*""$esc""\r?\nversion\s*=\s*"")([^""]+)("")"
+        $re = [regex]::new($pattern)
+        if ($re.IsMatch($updated)) {
+            $updated = $re.Replace($updated, "`${1}$NewVersion`${3}", 1)
+        }
+    }
+    return $updated
 }
 
 function Read-ManifestVersions {
@@ -208,5 +224,15 @@ Write-Utf8NoBom -Path $TauriConfPath -Content $newTauriConf
 Write-Utf8NoBom -Path $PackageJsonPath -Content $newPkgJson
 Write-Utf8NoBom -Path $PackageLockPath -Content $newPkgLock
 
-Write-Host "[OK] 已将全部 5 处清单版本统一更新为 $targetVersion" -ForegroundColor Green
+$localPackages = @('submixr-virt', 'submixr-audio', 'submixr-dsp', 'submixr-desktop')
+if (Test-Path -LiteralPath $RootCargoLockPath) {
+    $newRootLock = Set-CargoLockLocalVersions -Text (Read-Utf8Text -Path $RootCargoLockPath) -PackageNames $localPackages -NewVersion $targetVersion
+    Write-Utf8NoBom -Path $RootCargoLockPath -Content $newRootLock
+}
+if (Test-Path -LiteralPath $DesktopCargoLockPath) {
+    $newDesktopLock = Set-CargoLockLocalVersions -Text (Read-Utf8Text -Path $DesktopCargoLockPath) -PackageNames $localPackages -NewVersion $targetVersion
+    Write-Utf8NoBom -Path $DesktopCargoLockPath -Content $newDesktopLock
+}
+
+Write-Host "[OK] 已将全部清单与 Cargo.lock 本地包版本统一更新为 $targetVersion" -ForegroundColor Green
 exit 0
