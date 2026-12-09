@@ -1,27 +1,19 @@
 ﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
-    Submixr 桌面端一键发布编译脚本（默认每次重编译自动递增 patch 版本号）。
+    Submixr 桌面端一键发布编译脚本（只校验版本一致，不自动修改版本号）。
 
 .DESCRIPTION
-    依据仓库根 AGENTS.md 版本自增规则：
-      1. 未传 -NoBump 时，自动调用 scripts\bump-version.ps1 递增版本号（默认 patch + 1，
-         或按 -Bump minor|major / -Version X.Y.Z 更新全仓清单与 Cargo.lock）；
-      2. 强制校验全部版本清单一致；
-      3. 构建前端资源至 apps\desktop\dist（除非传 -SkipFrontend）；
-      4. 自动探测 1.95+ Rust 工具链并在 apps\desktop\src-tauri 编译 Release 二进制。
+    1. 校验仓库全部版本清单一致（如需修改版本请先手动运行 scripts\bump-version.ps1）；
+    2. 构建前端资源至 apps\desktop\dist（除非传 -SkipFrontend）；
+    3. 自动探测 1.95+ Rust 工具链并在 apps\desktop\src-tauri 编译 Release 二进制。
 
 .EXAMPLE
     pwsh -File scripts\build-desktop.ps1
-    pwsh -File scripts\build-desktop.ps1 -Bump minor
-    pwsh -File scripts\build-desktop.ps1 -NoBump
+    pwsh -File scripts\build-desktop.ps1 -SkipFrontend
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('patch', 'minor', 'major')]
-    [string]$Bump = 'patch',
-    [string]$Version = '',
-    [switch]$NoBump,
     [switch]$SkipFrontend,
     [string]$DesktopToolchain = $env:SUBMIXR_DESKTOP_TOOLCHAIN
 )
@@ -51,17 +43,6 @@ function Resolve-DesktopToolchain {
 }
 
 Write-Host '=== Submixr 桌面端发布编译 ===' -ForegroundColor Cyan
-
-if (-not $NoBump) {
-    if (-not [string]::IsNullOrWhiteSpace($Version)) {
-        & pwsh -NoProfile -File $BumpScript -Version $Version.Trim()
-    } else {
-        & pwsh -NoProfile -File $BumpScript -Bump $Bump
-    }
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-} else {
-    Write-Host '[INFO] 已显式指定 -NoBump，跳过版本号自动递增' -ForegroundColor Yellow
-}
 
 & pwsh -NoProfile -File $BumpScript -Check
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
