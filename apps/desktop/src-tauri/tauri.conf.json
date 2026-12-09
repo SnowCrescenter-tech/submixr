@@ -26,6 +26,16 @@
         "alwaysOnTop": false, "skipTaskbar": false,
         "resizable": true, "transparent": false,
         "url": "index.html?view=workspace"
+      },
+      {
+        "label": "tray-menu",
+        "title": "Submixr Menu",
+        "width": 228, "height": 268,
+        "visible": false, "decorations": false,
+        "shadow": true, "minimizable": false, "maximizable": false,
+        "alwaysOnTop": true, "skipTaskbar": true,
+        "resizable": false, "transparent": false,
+        "url": "index.html?view=tray-menu"
       }
     ]
   },

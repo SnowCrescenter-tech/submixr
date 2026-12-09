@@ -45,6 +45,9 @@ export function handleWindowAndSysAudioMock(
     }
 
     case "hide_popover":
+    case "hide_tray_menu":
+    case "set_tray_menu_height":
+    case "tray_menu_action":
     case "close_workspace":
     case "minimize_workspace":
     case "set_popover_height":
@@ -131,6 +134,7 @@ export function handleWindowAndSysAudioMock(
         full: false,
         asleep: false,
         vid: 0x054c,
+        updated_at_epoch_ms: Date.now() - 45_000,
         batteries: [],
       };
       const otherBatteries: WirelessBatteryInfo[] = [
@@ -146,6 +150,7 @@ export function handleWindowAndSysAudioMock(
           full: false,
           asleep: false,
           vid: 0x046d,
+          updated_at_epoch_ms: Date.now() - 120_000,
           batteries: [],
         },
       ];

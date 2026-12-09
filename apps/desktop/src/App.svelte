@@ -11,10 +11,11 @@
   import { ensureLoop } from "./lib/ticker";
   import { initTheme } from "./lib/theme";
   import InstallerWizard from "./components/InstallerWizard.svelte";
+  import TrayContextMenu from "./components/TrayContextMenu.svelte";
   import TrayPopover from "./components/TrayPopover.svelte";
   import WorkspaceWindow from "./components/WorkspaceWindow.svelte";
 
-  type ViewMode = "popover" | "workspace" | "installer";
+  type ViewMode = "popover" | "workspace" | "installer" | "tray-menu";
   type WorkspaceTab = "apps" | "devices" | "bluetooth" | "settings";
 
   function normalizeWorkspaceTab(raw: string | null | undefined): WorkspaceTab {
@@ -30,6 +31,7 @@
     const v = p.get("view");
     if (v === "workspace") return "workspace";
     if (v === "installer") return "installer";
+    if (v === "tray-menu") return "tray-menu";
     return "popover";
   }
 
@@ -43,7 +45,7 @@
   const view = $state<ViewMode>(parseView());
   let workspaceTab = $state<WorkspaceTab>(parseTab());
 
-  if (view !== "installer") {
+  if (view !== "installer" && view !== "tray-menu") {
     ensureLoop();
   }
 
@@ -124,6 +126,8 @@
     <WorkspaceWindow initialTab={workspaceTab} bind:activeTab={workspaceTab} />
   {:else if view === "installer"}
     <InstallerWizard />
+  {:else if view === "tray-menu"}
+    <TrayContextMenu />
   {:else}
     <TrayPopover />
   {/if}
@@ -163,5 +167,12 @@
     background-color: var(--installer-bg);
     border-color: var(--installer-border);
     border-top-color: var(--installer-border);
+  }
+
+  /* 自定义托盘右键菜单采用纯净卡片实底与细腻轮廓 */
+  .app-shell[data-view="tray-menu"] {
+    background-image: none;
+    background-color: var(--surface-card);
+    border-color: var(--border-default);
   }
 </style>

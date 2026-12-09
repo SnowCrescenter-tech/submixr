@@ -4,9 +4,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager,
+    Emitter, Manager,
 };
 
 use crate::art_tokens;
@@ -187,151 +186,62 @@ pub fn sync_tray_icon(app: &tauri::AppHandle) {
     }
 }
 
-/// 构建系统托盘右键菜单（根据实验性功能开关按需包含“设备管理”与“蓝牙接收”）。
-fn build_tray_menu(
-    app: &tauri::AppHandle,
-    show_bluetooth: bool,
-    show_audio_devices: bool,
-) -> tauri::Result<Menu<tauri::Wry>> {
-    let show_i = MenuItem::with_id(app, "show", "显示音量面板", true, None::<&str>)?;
-    let apps_i = MenuItem::with_id(app, "apps", "多媒体控制", true, None::<&str>)?;
-    let devices_i = MenuItem::with_id(app, "devices", "音频设备管理", true, None::<&str>)?;
-    let bt_i = MenuItem::with_id(app, "bluetooth", "蓝牙接收", true, None::<&str>)?;
-    let settings_i = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
-    let hidden_i = MenuItem::with_id(app, "hide", "隐藏全部窗口", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&show_i, &apps_i];
-    if show_audio_devices {
-        items.push(&devices_i);
-    }
-    if show_bluetooth {
-        items.push(&bt_i);
-    }
-    items.push(&settings_i);
-    items.push(&hidden_i);
-    items.push(&sep);
-    items.push(&quit_i);
-    Menu::with_items(app, &items)
-}
-
-/// 根据设置中“实验性功能”开关动态刷新托盘右键菜单项。
+/// 根据设置中“实验性功能”开关动态通知自定义右键菜单刷新条目。
 pub fn sync_tray_menu(app: &tauri::AppHandle) {
-    let st = app.state::<Arc<AppState>>();
-    let (show_bluetooth, show_audio_devices) = {
-        let cfg = lock_unpoison(&st.settings);
-        (cfg.experimental_bt_sink, cfg.experimental_audio_devices)
-    };
-    let Ok(menu) = build_tray_menu(app, show_bluetooth, show_audio_devices) else {
-        return;
-    };
-    if let Ok(guard) = st.tray_icon.lock() {
-        if let Some(tray) = guard.as_ref() {
-            let _ = tray.set_menu(Some(menu));
-            return;
-        }
-    }
-    if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_menu(Some(menu));
-    }
+    let _ = app.emit_to("tray-menu", "settings-updated", ());
 }
 
-/// 注册系统托盘菜单、左键弹出锚定事件并保存句柄到 `AppState`。
+/// 注册系统托盘图标：左键弹出主浮窗，右键弹出自研奢石美学右键菜单（彻底替代旧式 Win32 菜单）。
 pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
-    let (show_bluetooth, show_audio_devices) = {
-        let st = app.state::<Arc<AppState>>();
-        let cfg = lock_unpoison(&st.settings);
-        (cfg.experimental_bt_sink, cfg.experimental_audio_devices)
-    };
-    let menu = build_tray_menu(&app.handle().clone(), show_bluetooth, show_audio_devices)?;
-
     let tray = TrayIconBuilder::with_id("main")
         .icon(make_icon())
         .tooltip("Submixr")
-        .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, ev| match ev.id().as_ref() {
-            "show" => {
-                window::anchor_to_last_or_bottom_right(app);
-                window::show_popover(app);
-                sync_tray_icon(app);
-            }
-            "apps" => {
-                window::open_workspace(app, "apps");
-                sync_tray_icon(app);
-            }
-            "devices" => {
-                let st = app.state::<Arc<AppState>>();
-                let target = if lock_unpoison(&st.settings).experimental_audio_devices {
-                    "devices"
-                } else {
-                    "apps"
-                };
-                window::open_workspace(app, target);
-                sync_tray_icon(app);
-            }
-            "bluetooth" => {
-                let st = app.state::<Arc<AppState>>();
-                let target = if lock_unpoison(&st.settings).experimental_bt_sink {
-                    "bluetooth"
-                } else {
-                    "apps"
-                };
-                window::open_workspace(app, target);
-                sync_tray_icon(app);
-            }
-            "settings" => {
-                window::open_workspace(app, "settings");
-                sync_tray_icon(app);
-            }
-            "hide" => {
-                window::hide_popover(app);
-                window::hide_workspace(app);
-            }
-            "quit" => {
-                let st = app.state::<Arc<AppState>>();
-                st.wireless_battery.shutdown();
-                st.bt_sink.shutdown();
-                if let Ok(g) = st.virt_audio.lock() {
-                    if let Some(sub) = g.as_ref() {
-                        sub.detach_all_on_exit();
-                    }
-                }
-                app.exit(0);
-            }
-            _ => {}
-        })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
+            let TrayIconEvent::Click {
+                button,
                 button_state: MouseButtonState::Up,
                 rect,
                 ..
             } = event
-            {
-                let app = tray.app_handle();
-                let st = app.state::<Arc<AppState>>();
-                match st.wm.state() {
-                    PopoverState::Hidden => {
-                        if st.wm.should_ignore_tray_reopen() {
-                            return;
-                        }
-                        window::anchor_to_tray(app, &rect);
-                        window::show_popover(app);
-                        sync_tray_icon(app);
-                        if let Some(w) = app.get_webview_window("popover") {
-                            if let Some((x, y, s)) = window::current_position(&w) {
-                                let tp = rect.position.to_physical::<i32>(s);
-                                let ts = rect.size.to_physical::<u32>(s);
-                                eprintln!(
-                                    "[anchor] 托盘矩形=({}, {}) {}x{} -> 浮窗=({}, {}) @{s}x",
-                                    tp.x, tp.y, ts.width, ts.height, x, y
-                                );
+            else {
+                return;
+            };
+            let app = tray.app_handle();
+            let st = app.state::<Arc<AppState>>();
+            match button {
+                MouseButton::Left => {
+                    window::hide_tray_menu(app);
+                    match st.wm.state() {
+                        PopoverState::Hidden => {
+                            if st.wm.should_ignore_tray_reopen() {
+                                return;
+                            }
+                            window::anchor_to_tray(app, &rect);
+                            window::show_popover(app);
+                            sync_tray_icon(app);
+                            if let Some(w) = app.get_webview_window("popover") {
+                                if let Some((x, y, s)) = window::current_position(&w) {
+                                    let tp = rect.position.to_physical::<i32>(s);
+                                    let ts = rect.size.to_physical::<u32>(s);
+                                    eprintln!(
+                                        "[anchor] 托盘矩形=({}, {}) {}x{} -> 浮窗=({}, {}) @{s}x",
+                                        tp.x, tp.y, ts.width, ts.height, x, y
+                                    );
+                                }
                             }
                         }
+                        _ => window::hide_popover(app),
                     }
-                    _ => window::hide_popover(app),
                 }
+                MouseButton::Right => {
+                    if st.wm.is_tray_menu_visible() {
+                        window::hide_tray_menu(app);
+                    } else {
+                        window::show_tray_menu(app, &rect);
+                    }
+                }
+                _ => {}
             }
         })
         .build(app)?;

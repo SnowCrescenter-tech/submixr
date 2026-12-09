@@ -45,6 +45,74 @@ pub fn hide_popover(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
+pub fn hide_tray_menu(app: tauri::AppHandle) {
+    window::hide_tray_menu(&app);
+}
+
+#[tauri::command]
+pub fn set_tray_menu_height(app: tauri::AppHandle, height: f64) {
+    window::set_tray_menu_height(&app, height);
+}
+
+#[tauri::command]
+pub fn tray_menu_action(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    action: String,
+) {
+    window::hide_tray_menu(&app);
+    match action.as_str() {
+        "show" => {
+            window::anchor_to_last_or_bottom_right(&app);
+            window::show_popover(&app);
+            crate::tray::sync_tray_icon(&app);
+        }
+        "apps" => {
+            window::open_workspace(&app, "apps");
+            crate::tray::sync_tray_icon(&app);
+        }
+        "devices" => {
+            let target = if lock_unpoison(&state.settings).experimental_audio_devices {
+                "devices"
+            } else {
+                "apps"
+            };
+            window::open_workspace(&app, target);
+            crate::tray::sync_tray_icon(&app);
+        }
+        "bluetooth" => {
+            let target = if lock_unpoison(&state.settings).experimental_bt_sink {
+                "bluetooth"
+            } else {
+                "apps"
+            };
+            window::open_workspace(&app, target);
+            crate::tray::sync_tray_icon(&app);
+        }
+        "settings" => {
+            window::open_workspace(&app, "settings");
+            crate::tray::sync_tray_icon(&app);
+        }
+        "hide" => {
+            window::hide_popover(&app);
+            window::hide_workspace(&app);
+        }
+        "quit" => {
+            state.wireless_battery.shutdown();
+            state.bt_sink.shutdown();
+            state.mirror_engine.stop();
+            if let Ok(g) = state.virt_audio.lock() {
+                if let Some(sub) = g.as_ref() {
+                    sub.detach_all_on_exit();
+                }
+            }
+            app.exit(0);
+        }
+        _ => {}
+    }
+}
+
+#[tauri::command]
 pub fn open_workspace(app: tauri::AppHandle, tab: Option<String>) -> bool {
     let tab = tab.as_deref().unwrap_or("apps");
     crate::debug_log::debug("ui", format!("打开独立工作区窗口（tab={tab}）"));
@@ -107,7 +175,7 @@ pub fn sync_window_backdrop(
 ) -> Result<window::WindowFrameInfoDto, String> {
     let is_dark = !theme.eq_ignore_ascii_case("light");
     let mut last_info = window::current_frame_info(window::BackdropKind::None);
-    for label in ["popover", "workspace"] {
+    for label in ["popover", "workspace", "tray-menu"] {
         if let Some(w) = app.get_webview_window(label) {
             last_info = window::apply_window_backdrop(&w, backdrop_kind_for_label(label), is_dark);
         }
