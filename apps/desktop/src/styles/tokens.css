@@ -163,6 +163,19 @@
   --space-5: 16px;
   --space-6: 20px;
 
+  /* 统一控件高度阶梯（保障同排工具栏 / 副导航栏严格等高） */
+  --ctrl-h-sm: 28px;
+  --ctrl-h-md: 32px;
+  --ctrl-h-lg: 36px;
+
+  /* 12 栏栅格系统与标准容器留白 */
+  --grid-columns: 12;
+  --grid-gutter: 12px;
+  --grid-gutter-sm: 8px;
+  --card-pad: 16px;
+  --card-pad-sm: 12px;
+  --section-gap: 12px;
+
   /* 字体栈 */
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
     "Inter", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;

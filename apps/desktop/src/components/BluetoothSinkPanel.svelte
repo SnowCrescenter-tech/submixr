@@ -583,9 +583,9 @@
       </div>
     {/if}
 
-    <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+    <div class="grid-12-tight mt-3">
       <div
-        class="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
+        class="g-col-6 flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
         style:background="var(--surface-inset)"
       >
         <div class="min-w-0">
@@ -608,7 +608,7 @@
       </div>
 
       <div
-        class="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
+        class="g-col-6 flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
         style:background="var(--surface-inset)"
       >
         <div class="min-w-0">
@@ -709,11 +709,11 @@
           部分设备（如 Nintendo Switch、蓝牙发射器）仅列出 CoD 声明为音箱或耳机的蓝牙设备。手机/电脑通常无需开启此项。修改前将自动备份原始设置，随时可一键还原。
         </p>
 
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div class="grid-12-tight">
           {#each COD_PRESETS as item (item.id)}
             <button
               type="button"
-              class="option-card flex w-full flex-col items-start justify-start"
+              class="option-card g-col-6 flex w-full flex-col items-start justify-start"
               class:option-card-active={selectedCodPreset === item.id}
               disabled={codBusy}
               onclick={() => (selectedCodPreset = item.id)}
