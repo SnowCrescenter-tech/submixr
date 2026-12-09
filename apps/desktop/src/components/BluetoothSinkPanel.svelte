@@ -12,6 +12,7 @@
   } from "../lib/api";
   import SelectMenu, { type SelectOption } from "./SelectMenu.svelte";
   import AlertBanner, { type BannerKind } from "./common/AlertBanner.svelte";
+  import ScrollFadeArea from "./common/ScrollFadeArea.svelte";
   import VolumeMeterRow from "./common/VolumeMeterRow.svelte";
   import { inferDeviceKind } from "./icons/deviceKind";
   import UiIcon from "./icons/UiIcon.svelte";
@@ -354,7 +355,8 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 flex-col gap-3 overflow-y-auto pr-1" data-testid="bt-sink-panel">
+<div class="flex h-full min-h-0 flex-col" data-testid="bt-sink-panel">
+  <ScrollFadeArea contentClass="flex flex-col gap-3">
   {#if notice}
     <AlertBanner
       kind={notice.kind}
@@ -787,4 +789,5 @@
       </div>
     {/if}
   </section>
+  </ScrollFadeArea>
 </div>

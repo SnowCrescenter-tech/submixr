@@ -1,0 +1,101 @@
+<script lang="ts">
+  /**
+   * 通用滚动边缘羽化容器：
+   * - 上方存在已滚出内容时：呈现渐隐高斯模糊过渡层，替代生硬边界裁切
+   * - 下方仍有待滚内容时：呈现平滑底部渐隐提示层，滚到底部自动隐去
+   */
+  import { onMount, type Snippet } from "svelte";
+
+  interface Props {
+    class?: string;
+    contentClass?: string;
+    testId?: string;
+    fadeBg?: string;
+    topBlur?: boolean;
+    children: Snippet;
+  }
+
+  let {
+    class: hostClass = "",
+    contentClass = "",
+    testId,
+    fadeBg = "var(--surface-window)",
+    topBlur = true,
+    children,
+  }: Props = $props();
+
+  let viewportEl: HTMLDivElement | undefined = $state();
+  let canScrollUp = $state(false);
+  let canScrollDown = $state(false);
+  let rafId: number | null = null;
+
+  function measureEdges() {
+    if (!viewportEl) {
+      canScrollUp = false;
+      canScrollDown = false;
+      return;
+    }
+    const { scrollTop, clientHeight, scrollHeight } = viewportEl;
+    const hasOverflow = scrollHeight - clientHeight > 3;
+    canScrollUp = hasOverflow && scrollTop > 2;
+    canScrollDown = hasOverflow && scrollTop + clientHeight < scrollHeight - 2;
+  }
+
+  function scheduleMeasure() {
+    if (rafId !== null) return;
+    rafId = window.requestAnimationFrame(() => {
+      rafId = null;
+      measureEdges();
+    });
+  }
+
+  onMount(() => {
+    measureEdges();
+    const ro = new ResizeObserver(() => scheduleMeasure());
+    const mo = new MutationObserver(() => scheduleMeasure());
+    if (viewportEl) {
+      ro.observe(viewportEl);
+      mo.observe(viewportEl, { childList: true, subtree: true, attributes: false });
+      for (const child of Array.from(viewportEl.children)) {
+        ro.observe(child);
+      }
+    }
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+  });
+</script>
+
+<div
+  class="scroll-fade-host relative flex min-h-0 flex-1 flex-col overflow-hidden {hostClass}"
+  style:--scroll-fade-bg={fadeBg}
+>
+  <div
+    bind:this={viewportEl}
+    class="scroll-fade-viewport min-h-0 flex-1 overflow-y-auto pr-1 {contentClass}"
+    data-testid={testId}
+    onscroll={scheduleMeasure}
+  >
+    {@render children()}
+  </div>
+
+  <!-- 顶部高斯模糊过渡遮罩（上方有已滚出内容时淡入） -->
+  <div
+    class="scroll-fade-top pointer-events-none"
+    class:scroll-fade-top-blur={topBlur}
+    class:is-visible={canScrollUp}
+    aria-hidden="true"
+  ></div>
+
+  <!-- 底部渐隐提示遮罩（下方仍有未滚完内容时淡入） -->
+  <div
+    class="scroll-fade-bottom-edge pointer-events-none"
+    class:is-visible={canScrollDown}
+    aria-hidden="true"
+  ></div>
+</div>
