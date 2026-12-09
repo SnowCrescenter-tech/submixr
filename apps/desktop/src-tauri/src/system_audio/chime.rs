@@ -1,4 +1,4 @@
-//! 音量测试双音调反馈提示音波形生成与异步共享模式播放。
+//! 音量测试柔和立体声琶音提示音（约 1.5 秒）波形生成与 WASAPI 异步流式播放。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -13,45 +13,138 @@ use crate::platform::com::ComGuard;
 use super::endpoints::{device_by_id, enumerator};
 use super::volume::endpoint_volume;
 
-/// 生成柔和的 Windows 风格双音调反馈提示音波形（约 95 ms，带防爆音淡入淡出包络）。
-#[must_use]
-pub fn generate_preview_chime_samples(sample_rate: u32) -> Vec<f32> {
-    let sr = sample_rate.clamp(8_000, 192_000) as usize;
-    let total = (sr * 95) / 1000;
-    let split = (sr * 38) / 1000;
-    let fade_in = (sr * 5).max(1) / 1000;
-    let fade_out = (sr * 18).max(1) / 1000;
+/// 柔和提示音总时长（1.5 秒）。
+pub const PREVIEW_CHIME_DURATION_MS: usize = 1_500;
 
-    let mut out = Vec::with_capacity(total);
-    let mut phase = 0.0f32;
+struct ChimeNote {
+    start_sec: f32,
+    freq_hz: f32,
+    attack_sec: f32,
+    decay_rate: f32,
+    gain: f32,
+    /// 立体声像：`-1.0` 左声道，`0.0` 正中，`+1.0` 右声道。
+    pan: f32,
+}
+
+/// 生成约 1.5 秒柔和温暖的 Dmaj9 立体声玻璃钟琴琶音（零爆音起止包络）。
+///
+/// 返回交错式 `(left, right)` 帧序列，单声道设备取均值混合，多声道设备自然分布至前左/前右声道。
+#[must_use]
+pub fn generate_preview_chime_stereo(sample_rate: u32) -> Vec<[f32; 2]> {
+    let sr = sample_rate.clamp(8_000, 192_000) as usize;
+    let total = (sr * PREVIEW_CHIME_DURATION_MS) / 1000;
+    let sr_f = sr as f32;
+    let total_sec = total as f32 / sr_f;
+    let tail_fade_sec = 0.22f32;
     let two_pi = std::f32::consts::TAU;
 
-    for i in 0..total {
-        let freq = if i < split { 587.33 } else { 880.0 };
-        phase = (phase + two_pi * freq / (sr as f32)) % two_pi;
-        let harmonic = (phase * 2.0).sin() * 0.14;
-        let tone = phase.sin() + harmonic;
+    // 温暖通透的 D 大九和弦上行琶音（D4 -> A4 -> E5 -> F#5），泛音克制且带轻微自然声场宽度
+    const NOTES: [ChimeNote; 4] = [
+        ChimeNote {
+            start_sec: 0.00,
+            freq_hz: 293.66, // D4 温润根音衬底
+            attack_sec: 0.028,
+            decay_rate: 2.35,
+            gain: 0.42,
+            pan: -0.22,
+        },
+        ChimeNote {
+            start_sec: 0.13,
+            freq_hz: 440.00, // A4 纯五度共鸣
+            attack_sec: 0.022,
+            decay_rate: 2.65,
+            gain: 0.34,
+            pan: -0.08,
+        },
+        ChimeNote {
+            start_sec: 0.27,
+            freq_hz: 659.25, // E5 大九度空气感
+            attack_sec: 0.020,
+            decay_rate: 2.85,
+            gain: 0.28,
+            pan: 0.10,
+        },
+        ChimeNote {
+            start_sec: 0.42,
+            freq_hz: 739.99, // F#5 明朗柔和收束
+            attack_sec: 0.024,
+            decay_rate: 2.50,
+            gain: 0.30,
+            pan: 0.24,
+        },
+    ];
 
-        let atk = if i < fade_in {
-            (i as f32) / (fade_in as f32)
+    let mut out = Vec::with_capacity(total);
+    for i in 0..total {
+        let t = i as f32 / sr_f;
+        let mut l = 0.0f32;
+        let mut r = 0.0f32;
+
+        for note in &NOTES {
+            if t < note.start_sec {
+                continue;
+            }
+            let local = t - note.start_sec;
+            // S 曲线平滑起音（消除机械阶跃感）
+            let atk = if local < note.attack_sec {
+                let u = (local / note.attack_sec).clamp(0.0, 1.0);
+                u * u * (3.0 - 2.0 * u)
+            } else {
+                1.0
+            };
+            let env = atk * (-note.decay_rate * local).exp();
+            if env < 1e-5 {
+                continue;
+            }
+
+            // 基频 + 极轻微双声微失谐（丝绸感）+ 柔和二次/三次钟琴泛音
+            let p1 = two_pi * note.freq_hz * local;
+            let p_detune = two_pi * (note.freq_hz * 1.0018) * local;
+            let harmonic2 = (p1 * 2.0).sin() * 0.14 * (-3.8 * local).exp();
+            let harmonic3 = (p1 * 3.0).sin() * 0.035 * (-5.5 * local).exp();
+            let sample = ((p1.sin() * 0.78 + p_detune.sin() * 0.22) + harmonic2 + harmonic3)
+                * env
+                * note.gain;
+
+            // 等功率声像分布
+            let angle = (note.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+            l += sample * angle.cos();
+            r += sample * angle.sin();
+        }
+
+        // 全局末尾 220ms 余弦平滑归零 + 柔和限幅，保证听感圆润不刺耳
+        let tail = if t > total_sec - tail_fade_sec {
+            let u = ((total_sec - t) / tail_fade_sec).clamp(0.0, 1.0);
+            0.5 - 0.5 * (std::f32::consts::PI * u).cos()
         } else {
             1.0
         };
-        let dec = if i >= total.saturating_sub(fade_out) {
-            ((total - 1 - i) as f32) / (fade_out as f32)
-        } else {
-            1.0
-        };
-        let env = atk * dec * (-2.6 * (i as f32) / (total.max(1) as f32)).exp();
-        out.push(tone * env * 0.22);
+        let master = 0.30 * tail;
+        out.push([(l * master).tanh(), (r * master).tanh()]);
+    }
+
+    if let Some(first) = out.first_mut() {
+        *first = [0.0, 0.0];
+    }
+    if let Some(last) = out.last_mut() {
+        *last = [0.0, 0.0];
     }
     out
 }
 
-/// 在后台线程异步向目标输出设备播放约 95 ms 的音量测试反馈音。
+/// 生成单声道混合后的 1.5 秒柔和测试音样本（供测试与单声道设备使用）。
+#[must_use]
+pub fn generate_preview_chime_samples(sample_rate: u32) -> Vec<f32> {
+    generate_preview_chime_stereo(sample_rate)
+        .into_iter()
+        .map(|[l, r]| (l + r) * 0.5)
+        .collect()
+}
+
+/// 在后台线程异步向目标输出设备播放约 1.5 秒的柔和立体声测试反馈音。
 ///
 /// * 静音态或音量极低（< 0.5%）时静默跳过
-/// * 内置 90ms 触发节流并用代次计数器淘汰旧播放线程，绝不卡死 UI
+/// * 内置 120ms 防抖并用代次计数器立即中止旧播放线程，支持连续点击无叠音不卡 UI
 pub fn play_volume_preview_tone(endpoint_id: Option<&str>) -> Result<bool, String> {
     static PREVIEW_GEN: AtomicU64 = AtomicU64::new(0);
     static LAST_TRIGGER: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
@@ -60,7 +153,7 @@ pub fn play_volume_preview_tone(endpoint_id: Option<&str>) -> Result<bool, Strin
     if let Ok(mut g) = lock.lock() {
         let now = Instant::now();
         if let Some(prev) = *g {
-            if now.duration_since(prev) < Duration::from_millis(90) {
+            if now.duration_since(prev) < Duration::from_millis(120) {
                 return Ok(false);
             }
         }
@@ -168,8 +261,8 @@ fn render_tone_to_device(
             return Err(format!("不支持的音频混音格式：tag={format_tag} bits={bits}"));
         };
 
-        // 150ms 共享模式缓冲（单位：100ns）
-        let hns_duration = 1_500_000i64;
+        // 120ms 共享模式流式缓冲（单位：100ns），分块连续写入完整 1.5s 立体声测试音
+        let hns_duration = 1_200_000i64;
         client
             .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, hns_duration, 0, fmt_ptr, None)
             .map_err(|e| format!("IAudioClient::Initialize 失败：{e}"))?;
@@ -177,51 +270,91 @@ fn render_tone_to_device(
         let buffer_frames = client
             .GetBufferSize()
             .map_err(|e| format!("GetBufferSize 失败：{e}"))? as usize;
+        if buffer_frames == 0 {
+            return Ok(());
+        }
         let render: IAudioRenderClient = client
             .GetService()
             .map_err(|e| format!("GetService(IAudioRenderClient) 失败：{e}"))?;
 
-        let samples = generate_preview_chime_samples(sample_rate);
-        let write_frames = samples.len().min(buffer_frames);
-        if write_frames == 0 {
-            return Ok(());
-        }
+        let stereo_frames = generate_preview_chime_stereo(sample_rate);
+        let mut cursor = 0usize;
+        let mut started = false;
 
-        let buf_ptr = render
-            .GetBuffer(write_frames as u32)
-            .map_err(|e| format!("GetBuffer 失败：{e}"))?;
-
-        if is_float {
-            let slice =
-                std::slice::from_raw_parts_mut(buf_ptr.cast::<f32>(), write_frames * channels);
-            for (i, &s) in samples[..write_frames].iter().enumerate() {
-                for ch in 0..channels {
-                    slice[i * channels + ch] = s;
+        let write_chunk = |frames: &[[f32; 2]]| -> Result<(), String> {
+            let n = frames.len();
+            if n == 0 {
+                return Ok(());
+            }
+            let buf_ptr = render
+                .GetBuffer(n as u32)
+                .map_err(|e| format!("GetBuffer 失败：{e}"))?;
+            if is_float {
+                let slice = std::slice::from_raw_parts_mut(buf_ptr.cast::<f32>(), n * channels);
+                for (i, &[l, r]) in frames.iter().enumerate() {
+                    let base = i * channels;
+                    if channels == 1 {
+                        slice[base] = (l + r) * 0.5;
+                    } else {
+                        slice[base] = l;
+                        slice[base + 1] = r;
+                        for ch in 2..channels {
+                            slice[base + ch] = 0.0;
+                        }
+                    }
+                }
+            } else {
+                let slice = std::slice::from_raw_parts_mut(buf_ptr.cast::<i16>(), n * channels);
+                for (i, &[l, r]) in frames.iter().enumerate() {
+                    let base = i * channels;
+                    if channels == 1 {
+                        let mono = ((l + r) * 0.5).clamp(-1.0, 1.0);
+                        slice[base] = (mono * 32767.0) as i16;
+                    } else {
+                        slice[base] = (l.clamp(-1.0, 1.0) * 32767.0) as i16;
+                        slice[base + 1] = (r.clamp(-1.0, 1.0) * 32767.0) as i16;
+                        for ch in 2..channels {
+                            slice[base + ch] = 0;
+                        }
+                    }
                 }
             }
-        } else {
-            let slice =
-                std::slice::from_raw_parts_mut(buf_ptr.cast::<i16>(), write_frames * channels);
-            for (i, &s) in samples[..write_frames].iter().enumerate() {
-                let pcm = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
-                for ch in 0..channels {
-                    slice[i * channels + ch] = pcm;
-                }
-            }
-        }
+            render
+                .ReleaseBuffer(n as u32, 0)
+                .map_err(|e| format!("ReleaseBuffer 失败：{e}"))
+        };
 
-        render
-            .ReleaseBuffer(write_frames as u32, 0)
-            .map_err(|e| format!("ReleaseBuffer 失败：{e}"))?;
-        client
-            .Start()
-            .map_err(|e| format!("IAudioClient::Start 失败：{e}"))?;
-
-        for _ in 0..16 {
+        while cursor < stereo_frames.len() {
             if gen_counter.load(Ordering::Relaxed) != my_gen {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(8));
+            let padding = client.GetCurrentPadding().unwrap_or(0) as usize;
+            let avail = buffer_frames.saturating_sub(padding);
+            if avail > 0 {
+                let n = avail.min(stereo_frames.len() - cursor);
+                write_chunk(&stereo_frames[cursor..cursor + n])?;
+                cursor += n;
+                if !started {
+                    client
+                        .Start()
+                        .map_err(|e| format!("IAudioClient::Start 失败：{e}"))?;
+                    started = true;
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        }
+
+        // 等待剩余尾部柔和余韵完全播完（若期间被新测试音打断则立即停止）
+        let drain_deadline = Instant::now() + Duration::from_millis(320);
+        while started && Instant::now() < drain_deadline {
+            if gen_counter.load(Ordering::Relaxed) != my_gen {
+                break;
+            }
+            if client.GetCurrentPadding().unwrap_or(0) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(12));
         }
         let _ = client.Stop();
     }

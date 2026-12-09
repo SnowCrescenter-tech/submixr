@@ -52,6 +52,9 @@ pub struct WirelessBatteryDto {
     pub full: bool,
     pub asleep: bool,
     pub vid: u16,
+    /// 该台外设最近一次成功读取电量的时间戳（Epoch 毫秒）。
+    #[serde(default)]
+    pub updated_at_epoch_ms: u64,
     #[serde(default)]
     pub batteries: Vec<BatteryComponentDto>,
 }
@@ -141,12 +144,15 @@ impl WirelessBatteryManager {
         }
 
         let started = Instant::now();
-        let polled = poll_native_batteries();
+        let mut polled = poll_native_batteries();
         let elapsed_ms = started.elapsed().as_millis();
         let now_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
+        for item in &mut polled {
+            item.updated_at_epoch_ms = now_epoch;
+        }
 
         debug_log::debug(
             "battery",
@@ -364,6 +370,7 @@ mod tests {
             full: false,
             asleep: false,
             vid: 0,
+            updated_at_epoch_ms: 0,
             batteries: Vec::new(),
         }
     }

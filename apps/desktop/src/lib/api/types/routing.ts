@@ -125,6 +125,7 @@ export interface WirelessBatteryInfo {
   full: boolean;
   asleep: boolean;
   vid: number;
+  updated_at_epoch_ms?: number;
   batteries: BatteryComponent[];
 }
 
