@@ -43,6 +43,7 @@ mod tray;
 mod ui_audit;
 mod virtual_audio;
 mod window;
+mod wireless_battery;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();

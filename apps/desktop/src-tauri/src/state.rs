@@ -22,6 +22,7 @@ use crate::runtime_util::lock_unpoison;
 use crate::session::SessionHandle;
 use crate::virtual_audio;
 use crate::window::WindowManager;
+use crate::wireless_battery;
 
 /// 首次配置流程的步骤（PRD §10.1「首次配置耗时 <= 60 秒」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -181,6 +182,8 @@ pub struct AppState {
     pub virt_audio: Mutex<Option<virtual_audio::VirtualAudioSubsystem>>,
     /// 蓝牙音频接收子系统（Windows 原生 A2DP Sink + 可选 CoD 伪装）。
     pub bt_sink: Arc<bluetooth_sink::BluetoothSinkManager>,
+    /// 无线外设电量监测（低频缓存 + 惰性按需采样，避免干扰高回报率外设）。
+    pub wireless_battery: Arc<wireless_battery::WirelessBatteryManager>,
     /// 兼容数据面与虚拟麦克风链路宿主。
     pub audio_engine: Arc<audio_engine::AudioEngine>,
     /// N×M 多线缆矩阵混音数据面。

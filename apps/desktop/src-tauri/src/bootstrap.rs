@@ -21,7 +21,7 @@ use crate::state::{AppState, DspSettings, Onboarding};
 use crate::{
     app_icon, app_routing, app_settings, audio_engine, bluetooth_sink, cli_auto, debug_log,
     hotkeys, ipc, matrix_engine, mirror_engine, router::Router, rule_runtime, session, storage,
-    system_audio, system_startup, theme, tray, ui_audit, window,
+    system_audio, system_startup, theme, tray, ui_audit, window, wireless_battery,
 };
 
 struct LaunchOptions {
@@ -138,6 +138,7 @@ pub fn run(args: Vec<String>) {
         dsp: Mutex::new(initial_dsp),
         virt_audio: Mutex::new(None),
         bt_sink: Arc::new(bluetooth_sink::BluetoothSinkManager::new()),
+        wireless_battery: Arc::new(wireless_battery::WirelessBatteryManager::new()),
         audio_engine: Arc::new(audio_engine::AudioEngine::new()),
         matrix_engine: Arc::new(matrix_engine::MatrixEngine::new(initial_buffer_ms)),
         mirror_engine: Arc::new(mirror_engine::MirrorEngine::new(initial_buffer_ms)),
@@ -533,6 +534,7 @@ fn handle_run_event(app: &tauri::AppHandle, event: RunEvent) {
         RunEvent::ExitRequested { .. } => {}
         RunEvent::Exit => {
             let st = Arc::clone(&app.state::<Arc<AppState>>());
+            st.wireless_battery.shutdown();
             st.bt_sink.shutdown();
             st.mirror_engine.stop();
             if let Ok(g) = st.virt_audio.lock() {
