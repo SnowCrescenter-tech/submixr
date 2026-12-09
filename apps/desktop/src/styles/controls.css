@@ -279,14 +279,15 @@
   background: var(--color-danger-fill-hover);
 }
 
-/* 次按钮（无多余边框，仅靠内凹槽明度区分层级） */
+/* 次按钮（微浮凸奢石瓷片感，嵌套于凹槽内也能呈现清晰层次） */
 .btn-secondary {
-  background: var(--surface-inset);
+  background: var(--surface-control);
   color: var(--text-secondary);
   border-color: transparent;
+  box-shadow: var(--shadow-control);
 }
 .btn-secondary:hover:not(:disabled) {
-  background: var(--surface-inset-hover);
+  background: var(--surface-control-hover);
   color: var(--text-primary);
   border-color: transparent;
 }
@@ -457,7 +458,8 @@
   padding: 0 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  background: var(--surface-inset);
+  background: var(--surface-control);
+  box-shadow: var(--shadow-control);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--text-xs);
@@ -467,10 +469,11 @@
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-apple),
     border-color var(--dur-fast) var(--ease-apple),
+    box-shadow var(--dur-fast) var(--ease-apple),
     transform var(--dur-instant) ease-out;
 }
 .sel-trigger:hover:not(:disabled) {
-  background: var(--surface-inset-hover);
+  background: var(--surface-control-hover);
   border-color: transparent;
 }
 .sel-trigger:active:not(:disabled) {
@@ -550,6 +553,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--surface-inset);
+  box-shadow: var(--shadow-inset-well);
   box-sizing: border-box;
 }
 
@@ -639,12 +643,15 @@
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--surface-inset);
+  box-shadow: var(--shadow-inset-well);
   transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple);
+    border-color var(--dur-fast) var(--ease-apple),
+    box-shadow var(--dur-fast) var(--ease-apple);
 }
 .target-row-selected {
   border-color: var(--selected-border);
   background: var(--selected-surface);
+  box-shadow: none;
 }
 
 .inpx {
@@ -655,6 +662,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: var(--surface-inset);
+  box-shadow: var(--shadow-inset-well);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--text-xs);
@@ -664,7 +672,8 @@
   -webkit-user-select: text;
   box-sizing: border-box;
   transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple);
+    border-color var(--dur-fast) var(--ease-apple),
+    box-shadow var(--dur-fast) var(--ease-apple);
 }
 
 /* 标准带图标搜索输入容器（彻底防止图标与输入文字重叠，与工具栏严格 32px 等高） */
@@ -785,13 +794,35 @@
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
   transition: background-color var(--dur-theme) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple);
+    border-color var(--dur-fast) var(--ease-apple),
+    box-shadow var(--dur-fast) var(--ease-apple);
+}
+
+/* 奢石无边框凹面子容器：通过微色阶 + 内投影形成优雅铣切凹槽，兼容所有旧版 style:background="var(--surface-inset)" 区块 */
+.surface-well,
+.card [style*="var(--surface-inset)"],
+.device-capsule [style*="var(--surface-inset)"] {
+  box-shadow: var(--shadow-inset-well);
+}
+
+.surface-well {
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+}
+
+/* 凹面内部再次嵌套微浮凸卡片（多重嵌套微色阶过渡，彻底消除灰套灰） */
+.surface-well .inpx,
+.card [style*="var(--surface-inset)"] .inpx {
+  background: var(--surface-control);
+  box-shadow: var(--shadow-control);
 }
 
 .mute-active {
   background: var(--color-danger-soft);
   border-color: var(--border-danger);
   color: var(--color-danger-text);
+  box-shadow: none;
 }
 
 .option-card {
@@ -799,6 +830,7 @@
   border: 1.5px solid transparent;
   border-radius: var(--radius-md);
   background: var(--surface-inset);
+  box-shadow: var(--shadow-inset-well);
   text-align: left;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-apple),
