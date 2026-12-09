@@ -112,11 +112,12 @@ impl WindowManager {
         false
     }
 
-    /// 规范化工作区页签标识（仅允许 `"apps"` | `"bluetooth"` | `"settings"`）。
+    /// 规范化工作区页签标识（仅允许 `"apps"` | `"devices"` | `"bluetooth"` | `"settings"`）。
     pub fn normalize_workspace_tab(tab: &str) -> &'static str {
         match tab {
             "settings" => "settings",
             "bluetooth" => "bluetooth",
+            "devices" => "devices",
             _ => "apps",
         }
     }
@@ -127,7 +128,7 @@ impl WindowManager {
         *lock_unpoison(&self.pending_workspace_tab) = safe.to_string();
     }
 
-    /// 读取当前待展示的工作区页签（`"apps"` | `"bluetooth"` | `"settings"`）。
+    /// 读取当前待展示的工作区页签（`"apps"` | `"devices"` | `"bluetooth"` | `"settings"`）。
     pub fn workspace_tab(&self) -> String {
         lock_unpoison(&self.pending_workspace_tab).clone()
     }

@@ -41,6 +41,8 @@ impl LaunchOptions {
     fn parse(args: &[String]) -> Self {
         let open_on_launch = if args.iter().any(|a| a == "--open-settings") {
             Some("settings")
+        } else if args.iter().any(|a| a == "--open-devices") {
+            Some("devices")
         } else if args.iter().any(|a| a == "--open-bluetooth") {
             Some("bluetooth")
         } else if args.iter().any(|a| a == "--open-apps") {
@@ -596,6 +598,7 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         settings_ops::set_apps_view_mode,
         settings_ops::set_engine_settings,
         settings_ops::set_experimental_bt_sink,
+        settings_ops::set_experimental_audio_devices,
         settings_ops::get_matrix_status,
         settings_ops::get_startup_status,
         settings_ops::set_startup_config,
@@ -649,6 +652,10 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         cmd_sysaudio::set_endpoint_mute,
         cmd_sysaudio::get_endpoint_mute,
         cmd_sysaudio::probe_system_audio,
+        cmd_sysaudio::list_managed_audio_devices,
+        cmd_sysaudio::set_device_default_role,
+        cmd_sysaudio::set_audio_device_enabled,
+        cmd_sysaudio::open_windows_sound_panel,
         legacy_routing::get_audio_engine_status,
         legacy_routing::set_audio_targets,
         legacy_routing::restart_audio_engine,

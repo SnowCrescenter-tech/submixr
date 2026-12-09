@@ -89,6 +89,27 @@ impl PolicyConfig {
             Err(format!("SetDefaultEndpoint 失败：HRESULT 0x{hr:08X}"))
         }
     }
+
+    /// `SetEndpointVisibility(deviceId, visible)`：`true` 启用，`false` 禁用。
+    pub(super) fn set_endpoint_visibility(
+        &self,
+        device_id: &str,
+        visible: bool,
+    ) -> Result<(), String> {
+        let wide = to_wide(device_id);
+        let hr = unsafe {
+            (self.vtbl().set_endpoint_visibility)(
+                self.ptr,
+                PCWSTR(wide.as_ptr()),
+                i32::from(visible),
+            )
+        };
+        if hr >= 0 {
+            Ok(())
+        } else {
+            Err(format!("SetEndpointVisibility 失败：HRESULT 0x{hr:08X}"))
+        }
+    }
 }
 
 impl Drop for PolicyConfig {

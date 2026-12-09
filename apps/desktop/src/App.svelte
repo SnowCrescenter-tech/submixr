@@ -15,11 +15,12 @@
   import WorkspaceWindow from "./components/WorkspaceWindow.svelte";
 
   type ViewMode = "popover" | "workspace" | "installer";
-  type WorkspaceTab = "apps" | "bluetooth" | "settings";
+  type WorkspaceTab = "apps" | "devices" | "bluetooth" | "settings";
 
   function normalizeWorkspaceTab(raw: string | null | undefined): WorkspaceTab {
     if (raw === "settings") return "settings";
     if (raw === "bluetooth") return "bluetooth";
+    if (raw === "devices") return "devices";
     return "apps";
   }
 

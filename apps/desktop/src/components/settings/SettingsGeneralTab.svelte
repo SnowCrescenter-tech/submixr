@@ -339,6 +339,27 @@
       expBusy = false;
     }
   }
+
+  async function handleToggleExperimentalAudioDevices() {
+    if (expBusy) return;
+    expBusy = true;
+    onClearNotice();
+    const nextEnabled = !settings.experimental_audio_devices;
+    try {
+      const updated = await api.setExperimentalAudioDevices(nextEnabled);
+      onSettingsUpdated(updated);
+      onNotify(
+        "ok",
+        updated.experimental_audio_devices
+          ? "已开启实验性「音频设备管理」功能，可在窗口顶部标签与托盘菜单访问"
+          : "已关闭实验性「音频设备管理」功能",
+      );
+    } catch (e) {
+      onNotify("danger", String(e));
+    } finally {
+      expBusy = false;
+    }
+  }
 </script>
 
 <div class="flex flex-col gap-3" data-testid="settings-general-view">
@@ -692,6 +713,30 @@
         disabled={expBusy}
         data-testid="switch-experimental-bt-sink"
         onclick={handleToggleExperimentalBtSink}
+      ></button>
+    </div>
+
+    <div
+      class="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
+      style:background="var(--surface-inset)"
+    >
+      <div class="min-w-0">
+        <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
+          音频设备管理与无线电量监测
+        </div>
+        <div class="mt-0.5 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
+          开启后在顶部导航与托盘菜单显示「设备管理」入口，轻量化管理播放/录音设备默认角色、一键启停、实时电平与蓝牙/无线外设电量（低频按需采集，未开启不占用外设通信）。
+        </div>
+      </div>
+      <button
+        type="button"
+        class="swx swx-lg swx-glow shrink-0"
+        role="switch"
+        aria-checked={settings.experimental_audio_devices}
+        aria-label="开启实验性音频设备管理"
+        disabled={expBusy}
+        data-testid="switch-experimental-audio-devices"
+        onclick={handleToggleExperimentalAudioDevices}
       ></button>
     </div>
   </section>

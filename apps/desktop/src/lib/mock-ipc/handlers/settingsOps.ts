@@ -44,6 +44,10 @@ export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown
       }
       return { ...mockStore.settings };
     }
+    case "set_experimental_audio_devices": {
+      mockStore.settings.experimental_audio_devices = Boolean(args?.enabled);
+      return { ...mockStore.settings };
+    }
     case "get_window_frame_info":
     case "sync_window_backdrop":
       return { ...mockStore.frameInfo };

@@ -147,6 +147,9 @@ pub struct AppSettings {
     /// 实验性功能：是否在界面与托盘菜单中开放“蓝牙接收（A2DP Sink）”入口。
     #[serde(default)]
     pub experimental_bt_sink: bool,
+    /// 实验性功能：是否在界面与托盘菜单中开放“音频设备管理”入口。
+    #[serde(default)]
+    pub experimental_audio_devices: bool,
     /// 是否默认开启蓝牙音频接收（A2DP Sink）。
     #[serde(default)]
     pub bt_sink_enabled: bool,
@@ -197,6 +200,7 @@ impl Default for AppSettings {
             debug_log_level: default_debug_log_level(),
             blacklisted_apps: Vec::new(),
             experimental_bt_sink: false,
+            experimental_audio_devices: false,
             bt_sink_enabled: false,
             bt_sink_auto_discover: default_bt_auto_discover(),
             bt_sink_auto_reconnect: default_bt_auto_reconnect(),
@@ -450,6 +454,7 @@ mod tests {
         parsed.sanitize();
         assert!(parsed.onboarding_completed);
         assert!(!parsed.experimental_bt_sink);
+        assert!(!parsed.experimental_audio_devices);
         assert!(!parsed.bt_sink_enabled);
         assert!(parsed.bt_sink_auto_discover);
         assert!(parsed.bt_sink_auto_reconnect);
@@ -467,6 +472,22 @@ mod tests {
         save_settings_to(&path, &s).expect("写盘应成功");
         let loaded = load_settings_from(&path);
         assert!(loaded.experimental_bt_sink);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn roundtrip_preserves_experimental_audio_devices_flag() {
+        let dir =
+            std::env::temp_dir().join(format!("submixr-exp-devices-{}", std::process::id()));
+        let path = dir.join("app_settings.json");
+        let mut s = AppSettings::default();
+        assert!(!s.experimental_audio_devices);
+        s.experimental_audio_devices = true;
+
+        save_settings_to(&path, &s).expect("写盘应成功");
+        let loaded = load_settings_from(&path);
+        assert!(loaded.experimental_audio_devices);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

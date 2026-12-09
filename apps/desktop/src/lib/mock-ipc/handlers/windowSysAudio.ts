@@ -1,8 +1,15 @@
 /**
  * Mock IPC：窗口调度、60Hz 二进制电平采样与系统音频控制处理器。
  */
-import type { EndpointItem } from "../../api/types";
-import { buildMockInputs, MOCK_PHYS_DEVICES } from "../fixtures/devices";
+import type {
+  AudioDefaultRole,
+  AudioDeviceFlow,
+  EndpointItem,
+  ManagedAudioDevice,
+  ManagedAudioDevicesResponse,
+  WirelessBatteryInfo,
+} from "../../api/types";
+import { buildMockInputs, MOCK_PHYS_DEVICES, PHYS_C_ID } from "../fixtures/devices";
 import { mockStore, UNHANDLED } from "../state";
 
 export function handleWindowAndSysAudioMock(
@@ -45,7 +52,7 @@ export function handleWindowAndSysAudioMock(
       return undefined;
     case "open_workspace":
       mockStore.workspaceTab =
-        (args?.tab as "apps" | "bluetooth" | "settings") ?? "apps";
+        (args?.tab as "apps" | "devices" | "bluetooth" | "settings") ?? "apps";
       return true;
     case "get_workspace_tab":
       return mockStore.workspaceTab;
@@ -109,6 +116,110 @@ export function handleWindowAndSysAudioMock(
       return mockStore.sysAudio;
     case "play_volume_preview_tone":
       return true;
+    case "list_managed_audio_devices": {
+      const flow: AudioDeviceFlow = args?.flow === "capture" ? "capture" : "render";
+      const includeInactive = Boolean(args?.includeInactive);
+      const mockHeadsetBattery: WirelessBatteryInfo = {
+        key: "bt:wh-1000xm5",
+        name: "WH-1000XM5",
+        via: "Bluetooth",
+        kind: "headset",
+        percent: 82,
+        detail: "",
+        level_text: "",
+        charging: false,
+        full: false,
+        asleep: false,
+        vid: 0x054c,
+        batteries: [],
+      };
+      const otherBatteries: WirelessBatteryInfo[] = [
+        {
+          key: "hid:gpx-superlight",
+          name: "Logitech G Pro X Superlight",
+          via: "2.4GHz HID",
+          kind: "mouse",
+          percent: 68,
+          detail: "",
+          level_text: "",
+          charging: false,
+          full: false,
+          asleep: false,
+          vid: 0x046d,
+          batteries: [],
+        },
+      ];
+      const baseList =
+        flow === "capture"
+          ? buildMockInputs(mockStore.defaultInId).map((d) => ({
+              endpoint_id: d.endpoint_id,
+              friendly_name: d.friendly_name,
+              format: "48kHz / 24bit",
+              container_id: d.container_id,
+            }))
+          : MOCK_PHYS_DEVICES.map((d) => ({
+              endpoint_id: d.endpoint_id,
+              friendly_name: d.friendly_name,
+              format: "48kHz / 32bit",
+              container_id: d.container_id,
+            }));
+
+      const devices: ManagedAudioDevice[] = baseList
+        .map((d) => {
+          const st = mockStore.endpointStates.get(d.endpoint_id) ?? "active";
+          return {
+            endpoint_id: d.endpoint_id,
+            flow,
+            friendly_name: d.friendly_name,
+            device_desc: d.friendly_name,
+            container_id: d.container_id,
+            state: st,
+            format: st === "active" ? d.format : "",
+            volume: mockStore.endpointVols.get(d.endpoint_id) ?? 0.78,
+            muted: mockStore.endpointMutes.get(d.endpoint_id) ?? false,
+            is_default:
+              flow === "capture"
+                ? d.endpoint_id === mockStore.defaultInId
+                : d.endpoint_id === mockStore.defaultOutId,
+            is_default_comm:
+              flow === "capture"
+                ? d.endpoint_id === mockStore.defaultInCommId
+                : d.endpoint_id === mockStore.defaultOutCommId,
+            battery: flow === "render" && d.endpoint_id === PHYS_C_ID ? mockHeadsetBattery : null,
+          };
+        })
+        .filter((d) => includeInactive || d.state === "active");
+
+      return {
+        flow,
+        devices,
+        other_batteries: flow === "capture" ? [mockHeadsetBattery, ...otherBatteries] : otherBatteries,
+        battery_updated_at_ms: Date.now(),
+        policy_config_available: true,
+      } satisfies ManagedAudioDevicesResponse;
+    }
+    case "set_device_default_role": {
+      const id = String(args?.endpointId ?? "");
+      const flow: AudioDeviceFlow = args?.flow === "capture" ? "capture" : "render";
+      const role = String(args?.role ?? "all") as AudioDefaultRole;
+      if (flow === "capture") {
+        if (role === "default" || role === "all") mockStore.defaultInId = id;
+        if (role === "communications" || role === "all") mockStore.defaultInCommId = id;
+      } else {
+        if (role === "default" || role === "all") mockStore.defaultOutId = id;
+        if (role === "communications" || role === "all") mockStore.defaultOutCommId = id;
+      }
+      return id;
+    }
+    case "set_audio_device_enabled": {
+      const id = String(args?.endpointId ?? "");
+      const enabled = Boolean(args?.enabled);
+      const next = enabled ? "active" : "disabled";
+      mockStore.endpointStates.set(id, next);
+      return next;
+    }
+    case "open_windows_sound_panel":
+      return undefined;
     default:
       return UNHANDLED;
   }

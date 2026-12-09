@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::ipc::TelemetryStats;
 use crate::state::{DspSettings, OnboardingStep};
+use crate::wireless_battery::WirelessBatteryDto;
 
 /// DSP 设置的前端镜像（serde）。
 #[derive(Debug, Clone, Serialize)]
@@ -161,6 +162,35 @@ pub struct PhysicalDeviceDto {
     pub format: String,
     pub container_id: String,
     pub is_default: bool,
+}
+
+/// 实验性“音频设备管理”页面单台设备完整快照。
+#[derive(Debug, Clone, Serialize)]
+pub struct ManagedAudioDeviceDto {
+    pub endpoint_id: String,
+    /// `"render"` | `"capture"`
+    pub flow: String,
+    pub friendly_name: String,
+    pub device_desc: String,
+    pub container_id: String,
+    /// `"active"` | `"disabled"` | `"unplugged"`
+    pub state: String,
+    pub format: String,
+    pub volume: f32,
+    pub muted: bool,
+    pub is_default: bool,
+    pub is_default_comm: bool,
+    pub battery: Option<WirelessBatteryDto>,
+}
+
+/// 实验性“音频设备管理”页面枚举响应（含音频端点与未匹配到的其余无线外设电量）。
+#[derive(Debug, Clone, Serialize)]
+pub struct ManagedAudioDevicesResponse {
+    pub flow: String,
+    pub devices: Vec<ManagedAudioDeviceDto>,
+    pub other_batteries: Vec<WirelessBatteryDto>,
+    pub battery_updated_at_ms: u64,
+    pub policy_config_available: bool,
 }
 
 /// 一个分路的增益。

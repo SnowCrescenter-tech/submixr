@@ -52,6 +52,37 @@ pub async fn set_experimental_bt_sink(
     Ok(snapshot)
 }
 
+/// 开关“音频设备管理（实验性功能）”入口；关闭时同步隐藏顶栏与托盘菜单入口。
+#[tauri::command]
+pub async fn set_experimental_audio_devices(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<app_settings::AppSettings, String> {
+    let st = Arc::clone(&state);
+    let snapshot =
+        tauri::async_runtime::spawn_blocking(move || -> Result<app_settings::AppSettings, String> {
+            let mut cfg = lock_unpoison(&st.settings);
+            cfg.experimental_audio_devices = enabled;
+            cfg.sanitize();
+            app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+            Ok(cfg.clone())
+        })
+        .await
+        .map_err(|e| format!("更新实验性音频设备管理开关失败：{e}"))??;
+
+    debug_log::info(
+        "settings",
+        format!(
+            "实验性功能「音频设备管理」已{}",
+            if enabled { "开启" } else { "关闭" }
+        ),
+    );
+    sync_tray_menu(&app);
+    let _ = app.emit("settings-updated", ());
+    Ok(snapshot)
+}
+
 /// 读取当前编译期嵌入的应用版本号（来自 `Cargo.toml`）。
 #[tauri::command]
 pub fn get_app_version() -> String {

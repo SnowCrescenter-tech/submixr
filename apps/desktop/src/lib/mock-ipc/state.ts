@@ -37,7 +37,17 @@ interface MockWindowHooks {
 
 export const mockStore = {
   defaultOutId: PHYS_A_ID,
+  defaultOutCommId: PHYS_B_ID,
   defaultInId: "{0.0.1.00000000}.{mic-usb}",
+  defaultInCommId: "{0.0.1.00000000}.{mic-usb}",
+  endpointStates: new Map<string, "active" | "disabled" | "unplugged">([
+    [PHYS_A_ID, "active"],
+    [PHYS_B_ID, "active"],
+    [PHYS_C_ID, "active"],
+    [PHYS_D_ID, "disabled"],
+    ["{0.0.1.00000000}.{mic-usb}", "active"],
+    ["{0.0.1.00000000}.{mic-array}", "active"],
+  ]),
   endpointVols: new Map<string, number>([
     [PHYS_A_ID, 0.78],
     [PHYS_B_ID, 0.85],
@@ -49,7 +59,7 @@ export const mockStore = {
   endpointMutes: new Map<string, boolean>(),
   apps: buildInitialApps() as InternalApp[],
   emptyOverride: false,
-  workspaceTab: "apps" as "apps" | "bluetooth" | "settings",
+  workspaceTab: "apps" as "apps" | "devices" | "bluetooth" | "settings",
   mockUdeMissingScenario: false,
   mockInstallerMode: "install" as "install" | "uninstall",
   mockUsbBootState: "ok" as "ok" | "usb_boot" | "unknown",
@@ -88,6 +98,7 @@ export const mockStore = {
     debug_log_level: "info",
     blacklisted_apps: [],
     experimental_bt_sink: false,
+    experimental_audio_devices: false,
     bt_sink_enabled: false,
     bt_sink_auto_discover: true,
     bt_sink_auto_reconnect: true,
@@ -406,4 +417,5 @@ export function initMockBrowserEnvironment() {
   if (th === "light" || th === "dark") mockStore.mockThemeParam = th;
   if (sp.get("elevated") === "1") mockStore.startup.is_elevated = true;
   if (sp.get("experimentalBt") === "1") mockStore.settings.experimental_bt_sink = true;
+  if (sp.get("experimentalDevices") === "1") mockStore.settings.experimental_audio_devices = true;
 }

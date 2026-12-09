@@ -46,7 +46,15 @@
     | "bluetooth"
     | "headphones"
     | "radio"
-    | "external-link";
+    | "external-link"
+    | "speaker-wave"
+    | "phone"
+    | "power"
+    | "zap"
+    | "play"
+    | "mouse"
+    | "keyboard"
+    | "gamepad";
 
   interface Props {
     name: UiIconName;
@@ -209,5 +217,30 @@
     <path d="M18 13v5.5a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2H11" stroke="currentColor" stroke-width="1.8" />
     <polyline points="15 3.5 20.5 3.5 20.5 9" stroke="currentColor" stroke-width="1.8" />
     <line x1="10" y1="14" x2="20.2" y2="3.8" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "speaker-wave"}
+    <rect x="4" y="3" width="16" height="18" rx="3.2" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1.8" />
+    <circle cx="12" cy="7.5" r="1.2" fill="currentColor" />
+    <circle cx="12" cy="14.5" r="3.2" stroke="currentColor" stroke-width="1.8" />
+    <circle cx="12" cy="14.5" r="0.9" fill="currentColor" />
+  {:else if name === "phone"}
+    <path d="M21 16.5v2.6a1.8 1.8 0 0 1-2 1.8 17.5 17.5 0 0 1-7.6-2.7 17.2 17.2 0 0 1-5.3-5.3A17.5 17.5 0 0 1 3.4 5.2a1.8 1.8 0 0 1 1.8-2h2.6a1.8 1.8 0 0 1 1.8 1.5c.1.9.3 1.7.6 2.5a1.8 1.8 0 0 1-.4 1.9l-1.1 1.1a14 14 0 0 0 5.3 5.3l1.1-1.1a1.8 1.8 0 0 1 1.9-.4c.8.3 1.6.5 2.5.6a1.8 1.8 0 0 1 1.5 1.9Z" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "power"}
+    <path d="M12 2.8v8.4" stroke="currentColor" stroke-width="2" />
+    <path d="M17.4 6.2a8 8 0 1 1-10.8 0" stroke="currentColor" stroke-width="1.9" />
+  {:else if name === "zap"}
+    <polygon points="13 2.5 4.8 13.5 11.4 13.5 10.6 21.5 19.2 10.5 12.6 10.5 13 2.5" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.7" />
+  {:else if name === "play"}
+    <polygon points="7 4.8 19.5 12 7 19.2 7 4.8" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "mouse"}
+    <rect x="6.5" y="3" width="11" height="18" rx="5.5" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1.8" />
+    <line x1="12" y1="7" x2="12" y2="10.5" stroke="currentColor" stroke-width="2" />
+  {:else if name === "keyboard"}
+    <rect x="2.5" y="6" width="19" height="12" rx="2.4" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1.8" />
+    <path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7.5 14h9" stroke="currentColor" stroke-width="2" />
+  {:else if name === "gamepad"}
+    <path d="M6.2 8.5h11.6a3.5 3.5 0 0 1 3.4 2.7l.7 3.2a2.6 2.6 0 0 1-4.3 2.5l-1.9-1.7H8.3l-1.9 1.7a2.6 2.6 0 0 1-4.3-2.5l.7-3.2a3.5 3.5 0 0 1 3.4-2.7Z" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1.8" />
+    <path d="M7.5 11.2v2.6M6.2 12.5h2.6" stroke="currentColor" stroke-width="1.7" />
+    <circle cx="15.8" cy="11.7" r="0.9" fill="currentColor" />
+    <circle cx="17.6" cy="13.2" r="0.9" fill="currentColor" />
   {/if}
 </svg>
