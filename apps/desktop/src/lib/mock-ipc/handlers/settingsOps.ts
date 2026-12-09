@@ -8,13 +8,14 @@ import type {
   MatrixStatus,
   VirtualAudioStatus,
 } from "../../api/types";
+import desktopPkg from "../../../../package.json";
 import { MOCK_PHYS_DEVICES, PHYS_A_ID, PHYS_B_ID, PHYS_C_ID } from "../fixtures/devices";
 import { mockStore, UNHANDLED } from "../state";
 
 export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown>): unknown {
   switch (cmd) {
     case "get_app_version":
-      return "0.3.0";
+      return desktopPkg.version;
     case "get_app_settings":
       return { ...mockStore.settings };
     case "set_apps_view_mode":

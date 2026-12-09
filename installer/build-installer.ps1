@@ -21,6 +21,9 @@
 param(
     [switch]$SkipBuild,
     [switch]$SkipFrontend,
+    [switch]$NoBump,
+    [ValidateSet('patch', 'minor', 'major')]
+    [string]$Bump = 'patch',
     [string]$NSISPath = '',
     [string]$Version = ''
 )
@@ -60,6 +63,26 @@ function Get-JsonTopVersion {
 }
 
 Write-Step '读取并校验版本清单（单一真源：根 Cargo.toml）'
+$BumpScript = Join-Path $RepoRoot 'scripts\bump-version.ps1'
+if (-not $SkipBuild -and -not $NoBump) {
+    if (-not (Test-Path -LiteralPath $BumpScript)) {
+        Write-Fail "找不到版本递增脚本：$BumpScript"
+        exit 1
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Version)) {
+        $desiredVer = $Version.Trim()
+        Write-Step "同步指定目标版本号：$desiredVer"
+        & pwsh -NoProfile -File $BumpScript -Version $desiredVer
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } else {
+        Write-Step "重新编译自动递增版本号（策略：$Bump）"
+        & pwsh -NoProfile -File $BumpScript -Bump $Bump
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+} elseif ($NoBump) {
+    Write-Warn2 '已指定 -NoBump：本次构建保持当前版本号不变'
+}
+
 $RootCargoVer = Get-TomlSectionVersion -Path (Join-Path $RepoRoot 'Cargo.toml') -SectionName 'workspace.package'
 $DesktopCargoVer = Get-TomlSectionVersion -Path (Join-Path $SrcTauri 'Cargo.toml') -SectionName 'package'
 $TauriConfVer = Get-JsonTopVersion -Path (Join-Path $SrcTauri 'tauri.conf.json')
