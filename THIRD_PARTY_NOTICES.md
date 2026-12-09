@@ -122,6 +122,21 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
+### 1.3 Wireless-Device-Battery-Monitor
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 为 Submixr 桌面端实验性「音频设备管理」页面提供蓝牙耳机/音箱、2.4GHz 无线耳机与常见无线外设（鼠标、键盘、手柄等）的电池电量及充电状态探测核心 |
+| 作者 | krisgfx9 及上游贡献者 |
+| 项目地址 | <https://github.com/krisgfx9/Wireless-Device-Battery-Monitor> |
+| 引入版本 | 上游 `main` 分支提交 `8e7c79c1cacff2ed69a838b0a7ef1b9c64e9ba0a`（2026-12-08） |
+| 许可证 | **GPL-3.0** |
+| 分发与集成形式 | 仅在 `apps/desktop/src-tauri/third_party/wireless-battery/`（GPL-3.0-only 桌面端层）静态编译其 C++17 设备探测与多品牌驱动核心，通过薄 C ABI 桥接层接入 Rust，**绝不引入** `crates/` 下的 Apache-2.0 核心库 |
+| 改动说明 | 剔除上游桌面 GUI、系统托盘、仪表盘与自动更新器模块；仅保留设备驱动与协议探测层；增加最小化编译桩头文件与 C ABI 桥接文件 `submixr_battery_bridge.cpp`；改为默认惰性休眠 + 5 分钟缓存 + 10 秒手动冷却的低频按需轮询策略 |
+| 许可证副本 | 完整 GPL-3.0 许可证原文随源码保留于 `apps/desktop/src-tauri/third_party/wireless-battery/LICENSE` 与仓库根目录 `LICENSE` |
+
+---
+
 ## 2. Rust 依赖（静态链接进最终二进制）
 
 以下清单由 `cargo metadata` 生成，覆盖**两个 workspace**：
@@ -315,6 +330,7 @@ warning: nothing to print.
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-11-18 | M7-A | 初版。覆盖 485 条 Rust 包记录（389 唯一 crate）+ 143 条前端包 + 2 个随包二进制组件 |
+| 2026-12-09 | v0.3.x | 新增 `Wireless-Device-Battery-Monitor`（GPL-3.0）桌面端无线外设电量探测核心声明与隔离边界说明 |
 
 ---
 

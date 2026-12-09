@@ -2967,6 +2967,7 @@ dependencies = [
 name = "submixr-desktop"
 version = "0.3.0"
 dependencies = [
+ "cc",
  "serde",
  "serde_json",
  "submixr-audio",

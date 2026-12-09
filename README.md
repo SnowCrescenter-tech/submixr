@@ -219,6 +219,7 @@ Submixr 的实现离不开以下优秀的开源项目：
 - [usbip-win2](https://github.com/vadimgrn/usbip-win2)（BSD-2-Clause）：提供微软签名 Windows USB/IP UDE 客户端驱动。
 - [Virtual Cables](https://github.com/tarekwasfy01/Virtual-Cables)（BSD-2-Clause）：提供 UAC 1.0 描述符与 USB/IP 协议时序参考。
 - [nnnoiseless](https://github.com/jneem/nnnoiseless)（BSD-3-Clause）：纯 Rust 实现的 RNNoise 神经网络语音降噪库。
+- [Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor)（GPL-3.0）：提供桌面端无线耳机、音箱与外设电池电量多协议探测核心。
 - [Tauri v2](https://github.com/tauri-apps/tauri) 与 [Svelte 5](https://github.com/sveltejs/svelte)：轻量原生桌面容器与响应式界面框架。
 - [rtrb](https://github.com/mgeier/rtrb) 与 [windows-rs](https://github.com/microsoft/windows-rs)：无锁 SPSC 环形缓冲与官方 Windows API 绑定。
 

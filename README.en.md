@@ -219,6 +219,7 @@ Submixr builds upon the work of these open-source projects:
 - [usbip-win2](https://github.com/vadimgrn/usbip-win2) (BSD-2-Clause): Microsoft-signed Windows USB/IP UDE client driver.
 - [Virtual Cables](https://github.com/tarekwasfy01/Virtual-Cables) (BSD-2-Clause): Reference for UAC 1.0 USB descriptors and USB/IP protocol timing.
 - [nnnoiseless](https://github.com/jneem/nnnoiseless) (BSD-3-Clause): Pure-Rust RNNoise neural speech denoising library.
+- [Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) (GPL-3.0): Multi-protocol battery telemetry core for Bluetooth and wireless audio/gaming peripherals in the desktop app.
 - [Tauri v2](https://github.com/tauri-apps/tauri) & [Svelte 5](https://github.com/sveltejs/svelte): Lightweight native desktop runtime and reactive UI stack.
 - [rtrb](https://github.com/mgeier/rtrb) & [windows-rs](https://github.com/microsoft/windows-rs): Lock-free SPSC ring buffer and official Windows API bindings.
 

@@ -79,7 +79,28 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## 3. 我们自己的许可
+## 3. Wireless-Device-Battery-Monitor — 桌面端无线外设电量探测核心
+
+### 3.1 引入与修改说明
+
+`apps/desktop/src-tauri/third_party/wireless-battery/` 目录引入了上游项目
+**Wireless-Device-Battery-Monitor** 的设备枚举与多协议无线电量驱动源码（C++17 + Windows 原生 SDK）。
+
+| 项 | 内容 |
+|---|---|
+| 上游项目 | https://github.com/krisgfx9/Wireless-Device-Battery-Monitor |
+| 引入提交 | `8e7c79c1cacff2ed69a838b0a7ef1b9c64e9ba0a`（2026-12-08） |
+| 许可证 | **GPL-3.0**（完整文本保留于 `apps/desktop/src-tauri/third_party/wireless-battery/LICENSE`） |
+| 适用范围 | **仅限 `apps/desktop/src-tauri/`（GPL-3.0-only）**，与 `crates/`（Apache-2.0）严格物理隔离 |
+
+依据 GPL-3.0 第 5(a) 条关于显著标注修改的要求，Submixr 对上游代码进行了以下适配：
+1. 移除了上游桌面 GUI、任务栏悬浮窗、仪表盘以及自动更新器模块，仅保留 `src/devices.*`、`src/hid.*`、`src/platform_compat.h` 与 `src/drivers/*` 设备驱动核心；
+2. 新增 `submixr_stubs/battery_history.h`、`submixr_stubs/report.h` 最小化接口桩与 `submixr_battery_bridge.cpp` 薄 C ABI 桥接层，以便在 Rust (`apps/desktop/src-tauri/src/wireless_battery.rs`) 中安全调用并按需释放会话；
+3. 在 Submixr Rust 调度层采用默认惰性休眠、5 分钟自动缓存与 10 秒手动刷新冷却的低频按需轮询策略，降低对高回报率无线外设的总线干扰。
+
+---
+
+## 4. 我们自己的许可
 
 | 范围 | 许可 |
 |---|---|
@@ -91,7 +112,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## 4. 复核方式
+## 5. 复核方式
 
 ```powershell
 # 确认描述符字节一致性（可选）
@@ -103,4 +124,4 @@ cargo deny check licenses --config deny.toml
 
 ---
 
-*最后更新：2026-11-18*
+*最后更新：2026-12-09*
