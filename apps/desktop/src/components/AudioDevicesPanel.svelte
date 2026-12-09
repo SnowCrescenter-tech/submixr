@@ -1,14 +1,15 @@
 <script lang="ts">
   /**
-   * 实验性「音频设备管理」页面：简约胶囊列表 + 悬停/点击平滑展开详情。
+   * 实验性「音频设备管理」页面：网格式简约胶囊 + 父容器内 FLIP 动画展开为 2×2 卡片。
    *
-   * 布局规范：
-   * - 副导航栏基于 12 栏栅格（.toolbar-grid），全员严格 32px 等高对齐；
-   * - 设备列表默认以简约胶囊行展示，单屏高效批量浏览全部设备；
-   * - 鼠标悬停（160ms 防抖）或点击胶囊平滑展开实时电平控制与角色操作区；
-   * - 无线耳机/音箱及无线外设电量低频按需缓存（5 分钟自动 / 10 秒手动冷却）。
+   * 交互与视觉规范：
+   * - 副导航栏采用自适应弹性布局，全员严格 32px 等高、小分辨率保持清晰间距；
+   * - 分段切换动态简写：「播放设备 (N) / 录音」与「播放 / 录音设备 (N)」；
+   * - 音频设备与其他无线外设均默认呈网格式胶囊（便于批量总览），
+   *   悬停满 0.8s 或点击胶囊即在父容器内经 FLIP 动画平滑展开为 2 倍宽 × 2 倍高详情卡片；
+   * - 展开卡片展示实时电平滑块、角色切换、1.5s 柔和测试音、一键启停与单设备独立电量更新时间。
    */
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { api } from "../lib/api";
   import type {
     AudioDefaultRole,
@@ -32,6 +33,9 @@
 
   let { onDevicesChanged }: Props = $props();
 
+  const HOVER_EXPAND_DELAY_MS = 800;
+  const HOVER_CLOSE_DELAY_MS = 260;
+
   let flow = $state<AudioDeviceFlow>("render");
   let includeInactive = $state(false);
   let searchQuery = $state("");
@@ -39,20 +43,31 @@
   let busyEndpointId = $state<string | null>(null);
   let testingEndpointId = $state<string | null>(null);
   let focusedEndpointId = $state<string | null>(null);
+
   let pinnedEndpointId = $state<string | null>(null);
   let hoveredEndpointId = $state<string | null>(null);
   let draggingEndpointId = $state<string | null>(null);
+
+  let otherSectionOpen = $state(false);
+  let pinnedOtherKey = $state<string | null>(null);
+  let hoveredOtherKey = $state<string | null>(null);
+
   let devices = $state<ManagedAudioDevice[]>([]);
   let otherBatteries = $state<WirelessBatteryInfo[]>([]);
   let batteryUpdatedAtMs = $state(0);
   let policyConfigAvailable = $state(true);
-  let otherExpanded = $state(false);
   let banner = $state<{ kind: BannerKind; text: string } | null>(null);
+
+  let devicesGridEl: HTMLDivElement | undefined = $state();
+  let otherGridEl: HTMLDivElement | undefined = $state();
 
   let loadSeq = 0;
   let volTimer: ReturnType<typeof setTimeout> | null = null;
+  let testToneTimer: ReturnType<typeof setTimeout> | null = null;
   let hoverOpenTimer: ReturnType<typeof setTimeout> | null = null;
   let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  let otherHoverOpenTimer: ReturnType<typeof setTimeout> | null = null;
+  let otherHoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingVol: { endpointId: string; volume: number } | null = null;
 
   const filteredDevices = $derived.by(() => {
@@ -68,13 +83,70 @@
 
   const activeCount = $derived(devices.filter((d) => d.state === "active").length);
 
-  const batteryUpdatedLabel = $derived.by(() => {
-    if (!batteryUpdatedAtMs) return "";
-    const dt = new Date(batteryUpdatedAtMs);
-    const hh = String(dt.getHours()).padStart(2, "0");
-    const mm = String(dt.getMinutes()).padStart(2, "0");
-    return `${hh}:${mm}`;
-  });
+  function prefersReducedMotion(): boolean {
+    return (
+      typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  }
+
+  /**
+   * 父容器内原生 FLIP 网格重排动画：在 1×1 胶囊 <-> 2×2 展开卡片切换时，
+   * 让目标卡片与相邻让位胶囊以纯 GPU transform 平滑过渡，零布局生硬跳变。
+   */
+  async function animateGridFlip(container: HTMLElement | undefined, mutate: () => void) {
+    if (!container || prefersReducedMotion()) {
+      mutate();
+      return;
+    }
+    const items = Array.from(container.querySelectorAll<HTMLElement>("[data-flip-id]"));
+    const before = new Map<string, DOMRect>();
+    for (const el of items) {
+      const id = el.dataset.flipId;
+      if (id) before.set(id, el.getBoundingClientRect());
+    }
+
+    mutate();
+    await tick();
+
+    const afterItems = Array.from(container.querySelectorAll<HTMLElement>("[data-flip-id]"));
+    for (const el of afterItems) {
+      const id = el.dataset.flipId;
+      if (!id) continue;
+      const first = before.get(id);
+      if (!first) continue;
+      const last = el.getBoundingClientRect();
+      const dx = first.left - last.left;
+      const dy = first.top - last.top;
+      const sx = last.width > 0 ? first.width / last.width : 1;
+      const sy = last.height > 0 ? first.height / last.height : 1;
+      if (
+        Math.abs(dx) < 0.5 &&
+        Math.abs(dy) < 0.5 &&
+        Math.abs(sx - 1) < 0.01 &&
+        Math.abs(sy - 1) < 0.01
+      ) {
+        continue;
+      }
+      el.animate(
+        [
+          {
+            transformOrigin: "top left",
+            transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`,
+          },
+          {
+            transformOrigin: "top left",
+            transform: "none",
+          },
+        ],
+        {
+          duration: 280,
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        },
+      );
+    }
+  }
 
   function isCardExpanded(endpointId: string): boolean {
     return (
@@ -82,6 +154,10 @@
       hoveredEndpointId === endpointId ||
       draggingEndpointId === endpointId
     );
+  }
+
+  function isOtherExpanded(key: string): boolean {
+    return pinnedOtherKey === key || hoveredOtherKey === key;
   }
 
   function clearHoverTimers() {
@@ -95,24 +171,37 @@
     }
   }
 
+  function clearOtherHoverTimers() {
+    if (otherHoverOpenTimer) {
+      clearTimeout(otherHoverOpenTimer);
+      otherHoverOpenTimer = null;
+    }
+    if (otherHoverCloseTimer) {
+      clearTimeout(otherHoverCloseTimer);
+      otherHoverCloseTimer = null;
+    }
+  }
+
   function handleCardMouseEnter(dev: ManagedAudioDevice) {
     if (hoverCloseTimer) {
       clearTimeout(hoverCloseTimer);
       hoverCloseTimer = null;
     }
-    if (hoveredEndpointId === dev.endpoint_id) {
+    if (isCardExpanded(dev.endpoint_id)) {
       focusDeviceMeter(dev);
       return;
     }
     if (hoverOpenTimer) {
       clearTimeout(hoverOpenTimer);
     }
-    // 160ms 轻量防抖，避免鼠标快速划过列表时卡片频繁开合
+    // 严格按 0.8s 悬停触发父容器内 2×2 卡片展开
     hoverOpenTimer = setTimeout(() => {
       hoverOpenTimer = null;
-      hoveredEndpointId = dev.endpoint_id;
+      void animateGridFlip(devicesGridEl, () => {
+        hoveredEndpointId = dev.endpoint_id;
+      });
       focusDeviceMeter(dev);
-    }, 160);
+    }, HOVER_EXPAND_DELAY_MS);
   }
 
   function handleCardMouseLeave(dev: ManagedAudioDevice) {
@@ -128,22 +217,30 @@
     hoverCloseTimer = setTimeout(() => {
       hoverCloseTimer = null;
       if (hoveredEndpointId === dev.endpoint_id && draggingEndpointId !== dev.endpoint_id) {
-        hoveredEndpointId = null;
+        void animateGridFlip(devicesGridEl, () => {
+          hoveredEndpointId = null;
+        });
       }
-    }, 220);
+    }, HOVER_CLOSE_DELAY_MS);
   }
 
   function handleCardTogglePin(dev: ManagedAudioDevice, e: MouseEvent) {
     const el = e.target as HTMLElement | null;
     if (el?.closest("[data-stop-toggle]")) return;
     clearHoverTimers();
-    if (pinnedEndpointId === dev.endpoint_id) {
-      pinnedEndpointId = null;
-      if (hoveredEndpointId === dev.endpoint_id) {
+    const closing = pinnedEndpointId === dev.endpoint_id;
+    void animateGridFlip(devicesGridEl, () => {
+      if (closing) {
+        pinnedEndpointId = null;
+        if (hoveredEndpointId === dev.endpoint_id) {
+          hoveredEndpointId = null;
+        }
+      } else {
+        pinnedEndpointId = dev.endpoint_id;
         hoveredEndpointId = null;
       }
-    } else {
-      pinnedEndpointId = dev.endpoint_id;
+    });
+    if (!closing) {
       focusDeviceMeter(dev);
     }
   }
@@ -152,13 +249,55 @@
     if (e.target !== e.currentTarget) return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      if (pinnedEndpointId === dev.endpoint_id) {
-        pinnedEndpointId = null;
-      } else {
-        pinnedEndpointId = dev.endpoint_id;
-        focusDeviceMeter(dev);
-      }
+      clearHoverTimers();
+      const closing = pinnedEndpointId === dev.endpoint_id;
+      void animateGridFlip(devicesGridEl, () => {
+        pinnedEndpointId = closing ? null : dev.endpoint_id;
+        hoveredEndpointId = null;
+      });
+      if (!closing) focusDeviceMeter(dev);
     }
+  }
+
+  function handleOtherMouseEnter(key: string) {
+    if (otherHoverCloseTimer) {
+      clearTimeout(otherHoverCloseTimer);
+      otherHoverCloseTimer = null;
+    }
+    if (isOtherExpanded(key)) return;
+    if (otherHoverOpenTimer) clearTimeout(otherHoverOpenTimer);
+    otherHoverOpenTimer = setTimeout(() => {
+      otherHoverOpenTimer = null;
+      void animateGridFlip(otherGridEl, () => {
+        hoveredOtherKey = key;
+      });
+    }, HOVER_EXPAND_DELAY_MS);
+  }
+
+  function handleOtherMouseLeave(key: string) {
+    if (otherHoverOpenTimer) {
+      clearTimeout(otherHoverOpenTimer);
+      otherHoverOpenTimer = null;
+    }
+    if (hoveredOtherKey !== key) return;
+    if (otherHoverCloseTimer) clearTimeout(otherHoverCloseTimer);
+    otherHoverCloseTimer = setTimeout(() => {
+      otherHoverCloseTimer = null;
+      if (hoveredOtherKey === key) {
+        void animateGridFlip(otherGridEl, () => {
+          hoveredOtherKey = null;
+        });
+      }
+    }, HOVER_CLOSE_DELAY_MS);
+  }
+
+  function handleOtherTogglePin(key: string) {
+    clearOtherHoverTimers();
+    const closing = pinnedOtherKey === key;
+    void animateGridFlip(otherGridEl, () => {
+      pinnedOtherKey = closing ? null : key;
+      hoveredOtherKey = null;
+    });
   }
 
   function notify(kind: BannerKind, text: string) {
@@ -216,6 +355,9 @@
       policyConfigAvailable = resp.policy_config_available;
       if (pinnedEndpointId && !resp.devices.some((d) => d.endpoint_id === pinnedEndpointId)) {
         pinnedEndpointId = null;
+      }
+      if (pinnedOtherKey && !resp.other_batteries.some((b) => b.key === pinnedOtherKey)) {
+        pinnedOtherKey = null;
       }
       syncFocusForList(resp.devices, reqFlow);
     } catch (e) {
@@ -349,20 +491,25 @@
   }
 
   async function handleTestTone(dev: ManagedAudioDevice) {
-    if (testingEndpointId || dev.state !== "active" || flow !== "render") return;
+    if (dev.state !== "active" || flow !== "render") return;
     focusDeviceMeter(dev);
+    if (testToneTimer) {
+      clearTimeout(testToneTimer);
+      testToneTimer = null;
+    }
     testingEndpointId = dev.endpoint_id;
     clearNotice();
     try {
       await api.playVolumePreviewTone(dev.endpoint_id);
-    } catch (e) {
-      notify("danger", `播放测试音失败：${String(e)}`);
-    } finally {
-      setTimeout(() => {
+      testToneTimer = setTimeout(() => {
         if (testingEndpointId === dev.endpoint_id) {
           testingEndpointId = null;
         }
-      }, 360);
+        testToneTimer = null;
+      }, 1520);
+    } catch (e) {
+      testingEndpointId = null;
+      notify("danger", `播放测试音失败：${String(e)}`);
     }
   }
 
@@ -370,6 +517,16 @@
     void api.openWindowsSoundPanel(flow).catch((e) => {
       notify("danger", String(e));
     });
+  }
+
+  function formatEpochTime(epochMs?: number): string {
+    const ts = epochMs && epochMs > 0 ? epochMs : batteryUpdatedAtMs;
+    if (!ts) return "";
+    const dt = new Date(ts);
+    const hh = String(dt.getHours()).padStart(2, "0");
+    const mm = String(dt.getMinutes()).padStart(2, "0");
+    const ss = String(dt.getSeconds()).padStart(2, "0");
+    return `${hh}:${mm}:${ss}`;
   }
 
   function translatePartName(raw: string): string {
@@ -423,6 +580,17 @@
     return "radio";
   }
 
+  function peripheralKindLabel(kind: string): string {
+    if (kind === "mouse") return "无线鼠标";
+    if (kind === "keyboard") return "无线键盘";
+    if (kind === "gamepad") return "无线手柄";
+    if (kind === "headset") return "无线耳机";
+    if (kind === "speaker") return "无线音箱";
+    if (kind === "microphone") return "无线麦克风";
+    if (kind === "phone") return "移动设备";
+    return "无线外设";
+  }
+
   function stateLabel(state: ManagedAudioDevice["state"]): string {
     if (state === "disabled") return "已禁用";
     if (state === "unplugged") return "未插入";
@@ -446,87 +614,85 @@
 
   onDestroy(() => {
     clearHoverTimers();
+    clearOtherHoverTimers();
     if (volTimer) {
       clearTimeout(volTimer);
       volTimer = null;
+    }
+    if (testToneTimer) {
+      clearTimeout(testToneTimer);
+      testToneTimer = null;
     }
     void api.setMeterFocus(null, null).catch(() => {});
   });
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="audio-devices-panel">
-  <!-- 顶部 12 栏栅格副导航栏：全员严格 32px 等高对齐 -->
-  <div class="toolbar-grid shrink-0" data-testid="devices-toolbar">
-    <!-- 4 栏：播放 / 录音分段切换 -->
-    <div class="g-col-4 flex items-center">
-      <div
-        class="seg-ctrl w-full"
-        role="tablist"
-        aria-label="音频设备方向"
-        data-testid="devices-flow-tabs"
+  <!-- 顶部弹性等高副导航栏：小分辨率安全间距 >= 10px，全员严格 32px 等高 -->
+  <div class="devices-toolbar shrink-0" data-testid="devices-toolbar">
+    <div
+      class="seg-ctrl shrink-0"
+      role="tablist"
+      aria-label="音频设备方向"
+      data-testid="devices-flow-tabs"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={flow === "render"}
+        class="seg-btn"
+        class:seg-btn-active={flow === "render"}
+        data-testid="devices-tab-render"
+        onclick={() => switchFlow("render")}
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={flow === "render"}
-          class="seg-btn flex-1"
-          class:seg-btn-active={flow === "render"}
-          data-testid="devices-tab-render"
-          onclick={() => switchFlow("render")}
-        >
-          <UiIcon name="volume-on" size={13} />
-          <span>播放设备</span>
-          {#if flow === "render"}
-            <span class="tnum text-[length:var(--text-2xs)] opacity-85">{activeCount}</span>
-          {/if}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={flow === "capture"}
-          class="seg-btn flex-1"
-          class:seg-btn-active={flow === "capture"}
-          data-testid="devices-tab-capture"
-          onclick={() => switchFlow("capture")}
-        >
-          <UiIcon name="mic-on" size={13} />
-          <span>录音设备</span>
-          {#if flow === "capture"}
-            <span class="tnum text-[length:var(--text-2xs)] opacity-85">{activeCount}</span>
-          {/if}
-        </button>
-      </div>
-    </div>
-
-    <!-- 3 栏：标准带图标搜索框（32px 等高，左侧 32px 预留无重叠） -->
-    <div class="g-col-3">
-      <div class="search-field">
-        <span class="search-field-icon" aria-hidden="true">
-          <UiIcon name="search" size={13} />
-        </span>
-        <input
-          type="text"
-          class="inpx inpx-search"
-          placeholder="搜索设备..."
-          aria-label="搜索音频设备"
-          bind:value={searchQuery}
-          data-testid="devices-search-input"
-        />
-        {#if searchQuery}
-          <button
-            type="button"
-            class="search-field-clear"
-            aria-label="清空搜索"
-            onclick={() => (searchQuery = "")}
-          >
-            <UiIcon name="close" size={11} />
-          </button>
+        <UiIcon name="volume-on" size={13} />
+        <span>{flow === "render" ? "播放设备" : "播放"}</span>
+        {#if flow === "render"}
+          <span class="tnum text-[length:var(--text-2xs)] opacity-85">{activeCount}</span>
         {/if}
-      </div>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={flow === "capture"}
+        class="seg-btn"
+        class:seg-btn-active={flow === "capture"}
+        data-testid="devices-tab-capture"
+        onclick={() => switchFlow("capture")}
+      >
+        <UiIcon name="mic-on" size={13} />
+        <span>{flow === "capture" ? "录音设备" : "录音"}</span>
+        {#if flow === "capture"}
+          <span class="tnum text-[length:var(--text-2xs)] opacity-85">{activeCount}</span>
+        {/if}
+      </button>
     </div>
 
-    <!-- 5 栏：右侧辅助动作组（全员 32px 等高） -->
-    <div class="g-col-5 flex items-center justify-end gap-1.5">
+    <div class="search-field devices-search-slot">
+      <span class="search-field-icon" aria-hidden="true">
+        <UiIcon name="search" size={13} />
+      </span>
+      <input
+        type="text"
+        class="inpx inpx-search"
+        placeholder="搜索设备..."
+        aria-label="搜索音频设备"
+        bind:value={searchQuery}
+        data-testid="devices-search-input"
+      />
+      {#if searchQuery}
+        <button
+          type="button"
+          class="search-field-clear"
+          aria-label="清空搜索"
+          onclick={() => (searchQuery = "")}
+        >
+          <UiIcon name="close" size={11} />
+        </button>
+      {/if}
+    </div>
+
+    <div class="devices-toolbar-actions">
       <button
         type="button"
         class="btn {includeInactive ? 'btn-primary' : 'btn-secondary'}"
@@ -577,8 +743,8 @@
     </div>
   {/if}
 
-  <!-- 简约胶囊列表滚动区（顶部高斯模糊 + 底部渐隐提示） -->
-  <ScrollFadeArea class="min-h-0 flex-1" contentClass="flex flex-col gap-2 pr-1 pb-2">
+  <!-- 网格式胶囊滚动区（顶部高斯模糊 + 底部渐隐提示） -->
+  <ScrollFadeArea class="min-h-0 flex-1" contentClass="flex flex-col gap-3 pr-1 pb-3">
     {#if loading && devices.length === 0}
       <div
         class="card card-pad flex items-center justify-center py-10 text-[length:var(--text-xs)]"
@@ -605,209 +771,193 @@
         </div>
       </div>
     {:else}
-      {#each filteredDevices as dev (dev.endpoint_id)}
-        {@const isActive = dev.state === "active"}
-        {@const isExpanded = isCardExpanded(dev.endpoint_id)}
-        {@const isPinned = pinnedEndpointId === dev.endpoint_id}
-        {@const isFocused = isActive && isExpanded && focusedEndpointId === dev.endpoint_id}
-        {@const isBusy = busyEndpointId === dev.endpoint_id}
-        {@const batPct = dev.battery ? effectiveBatteryPercent(dev.battery) : null}
-        {@const batColor = dev.battery ? batteryToneColor(dev.battery) : "var(--text-secondary)"}
+      <!-- 网格式胶囊父容器：默认 1×1 胶囊，悬停 0.8s 或点击动画展开为 2×2 卡片 -->
+      <div bind:this={devicesGridEl} class="devices-capsule-grid" data-testid="devices-grid">
+        {#each filteredDevices as dev (dev.endpoint_id)}
+          {@const isActive = dev.state === "active"}
+          {@const isExpanded = isCardExpanded(dev.endpoint_id)}
+          {@const isPinned = pinnedEndpointId === dev.endpoint_id}
+          {@const isFocused = isActive && isExpanded && focusedEndpointId === dev.endpoint_id}
+          {@const isBusy = busyEndpointId === dev.endpoint_id}
+          {@const batPct = dev.battery ? effectiveBatteryPercent(dev.battery) : null}
+          {@const batColor = dev.battery ? batteryToneColor(dev.battery) : "var(--text-secondary)"}
+          {@const devBatTime = dev.battery ? formatEpochTime(dev.battery.updated_at_epoch_ms) : ""}
 
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div
-          class="device-capsule"
-          class:device-capsule-expanded={isExpanded}
-          class:device-capsule-default={isActive && (dev.is_default || dev.is_default_comm)}
-          class:device-capsule-inactive={!isActive}
-          role="button"
-          tabindex="0"
-          aria-expanded={isExpanded}
-          data-testid="managed-device-card"
-          data-endpoint-id={dev.endpoint_id}
-          onmouseenter={() => handleCardMouseEnter(dev)}
-          onmouseleave={() => handleCardMouseLeave(dev)}
-          onclick={(e) => handleCardTogglePin(dev, e)}
-          onkeydown={(e) => handleCardKeyDown(dev, e)}
-        >
-          <!-- 默认简约胶囊行（12 栏栅格：左 7 栏身份 + 右 5 栏电量/快捷状态） -->
-          <div class="grid-12-tight device-capsule-head items-center">
-            <div class="g-col-7 flex items-center gap-2.5">
-              <div
-                class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-                style:background={dev.is_default
-                  ? "var(--color-accent-soft)"
-                  : "var(--surface-inset)"}
-                style:color={dev.is_default ? "var(--color-accent)" : "var(--text-secondary)"}
-              >
-                <DeviceIcon kind={inferDeviceKind(dev.friendly_name, dev.flow)} size={17} />
-              </div>
-
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1.5">
-                  <span
-                    class="truncate text-[length:var(--text-sm)] font-semibold"
-                    style:color={isActive ? "var(--text-primary)" : "var(--text-secondary)"}
-                    title={dev.friendly_name}
-                  >
-                    {dev.friendly_name}
-                  </span>
-                  {#if isActive && dev.is_default}
-                    <span class="chip chip-accent shrink-0" data-testid="badge-default-role">
-                      默认
-                    </span>
-                  {/if}
-                  {#if isActive && dev.is_default_comm}
-                    <span class="chip chip-success shrink-0" data-testid="badge-comm-role">
-                      通信
-                    </span>
-                  {/if}
-                  {#if !isActive}
-                    <span class="chip chip-neutral shrink-0">{stateLabel(dev.state)}</span>
-                  {/if}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <div
+            class="grid-capsule"
+            class:grid-capsule-expanded={isExpanded}
+            class:grid-capsule-default={isActive && (dev.is_default || dev.is_default_comm)}
+            class:grid-capsule-inactive={!isActive}
+            role="button"
+            tabindex="0"
+            aria-expanded={isExpanded}
+            data-flip-id={dev.endpoint_id}
+            data-testid="managed-device-card"
+            data-endpoint-id={dev.endpoint_id}
+            onmouseenter={() => handleCardMouseEnter(dev)}
+            onmouseleave={() => handleCardMouseLeave(dev)}
+            onclick={(e) => handleCardTogglePin(dev, e)}
+            onkeydown={(e) => handleCardKeyDown(dev, e)}
+          >
+            <!-- 顶层摘要区（收起时即为完整简约胶囊；展开后成为 2×2 卡片页眉） -->
+            <div class="grid-capsule-head">
+              <div class="flex min-w-0 flex-1 items-center gap-2.5">
+                <div
+                  class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                  style:background={dev.is_default
+                    ? "var(--color-accent-soft)"
+                    : "var(--surface-inset)"}
+                  style:color={dev.is_default ? "var(--color-accent)" : "var(--text-secondary)"}
+                >
+                  <DeviceIcon kind={inferDeviceKind(dev.friendly_name, dev.flow)} size={18} />
                 </div>
 
-                <div
-                  class="mt-0.5 flex items-center gap-1.5 text-[length:var(--text-2xs)]"
-                  style:color="var(--text-tertiary)"
-                >
-                  {#if isActive && dev.format}
-                    <span class="tnum truncate">{dev.format}</span>
-                  {:else if dev.device_desc && dev.device_desc !== dev.friendly_name}
-                    <span class="truncate">{dev.device_desc}</span>
-                  {:else}
-                    <span>{stateLabel(dev.state)}</span>
-                  {/if}
-
-                  {#if isFocused}
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5">
                     <span
-                      class="inline-flex shrink-0 items-center gap-1"
-                      style:color="var(--color-accent-text)"
+                      class="truncate text-[length:var(--text-sm)] font-semibold"
+                      style:color={isActive ? "var(--text-primary)" : "var(--text-secondary)"}
+                      title={dev.friendly_name}
                     >
-                      <span
-                        class="h-1.5 w-1.5 rounded-full"
-                        style:background="var(--color-accent)"
-                      ></span>
-                      <span>实时电平</span>
+                      {dev.friendly_name}
                     </span>
-                  {/if}
+                    {#if isActive && dev.is_default}
+                      <span class="chip chip-accent shrink-0" data-testid="badge-default-role">
+                        默认
+                      </span>
+                    {/if}
+                    {#if isActive && dev.is_default_comm}
+                      <span class="chip chip-success shrink-0" data-testid="badge-comm-role">
+                        通信
+                      </span>
+                    {/if}
+                    {#if !isActive}
+                      <span class="chip chip-neutral shrink-0">{stateLabel(dev.state)}</span>
+                    {/if}
+                  </div>
+
+                  <div
+                    class="mt-0.5 flex items-center gap-1.5 text-[length:var(--text-2xs)]"
+                    style:color="var(--text-tertiary)"
+                  >
+                    {#if isActive && dev.format}
+                      <span class="tnum truncate">{dev.format}</span>
+                    {:else if dev.device_desc && dev.device_desc !== dev.friendly_name}
+                      <span class="truncate">{dev.device_desc}</span>
+                    {:else}
+                      <span>{stateLabel(dev.state)}</span>
+                    {/if}
+
+                    {#if isFocused}
+                      <span
+                        class="inline-flex shrink-0 items-center gap-1"
+                        style:color="var(--color-accent-text)"
+                      >
+                        <span
+                          class="h-1.5 w-1.5 rounded-full"
+                          style:background="var(--color-accent)"
+                        ></span>
+                        <span>实时电平</span>
+                      </span>
+                    {/if}
+                  </div>
                 </div>
+              </div>
+
+              <!-- 胶囊右侧精简指标：电量胶囊 + 音量/状态 -->
+              <div class="flex shrink-0 items-center gap-1.5">
+                {#if dev.battery}
+                  <div
+                    class="battery-pill tnum inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[length:var(--text-2xs)] font-medium"
+                    style:background="var(--surface-inset)"
+                    style:color={batColor}
+                    title="{dev.battery.name}（{dev.battery.via || '无线'}）"
+                    data-testid="device-battery-pill"
+                  >
+                    <svg
+                      viewBox="0 0 24 14"
+                      width="15"
+                      height="9"
+                      fill="none"
+                      aria-hidden="true"
+                      class="shrink-0"
+                    >
+                      <rect
+                        x="1"
+                        y="1.5"
+                        width="18.5"
+                        height="11"
+                        rx="2.6"
+                        stroke="currentColor"
+                        stroke-width="1.6"
+                      />
+                      <rect x="20.8" y="4.8" width="2.2" height="4.4" rx="1" fill="currentColor" />
+                      {#if batPct !== null}
+                        <rect
+                          x="3.1"
+                          y="3.6"
+                          width={Math.max(1.5, (14.3 * batPct) / 100)}
+                          height="6.8"
+                          rx="1.2"
+                          fill="currentColor"
+                        />
+                      {/if}
+                    </svg>
+                    {#if dev.battery.charging}
+                      <UiIcon name="zap" size={10} />
+                    {/if}
+                    <span>{formatBatteryText(dev.battery)}</span>
+                  </div>
+                {/if}
+
+                {#if !isExpanded && isActive}
+                  <span
+                    class="tnum w-9 shrink-0 text-right text-[length:var(--text-xs)] font-semibold"
+                    style:color={dev.muted ? "var(--color-danger-text)" : "var(--text-secondary)"}
+                  >
+                    {dev.muted ? "静音" : `${Math.round(dev.volume * 100)}%`}
+                  </span>
+                {:else if isExpanded}
+                  <span
+                    class="inline-flex h-6 w-6 items-center justify-center rounded-full"
+                    style:color={isPinned ? "var(--color-accent-text)" : "var(--text-tertiary)"}
+                    title={isPinned ? "已固定展开（点击收起）" : "悬停预览中（点击固定）"}
+                    aria-hidden="true"
+                  >
+                    <UiIcon name="chevron-up" size={13} />
+                  </span>
+                {/if}
               </div>
             </div>
 
-            <!-- 右侧 5 栏：无线电量 + 快捷静音/百分比 + 展开箭头 -->
-            <div class="g-col-5 flex items-center justify-end gap-2">
-              {#if dev.battery}
-                <div
-                  class="battery-pill tnum inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[length:var(--text-2xs)] font-medium"
-                  style:background="var(--surface-inset)"
-                  style:color={batColor}
-                  title="{dev.battery.name}（{dev.battery.via || '无线'}）"
-                  data-testid="device-battery-pill"
-                >
-                  <svg
-                    viewBox="0 0 24 14"
-                    width="16"
-                    height="10"
-                    fill="none"
-                    aria-hidden="true"
-                    class="shrink-0"
+            <!-- 2×2 展开态详细控制区 -->
+            {#if isExpanded}
+              <div class="grid-capsule-detail" data-stop-toggle>
+                {#if dev.battery}
+                  <div
+                    class="mb-2 flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-2xs)]"
+                    style:color="var(--text-tertiary)"
                   >
-                    <rect
-                      x="1"
-                      y="1.5"
-                      width="18.5"
-                      height="11"
-                      rx="2.6"
-                      stroke="currentColor"
-                      stroke-width="1.5"
-                    />
-                    <rect x="20.8" y="4.8" width="2.2" height="4.4" rx="1" fill="currentColor" />
-                    {#if batPct !== null}
-                      <rect
-                        x="3.1"
-                        y="3.6"
-                        width={Math.max(1.5, (14.3 * batPct) / 100)}
-                        height="6.8"
-                        rx="1.2"
-                        fill="currentColor"
-                      />
+                    <span class="truncate">
+                      无线通道：{dev.battery.via || "Bluetooth / 无线"}
+                      {#if dev.battery.charging}
+                        · 充电中
+                      {:else if dev.battery.full}
+                        · 已充满
+                      {:else if dev.battery.asleep}
+                        · 休眠待机
+                      {/if}
+                    </span>
+                    {#if devBatTime}
+                      <span class="tnum shrink-0">电量更新于 {devBatTime}</span>
                     {/if}
-                  </svg>
-                  {#if dev.battery.charging}
-                    <UiIcon name="zap" size={10} />
-                  {/if}
-                  <span>{formatBatteryText(dev.battery)}</span>
-                </div>
-              {/if}
+                  </div>
+                {/if}
 
-              {#if isActive}
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-icon shrink-0"
-                  class:mute-active={dev.muted}
-                  data-stop-toggle
-                  title={dev.muted ? "取消静音" : "快速静音"}
-                  aria-label={dev.muted
-                    ? `取消静音 ${dev.friendly_name}`
-                    : `静音 ${dev.friendly_name}`}
-                  onclick={(e) => void handleToggleMute(dev, e)}
-                >
-                  <UiIcon
-                    name={flow === "capture"
-                      ? dev.muted
-                        ? "mic-off"
-                        : "mic-on"
-                      : dev.muted
-                        ? "volume-off"
-                        : "volume-on"}
-                    size={13}
-                  />
-                </button>
-
-                <span
-                  class="tnum w-9 shrink-0 text-right text-[length:var(--text-xs)] font-semibold"
-                  style:color={dev.muted ? "var(--color-danger-text)" : "var(--text-secondary)"}
-                >
-                  {dev.muted ? "静音" : `${Math.round(dev.volume * 100)}%`}
-                </span>
-              {:else if dev.state === "disabled"}
-                <button
-                  type="button"
-                  class="btn btn-primary btn-sm shrink-0"
-                  data-stop-toggle
-                  disabled={isBusy || !policyConfigAvailable}
-                  data-testid="btn-enable-device"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    void handleToggleEnabled(dev, true);
-                  }}
-                >
-                  <UiIcon name="power" size={11} />
-                  <span>启用</span>
-                </button>
-              {/if}
-
-              <span
-                class="capsule-chevron shrink-0"
-                class:capsule-chevron-open={isExpanded}
-                style:color={isPinned ? "var(--color-accent-text)" : "var(--text-tertiary)"}
-                title={isPinned ? "已固定展开（点击收起）" : "悬停或点击展开控制"}
-                aria-hidden="true"
-              >
-                <UiIcon name="chevron-down" size={14} />
-              </span>
-            </div>
-          </div>
-
-          <!-- 平滑展开详情区（悬停 / 点击触发展开） -->
-          <div class="device-expand" class:device-expand-open={isExpanded} data-stop-toggle>
-            <div class="device-expand-inner">
-              <div class="device-expand-body">
                 {#if isActive}
                   <div
-                    class="rounded-lg px-2.5 py-2"
-                    style:background="var(--surface-inset)"
+                    class="surface-well px-3 py-2.5"
                     role="group"
                     aria-label="{dev.friendly_name} 音量控制区"
                     onpointerdown={() => (draggingEndpointId = dev.endpoint_id)}
@@ -861,13 +1011,13 @@
                         <button
                           type="button"
                           class="btn btn-secondary btn-sm"
-                          disabled={isBusy || testingEndpointId === dev.endpoint_id}
+                          disabled={isBusy}
                           data-testid="btn-test-tone"
                           onclick={() => void handleTestTone(dev)}
                         >
                           <UiIcon name="play" size={11} />
                           <span>
-                            {testingEndpointId === dev.endpoint_id ? "播放中..." : "测试音"}
+                            {testingEndpointId === dev.endpoint_id ? "柔和试听中..." : "测试音"}
                           </span>
                         </button>
                       {/if}
@@ -886,20 +1036,21 @@
                     </button>
                   </div>
                 {:else}
-                  <div class="flex items-center justify-between gap-2">
+                  <div class="surface-well flex items-center justify-between gap-3 px-3 py-2.5">
                     <span
-                      class="text-[length:var(--text-2xs)]"
+                      class="text-[length:var(--text-xs)]"
                       style:color="var(--text-tertiary)"
                     >
                       {dev.state === "disabled"
-                        ? "该设备当前已在 Windows 中禁用，点击右侧按钮可立即重新启用。"
-                        : "设备未插入或未连接，接入硬件后将自动变为活跃状态。"}
+                        ? "该设备当前已在 Windows 中禁用，可一键重新启用。"
+                        : "设备未插入或未连接，接入硬件后将自动恢复。"}
                     </span>
                     {#if dev.state === "disabled"}
                       <button
                         type="button"
                         class="btn btn-primary btn-sm shrink-0"
                         disabled={isBusy || !policyConfigAvailable}
+                        data-testid="btn-enable-device"
                         onclick={() => void handleToggleEnabled(dev, true)}
                       >
                         <UiIcon name="power" size={12} />
@@ -909,24 +1060,20 @@
                   </div>
                 {/if}
               </div>
-            </div>
+            {/if}
           </div>
-        </div>
-      {/each}
+        {/each}
+      </div>
     {/if}
 
-    <!-- 可折叠：其他无线外设电量（胶囊样式 + 12 栏双列栅格） -->
+    <!-- 其他无线外设电量：可折叠区，内部同样采用网格式胶囊 + 展开展示单设备独立更新时间 -->
     {#if otherBatteries.length > 0}
-      <section
-        class="device-capsule"
-        class:device-capsule-expanded={otherExpanded}
-        data-testid="other-wireless-batteries-card"
-      >
+      <section class="card card-pad-sm flex flex-col gap-2.5" data-testid="other-wireless-batteries-card">
         <button
           type="button"
-          class="device-capsule-head flex w-full items-center justify-between gap-2 text-left"
-          onclick={() => (otherExpanded = !otherExpanded)}
-          aria-expanded={otherExpanded}
+          class="flex w-full cursor-pointer items-center justify-between gap-2 px-1 py-0.5 text-left"
+          onclick={() => (otherSectionOpen = !otherSectionOpen)}
+          aria-expanded={otherSectionOpen}
         >
           <div class="flex items-center gap-2">
             <span
@@ -936,170 +1083,262 @@
               其他无线外设电量
             </span>
             <span class="tnum chip chip-neutral">{otherBatteries.length} 台</span>
-            {#if batteryUpdatedLabel}
-              <span
-                class="tnum text-[length:var(--text-2xs)]"
-                style:color="var(--text-tertiary)"
-              >
-                更新于 {batteryUpdatedLabel}
-              </span>
-            {/if}
           </div>
-          <span
-            class="capsule-chevron"
-            class:capsule-chevron-open={otherExpanded}
-            style:color="var(--text-tertiary)"
-          >
-            <UiIcon name="chevron-down" size={14} />
+          <span style:color="var(--text-tertiary)">
+            <UiIcon name={otherSectionOpen ? "chevron-up" : "chevron-down"} size={14} />
           </span>
         </button>
 
-        <div class="device-expand" class:device-expand-open={otherExpanded}>
-          <div class="device-expand-inner">
-            <div class="device-expand-body">
-              <div class="grid-12-tight">
-                {#each otherBatteries as item (item.key)}
-                  {@const pct = effectiveBatteryPercent(item)}
-                  {@const tone = batteryToneColor(item)}
-                  <div
-                    class="g-col-6 flex items-center justify-between gap-2 rounded-lg px-3 py-2"
-                    style:background="var(--surface-inset)"
-                  >
-                    <div class="flex min-w-0 items-center gap-2">
-                      <span style:color="var(--text-secondary)">
-                        <UiIcon name={peripheralIconName(item.kind)} size={14} />
-                      </span>
-                      <div class="min-w-0">
-                        <div
-                          class="truncate text-[length:var(--text-xs)] font-medium"
-                          style:color="var(--text-primary)"
-                          title={item.name}
-                        >
-                          {item.name}
-                        </div>
-                        {#if item.via}
-                          <div
-                            class="truncate text-[length:var(--text-2xs)]"
-                            style:color="var(--text-tertiary)"
-                          >
-                            {item.via}
-                          </div>
-                        {/if}
+        {#if otherSectionOpen}
+          <div bind:this={otherGridEl} class="devices-capsule-grid">
+            {#each otherBatteries as item (item.key)}
+              {@const expanded = isOtherExpanded(item.key)}
+              {@const tone = batteryToneColor(item)}
+              {@const pct = effectiveBatteryPercent(item)}
+              {@const itemTime = formatEpochTime(item.updated_at_epoch_ms)}
+
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+              <div
+                class="grid-capsule grid-capsule-peripheral"
+                class:grid-capsule-expanded={expanded}
+                role="button"
+                tabindex="0"
+                aria-expanded={expanded}
+                data-flip-id={`other:${item.key}`}
+                onmouseenter={() => handleOtherMouseEnter(item.key)}
+                onmouseleave={() => handleOtherMouseLeave(item.key)}
+                onclick={() => handleOtherTogglePin(item.key)}
+                onkeydown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleOtherTogglePin(item.key);
+                  }
+                }}
+              >
+                <div class="grid-capsule-head">
+                  <div class="flex min-w-0 flex-1 items-center gap-2.5">
+                    <div
+                      class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+                      style:background="var(--surface-inset)"
+                      style:color="var(--text-secondary)"
+                    >
+                      <UiIcon name={peripheralIconName(item.kind)} size={15} />
+                    </div>
+                    <div class="min-w-0 flex-1">
+                      <div
+                        class="truncate text-[length:var(--text-xs)] font-semibold"
+                        style:color="var(--text-primary)"
+                        title={item.name}
+                      >
+                        {item.name}
+                      </div>
+                      <div
+                        class="mt-0.5 truncate text-[length:var(--text-2xs)]"
+                        style:color="var(--text-tertiary)"
+                      >
+                        {peripheralKindLabel(item.kind)}{item.via ? ` · ${item.via}` : ""}
                       </div>
                     </div>
+                  </div>
 
-                    <div
-                      class="tnum inline-flex shrink-0 items-center gap-1 text-[length:var(--text-xs)] font-semibold"
-                      style:color={tone}
-                    >
-                      {#if item.charging}
-                        <UiIcon name="zap" size={11} />
-                      {/if}
-                      <span>{formatBatteryText(item)}</span>
-                      {#if pct !== null && item.batteries.length === 0 && !item.asleep}
-                        <span class="sr-only">电量 {pct}%</span>
+                  <div
+                    class="battery-pill tnum inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[length:var(--text-2xs)] font-semibold"
+                    style:background="var(--surface-inset)"
+                    style:color={tone}
+                  >
+                    {#if item.charging}
+                      <UiIcon name="zap" size={10} />
+                    {/if}
+                    <span>{formatBatteryText(item)}</span>
+                    {#if pct !== null && item.batteries.length === 0 && !item.asleep}
+                      <span class="sr-only">电量 {pct}%</span>
+                    {/if}
+                  </div>
+                </div>
+
+                {#if expanded}
+                  <div class="grid-capsule-detail">
+                    <div class="surface-well grid-12-tight px-3 py-2.5 text-[length:var(--text-2xs)]">
+                      <div class="g-col-6 flex flex-col gap-1">
+                        <span style:color="var(--text-tertiary)">设备状态</span>
+                        <span class="font-medium" style:color="var(--text-primary)">
+                          {#if item.asleep}
+                            休眠省电中
+                          {:else if item.charging}
+                            正在充电（{formatBatteryText(item)}）
+                          {:else if item.full}
+                            电量已充满
+                          {:else}
+                            在线工作（{formatBatteryText(item)}）
+                          {/if}
+                        </span>
+                      </div>
+
+                      <div class="g-col-6 flex flex-col gap-1 text-right">
+                        <span style:color="var(--text-tertiary)">最近更新时间</span>
+                        <span class="tnum font-medium" style:color="var(--text-primary)">
+                          {itemTime || "尚未采样"}
+                        </span>
+                      </div>
+
+                      {#if item.detail}
+                        <div
+                          class="g-col-12 mt-1 border-t pt-1.5"
+                          style:border-color="var(--border-subtle)"
+                          style:color="var(--text-tertiary)"
+                        >
+                          {item.detail}
+                        </div>
                       {/if}
                     </div>
                   </div>
-                {/each}
+                {/if}
               </div>
-            </div>
+            {/each}
           </div>
-        </div>
+        {/if}
       </section>
     {/if}
   </ScrollFadeArea>
 </div>
 
 <style>
-  .device-capsule {
+  /* 顶部弹性工具栏：小分辨率下始终保留清晰间距，绝不挤压碰撞 */
+  .devices-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    min-height: var(--ctrl-h-md);
+  }
+
+  .devices-search-slot {
+    flex: 1 1 140px;
+    min-width: 120px;
+  }
+
+  .devices-toolbar-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* 网格式胶囊父容器：默认 2 列（宽屏 3 列），支持 2×2 展开智能回填 */
+  .devices-capsule-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: dense;
+    grid-auto-rows: minmax(62px, auto);
+    gap: 12px;
+  }
+
+  @media (min-width: 960px) {
+    .devices-capsule-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  .grid-capsule {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 0;
+    min-height: 62px;
+    padding: 10px 14px;
     border: 1px solid transparent;
-    border-radius: 26px;
+    border-radius: 31px;
     background: var(--surface-card);
     box-shadow: var(--shadow-card);
     cursor: pointer;
+    box-sizing: border-box;
     transition:
-      border-radius 220ms var(--ease-apple),
-      border-color var(--dur-fast) var(--ease-apple),
+      border-radius 240ms var(--ease-apple),
+      border-color 220ms var(--ease-apple),
       background-color var(--dur-fast) var(--ease-apple),
+      box-shadow var(--dur-fast) var(--ease-apple),
       opacity var(--dur-fast) var(--ease-apple);
   }
 
-  .device-capsule:hover {
-    background: var(--surface-card-hover);
+  .grid-capsule-peripheral {
+    background: var(--surface-inset);
+    box-shadow: var(--shadow-inset-well);
   }
 
-  .device-capsule:focus-visible {
+  .grid-capsule:hover:not(.grid-capsule-expanded) {
+    background: var(--surface-card-hover);
+    border-color: var(--border-default);
+  }
+
+  .grid-capsule-peripheral:hover:not(.grid-capsule-expanded) {
+    background: var(--surface-control);
+    box-shadow: var(--shadow-control);
+  }
+
+  .grid-capsule:focus-visible {
     outline: none;
     box-shadow: var(--focus-ring);
   }
 
-  .device-capsule-expanded {
-    border-radius: var(--radius-lg);
+  /* 父容器内动画展开成 2 倍宽 × 2 倍高详情卡片 */
+  .grid-capsule-expanded {
+    grid-column: span 2 / span 2;
+    grid-row: span 2 / span 2;
+    justify-content: flex-start;
+    min-height: 152px;
+    padding: 14px 16px;
+    border-radius: 18px;
     border-color: var(--border-default);
     background: var(--surface-card);
-  }
-
-  .device-capsule-default {
-    border-color: color-mix(in srgb, var(--color-accent) 32%, var(--border-subtle));
-  }
-
-  .device-capsule-inactive {
-    opacity: 0.72;
-  }
-
-  .device-capsule-head {
-    padding: 9px 14px;
-    min-height: 52px;
-    box-sizing: border-box;
-  }
-
-  .device-expand {
-    display: grid;
-    grid-template-rows: 0fr;
-    opacity: 0;
-    transition:
-      grid-template-rows 210ms var(--ease-apple),
-      opacity 170ms var(--ease-apple);
+    box-shadow: var(--shadow-float);
     cursor: default;
   }
 
-  .device-expand-open {
-    grid-template-rows: 1fr;
-    opacity: 1;
+  .grid-capsule-default {
+    border-color: color-mix(in srgb, var(--color-accent) 34%, var(--border-subtle));
   }
 
-  .device-expand-inner {
-    overflow: hidden;
+  .grid-capsule-inactive {
+    opacity: 0.72;
   }
 
-  .device-expand-body {
-    margin: 0 14px;
-    padding: 10px 0 12px;
-    border-top: 1px solid var(--border-subtle);
-  }
-
-  .capsule-chevron {
-    display: inline-flex;
+  .grid-capsule-head {
+    display: flex;
     align-items: center;
-    justify-content: center;
-    transition: transform 200ms var(--ease-apple);
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+    cursor: pointer;
   }
 
-  .capsule-chevron-open {
-    transform: rotate(180deg);
+  .grid-capsule-detail {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+    animation: capsule-detail-in 200ms var(--ease-apple) both;
   }
 
   .battery-pill {
-    height: 24px;
-    border: 1px solid var(--border-subtle);
+    height: 22px;
+    box-shadow: var(--shadow-inset-well);
+  }
+
+  @keyframes capsule-detail-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .device-capsule,
-    .device-expand,
-    .capsule-chevron {
+    .grid-capsule,
+    .grid-capsule-detail {
       transition-duration: 0.01ms !important;
+      animation: none !important;
     }
   }
 </style>
