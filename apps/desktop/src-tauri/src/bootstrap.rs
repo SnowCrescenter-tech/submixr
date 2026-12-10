@@ -317,6 +317,11 @@ fn init_windows(app: &tauri::App, wm: &Arc<window::WindowManager>) {
         window::install_workspace_animation(&w, wm);
         let _ = window::apply_window_backdrop(&w, window::BackdropKind::None, initial_is_dark);
     }
+    if let Some(w) = app.get_webview_window("tray-menu") {
+        window::lock_resizable(&w);
+        window::install_frameless_chrome_guard(&w, window::WindowRole::Popover);
+        let _ = window::apply_window_backdrop(&w, window::BackdropKind::None, initial_is_dark);
+    }
 }
 
 fn start_audio_pipeline(handle: &tauri::AppHandle, no_audio: bool) {
@@ -516,6 +521,21 @@ fn handle_run_event(app: &tauri::AppHandle, event: RunEvent) {
             label,
             event: WindowEvent::CloseRequested { api, .. },
             ..
+        } if label == "tray-menu" => {
+            api.prevent_close();
+            window::hide_tray_menu(app);
+        }
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Focused(false),
+            ..
+        } if label == "tray-menu" => {
+            window::handle_tray_menu_blur(app);
+        }
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
         } if label == "workspace" => {
             api.prevent_close();
             window::hide_workspace(app);
@@ -554,6 +574,9 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         window_perf::get_perf,
         window_perf::poll_meter,
         window_perf::hide_popover,
+        window_perf::hide_tray_menu,
+        window_perf::set_tray_menu_height,
+        window_perf::tray_menu_action,
         window_perf::open_workspace,
         window_perf::get_workspace_tab,
         window_perf::close_workspace,

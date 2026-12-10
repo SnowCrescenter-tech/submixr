@@ -51,6 +51,9 @@ pub struct WindowManager {
     pub(super) auto_hide_on_blur: AtomicBool,
     pub(super) last_popover_show_at: Mutex<Option<Instant>>,
     pub(super) last_blur_hide_at: Mutex<Option<Instant>>,
+    pub(super) tray_menu_visible: AtomicBool,
+    pub(super) last_tray_menu_show_at: Mutex<Option<Instant>>,
+    pub(super) last_tray_menu_rect: Mutex<Option<(i32, i32, i32, i32)>>,
     pub(super) vis_wake: (Mutex<()>, Condvar),
 }
 
@@ -71,6 +74,9 @@ impl WindowManager {
             auto_hide_on_blur: AtomicBool::new(true),
             last_popover_show_at: Mutex::new(None),
             last_blur_hide_at: Mutex::new(None),
+            tray_menu_visible: AtomicBool::new(false),
+            last_tray_menu_show_at: Mutex::new(None),
+            last_tray_menu_rect: Mutex::new(None),
             vis_wake: (Mutex::new(()), Condvar::new()),
         }
     }
@@ -136,6 +142,11 @@ impl WindowManager {
     /// 工作主窗口当前是否可见。
     pub fn is_workspace_visible(&self) -> bool {
         self.workspace_visible.load(Ordering::SeqCst)
+    }
+
+    /// 自定义托盘右键菜单当前是否可见。
+    pub fn is_tray_menu_visible(&self) -> bool {
+        self.tray_menu_visible.load(Ordering::SeqCst)
     }
 
     /// 任一主窗（托盘浮窗或独立工作窗）当前是否可见。

@@ -14,6 +14,7 @@ mod frameless;
 mod geometry;
 mod popover;
 mod state;
+mod tray_menu;
 mod webview_raf;
 mod workspace;
 
@@ -34,6 +35,7 @@ pub use popover::{
     set_content_height, set_popover_height, show_popover, toggle_drawer,
 };
 pub use state::{PopoverState, WindowManager, HEIGHT_MAX, HEIGHT_MIN};
+pub use tray_menu::{handle_tray_menu_blur, hide_tray_menu, set_tray_menu_height, show_tray_menu};
 pub use webview_raf::{install_animation, install_workspace_animation};
 pub use workspace::{
     hide_workspace, minimize_workspace, open_workspace, resume_workspace_on_restore,

@@ -16,6 +16,11 @@ export const windowPerfApi = {
   },
 
   hidePopover: () => invoke<void>("hide_popover"),
+  hideTrayMenu: () => invoke<void>("hide_tray_menu"),
+  setTrayMenuHeight: (height: number) => invoke<void>("set_tray_menu_height", { height }),
+  trayMenuAction: (
+    action: "show" | "apps" | "devices" | "bluetooth" | "settings" | "hide" | "quit",
+  ) => invoke<void>("tray_menu_action", { action }),
   openWorkspace: (tab?: "apps" | "devices" | "bluetooth" | "settings") =>
     invoke<boolean>("open_workspace", { tab: tab ?? "apps" }),
   getWorkspaceTab: () => invoke<"apps" | "devices" | "bluetooth" | "settings">("get_workspace_tab"),
