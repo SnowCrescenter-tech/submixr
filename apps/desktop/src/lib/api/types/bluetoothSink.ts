@@ -13,6 +13,8 @@ export interface BluetoothCodStatus {
   reg_cod_major: number | null;
   reg_cod_type: number | null;
   live_cod_raw: number | null;
+  live_cod_hex: string;
+  live_service_flags: string[];
   live_cod_major: number | null;
   live_cod_minor: number | null;
   live_cod_label: string;
@@ -59,5 +61,6 @@ export interface BluetoothSinkStatus {
   cod: BluetoothCodStatus;
   devices: BluetoothSourceDevice[];
   output_routing_mode: "system_default" | "matrix_feed" | string;
+  codec_label: string;
   last_error: string | null;
 }

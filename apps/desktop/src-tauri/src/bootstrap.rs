@@ -689,6 +689,7 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         cmd_bt_sink::refresh_bt_sink_devices,
         cmd_bt_sink::connect_bt_sink_device,
         cmd_bt_sink::disconnect_bt_sink_device,
+        cmd_bt_sink::reconnect_bt_sink_stream,
         cmd_bt_sink::set_bt_sink_preferences,
         cmd_bt_sink::open_bt_system_settings,
         cmd_bt_sink::open_bt_about_settings,

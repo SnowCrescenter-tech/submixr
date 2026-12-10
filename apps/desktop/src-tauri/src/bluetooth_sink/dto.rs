@@ -83,6 +83,10 @@ pub struct BluetoothCodStatusDto {
     pub reg_cod_type: Option<u32>,
     /// 本机蓝牙控制器当前实时对外广播的原始 24-bit CoD（来自 `BluetoothGetRadioInfo`）。
     pub live_cod_raw: Option<u32>,
+    /// 实时广播 CoD 的 24-bit 十六进制字符串（如 `"0x2E4418"`，未读到为空串）。
+    pub live_cod_hex: String,
+    /// 实时广播的服务类别位（Bits 23..13）可读标签，便于诊断 Windows 附加服务位。
+    pub live_service_flags: Vec<String>,
     /// 实时广播的主要设备类别（Major Device Class，5-bit）。
     pub live_cod_major: Option<u8>,
     /// 实时广播的次要设备类别（Minor Device Class，6-bit）。
@@ -102,6 +106,8 @@ impl Default for BluetoothCodStatusDto {
             reg_cod_major: None,
             reg_cod_type: None,
             live_cod_raw: None,
+            live_cod_hex: String::new(),
+            live_service_flags: Vec::new(),
             live_cod_major: None,
             live_cod_minor: None,
             live_cod_label: "未检测到蓝牙控制器".to_string(),
@@ -192,6 +198,8 @@ pub struct BluetoothSinkStatusDto {
     pub devices: Vec<BluetoothSourceDeviceDto>,
     /// 音频输出路由模式（当前 `"system_default"`，预留 `"matrix_feed"`）。
     pub output_routing_mode: String,
+    /// Windows 原生 A2DP Sink 音频编码说明（系统栈硬编码仅支持 SBC）。
+    pub codec_label: String,
     /// 最近一次全局操作错误。
     pub last_error: Option<String>,
 }
@@ -207,6 +215,7 @@ impl Default for BluetoothSinkStatusDto {
             cod: BluetoothCodStatusDto::default(),
             devices: Vec::new(),
             output_routing_mode: "system_default".to_string(),
+            codec_label: "SBC（Windows 原生 A2DP Sink）".to_string(),
             last_error: None,
         }
     }

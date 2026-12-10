@@ -152,6 +152,22 @@ impl BluetoothSinkManager {
             .map_err(|_| "断开蓝牙设备超时".to_string())?
     }
 
+    /// 手动刷新/热重连当前已连接的蓝牙音频流（用于治愈偶发无声或切换默认输出后的重新绑定）。
+    pub fn reconnect_active_stream(&self) -> Result<BluetoothSinkStatusDto, String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send(BtCmd::ReconnectActiveStream { reply: reply_tx })
+            .map_err(|_| "蓝牙接收后台服务未运行".to_string())?;
+        reply_rx
+            .recv_timeout(Duration::from_secs(20))
+            .map_err(|_| "刷新蓝牙音频通路等待超时".to_string())?
+    }
+
+    /// 通知蓝牙接收子系统：Windows 默认播放设备发生切换，若当前有活跃音频流则平滑防抖重绑。
+    pub fn on_default_output_changed(&self) {
+        let _ = self.tx.send(BtCmd::DefaultOutputChanged);
+    }
+
     /// 写入（并可选立即重载适配器应用）蓝牙耳机 CoD 伪装预设，随后刷新快照。
     ///
     /// 当需要立即重载主控制器时，先平滑停用蓝牙接收释放 WinRT `DeviceWatcher`/连接句柄，

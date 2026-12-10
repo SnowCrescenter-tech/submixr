@@ -27,6 +27,34 @@ pub const fn decode_cod_fields(raw: u32) -> (u8, u8) {
     (major, minor)
 }
 
+/// 将 24-bit 原始 CoD 格式化为 `0xXXXXXX` 十六进制诊断字符串。
+#[must_use]
+pub fn format_cod_hex(raw: u32) -> String {
+    format!("0x{:06X}", raw & 0x00FF_FFFF)
+}
+
+/// 解析 24-bit CoD 高位服务类别位（Bits 23..13），用于向用户透明展示 Windows 附加的复合服务标识。
+#[must_use]
+pub fn decode_cod_service_flags(raw: u32) -> Vec<String> {
+    const FLAGS: &[(u32, &str)] = &[
+        (21, "Audio"),
+        (18, "Rendering"),
+        (19, "Capturing"),
+        (17, "Networking"),
+        (22, "Telephony"),
+        (20, "Object Transfer"),
+        (14, "LE Audio"),
+        (23, "Information"),
+        (16, "Positioning"),
+        (13, "Limited Discoverable"),
+    ];
+    FLAGS
+        .iter()
+        .filter(|(bit, _)| ((raw >> bit) & 1) != 0)
+        .map(|(_, name)| (*name).to_string())
+        .collect()
+}
+
 /// 将解析出的蓝牙 `(Major, Minor)` 设备类别转为可读中文标签。
 #[must_use]
 pub fn describe_cod(major: u8, minor: u8) -> String {
@@ -46,6 +74,8 @@ pub fn describe_cod(major: u8, minor: u8) -> String {
             5 => "蓝牙音箱（Audio/Video · Loudspeaker）".to_string(),
             6 => "头戴式耳机（Audio/Video · Headphones）".to_string(),
             7 => "便携式音频设备（Audio/Video · Portable Audio）".to_string(),
+            8 => "车载音响（Audio/Video · Car Audio）".to_string(),
+            10 => "高保真音频设备（Audio/Video · HiFi Audio）".to_string(),
             _ => format!("音视频外设（Audio/Video · minor={minor}）"),
         },
         5 => format!("外设输入设备（Peripheral · minor={minor}）"),

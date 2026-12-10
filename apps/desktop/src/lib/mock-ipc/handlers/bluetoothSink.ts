@@ -55,6 +55,7 @@ export function handleBluetoothSinkMock(
 
     case "connect_bt_sink_device":
     case "disconnect_bt_sink_device":
+    case "reconnect_bt_sink_stream":
     case "open_bt_system_settings":
     case "open_bt_about_settings":
       return { ...mockStore.btSink };

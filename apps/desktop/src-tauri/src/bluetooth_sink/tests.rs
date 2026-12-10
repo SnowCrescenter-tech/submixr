@@ -8,7 +8,9 @@ use super::cod::{
     ensure_backup_written_at, parse_apply_cod_cli, CodBackupRecord,
 };
 use super::dto::CodProfilePreset;
-use super::radio::{decode_cod_fields, describe_cod, format_bt_address};
+use super::radio::{
+    decode_cod_fields, decode_cod_service_flags, describe_cod, format_bt_address, format_cod_hex,
+};
 use crate::storage::read_json_opt;
 
 #[test]
@@ -27,6 +29,20 @@ fn cod_bitfield_decode_matches_bluetooth_sig() {
     let raw_headphones = (4u32 << 8) | (6u32 << 2);
     assert_eq!(decode_cod_fields(raw_headphones), (4, 6));
     assert!(describe_cod(4, 6).contains("头戴式耳机"));
+
+    // Car Audio & HiFi Audio
+    assert!(describe_cod(4, 8).contains("车载音响"));
+    assert!(describe_cod(4, 10).contains("高保真"));
+
+    // Hex 与服务类位解析
+    let raw_win11 = 0x2E4418u32;
+    assert_eq!(format_cod_hex(raw_win11), "0x2E4418");
+    let flags = decode_cod_service_flags(raw_win11);
+    assert!(flags.contains(&"Audio".to_string()));
+    assert!(flags.contains(&"Rendering".to_string()));
+    assert!(flags.contains(&"Capturing".to_string()));
+    assert!(flags.contains(&"Networking".to_string()));
+    assert!(flags.contains(&"LE Audio".to_string()));
 }
 
 #[test]
@@ -147,9 +163,10 @@ fn adapter_ps_scripts_recover_non_ok_and_guard_enable() {
     let reload = build_reload_adapter_ps_script();
     assert!(!reload.contains("Where-Object { $_.InstanceId -match '^(USB|PCI|ACPI)\\\\' -and $_.Status -eq 'OK' }"));
     assert!(reload.contains("try {"));
+    assert!(reload.contains("Stop-Service -Name 'bthserv'"));
     assert!(reload.contains("finally {"));
     assert!(reload.contains("Enable-PnpDevice"));
-    assert!(reload.contains("bthserv"));
+    assert!(reload.contains("Start-Service -Name 'bthserv'"));
 
     let recover = build_recover_adapter_ps_script();
     assert!(recover.contains("Enable-PnpDevice"));

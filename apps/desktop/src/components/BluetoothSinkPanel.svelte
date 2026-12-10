@@ -38,6 +38,7 @@
 
   let busy = $state(false);
   let connectingId = $state<string | null>(null);
+  let reconnectingStream = $state(false);
   let codExpanded = $state(false);
   let selectedCodPreset = $state<CodProfilePreset>("default");
   let codBusy = $state(false);
@@ -65,15 +66,16 @@
   }> = [
     { id: "default", name: "默认（系统自动）", desc: "保持 Windows 计算机默认蓝牙标识" },
     {
+      id: "headphones",
+      name: "头戴式耳机",
+      badge: "手机推荐",
+      desc: "Major=4, Type=6 · 声明为双声道立体声耳机，最不易被误判为车载",
+    },
+    {
       id: "loudspeaker",
       name: "蓝牙音箱",
       badge: "Switch 推荐",
       desc: "Major=4, Type=5 · 适配游戏机/音频发射器识别",
-    },
-    {
-      id: "headphones",
-      name: "头戴式耳机",
-      desc: "Major=4, Type=6 · 声明为双声道立体声耳机",
     },
     {
       id: "wearable_headset",
@@ -269,6 +271,42 @@
     }
   }
 
+  async function handleReconnectStream() {
+    if (busy || reconnectingStream || !btStatus?.connected_device_id) return;
+    reconnectingStream = true;
+    notice = null;
+    try {
+      const updated = await api.reconnectBtSinkStream();
+      onBtStatusUpdated(updated);
+      notice = {
+        kind: "ok",
+        text: "已重新建立蓝牙音频流并绑定当前默认播放设备",
+      };
+    } catch (e) {
+      notice = { kind: "danger", text: String(e) };
+    } finally {
+      reconnectingStream = false;
+    }
+  }
+
+  async function handleQuickUnmuteOutput() {
+    if (!defaultOutId || outBusy) return;
+    outBusy = true;
+    try {
+      if (outMuted) {
+        outMuted = await api.setEndpointMute(defaultOutId, false);
+      }
+      if (outVolume <= 0.02) {
+        outVolume = await api.setEndpointVolume(defaultOutId, 0.5);
+      }
+      void api.playVolumePreviewTone(defaultOutId).catch(() => {});
+    } catch (e) {
+      notice = { kind: "danger", text: String(e) };
+    } finally {
+      outBusy = false;
+    }
+  }
+
   async function handleTogglePreference(field: "auto_discover" | "auto_reconnect") {
     const nextDiscover =
       field === "auto_discover" ? !settings.bt_sink_auto_discover : settings.bt_sink_auto_discover;
@@ -336,14 +374,18 @@
         notice = {
           kind: "ok",
           text: reloadAdapter
-            ? "已恢复系统默认蓝牙设备类别并完成适配器重载"
+            ? updated.cod.pending_reload
+              ? "已还原注册表默认蓝牙类别，但当前驱动缓存了旧值，重启电脑后完全生效"
+              : "已恢复系统默认蓝牙设备类别并完成适配器重载"
             : "已还原注册表默认蓝牙类别，重启电脑后完全生效",
         };
       } else {
         notice = {
-          kind: reloadAdapter ? "ok" : "info",
+          kind: reloadAdapter && !updated.cod.pending_reload ? "ok" : "info",
           text: reloadAdapter
-            ? "蓝牙耳机身份伪装已写入并完成适配器重载，可在外部设备重新扫描配对"
+            ? updated.cod.pending_reload
+              ? "配置已写入，但当前蓝牙驱动仅在重启电脑后重新读取 CoD 参数；重启后再重新配对即可生效"
+              : "蓝牙耳机身份伪装已生效，请先在手机与电脑端删除旧配对记录再重新配对以清除手机缓存"
             : "蓝牙耳机身份伪装已写入注册表，重启电脑后生效",
         };
       }
@@ -394,6 +436,9 @@
               虚拟蓝牙音频接收（A2DP Sink）
             </h2>
             <span class="chip chip-warning">实验性</span>
+            <span class="chip chip-neutral" title="Windows 10/11 原生 A2DP Sink 驱动栈硬编码仅支持 SBC 媒体编码">
+              媒体接收 · SBC
+            </span>
             <span class="chip {stateBadge.cls}" data-testid="bt-overall-badge">
               {stateBadge.text}
             </span>
@@ -460,16 +505,32 @@
         </button>
       </div>
 
-      <button
-        type="button"
-        class="btn btn-ghost btn-sm gap-1.5"
-        disabled={busy}
-        data-testid="bt-refresh-btn"
-        onclick={handleRefresh}
-      >
-        <UiIcon name="refresh" size={12} />
-        <span>刷新设备</span>
-      </button>
+      <div class="flex flex-wrap items-center gap-1.5">
+        {#if btStatus?.connected_device_id}
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm gap-1.5"
+            disabled={busy || reconnectingStream}
+            data-testid="bt-reconnect-stream-btn"
+            title="重建当前蓝牙音频通路并重新绑定默认播放设备，可快速解决偶发无声问题"
+            onclick={handleReconnectStream}
+          >
+            <UiIcon name="refresh" size={12} />
+            <span>{reconnectingStream ? "重连中..." : "刷新音频通路"}</span>
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm gap-1.5"
+          disabled={busy}
+          data-testid="bt-refresh-btn"
+          onclick={handleRefresh}
+        >
+          <UiIcon name="refresh" size={12} />
+          <span>刷新设备</span>
+        </button>
+      </div>
     </div>
   </section>
 
@@ -671,6 +732,25 @@
         onInput={handleOutVolChange}
         onCommit={handleOutVolCommit}
       />
+
+      {#if defaultOutId && (outMuted || outVolume <= 0.01)}
+        <div
+          class="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[length:var(--text-xs)]"
+          style:background="var(--color-warning-soft)"
+          style:color="var(--color-warning-text)"
+          data-testid="bt-output-muted-alert"
+        >
+          <span>当前播放目标处于静音或零音量状态，蓝牙声音将无法听见</span>
+          <button
+            type="button"
+            class="btn btn-secondary btn-xs shrink-0"
+            disabled={outBusy}
+            onclick={handleQuickUnmuteOutput}
+          >
+            取消静音
+          </button>
+        </div>
+      {/if}
     </div>
   </section>
 
@@ -696,6 +776,9 @@
         </div>
         <p class="mt-0.5 truncate text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
           当前硬件对外广播：{btStatus?.cod.live_cod_label ?? "未读取"}
+          {#if btStatus?.cod.live_cod_hex}
+            <span class="tnum ml-1.5">({btStatus.cod.live_cod_hex})</span>
+          {/if}
         </p>
       </div>
       <span class="shrink-0" style:color="var(--text-tertiary)">
@@ -706,8 +789,32 @@
     {#if codExpanded}
       <div class="mt-3 flex flex-col gap-3 border-t pt-3" style:border-color="var(--border-subtle)">
         <p class="text-[length:var(--text-xs)] leading-relaxed" style:color="var(--text-secondary)">
-          部分设备（如 Nintendo Switch、蓝牙发射器）仅列出 CoD 声明为音箱或耳机的蓝牙设备。手机/电脑通常无需开启此项。修改前将自动备份原始设置，随时可一键还原。
+          修改本机蓝牙 Class of Device 可让手机或 Nintendo Switch 将电脑识别为立体声耳机/音箱。修改前将自动备份原始设置，随时可一键还原。
         </p>
+
+        {#if btStatus?.cod.live_cod_hex || (btStatus?.cod.live_service_flags.length ?? 0) > 0}
+          <div class="surface-well flex flex-col gap-1.5 rounded-xl px-3 py-2.5 text-[length:var(--text-2xs)]" style:color="var(--text-secondary)">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>
+                硬件实时 CoD：<strong class="tnum" style:color="var(--text-primary)">{btStatus?.cod.live_cod_hex || "未读取"}</strong>
+              </span>
+              <span>
+                协议能力：<strong style:color="var(--text-primary)">{btStatus?.codec_label || "SBC（Windows 原生 A2DP Sink）"}</strong>
+              </span>
+            </div>
+            {#if (btStatus?.cod.live_service_flags.length ?? 0) > 0}
+              <div class="flex flex-wrap items-center gap-1">
+                <span style:color="var(--text-tertiary)">系统附加服务位：</span>
+                {#each btStatus?.cod.live_service_flags ?? [] as flag}
+                  <span class="chip chip-neutral">{flag}</span>
+                {/each}
+              </div>
+            {/if}
+            <p class="leading-relaxed" style:color="var(--text-tertiary)">
+              系统边界说明：Windows 原生 A2DP Sink 驱动栈硬编码仅支持 SBC 媒体播放，且不向第三方开放 HFP 双向通话接口（微信/电话语音请使用手机或独立蓝牙耳麦）。
+            </p>
+          </div>
+        {/if}
 
         <div class="grid-12-tight">
           {#each COD_PRESETS as item (item.id)}
@@ -736,7 +843,7 @@
         <AlertBanner
           kind="info"
           variant="notice"
-          text="立即重载蓝牙适配器前将自动暂停蓝牙接收并释放连接句柄，断连外设约 3–5 秒；若当前蓝牙驱动不兼容导致无法启动，将自动回滚默认并拉起蓝牙。部分无线网卡在未重启系统前可能仍缓存旧类别。"
+          text="生效步骤：1) 推荐手机端优先选「头戴式耳机」并点写入重载；2) 必须同时在手机蓝牙列表中“忽略/取消配对”并在 Windows 蓝牙中删除旧配对记录后重新配对，才能清除手机缓存的“车载/电脑”旧图标（iOS 也可在蓝牙详情页手动切换设备类型为耳机）。若驱动不支持热重载，重启电脑即可生效。"
         />
 
         <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">

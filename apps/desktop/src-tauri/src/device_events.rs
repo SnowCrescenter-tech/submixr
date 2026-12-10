@@ -122,6 +122,8 @@ pub struct DeviceEventSignal {
     state_changed: AtomicU64,
     removed: AtomicU64,
     default_changed: AtomicU64,
+    /// 渲染（播放）方向默认设备变更序号（供蓝牙 A2DP Sink 触发平滑重绑）。
+    default_render_changed: AtomicU64,
     /// 供路由监视器等消费者零轮询阻塞等待设备事件变更。
     wake: (Mutex<()>, Condvar),
     /// 可选的外部汇总唤醒器（用于把设备事件与会话变更合并到同一路由监视器）。
@@ -156,6 +158,12 @@ impl DeviceEventSignal {
     #[must_use]
     pub fn seq(&self) -> u64 {
         self.seq.load(Ordering::Acquire)
+    }
+
+    /// 播放方向默认设备变更序号（供蓝牙接收器检测系统默认播放输出切换）。
+    #[must_use]
+    pub fn default_render_seq(&self) -> u64 {
+        self.default_render_changed.load(Ordering::Acquire)
     }
 
     /// 细分快照（诊断用）。
@@ -211,6 +219,11 @@ impl IMMNotificationClient_Impl for DeviceEventSink_Impl {
         // 只关心渲染方向的默认变化 —— 采集方向默认变了不影响我们的分路。
         // 但**不计忽略的事件**：万一将来麦克风链路要靠它，这里已经接好了。
         let _ = flow == eRender || flow == eCapture;
+        if flow == eRender {
+            self.signal
+                .default_render_changed
+                .fetch_add(1, Ordering::Release);
+        }
         self.signal.post(DeviceEvent::DefaultChanged);
         Ok(())
     }
