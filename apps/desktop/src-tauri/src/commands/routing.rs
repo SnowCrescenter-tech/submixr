@@ -8,7 +8,10 @@ use crate::app_routing;
 use crate::app_settings;
 use crate::audio_engine;
 use crate::debug_log;
-use crate::dto::{AppRow, DeviceOption, OutputDevice};
+use crate::dto::{
+    AppRow, DeviceOption, OutputDevice, PhysicalDeviceDto, PopoverDeviceGroupDto,
+    PopoverMixerSnapshotDto,
+};
 use crate::policy;
 use crate::routing_coordinator::{
     build_current_app_rows, cached_device_options, online_physical_from_eps,
@@ -466,6 +469,153 @@ pub fn get_popover_app_counts(state: tauri::State<'_, Arc<AppState>>) -> Popover
     PopoverAppCounts {
         total: seen.len(),
         custom,
+    }
+}
+
+/// 一次性聚合托盘左键浮窗所需的活跃输出设备分组、下挂应用与默认麦克风静音状态。
+#[tauri::command]
+pub async fn get_popover_mixer_snapshot(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<PopoverMixerSnapshotDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || build_popover_mixer_snapshot(&st))
+        .await
+        .map_err(|e| format!("读取托盘混音快照失败：{e}"))
+}
+
+fn build_popover_mixer_snapshot(state: &Arc<AppState>) -> PopoverMixerSnapshotDto {
+    let mut eps = lock_unpoison(&state.device_cache).clone();
+    if eps.is_empty() {
+        eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+        *lock_unpoison(&state.device_cache) = eps.clone();
+    }
+
+    let raw_def_out = crate::system_audio::get_default_render();
+    let phys_eps: Vec<&submixr_audio::EndpointInfo> = eps
+        .iter()
+        .filter(|e| audio_engine::is_target_endpoint(e.name()))
+        .collect();
+
+    let default_output_id = raw_def_out
+        .as_ref()
+        .filter(|id| phys_eps.iter().any(|e| &e.device.endpoint_id == *id))
+        .cloned()
+        .or_else(|| phys_eps.first().map(|e| e.device.endpoint_id.clone()));
+
+    let all_outputs: Vec<PhysicalDeviceDto> = phys_eps
+        .iter()
+        .map(|e| PhysicalDeviceDto {
+            endpoint_id: e.device.endpoint_id.clone(),
+            friendly_name: e.device.friendly_name.clone(),
+            format: format!("{}", e.mix_format),
+            container_id: e.device.container_id.clone(),
+            is_default: default_output_id.as_deref() == Some(e.device.endpoint_id.as_str()),
+        })
+        .collect();
+
+    let all_apps = build_current_app_rows(state);
+    let total_app_count = all_apps.len();
+    let custom_app_count = all_apps
+        .iter()
+        .filter(|a| a.route_mode != "default")
+        .count();
+
+    // 仅将存在真实音频会话的应用挂载到托盘对应物理输出设备下（支持多路同播在各自目标设备下出现）
+    let mut grouped_apps: std::collections::HashMap<String, Vec<AppRow>> =
+        std::collections::HashMap::new();
+    for app in all_apps.into_iter().filter(|a| a.has_session) {
+        let mut target_ids: Vec<String> = app
+            .effective_targets
+            .iter()
+            .filter(|t| t.online)
+            .map(|t| t.endpoint_id.clone())
+            .collect();
+
+        if target_ids.is_empty() {
+            if let Some(ep) = app
+                .active_render_endpoint_id
+                .as_ref()
+                .filter(|id| all_outputs.iter().any(|o| o.endpoint_id.eq_ignore_ascii_case(id)))
+            {
+                target_ids.push(ep.clone());
+            } else if let Some(def) = default_output_id.as_ref() {
+                target_ids.push(def.clone());
+            }
+        }
+
+        let mut dedup: Vec<String> = Vec::new();
+        for tid in target_ids {
+            if let Some(matched) = all_outputs
+                .iter()
+                .find(|o| o.endpoint_id.eq_ignore_ascii_case(&tid))
+            {
+                if !dedup.contains(&matched.endpoint_id) {
+                    dedup.push(matched.endpoint_id.clone());
+                }
+            }
+        }
+        if dedup.is_empty() {
+            if let Some(def) = default_output_id.as_ref() {
+                dedup.push(def.clone());
+            }
+        }
+        for ep_id in dedup {
+            grouped_apps.entry(ep_id).or_default().push(app.clone());
+        }
+    }
+
+    // 仅保留系统默认输出设备 + 当前有真实音频应用发声/挂载的活跃输出设备
+    let mut device_groups: Vec<PopoverDeviceGroupDto> = Vec::new();
+    for dev in &all_outputs {
+        let apps = grouped_apps.remove(&dev.endpoint_id).unwrap_or_default();
+        if !dev.is_default && apps.is_empty() {
+            continue;
+        }
+        let volume = crate::system_audio::get_endpoint_volume(&dev.endpoint_id).unwrap_or(0.8);
+        let muted = crate::system_audio::get_endpoint_mute(&dev.endpoint_id).unwrap_or(false);
+        device_groups.push(PopoverDeviceGroupDto {
+            endpoint_id: dev.endpoint_id.clone(),
+            friendly_name: dev.friendly_name.clone(),
+            is_default: dev.is_default,
+            volume,
+            muted,
+            apps,
+        });
+    }
+
+    // 系统默认输出始终排首位，其余活跃设备按挂靠应用数降序、名称升序排列
+    device_groups.sort_by(|a, b| {
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| b.apps.len().cmp(&a.apps.len()))
+            .then_with(|| a.friendly_name.to_lowercase().cmp(&b.friendly_name.to_lowercase()))
+    });
+
+    // 读取默认麦克风最小信息（供底部 32x32 极简闭麦图标按钮使用）
+    let default_input_id = crate::system_audio::get_default_capture();
+    let (default_input_name, default_input_muted) = if let Some(in_id) = default_input_id.as_deref() {
+        let name = submixr_audio::endpoint::enumerate_capture_endpoints()
+            .ok()
+            .and_then(|list| {
+                list.into_iter()
+                    .find(|e| e.device.endpoint_id.eq_ignore_ascii_case(in_id))
+                    .map(|e| e.device.friendly_name)
+            });
+        let muted = crate::system_audio::get_endpoint_mute(in_id).unwrap_or(false);
+        (name, muted)
+    } else {
+        (None, false)
+    };
+
+    PopoverMixerSnapshotDto {
+        default_output_id,
+        all_outputs,
+        device_groups,
+        default_input_id,
+        default_input_name,
+        default_input_muted,
+        total_app_count,
+        custom_app_count,
     }
 }
 

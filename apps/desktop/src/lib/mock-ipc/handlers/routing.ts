@@ -28,6 +28,53 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
       const custom = visible.filter((a) => a.desired.length > 0).length;
       return { total: visible.length, custom };
     }
+    case "get_popover_mixer_snapshot": {
+      const bl = new Set(mockStore.settings.blacklisted_apps.map((x) => x.toLowerCase()));
+      const rows = mockStore.emptyOverride
+        ? []
+        : mockStore.apps
+            .filter((a) => !bl.has(a.exe_name.toLowerCase()))
+            .map(resolveAppRow);
+      const all_outputs = MOCK_PHYS_DEVICES.map((d) => ({
+        endpoint_id: d.endpoint_id,
+        friendly_name: d.friendly_name,
+        format: d.format,
+        container_id: d.container_id,
+        is_default: d.endpoint_id === mockStore.defaultOutId,
+      }));
+      const grouped = new Map<string, ReturnType<typeof resolveAppRow>[]>();
+      for (const app of rows) {
+        if (!app.has_session) continue;
+        const targets = app.effective_targets.filter((t) => t.online).map((t) => t.endpoint_id);
+        const ids = targets.length > 0 ? targets : [mockStore.defaultOutId];
+        for (const epId of new Set(ids)) {
+          const list = grouped.get(epId) ?? [];
+          list.push(app);
+          grouped.set(epId, list);
+        }
+      }
+      const device_groups = all_outputs
+        .filter((d) => d.is_default || (grouped.get(d.endpoint_id)?.length ?? 0) > 0)
+        .map((d) => ({
+          endpoint_id: d.endpoint_id,
+          friendly_name: d.friendly_name,
+          is_default: d.is_default,
+          volume: mockStore.endpointVols.get(d.endpoint_id) ?? 0.8,
+          muted: mockStore.endpointMutes.get(d.endpoint_id) ?? false,
+          apps: grouped.get(d.endpoint_id) ?? [],
+        }))
+        .sort((a, b) => Number(b.is_default) - Number(a.is_default) || b.apps.length - a.apps.length);
+      return {
+        default_output_id: mockStore.defaultOutId,
+        all_outputs,
+        device_groups,
+        default_input_id: mockStore.defaultInId,
+        default_input_name: "USB 桌面麦克风 (Shure MV7)",
+        default_input_muted: mockStore.endpointMutes.get(mockStore.defaultInId) ?? false,
+        total_app_count: rows.length,
+        custom_app_count: rows.filter((a) => a.route_mode !== "default").length,
+      };
+    }
     case "list_apps": {
       if (mockStore.emptyOverride) return [];
       const bl = new Set(mockStore.settings.blacklisted_apps.map((x) => x.toLowerCase()));

@@ -20,6 +20,26 @@ export interface PopoverAppCounts {
   custom: number;
 }
 
+export interface PopoverDeviceGroup {
+  endpoint_id: string;
+  friendly_name: string;
+  is_default: boolean;
+  volume: number;
+  muted: boolean;
+  apps: AppRow[];
+}
+
+export interface PopoverMixerSnapshot {
+  default_output_id: string | null;
+  all_outputs: PhysicalDevice[];
+  device_groups: PopoverDeviceGroup[];
+  default_input_id: string | null;
+  default_input_name: string | null;
+  default_input_muted: boolean;
+  total_app_count: number;
+  custom_app_count: number;
+}
+
 export interface BranchGain {
   index: number;
   label: string;

@@ -604,6 +604,7 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         cmd_sysaudio::list_physical_outputs,
         cmd_sysaudio::list_physical_inputs,
         routing::get_popover_app_counts,
+        routing::get_popover_mixer_snapshot,
         routing::list_apps,
         routing::set_session_volume,
         routing::set_session_mute,
