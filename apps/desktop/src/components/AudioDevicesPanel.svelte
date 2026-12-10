@@ -1,12 +1,12 @@
 <script lang="ts">
   /**
-   * 实验性「音频设备管理」页面：网格式简约胶囊 + 父容器内 FLIP 动画展开为 2×2 卡片。
+   * 实验性「音频设备管理」页面：网格式简约胶囊 + 父容器内点击 FLIP 动画展开为 2×2 卡片。
    *
    * 交互与视觉规范：
    * - 副导航栏采用自适应弹性布局，全员严格 32px 等高、小分辨率保持清晰间距；
    * - 分段切换动态简写：「播放设备 (N) / 录音」与「播放 / 录音设备 (N)」；
    * - 音频设备与其他无线外设均默认呈网格式胶囊（便于批量总览），
-   *   悬停满 0.8s 或点击胶囊即在父容器内经 FLIP 动画平滑展开为 2 倍宽 × 2 倍高详情卡片；
+   *   仅通过点击胶囊（或键盘 Enter/Space）在父容器内经 FLIP 动画平滑展开为 2 倍宽 × 2 倍高详情卡片；
    * - 展开卡片展示实时电平滑块、角色切换、1.5s 柔和测试音、一键启停与单设备独立电量更新时间。
    */
   import { onDestroy, onMount, tick } from "svelte";
@@ -33,9 +33,6 @@
 
   let { onDevicesChanged }: Props = $props();
 
-  const HOVER_EXPAND_DELAY_MS = 800;
-  const HOVER_CLOSE_DELAY_MS = 260;
-
   let flow = $state<AudioDeviceFlow>("render");
   let includeInactive = $state(false);
   let searchQuery = $state("");
@@ -45,12 +42,10 @@
   let focusedEndpointId = $state<string | null>(null);
 
   let pinnedEndpointId = $state<string | null>(null);
-  let hoveredEndpointId = $state<string | null>(null);
   let draggingEndpointId = $state<string | null>(null);
 
   let otherSectionOpen = $state(false);
   let pinnedOtherKey = $state<string | null>(null);
-  let hoveredOtherKey = $state<string | null>(null);
 
   let devices = $state<ManagedAudioDevice[]>([]);
   let otherBatteries = $state<WirelessBatteryInfo[]>([]);
@@ -64,10 +59,6 @@
   let loadSeq = 0;
   let volTimer: ReturnType<typeof setTimeout> | null = null;
   let testToneTimer: ReturnType<typeof setTimeout> | null = null;
-  let hoverOpenTimer: ReturnType<typeof setTimeout> | null = null;
-  let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
-  let otherHoverOpenTimer: ReturnType<typeof setTimeout> | null = null;
-  let otherHoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingVol: { endpointId: string; volume: number } | null = null;
 
   const filteredDevices = $derived.by(() => {
@@ -149,96 +140,19 @@
   }
 
   function isCardExpanded(endpointId: string): boolean {
-    return (
-      pinnedEndpointId === endpointId ||
-      hoveredEndpointId === endpointId ||
-      draggingEndpointId === endpointId
-    );
+    return pinnedEndpointId === endpointId || draggingEndpointId === endpointId;
   }
 
   function isOtherExpanded(key: string): boolean {
-    return pinnedOtherKey === key || hoveredOtherKey === key;
-  }
-
-  function clearHoverTimers() {
-    if (hoverOpenTimer) {
-      clearTimeout(hoverOpenTimer);
-      hoverOpenTimer = null;
-    }
-    if (hoverCloseTimer) {
-      clearTimeout(hoverCloseTimer);
-      hoverCloseTimer = null;
-    }
-  }
-
-  function clearOtherHoverTimers() {
-    if (otherHoverOpenTimer) {
-      clearTimeout(otherHoverOpenTimer);
-      otherHoverOpenTimer = null;
-    }
-    if (otherHoverCloseTimer) {
-      clearTimeout(otherHoverCloseTimer);
-      otherHoverCloseTimer = null;
-    }
-  }
-
-  function handleCardMouseEnter(dev: ManagedAudioDevice) {
-    if (hoverCloseTimer) {
-      clearTimeout(hoverCloseTimer);
-      hoverCloseTimer = null;
-    }
-    if (isCardExpanded(dev.endpoint_id)) {
-      focusDeviceMeter(dev);
-      return;
-    }
-    if (hoverOpenTimer) {
-      clearTimeout(hoverOpenTimer);
-    }
-    // 严格按 0.8s 悬停触发父容器内 2×2 卡片展开
-    hoverOpenTimer = setTimeout(() => {
-      hoverOpenTimer = null;
-      void animateGridFlip(devicesGridEl, () => {
-        hoveredEndpointId = dev.endpoint_id;
-      });
-      focusDeviceMeter(dev);
-    }, HOVER_EXPAND_DELAY_MS);
-  }
-
-  function handleCardMouseLeave(dev: ManagedAudioDevice) {
-    if (hoverOpenTimer) {
-      clearTimeout(hoverOpenTimer);
-      hoverOpenTimer = null;
-    }
-    if (draggingEndpointId === dev.endpoint_id) return;
-    if (hoveredEndpointId !== dev.endpoint_id) return;
-    if (hoverCloseTimer) {
-      clearTimeout(hoverCloseTimer);
-    }
-    hoverCloseTimer = setTimeout(() => {
-      hoverCloseTimer = null;
-      if (hoveredEndpointId === dev.endpoint_id && draggingEndpointId !== dev.endpoint_id) {
-        void animateGridFlip(devicesGridEl, () => {
-          hoveredEndpointId = null;
-        });
-      }
-    }, HOVER_CLOSE_DELAY_MS);
+    return pinnedOtherKey === key;
   }
 
   function handleCardTogglePin(dev: ManagedAudioDevice, e: MouseEvent) {
     const el = e.target as HTMLElement | null;
     if (el?.closest("[data-stop-toggle]")) return;
-    clearHoverTimers();
     const closing = pinnedEndpointId === dev.endpoint_id;
     void animateGridFlip(devicesGridEl, () => {
-      if (closing) {
-        pinnedEndpointId = null;
-        if (hoveredEndpointId === dev.endpoint_id) {
-          hoveredEndpointId = null;
-        }
-      } else {
-        pinnedEndpointId = dev.endpoint_id;
-        hoveredEndpointId = null;
-      }
+      pinnedEndpointId = closing ? null : dev.endpoint_id;
     });
     if (!closing) {
       focusDeviceMeter(dev);
@@ -249,54 +163,18 @@
     if (e.target !== e.currentTarget) return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      clearHoverTimers();
       const closing = pinnedEndpointId === dev.endpoint_id;
       void animateGridFlip(devicesGridEl, () => {
         pinnedEndpointId = closing ? null : dev.endpoint_id;
-        hoveredEndpointId = null;
       });
       if (!closing) focusDeviceMeter(dev);
     }
   }
 
-  function handleOtherMouseEnter(key: string) {
-    if (otherHoverCloseTimer) {
-      clearTimeout(otherHoverCloseTimer);
-      otherHoverCloseTimer = null;
-    }
-    if (isOtherExpanded(key)) return;
-    if (otherHoverOpenTimer) clearTimeout(otherHoverOpenTimer);
-    otherHoverOpenTimer = setTimeout(() => {
-      otherHoverOpenTimer = null;
-      void animateGridFlip(otherGridEl, () => {
-        hoveredOtherKey = key;
-      });
-    }, HOVER_EXPAND_DELAY_MS);
-  }
-
-  function handleOtherMouseLeave(key: string) {
-    if (otherHoverOpenTimer) {
-      clearTimeout(otherHoverOpenTimer);
-      otherHoverOpenTimer = null;
-    }
-    if (hoveredOtherKey !== key) return;
-    if (otherHoverCloseTimer) clearTimeout(otherHoverCloseTimer);
-    otherHoverCloseTimer = setTimeout(() => {
-      otherHoverCloseTimer = null;
-      if (hoveredOtherKey === key) {
-        void animateGridFlip(otherGridEl, () => {
-          hoveredOtherKey = null;
-        });
-      }
-    }, HOVER_CLOSE_DELAY_MS);
-  }
-
   function handleOtherTogglePin(key: string) {
-    clearOtherHoverTimers();
     const closing = pinnedOtherKey === key;
     void animateGridFlip(otherGridEl, () => {
       pinnedOtherKey = closing ? null : key;
-      hoveredOtherKey = null;
     });
   }
 
@@ -373,11 +251,9 @@
 
   function switchFlow(nextFlow: AudioDeviceFlow) {
     if (flow === nextFlow) return;
-    clearHoverTimers();
     flow = nextFlow;
     focusedEndpointId = null;
     pinnedEndpointId = null;
-    hoveredEndpointId = null;
     clearNotice();
     void loadDevices(false);
   }
@@ -613,8 +489,6 @@
   });
 
   onDestroy(() => {
-    clearHoverTimers();
-    clearOtherHoverTimers();
     if (volTimer) {
       clearTimeout(volTimer);
       volTimer = null;
@@ -771,12 +645,11 @@
         </div>
       </div>
     {:else}
-      <!-- 网格式胶囊父容器：默认 1×1 胶囊，悬停 0.8s 或点击动画展开为 2×2 卡片 -->
+      <!-- 网格式胶囊父容器：默认 1×1 胶囊，点击平滑动画展开为 2×2 卡片 -->
       <div bind:this={devicesGridEl} class="devices-capsule-grid" data-testid="devices-grid">
         {#each filteredDevices as dev (dev.endpoint_id)}
           {@const isActive = dev.state === "active"}
           {@const isExpanded = isCardExpanded(dev.endpoint_id)}
-          {@const isPinned = pinnedEndpointId === dev.endpoint_id}
           {@const isFocused = isActive && isExpanded && focusedEndpointId === dev.endpoint_id}
           {@const isBusy = busyEndpointId === dev.endpoint_id}
           {@const batPct = dev.battery ? effectiveBatteryPercent(dev.battery) : null}
@@ -795,8 +668,6 @@
             data-flip-id={dev.endpoint_id}
             data-testid="managed-device-card"
             data-endpoint-id={dev.endpoint_id}
-            onmouseenter={() => handleCardMouseEnter(dev)}
-            onmouseleave={() => handleCardMouseLeave(dev)}
             onclick={(e) => handleCardTogglePin(dev, e)}
             onkeydown={(e) => handleCardKeyDown(dev, e)}
           >
@@ -921,8 +792,8 @@
                 {:else if isExpanded}
                   <span
                     class="inline-flex h-6 w-6 items-center justify-center rounded-full"
-                    style:color={isPinned ? "var(--color-accent-text)" : "var(--text-tertiary)"}
-                    title={isPinned ? "已固定展开（点击收起）" : "悬停预览中（点击固定）"}
+                    style:color="var(--color-accent-text)"
+                    title="点击收起"
                     aria-hidden="true"
                   >
                     <UiIcon name="chevron-up" size={13} />
@@ -1105,8 +976,6 @@
                 tabindex="0"
                 aria-expanded={expanded}
                 data-flip-id={`other:${item.key}`}
-                onmouseenter={() => handleOtherMouseEnter(item.key)}
-                onmouseleave={() => handleOtherMouseLeave(item.key)}
                 onclick={() => handleOtherTogglePin(item.key)}
                 onkeydown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
