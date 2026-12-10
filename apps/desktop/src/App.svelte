@@ -119,7 +119,7 @@
 </script>
 
 <div
-  class="app-shell flex h-screen w-full overflow-hidden border"
+  class="app-shell flex w-full overflow-hidden border {view === 'tray-menu' ? 'min-h-screen' : 'h-screen'}"
   data-view={view}
 >
   {#if view === "workspace"}

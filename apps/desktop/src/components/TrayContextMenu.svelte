@@ -88,7 +88,12 @@
 
   function syncHeight() {
     if (BROWSER_MOCK || !menuContainerEl) return;
-    const h = Math.ceil(menuContainerEl.getBoundingClientRect().height);
+    // 取 scrollHeight 与实测高度较大值并加 2px 外壳边框余量，避免内容被初始窗口高度截断
+    const measured = Math.max(
+      menuContainerEl.scrollHeight,
+      Math.ceil(menuContainerEl.getBoundingClientRect().height),
+    );
+    const h = measured + 2;
     if (h >= 120) {
       void api.setTrayMenuHeight(h).catch(() => {});
     }
@@ -253,6 +258,7 @@
 <style>
   .tray-menu-root {
     background: var(--surface-card);
+    height: fit-content;
     box-sizing: border-box;
   }
 

@@ -29,10 +29,10 @@
       },
       {
         "label": "tray-menu",
-        "title": "Submixr Menu",
-        "width": 228, "height": 268,
+        "title": "Submixr",
+        "width": 224, "height": 280,
         "visible": false, "decorations": false,
-        "shadow": true, "minimizable": false, "maximizable": false,
+        "shadow": false, "minimizable": false, "maximizable": false,
         "alwaysOnTop": true, "skipTaskbar": true,
         "resizable": false, "transparent": false,
         "url": "index.html?view=tray-menu"

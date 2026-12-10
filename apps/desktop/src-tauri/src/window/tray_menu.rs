@@ -13,7 +13,7 @@ use super::popover::hide_popover;
 use super::webview_raf::{resume_webview, suspend_webview};
 
 const MENU_HEIGHT_MIN: f64 = 160.0;
-const MENU_HEIGHT_MAX: f64 = 380.0;
+const MENU_HEIGHT_MAX: f64 = 460.0;
 
 /// 隐藏自定义托盘右键菜单并挂起其 WebView2 合成。
 pub fn hide_tray_menu(app: &tauri::AppHandle) {
@@ -97,6 +97,7 @@ pub fn set_tray_menu_height(app: &tauri::AppHandle, logical_h: f64) {
         return;
     }
     let _ = w.set_size(tauri::LogicalSize::new(lw, clamped));
+    super::dwm_backdrop::refresh_window_corners(&w);
 
     let wm = app.state::<Arc<crate::state::AppState>>().wm.clone();
     let cached = *lock_unpoison(&wm.last_tray_menu_rect);
