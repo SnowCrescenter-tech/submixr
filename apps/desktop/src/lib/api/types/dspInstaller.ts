@@ -33,6 +33,14 @@ export interface ProfileSummary {
   rule_count: number;
   branch_count: number;
   denoise_mix: number;
+  app_route_count: number;
+  apply_routes: boolean;
+  default_output_label: string | null;
+  default_input_label: string | null;
+  include_dsp: boolean;
+  eq_enabled: boolean;
+  updated_at_epoch_ms: number;
+  detail_lines: string[];
 }
 
 export interface InstallerContext {

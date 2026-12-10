@@ -371,6 +371,54 @@ impl AppRouteManager {
         self.routes.values().cloned().collect()
     }
 
+    /// 用场景方案中的整表应用路由替换当前全部自定义路由（自动校验参数并重分配无冲突虚拟通道）。
+    pub fn replace_all_routes(&mut self, incoming: Vec<AppCustomRoute>) {
+        self.routes.clear();
+        let mut used_cables = HashSet::new();
+        for mut r in incoming {
+            let key = normalize_exe_key(&r.exe_name);
+            if key.is_empty() || r.targets.is_empty() {
+                continue;
+            }
+            let mut deduped: Vec<AppTargetSpec> = Vec::with_capacity(r.targets.len());
+            let mut seen_eps = HashSet::new();
+            for mut t in r.targets.drain(..) {
+                t.gain = if t.gain.is_finite() {
+                    t.gain.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                t.delay_ms = t.delay_ms.clamp(-100, 100);
+                if seen_eps.insert(t.fingerprint.endpoint_id.clone()) {
+                    deduped.push(t);
+                }
+            }
+            if deduped.is_empty() {
+                continue;
+            }
+            r.targets = deduped;
+            if r.strategy == MultiOutStrategy::LoopbackMirror {
+                r.assigned_cable = None;
+            } else {
+                if let Some(c) = r.assigned_cable {
+                    if c < self.cable_limit && used_cables.insert(c) {
+                        r.assigned_cable = Some(c);
+                    } else {
+                        r.assigned_cable = None;
+                    }
+                }
+                if r.targets.len() >= 2 && r.assigned_cable.is_none() {
+                    if let Some(free) = (0..self.cable_limit).find(|idx| !used_cables.contains(idx))
+                    {
+                        used_cables.insert(free);
+                        r.assigned_cable = Some(free);
+                    }
+                }
+            }
+            self.routes.insert(key, r);
+        }
+    }
+
     /// 为指定应用设置自定义目标列表（传空数组等价恢复默认）。
     ///
     /// 返回占用/切换后的虚拟线缆索引（`None` 表示单设备直连或已恢复默认）。

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tauri::Manager;
 
-use crate::commands::dsp_profiles::{apply_profile, delete_profile, save_profile};
+use crate::commands::dsp_profiles::{delete_profile, save_profile_impl};
 use crate::device_memory::{self, same_physical_device, DeviceRouter};
 use crate::profiles;
 use crate::routing_coordinator::apply_profile_impl;
@@ -142,18 +142,18 @@ fn run_profile_verify(h: &tauri::AppHandle, st: &tauri::State<'_, Arc<AppState>>
             p.description
         );
     }
-    let list_ok = builtins == 4 && !all.is_empty();
+    let list_ok = builtins == 3 && !all.is_empty();
 
     eprintln!();
-    eprintln!("[prof] 步骤2 应用「直播分轨」（降噪 100% + 2 分支 + 1 台 EQ）");
+    eprintln!("[prof] 步骤2 应用「语音开黑」（AI 降噪 85%）");
     let before = {
         let s = lock_unpoison(&st.dsp);
         (s.denoise_enabled, s.denoise_mix, s.eq_enabled, s.preamp_db)
     };
     eprintln!("[prof]   应用前 DSP: {before:?}");
 
-    let detail = apply_profile(st.clone(), "直播分轨".to_string()).unwrap_or_else(|e| {
-        eprintln!("[prof]   ❌ 应用失败：{e}");
+    let detail = apply_profile_impl(st, "语音开黑").unwrap_or_else(|e| {
+        eprintln!("[prof]   应用失败：{e}");
         String::new()
     });
     eprintln!("[prof]   后端返回：");
@@ -167,35 +167,36 @@ fn run_profile_verify(h: &tauri::AppHandle, st: &tauri::State<'_, Arc<AppState>>
     };
     eprintln!("[prof]   应用后 DSP: {after:?}");
 
-    let apply_ok = after.0 && after.1 == 100 && after.2 && (after.3 - (-2.0)).abs() < 0.01;
+    let apply_ok = after.0 && after.1 == 85 && !after.2;
     eprintln!(
-        "[prof]   读回判定: 降噪={} ({}%) EQ={} preamp={} → {}",
+        "[prof]   读回判定: 降噪={} ({}%) EQ={} preamp={} -> {}",
         after.0,
         after.1,
         after.2,
         after.3,
-        if apply_ok { "✅" } else { "❌" }
+        if apply_ok { "PASS" } else { "FAIL" }
     );
 
     eprintln!();
-    eprintln!("[prof] 步骤3 应用「纯音乐」（降噪关闭），验证状态确实会变");
-    let _ = apply_profile(st.clone(), "纯音乐".to_string());
+    eprintln!("[prof] 步骤3 应用「纯音乐高保真」（降噪关闭 + 10 段 EQ 开启），验证状态确实会变");
+    let _ = apply_profile_impl(st, "纯音乐高保真");
     let after2 = {
         let s = lock_unpoison(&st.dsp);
-        (s.denoise_enabled, s.denoise_mix)
+        (s.denoise_enabled, s.denoise_mix, s.eq_enabled)
     };
-    let toggle_ok = !after2.0;
+    let toggle_ok = !after2.0 && after2.2;
     eprintln!(
-        "[prof]   读回: 降噪={} ({}%) → {}",
+        "[prof]   读回: 降噪={} ({}%) EQ={} -> {}",
         after2.0,
         after2.1,
-        if toggle_ok { "✅ 状态确实变了" } else { "❌ 没变" }
+        after2.2,
+        if toggle_ok { "PASS" } else { "FAIL" }
     );
 
     eprintln!();
-    eprintln!("[prof] 步骤4 保存当前状态为配方");
-    let save_name = "M9验证配方";
-    let saved = save_profile(st.clone(), save_name.to_string());
+    eprintln!("[prof] 步骤4 保存当前状态为场景方案");
+    let save_name = "M9验证方案";
+    let saved = save_profile_impl(st, save_name, true, true);
     let save_ok = match &saved {
         Ok(path) => {
             let exists = std::path::Path::new(path).exists();

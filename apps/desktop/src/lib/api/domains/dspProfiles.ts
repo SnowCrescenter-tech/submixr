@@ -20,6 +20,13 @@ export const dspProfilesApi = {
 
   listProfiles: () => invoke<ProfileSummary[]>("list_profiles"),
   applyProfile: (name: string) => invoke<string>("apply_profile", { name }),
-  saveProfile: (name: string) => invoke<string>("save_profile", { name }),
+  saveProfile: (name: string, includeDsp = true, overwrite = false) =>
+    invoke<string>("save_profile", { name, includeDsp, overwrite }),
+  renameProfile: (oldName: string, newName: string) =>
+    invoke<void>("rename_profile", { oldName, newName }),
+  duplicateProfile: (sourceName: string, newName?: string) =>
+    invoke<string>("duplicate_profile", { sourceName, newName: newName ?? null }),
+  exportProfileJson: (name: string) => invoke<string>("export_profile_json", { name }),
+  importProfileJson: (jsonText: string) => invoke<string>("import_profile_json", { jsonText }),
   deleteProfile: (name: string) => invoke<void>("delete_profile", { name }),
 };
