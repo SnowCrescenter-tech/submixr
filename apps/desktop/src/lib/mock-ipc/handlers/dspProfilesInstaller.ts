@@ -75,19 +75,90 @@ export function handleDspProfilesAndInstallerMock(
     case "list_profiles":
       return [...mockStore.profiles];
     case "apply_profile":
-      return `配方「${args?.name}」已应用：参数已同步并读回确认`;
+      return `已切换至场景方案「${args?.name}」：全部路由与音频参数已生效`;
     case "save_profile": {
       const name = String(args?.name ?? "").trim();
-      if (name && !mockStore.profiles.some((p) => p.name === name)) {
-        mockStore.profiles.push({
+      const includeDsp = args?.includeDsp !== false;
+      const overwrite = Boolean(args?.overwrite);
+      if (!name) throw new Error("场景方案名称不能为空");
+      const existing = mockStore.profiles.find((p) => p.name === name);
+      if (existing?.is_builtin) throw new Error(`「${name}」为系统内置方案名称`);
+      if (existing && !overwrite) throw new Error(`已存在同名场景方案「${name}」`);
+      const routeCount = mockStore.apps.filter((a) => a.desired.length > 0).length;
+      const next = {
+        name,
+        is_builtin: false,
+        description: `${routeCount} 项应用路由${includeDsp ? ` · 降噪 ${mockStore.dsp.denoise_enabled ? mockStore.dsp.denoise_mix : 0}%` : ""}`,
+        rule_count: 0,
+        branch_count: routeCount,
+        denoise_mix: includeDsp && mockStore.dsp.denoise_enabled ? mockStore.dsp.denoise_mix : 0,
+        app_route_count: routeCount,
+        apply_routes: true,
+        default_output_label: "桌面音箱 A",
+        default_input_label: "USB 桌面麦克风",
+        include_dsp: includeDsp,
+        eq_enabled: includeDsp && mockStore.dsp.eq_enabled,
+        updated_at_epoch_ms: Date.now(),
+        detail_lines: [
+          "默认播放：桌面音箱 A",
+          `应用路由：已保存 ${routeCount} 项自定义路由`,
+          includeDsp ? `AI 降噪：${mockStore.dsp.denoise_enabled ? `${mockStore.dsp.denoise_mix}%` : "关闭"}` : "降噪与均衡器：保持不变",
+        ],
+      };
+      mockStore.profiles = [next, ...mockStore.profiles.filter((p) => p.name !== name)];
+      return name;
+    }
+    case "rename_profile": {
+      const oldName = String(args?.oldName ?? "").trim();
+      const newName = String(args?.newName ?? "").trim();
+      if (!newName) throw new Error("新名称不能为空");
+      const item = mockStore.profiles.find((p) => p.name === oldName);
+      if (!item) throw new Error(`找不到场景方案「${oldName}」`);
+      if (item.is_builtin) throw new Error("内置方案不可重命名");
+      if (mockStore.profiles.some((p) => p.name === newName)) {
+        throw new Error(`已存在名为「${newName}」的场景方案`);
+      }
+      item.name = newName;
+      item.updated_at_epoch_ms = Date.now();
+      return undefined;
+    }
+    case "duplicate_profile": {
+      const sourceName = String(args?.sourceName ?? "").trim();
+      const src = mockStore.profiles.find((p) => p.name === sourceName);
+      if (!src) throw new Error(`找不到源场景方案「${sourceName}」`);
+      const targetName = String(args?.newName ?? "").trim() || `${src.name}（副本）`;
+      const copy = { ...src, name: targetName, is_builtin: false, updated_at_epoch_ms: Date.now() };
+      mockStore.profiles = [copy, ...mockStore.profiles];
+      return targetName;
+    }
+    case "export_profile_json": {
+      const name = String(args?.name ?? "").trim();
+      const src = mockStore.profiles.find((p) => p.name === name);
+      if (!src) throw new Error(`找不到场景方案「${name}」`);
+      return JSON.stringify(src, null, 2);
+    }
+    case "import_profile_json": {
+      const parsed = JSON.parse(String(args?.jsonText ?? "{}")) as { name?: string };
+      const name = `${parsed.name || "导入的场景"} (导入)`;
+      mockStore.profiles = [
+        {
           name,
           is_builtin: false,
-          description: "用户保存配方",
-          rule_count: 1,
-          branch_count: 2,
-          denoise_mix: mockStore.dsp.denoise_mix,
-        });
-      }
+          description: "从 JSON 导入的场景方案",
+          rule_count: 0,
+          branch_count: 0,
+          denoise_mix: 0,
+          app_route_count: 0,
+          apply_routes: true,
+          default_output_label: null,
+          default_input_label: null,
+          include_dsp: false,
+          eq_enabled: false,
+          updated_at_epoch_ms: Date.now(),
+          detail_lines: ["已从 JSON 导入场景方案"],
+        },
+        ...mockStore.profiles,
+      ];
       return name;
     }
     case "delete_profile":

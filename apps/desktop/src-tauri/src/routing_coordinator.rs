@@ -23,7 +23,6 @@ use crate::profiles;
 use crate::runtime_util::lock_unpoison;
 use crate::session::{AggregatedApp, SessionState};
 use crate::state::{AppState, DspSettings};
-use crate::storage::config_dir;
 use crate::system_audio;
 use crate::tray::sync_tray_icon;
 use crate::virtual_audio;
@@ -1020,149 +1019,148 @@ pub fn schedule_dsp_apply(state: &Arc<AppState>) {
     spawn_debounced_job(&GEN, &SCHEDULED, "submixr-dsp-debounce", 250, state, flush_dsp);
 }
 
-/// 将配方中的降噪、EQ 与自动化规则落地并读回校验（供 IPC 与 `--auto` 共用）。
+/// 将场景方案中的默认设备、全量应用路由表及完整 DSP 参数落地生效，并返回清晰执行报告。
 pub fn apply_profile_impl(state: &Arc<AppState>, name: &str) -> Result<String, String> {
-    use submixr_dsp::eq::DynamicEq;
-
-    let Some((profile, _is_builtin)) = profiles::find(name) else {
-        return Err(format!("找不到配方「{name}」"));
+    let Some((scene, _is_builtin)) = profiles::find(name) else {
+        return Err(format!("找不到场景方案「{name}」"));
     };
 
     let mut lines: Vec<String> = Vec::new();
-    let mut failures = 0usize;
+    let mut warnings = 0usize;
 
-    let ns = &profile.dsp.mic_noise_suppression;
-    {
-        let mut s = lock_unpoison(&state.dsp);
-        s.denoise_enabled = ns.enabled;
-        s.denoise_mix = ns.mix_percent.min(100);
-    }
-    let readback = {
-        let s = lock_unpoison(&state.dsp);
-        (s.denoise_enabled, s.denoise_mix)
-    };
-    if readback == (ns.enabled, ns.mix_percent.min(100)) {
-        lines.push(format!(
-            "降噪: {} ✅（读回 enabled={} mix={}）",
-            if ns.enabled {
-                format!("{}%", ns.mix_percent)
-            } else {
-                "关闭".into()
-            },
-            readback.0,
-            readback.1
-        ));
-    } else {
-        failures += 1;
-        lines.push(format!("降噪: ❌ 读回不一致 {readback:?}"));
-    }
-
-    if let Some((dev_name, eq_cfg)) = profile.dsp.device_eq.iter().next() {
-        let mut probe = DynamicEq::new(10);
-        probe.set_preamp(eq_cfg.preamp_db);
-        let mut designed = 0usize;
-        for f in &eq_cfg.filters {
-            let kind = match f.kind.to_ascii_uppercase().as_str() {
-                "PK" => Some(submixr_dsp::eq::FilterKind::Peaking),
-                "LS" => Some(submixr_dsp::eq::FilterKind::LowShelf),
-                "HS" => Some(submixr_dsp::eq::FilterKind::HighShelf),
-                "LP" => Some(submixr_dsp::eq::FilterKind::LowPass),
-                "HP" => Some(submixr_dsp::eq::FilterKind::HighPass),
-                "BP" => Some(submixr_dsp::eq::FilterKind::BandPass),
-                "AP" => Some(submixr_dsp::eq::FilterKind::AllPass),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                let idx = designed.min(9);
-                if probe
-                    .set_band_kind(idx, kind, f.freq as f64, f.gain_db, f.q)
-                    .is_ok()
-                {
-                    designed += 1;
+    // 1. 恢复系统默认播放设备（仅当方案中记录且该设备当前在线时切换）
+    if let Some(target_out_id) = scene.default_output_id.as_deref().filter(|s| !s.is_empty()) {
+        let out_eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+        let matched = out_eps
+            .iter()
+            .find(|e| e.device.endpoint_id.eq_ignore_ascii_case(target_out_id))
+            .or_else(|| {
+                scene.default_output_name.as_deref().and_then(|label| {
+                    out_eps.iter().find(|e| {
+                        audio_engine::is_target_endpoint(e.name())
+                            && e.device.friendly_name.eq_ignore_ascii_case(label)
+                    })
+                })
+            });
+        if let Some(ep) = matched {
+            match system_audio::set_default_render(&ep.device.endpoint_id) {
+                Ok(_) => {
+                    *lock_unpoison(&state.default_render_cache) =
+                        Some(ep.device.endpoint_id.clone());
+                    lines.push(format!("默认播放：已切换至「{}」", ep.device.friendly_name));
+                }
+                Err(e) => {
+                    warnings += 1;
+                    lines.push(format!("默认播放切换失败：{e}"));
                 }
             }
-        }
-        let mut s = lock_unpoison(&state.dsp);
-        s.eq_enabled = eq_cfg.enabled;
-        s.preamp_db = eq_cfg.preamp_db.clamp(-20.0, 20.0);
-        let preamp_rb = s.preamp_db;
-        let eq_on_rb = s.eq_enabled;
-        drop(s);
-
-        if (preamp_rb - eq_cfg.preamp_db.clamp(-20.0, 20.0)).abs() < 0.01 {
-            lines.push(format!(
-                "EQ: 「{dev_name}」{}（预放大 {:.1} dB，{} 个滤波器已校验）✅",
-                if eq_on_rb { "启用" } else { "关闭" },
-                preamp_rb,
-                designed
-            ));
         } else {
-            failures += 1;
-            lines.push(format!("EQ: ❌ 预放大读回 {preamp_rb}"));
+            warnings += 1;
+            let label = scene
+                .default_output_name
+                .as_deref()
+                .unwrap_or(target_out_id);
+            lines.push(format!("默认播放：「{label}」当前离线，保持现状"));
         }
-    } else {
-        lock_unpoison(&state.dsp).eq_enabled = false;
-        lines.push("EQ: 无配置（已关闭）".into());
     }
 
-    if profile.multi_out.enabled {
-        let branches: Vec<String> = profile
-            .multi_out
-            .branches
+    // 2. 恢复系统默认录音设备（若方案中记录且当前在线）
+    if let Some(target_in_id) = scene.default_input_id.as_deref().filter(|s| !s.is_empty()) {
+        let in_eps = submixr_audio::endpoint::enumerate_capture_endpoints().unwrap_or_default();
+        let matched = in_eps
             .iter()
-            .map(|b| format!("{}(×{:.2},{}ms)", b.device_alias, b.gain, b.delay_ms))
-            .collect();
-        lines.push(format!(
-            "多路输出: {} 分支（已写入操作集）✅\n      {}",
-            profile.multi_out.branches.len(),
-            branches.join(" · ")
-        ));
-    } else {
-        lines.push("多路输出: 未启用".into());
+            .find(|e| e.device.endpoint_id.eq_ignore_ascii_case(target_in_id))
+            .or_else(|| {
+                scene.default_input_name.as_deref().and_then(|label| {
+                    in_eps
+                        .iter()
+                        .find(|e| e.device.friendly_name.eq_ignore_ascii_case(label))
+                })
+            });
+        if let Some(ep) = matched {
+            match system_audio::set_default_capture(&ep.device.endpoint_id) {
+                Ok(_) => {
+                    lines.push(format!("默认录音：已切换至「{}」", ep.device.friendly_name));
+                }
+                Err(e) => {
+                    warnings += 1;
+                    lines.push(format!("默认录音切换失败：{e}"));
+                }
+            }
+        } else {
+            warnings += 1;
+            let label = scene
+                .default_input_name
+                .as_deref()
+                .unwrap_or(target_in_id);
+            lines.push(format!("默认录音：「{label}」当前离线，保持现状"));
+        }
     }
 
-    let rule_count = profile.automation_rules.len();
-    if rule_count > 0 {
-        let active_path = config_dir().join("active_profile.submixr.json");
-        match profile.save_to(&active_path) {
-            Ok(p) => {
-                lines.push(format!(
-                    "自动化规则: {rule_count} 条 -> 已写入 {} **重启 Submixr 后生效**\n      \
-                     （规则运行时在启动时加载，运行中替换会丢失已保存的恢复快照）",
-                    p.display()
-                ));
-            }
-            Err(e) => {
-                failures += 1;
-                lines.push(format!("自动化规则: ❌ 写入失败 {e}"));
+    // 3. 恢复全量应用定向/多路分流路由表
+    if scene.apply_routes {
+        let route_count = scene.app_routes.len();
+        {
+            let mut mgr = lock_unpoison(&state.app_routes);
+            mgr.replace_all_routes(scene.app_routes.clone());
+            if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
+                warnings += 1;
+                lines.push(format!("应用路由落盘失败：{e}"));
             }
         }
+        let _ = policy::clear_all_persisted();
+        lock_unpoison(&state.last_applied_bindings).clear();
+        state.sessions.refresh_sync();
+        reconcile_routes_inner(state, true);
+        if route_count == 0 {
+            lines.push("应用路由：已清空全部自定义分流，恢复跟随系统默认".to_string());
+        } else {
+            lines.push(format!("应用路由：已恢复 {route_count} 项独立/多路输出路由"));
+        }
     } else {
-        lines.push("自动化规则: 无".into());
+        lines.push("应用路由：保持当前路由配置不变".to_string());
     }
 
-    sync_dsp_to_settings(state);
-    apply_dsp_to_engine(state);
+    // 4. 恢复完整 DSP（AI 降噪 + 完整 10 段 EQ）
+    if scene.include_dsp {
+        if let Some(dsp) = &scene.dsp {
+            {
+                let mut s = lock_unpoison(&state.dsp);
+                s.denoise_enabled = dsp.denoise_enabled;
+                s.denoise_mix = dsp.denoise_mix.min(100);
+                s.vad_threshold = dsp.vad_threshold.clamp(0.0, 0.95);
+                s.max_attenuation_db = dsp.max_attenuation_db.clamp(0.0, 40.0);
+                s.eq_enabled = dsp.eq_enabled;
+                s.preamp_db = dsp.preamp_db.clamp(-20.0, 20.0);
+                for (dst, src) in s.band_gains.iter_mut().zip(dsp.band_gains.iter()) {
+                    *dst = src.clamp(-24.0, 24.0);
+                }
+            }
+            sync_dsp_to_settings(state);
+            apply_dsp_to_engine(state);
+            lines.push(format!(
+                "DSP：降噪 {} / 10 段 EQ {}",
+                if dsp.denoise_enabled && dsp.denoise_mix > 0 {
+                    format!("{}%", dsp.denoise_mix)
+                } else {
+                    "关闭".to_string()
+                },
+                if dsp.eq_enabled { "开启" } else { "关闭" }
+            ));
+        }
+    }
+
     debug_log::info(
         "profile",
-        format!("应用设备配方「{name}」结束：failures={failures}"),
+        format!("应用场景方案「{name}」完成：warnings={warnings}"),
     );
 
-    let head = format!(
-        "配方「{}」已应用{}：",
-        profile.profile_name,
-        if failures == 0 {
-            String::new()
-        } else {
-            format!("（{failures} 项未落地）")
-        }
-    );
-    let mut out = head;
-    for l in lines {
-        out.push_str("\n  ");
-        out.push_str(&l);
-    }
-    Ok(out)
+    let head = if warnings == 0 {
+        format!("已切换至场景方案「{}」", scene.name)
+    } else {
+        format!("已应用场景方案「{}」（含 {warnings} 项提示）", scene.name)
+    };
+    Ok(format!("{head}：{}", lines.join("；")))
 }
 
 /// 后台路由监视器线程（纯事件驱动唤醒，仅在存在失败物理输出分支时按 5s 兜底重连）。
