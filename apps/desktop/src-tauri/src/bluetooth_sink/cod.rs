@@ -23,7 +23,7 @@ use crate::platform::win_str::to_wide;
 use crate::storage::{config_dir, read_json_opt, write_json_atomic};
 
 use super::dto::{BluetoothCodStatusDto, CodProfilePreset};
-use super::radio::{decode_cod_fields, describe_cod};
+use super::radio::{decode_cod_fields, decode_cod_service_flags, describe_cod, format_cod_hex};
 
 /// Windows 蓝牙端口驱动参数注册表路径（位于 `HKEY_LOCAL_MACHINE` 64 位视图）。
 pub const BTHPORT_PARAMS_SUBKEY: &str = r"SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters";
@@ -85,13 +85,26 @@ pub fn compute_pending_reload(preset: CodProfilePreset, live_raw: Option<u32>) -
 pub fn read_cod_status(live_raw: Option<u32>) -> BluetoothCodStatusDto {
     let (reg_cod_major, reg_cod_type) = read_registry_cod_values();
     let configured_preset = CodProfilePreset::from_registry_values(reg_cod_major, reg_cod_type);
-    let (live_cod_major, live_cod_minor, live_cod_label) = match live_raw {
-        Some(raw) => {
-            let (maj, min) = decode_cod_fields(raw);
-            (Some(maj), Some(min), describe_cod(maj, min))
-        }
-        None => (None, None, "未检测到蓝牙控制器".to_string()),
-    };
+    let (live_cod_major, live_cod_minor, live_cod_label, live_cod_hex, live_service_flags) =
+        match live_raw {
+            Some(raw) => {
+                let (maj, min) = decode_cod_fields(raw);
+                (
+                    Some(maj),
+                    Some(min),
+                    describe_cod(maj, min),
+                    format_cod_hex(raw),
+                    decode_cod_service_flags(raw),
+                )
+            }
+            None => (
+                None,
+                None,
+                "未检测到蓝牙控制器".to_string(),
+                String::new(),
+                Vec::new(),
+            ),
+        };
     let pending_reload = compute_pending_reload(configured_preset, live_raw);
     let has_backup = cod_backup_path().is_file();
 
@@ -100,6 +113,8 @@ pub fn read_cod_status(live_raw: Option<u32>) -> BluetoothCodStatusDto {
         reg_cod_major,
         reg_cod_type,
         live_cod_raw: live_raw,
+        live_cod_hex,
+        live_service_flags,
         live_cod_major,
         live_cod_minor,
         live_cod_label,
@@ -209,6 +224,8 @@ pub(super) fn build_reload_adapter_ps_script() -> &'static str {
         "if ($devs.Count -eq 0) { throw '未找到可用的本机蓝牙主控制器（USB/PCI/ACPI）' }",
         "$failedMsg = $null;",
         "try {",
+        "  Stop-Service -Name 'bthserv' -Force -ErrorAction SilentlyContinue | Out-Null;",
+        "  Start-Sleep -Milliseconds 300;",
         "  foreach ($d in $devs) {",
         "    if ($d.Status -eq 'OK') {",
         "      Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false | Out-Null;",
@@ -229,6 +246,7 @@ pub(super) fn build_reload_adapter_ps_script() -> &'static str {
         "  foreach ($d in $devs) {",
         "    Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null;",
         "  }",
+        "  Start-Sleep -Milliseconds 350;",
         "  Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue | Out-Null;",
         "}",
         "if ($failedMsg) { throw $failedMsg }",

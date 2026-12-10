@@ -1181,6 +1181,10 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
             st_watch.matrix_engine.bind_failure_wake(Arc::clone(&watcher_wake));
 
             let mut last_dev_seq = engine_watch.device_event_seq().unwrap_or(0);
+            let mut last_def_render_seq = engine_watch
+                .device_event_signal()
+                .map(|s| s.default_render_seq())
+                .unwrap_or(0);
             let mut last_sess_seq = st_watch.sessions.change_seq();
 
             loop {
@@ -1232,6 +1236,14 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
 
                 if dev_changed {
                     last_dev_seq = cur_dev_seq;
+                    let cur_def_render_seq = engine_watch
+                        .device_event_signal()
+                        .map(|s| s.default_render_seq())
+                        .unwrap_or(last_def_render_seq);
+                    if cur_def_render_seq != last_def_render_seq {
+                        last_def_render_seq = cur_def_render_seq;
+                        st_watch.bt_sink.on_default_output_changed();
+                    }
                     debug_log::info(
                         "events",
                         format!("检测到音频设备拓扑变更（seq -> {cur_dev_seq}），重新协调多设备路由"),

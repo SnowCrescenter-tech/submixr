@@ -121,6 +121,17 @@ pub async fn disconnect_bt_sink_device(
         .map_err(|e| format!("蓝牙任务执行失败：{e}"))?
 }
 
+/// 热重连当前已连接的蓝牙音频流（释放旧流后重建并重新绑定当前系统默认输出设备）。
+#[tauri::command]
+pub async fn reconnect_bt_sink_stream(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<BluetoothSinkStatusDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || st.bt_sink.reconnect_active_stream())
+        .await
+        .map_err(|e| format!("蓝牙音频通路刷新任务失败：{e}"))?
+}
+
 /// 保存蓝牙接收行为偏好（自动开放发现、自动重连）。
 #[tauri::command]
 pub fn set_bt_sink_preferences(

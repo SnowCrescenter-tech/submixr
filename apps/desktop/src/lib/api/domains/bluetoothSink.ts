@@ -24,6 +24,9 @@ export const bluetoothSinkApi = {
   disconnectBtSinkDevice: (deviceId: string) =>
     invoke<BluetoothSinkStatus>("disconnect_bt_sink_device", { deviceId }),
 
+  reconnectBtSinkStream: () =>
+    invoke<BluetoothSinkStatus>("reconnect_bt_sink_stream"),
+
   setBtSinkPreferences: (autoDiscover: boolean, autoReconnect: boolean) =>
     invoke<AppSettings>("set_bt_sink_preferences", { autoDiscover, autoReconnect }),
 
