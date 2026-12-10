@@ -10,6 +10,7 @@ import type {
   MultiOutStrategy,
   OutputDevice,
   PopoverAppCounts,
+  PopoverMixerSnapshot,
   RouteResult,
   RouteSupport,
 } from "../types";
@@ -21,6 +22,8 @@ export const routingApi = {
   listDevicesCached: () => invoke<DeviceOption[]>("list_devices_cached"),
   /** 托盘浮窗轻量计数（零进程快照/图标解码开销） */
   getPopoverAppCounts: () => invoke<PopoverAppCounts>("get_popover_app_counts"),
+  /** 托盘左键浮窗一次性聚合快照（活跃输出设备分组 + 下挂应用 + 底部极简闭麦状态） */
+  getPopoverMixerSnapshot: () => invoke<PopoverMixerSnapshot>("get_popover_mixer_snapshot"),
   listApps: () => invoke<AppRow[]>("list_apps"),
   enumerateOutputs: () => invoke<OutputDevice[]>("enumerate_outputs"),
   refreshSessions: () => invoke<number>("refresh_sessions"),

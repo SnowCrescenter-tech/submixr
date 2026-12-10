@@ -164,6 +164,30 @@ pub struct PhysicalDeviceDto {
     pub is_default: bool,
 }
 
+/// 托盘左键浮窗中的单个活跃输出设备分组（设备主控 + 归属其下的应用列表）。
+#[derive(Debug, Clone, Serialize)]
+pub struct PopoverDeviceGroupDto {
+    pub endpoint_id: String,
+    pub friendly_name: String,
+    pub is_default: bool,
+    pub volume: f32,
+    pub muted: bool,
+    pub apps: Vec<AppRow>,
+}
+
+/// 托盘左键浮窗一次性聚合快照（活跃输出设备分组 + 下挂应用 + 底部极简闭麦状态）。
+#[derive(Debug, Clone, Serialize)]
+pub struct PopoverMixerSnapshotDto {
+    pub default_output_id: Option<String>,
+    pub all_outputs: Vec<PhysicalDeviceDto>,
+    pub device_groups: Vec<PopoverDeviceGroupDto>,
+    pub default_input_id: Option<String>,
+    pub default_input_name: Option<String>,
+    pub default_input_muted: bool,
+    pub total_app_count: usize,
+    pub custom_app_count: usize,
+}
+
 /// 实验性“音频设备管理”页面单台设备完整快照。
 #[derive(Debug, Clone, Serialize)]
 pub struct ManagedAudioDeviceDto {

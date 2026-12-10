@@ -8,7 +8,7 @@
     displayName: string;
     iconDataUrl?: string | null;
     active?: boolean;
-    size?: "sm" | "md";
+    size?: "xs" | "sm" | "md";
   }
 
   let {
@@ -22,18 +22,24 @@
 <div
   class="relative flex shrink-0 items-center justify-center {size === 'md'
     ? 'h-10 w-10 rounded-xl'
-    : 'h-9 w-9 rounded-full'}"
+    : size === 'xs'
+      ? 'h-6 w-6 rounded-md'
+      : 'h-9 w-9 rounded-full'}"
   style:background="var(--surface-inset)"
 >
   {#if iconDataUrl}
     <img
       src={iconDataUrl}
       alt={displayName}
-      class="{size === 'md' ? 'h-7 w-7' : 'h-6 w-6'} rounded-md object-contain"
+      class="{size === 'md' ? 'h-7 w-7' : size === 'xs' ? 'h-4 w-4' : 'h-6 w-6'} rounded-md object-contain"
     />
   {:else}
     <span
-      class="font-semibold {size === 'md' ? 'text-[length:var(--text-base)]' : 'text-[length:var(--text-sm)]'}"
+      class="font-semibold {size === 'md'
+        ? 'text-[length:var(--text-base)]'
+        : size === 'xs'
+          ? 'text-[10px]'
+          : 'text-[length:var(--text-sm)]'}"
       style:color="var(--text-primary)"
     >
       {initialLetter(displayName)}
@@ -41,7 +47,7 @@
   {/if}
   {#if active}
     <span
-      class="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2"
+      class="absolute -bottom-0.5 -right-0.5 {size === 'xs' ? 'h-2 w-2' : 'h-2.5 w-2.5'} rounded-full border-2"
       style:background="var(--color-success)"
       style:border-color="var(--surface-card)"
       title="正在输出音频"
