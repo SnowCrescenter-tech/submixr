@@ -1233,7 +1233,23 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                     .any(|o| o.state == "failed");
 
                 if dev_changed {
-                    last_dev_seq = cur_dev_seq;
+                    let start_seq = last_dev_seq;
+                    // 防抖合并同一次热插拔/切换引发的连续系统回调（如扬声器+麦克风+默认切换），
+                    // 避免单次插拔拆成两次重复协调与重复刷日志。
+                    let mut settled_seq = cur_dev_seq;
+                    let debounce_deadline = Instant::now() + Duration::from_millis(450);
+                    loop {
+                        std::thread::sleep(Duration::from_millis(160));
+                        let latest = engine_watch.device_event_seq().unwrap_or(settled_seq);
+                        if latest == settled_seq || Instant::now() >= debounce_deadline {
+                            settled_seq = latest;
+                            break;
+                        }
+                        settled_seq = latest;
+                    }
+
+                    last_dev_seq = settled_seq;
+                    let merged_events = settled_seq.saturating_sub(start_seq);
                     let cur_def_render_seq = engine_watch
                         .device_event_signal()
                         .map(|s| s.default_render_seq())
@@ -1244,9 +1260,10 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                     }
                     debug_log::info(
                         "events",
-                        format!("检测到音频设备拓扑变更（seq -> {cur_dev_seq}），重新协调多设备路由"),
+                        format!(
+                            "检测到音频设备拓扑变更（seq {start_seq} -> {settled_seq}，合并 {merged_events} 条通知），重新协调多设备路由"
+                        ),
                     );
-                    std::thread::sleep(Duration::from_millis(200));
                     st_watch.sessions.refresh();
                     last_sess_seq = st_watch.sessions.change_seq();
                     reconcile_routes_inner(&st_watch, true);
