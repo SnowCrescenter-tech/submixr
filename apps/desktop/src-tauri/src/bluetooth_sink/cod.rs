@@ -48,6 +48,7 @@ pub struct ApplyCodCli {
     pub reload_adapter: bool,
     pub recover_adapter: bool,
     pub backup_path: Option<PathBuf>,
+    pub error_file: Option<PathBuf>,
 }
 
 /// CoD 原始配置备份文件路径（`%APPDATA%\Submixr\bt_cod_backup.json`）。
@@ -437,6 +438,33 @@ fn apply_cod_elevated_with_rollback(
     Ok(())
 }
 
+/// 生成提权子进程错误透传临时文件路径（Release 无控制台子系统下 `eprintln!` 会被丢弃）。
+fn make_helper_error_file() -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "submixr-bt-cod-err-{}-{stamp}.txt",
+        std::process::id()
+    ))
+}
+
+fn write_helper_error(path: Option<&Path>, msg: &str) {
+    if let Some(p) = path {
+        let _ = std::fs::write(p, msg.as_bytes());
+    }
+}
+
+fn read_and_remove_helper_error(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let _ = std::fs::remove_file(path);
+    text
+}
+
 /// 应用蓝牙 CoD 预设；若当前非管理员权限则通过 UAC 拉起自举子命令执行。
 pub fn apply_cod_preset(preset: CodProfilePreset, reload_adapter: bool) -> Result<(), String> {
     let backup = cod_backup_path();
@@ -449,15 +477,17 @@ pub fn apply_cod_preset(preset: CodProfilePreset, reload_adapter: bool) -> Resul
         apply_cod_elevated_with_rollback(preset, reload_adapter, &backup)?;
     } else {
         let exe = std::env::current_exe().map_err(|e| format!("读取主程序路径失败：{e}"))?;
+        let err_file = make_helper_error_file();
         let mut params = format!(
-            "--apply-bt-cod --preset {} --backup \"{}\"",
+            "--apply-bt-cod --preset {} --backup \"{}\" --error-file \"{}\"",
             preset.as_str(),
-            backup.display()
+            backup.display(),
+            err_file.display()
         );
         if reload_adapter {
             params.push_str(" --reload-adapter");
         }
-        let code = shell_execute_runas_wait(
+        let code_res = shell_execute_runas_wait(
             &exe,
             &params,
             SW_HIDE.0,
@@ -465,15 +495,23 @@ pub fn apply_cod_preset(preset: CodProfilePreset, reload_adapter: bool) -> Resul
             "bt",
             "已取消管理员权限授权，未更改蓝牙设备类别",
             "应用蓝牙设备类别配置超时",
-        )?;
+        );
+        let helper_err = read_and_remove_helper_error(&err_file);
+        let code = code_res?;
         if code != 0 {
             if code == 3 {
-                return Err(
-                    "当前蓝牙驱动或固件不兼容该 CoD 伪装预设，已自动回滚默认配置并恢复蓝牙适配器"
+                return Err(match helper_err {
+                    Some(detail) => format!(
+                        "当前蓝牙驱动或固件不兼容该 CoD 伪装预设（{detail}），已自动回滚默认配置并恢复蓝牙适配器"
+                    ),
+                    None => "当前蓝牙驱动或固件不兼容该 CoD 伪装预设，已自动回滚默认配置并恢复蓝牙适配器"
                         .to_string(),
-                );
+                });
             }
-            return Err(format!("应用蓝牙设备类别失败（助手退出码 {code}）"));
+            return Err(match helper_err {
+                Some(detail) => format!("应用蓝牙设备类别失败：{detail}"),
+                None => format!("应用蓝牙设备类别失败（助手退出码 {code}）"),
+            });
         }
     }
 
@@ -500,11 +538,13 @@ pub fn recover_bluetooth_adapter() -> Result<(), String> {
         recover_primary_bluetooth_adapter()?;
     } else {
         let exe = std::env::current_exe().map_err(|e| format!("读取主程序路径失败：{e}"))?;
+        let err_file = make_helper_error_file();
         let params = format!(
-            "--apply-bt-cod --preset default --reload-adapter --recover-adapter --backup \"{}\"",
-            backup.display()
+            "--apply-bt-cod --preset default --reload-adapter --recover-adapter --backup \"{}\" --error-file \"{}\"",
+            backup.display(),
+            err_file.display()
         );
-        let code = shell_execute_runas_wait(
+        let code_res = shell_execute_runas_wait(
             &exe,
             &params,
             SW_HIDE.0,
@@ -512,9 +552,14 @@ pub fn recover_bluetooth_adapter() -> Result<(), String> {
             "bt",
             "已取消管理员权限授权，未恢复蓝牙适配器",
             "恢复蓝牙适配器超时",
-        )?;
+        );
+        let helper_err = read_and_remove_helper_error(&err_file);
+        let code = code_res?;
         if code != 0 {
-            return Err(format!("恢复蓝牙适配器失败（助手退出码 {code}）"));
+            return Err(match helper_err {
+                Some(detail) => format!("恢复蓝牙适配器失败：{detail}"),
+                None => format!("恢复蓝牙适配器失败（助手退出码 {code}）"),
+            });
         }
     }
     if backup.is_file() {
@@ -543,11 +588,15 @@ pub fn parse_apply_cod_cli(args: &[String]) -> Option<ApplyCodCli> {
     let backup_path = arg_val("--backup")
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
+    let error_file = arg_val("--error-file")
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
     Some(ApplyCodCli {
         preset,
         reload_adapter,
         recover_adapter,
         backup_path,
+        error_file,
     })
 }
 
@@ -555,22 +604,26 @@ pub fn parse_apply_cod_cli(args: &[String]) -> Option<ApplyCodCli> {
 #[must_use]
 pub fn run_apply_cod_cli(cli: &ApplyCodCli) -> i32 {
     let backup = cli.backup_path.clone().unwrap_or_else(cod_backup_path);
+    let err_path = cli.error_file.as_deref();
     if cli.recover_adapter {
         let _ = apply_cod_registry_direct(CodProfilePreset::Default, &backup);
         return match recover_primary_bluetooth_adapter() {
             Ok(()) => 0,
             Err(e) => {
+                write_helper_error(err_path, &e);
                 eprintln!("[bt-cod-helper] {e}");
                 2
             }
         };
     }
     if let Err(e) = apply_cod_registry_direct(cli.preset, &backup) {
+        write_helper_error(err_path, &e);
         eprintln!("[bt-cod-helper] {e}");
         return 1;
     }
     if cli.reload_adapter {
         if let Err(reload_err) = reload_primary_bluetooth_adapter() {
+            write_helper_error(err_path, &reload_err);
             eprintln!("[bt-cod-helper] {reload_err}");
             if cli.preset != CodProfilePreset::Default {
                 let _ = apply_cod_registry_direct(CodProfilePreset::Default, &backup);

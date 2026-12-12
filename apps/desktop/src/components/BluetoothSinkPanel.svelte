@@ -10,6 +10,8 @@
     CodProfilePreset,
     PhysicalDevice,
   } from "../lib/api";
+  import { subscribeTauriEvents } from "../lib/tauri-events";
+  import { visible } from "../lib/ticker";
   import SelectMenu, { type SelectOption } from "./SelectMenu.svelte";
   import AlertBanner, { type BannerKind } from "./common/AlertBanner.svelte";
   import ScrollFadeArea from "./common/ScrollFadeArea.svelte";
@@ -37,14 +39,17 @@
   }: Props = $props();
 
   let busy = $state(false);
-  let connectingId = $state<string | null>(null);
+  let prefBusy = $state(false);
+  let pendingOp = $state<{ id: string; kind: "connect" | "disconnect" } | null>(null);
   let reconnectingStream = $state(false);
   let codExpanded = $state(false);
   let selectedCodPreset = $state<CodProfilePreset>("default");
+  let lastServerCodPreset = $state<CodProfilePreset | null>(null);
   let codBusy = $state(false);
   let notice = $state<{ kind: BannerKind; text: string } | null>(null);
 
   let defaultOutId = $state<string | null>(null);
+  let defaultOutIsNonPhysical = $state(false);
   let outVolume = $state(0.8);
   let outMuted = $state(false);
   let outBusy = $state(false);
@@ -84,22 +89,38 @@
     },
   ];
 
+  // 仅当服务端实际配置的 CoD 预设值变化时同步，避免 120s 倒计时推送每秒覆盖用户未提交的选项
   $effect(() => {
-    if (btStatus) {
-      selectedCodPreset = btStatus.cod.configured_preset;
+    const serverPreset = btStatus?.cod.configured_preset ?? null;
+    if (serverPreset && serverPreset !== lastServerCodPreset) {
+      lastServerCodPreset = serverPreset;
+      selectedCodPreset = serverPreset;
     }
   });
 
+  // 显式追踪 outputs 长度与首尾标识，确保物理设备变化或外部切默认后自动刷新
   $effect(() => {
+    const _dep = outputs.map((o) => o.endpoint_id).join("|");
+    void _dep;
     void syncDefaultOutputState();
   });
 
   onMount(() => {
-    void api
-      .refreshBtSinkDevices()
-      .then((s) => onBtStatusUpdated(s))
-      .catch(() => {});
+    if (visible()) {
+      void api.refreshBtSinkDevices().then((s) => onBtStatusUpdated(s)).catch(() => {});
+    }
+    const offEvents = subscribeTauriEvents([
+      [
+        "routes-updated",
+        () => {
+          if (visible()) {
+            void syncDefaultOutputState();
+          }
+        },
+      ],
+    ]);
     return () => {
+      offEvents();
       outVolUpdater.cancel();
     };
   });
@@ -107,19 +128,18 @@
   async function syncDefaultOutputState() {
     try {
       const defId = await api.getDefaultOutput().catch(() => null);
-      const resolved =
-        defId && outputs.some((o) => o.endpoint_id === defId)
-          ? defId
-          : (outputs[0]?.endpoint_id ?? null);
-      defaultOutId = resolved;
-      if (resolved) {
+      const matched = defId ? outputs.some((o) => o.endpoint_id === defId) : false;
+      // 若系统真实默认落在虚拟声卡等非物理设备上，绝不伪装成 outputs[0]，以便用户一键切回真实物理输出
+      defaultOutIsNonPhysical = Boolean(defId && !matched && outputs.length > 0);
+      defaultOutId = matched ? defId : null;
+      if (defaultOutId) {
         const [v, m] = await Promise.all([
-          api.getEndpointVolume(resolved).catch(() => outVolume),
-          api.getEndpointMute(resolved).catch(() => outMuted),
+          api.getEndpointVolume(defaultOutId).catch(() => outVolume),
+          api.getEndpointMute(defaultOutId).catch(() => outMuted),
         ]);
         outVolume = v;
         outMuted = m;
-        void api.setMeterFocus(resolved, null).catch(() => {});
+        void api.setMeterFocus(defaultOutId, null).catch(() => {});
       }
     } catch {
       /* ignore */
@@ -151,12 +171,15 @@
         btStatus?.adapter.has_adapter &&
         btStatus?.adapter.classic_supported &&
         btStatus?.adapter.radio_state !== "off" &&
-        btStatus?.adapter.radio_state !== "disabled",
+        btStatus?.adapter.radio_state !== "disabled" &&
+        btStatus?.adapter.radio_state !== "unavailable",
     ),
   );
 
+  const controlsLocked = $derived(busy || codBusy);
+
   async function handleToggleActive() {
-    if (busy) return;
+    if (controlsLocked) return;
     const next = !(btStatus?.active ?? false);
     busy = true;
     notice = null;
@@ -180,8 +203,12 @@
   }
 
   async function handleToggleDiscoverable() {
-    if (busy || !btStatus?.active) return;
-    const next = !(btStatus.adapter.discoverable_remaining_secs > 0 || btStatus.adapter.discoverable);
+    if (controlsLocked || !btStatus?.active) return;
+    const currentlyDiscoverable = Boolean(
+      btStatus.adapter.discoverable &&
+        (btStatus.adapter.discoverable_remaining_secs > 0 || btStatus.adapter.discoverable),
+    );
+    const next = !currentlyDiscoverable;
     busy = true;
     notice = null;
     try {
@@ -195,7 +222,7 @@
   }
 
   async function handleRefresh() {
-    if (busy) return;
+    if (controlsLocked) return;
     busy = true;
     notice = null;
     try {
@@ -243,8 +270,8 @@
   }
 
   async function handleConnectDevice(id: string) {
-    if (busy || connectingId) return;
-    connectingId = id;
+    if (controlsLocked || pendingOp) return;
+    pendingOp = { id, kind: "connect" };
     notice = null;
     try {
       const updated = await api.connectBtSinkDevice(id);
@@ -253,13 +280,15 @@
     } catch (e) {
       notice = { kind: "danger", text: String(e) };
     } finally {
-      connectingId = null;
+      if (pendingOp?.id === id && pendingOp.kind === "connect") {
+        pendingOp = null;
+      }
     }
   }
 
   async function handleDisconnectDevice(id: string) {
-    if (busy || connectingId) return;
-    connectingId = id;
+    if (controlsLocked || (pendingOp && pendingOp.kind === "disconnect")) return;
+    pendingOp = { id, kind: "disconnect" };
     notice = null;
     try {
       const updated = await api.disconnectBtSinkDevice(id);
@@ -267,12 +296,14 @@
     } catch (e) {
       notice = { kind: "danger", text: String(e) };
     } finally {
-      connectingId = null;
+      if (pendingOp?.id === id && pendingOp.kind === "disconnect") {
+        pendingOp = null;
+      }
     }
   }
 
   async function handleReconnectStream() {
-    if (busy || reconnectingStream || !btStatus?.connected_device_id) return;
+    if (controlsLocked || reconnectingStream || !btStatus?.connected_device_id) return;
     reconnectingStream = true;
     notice = null;
     try {
@@ -308,6 +339,8 @@
   }
 
   async function handleTogglePreference(field: "auto_discover" | "auto_reconnect") {
+    if (prefBusy || codBusy) return;
+    prefBusy = true;
     const nextDiscover =
       field === "auto_discover" ? !settings.bt_sink_auto_discover : settings.bt_sink_auto_discover;
     const nextReconnect =
@@ -319,6 +352,8 @@
       onSettingsUpdated(updated);
     } catch (e) {
       notice = { kind: "danger", text: String(e) };
+    } finally {
+      prefBusy = false;
     }
   }
 
@@ -469,7 +504,7 @@
         aria-checked={btStatus?.active ?? false}
         aria-label="激活虚拟蓝牙耳机接收"
         class="swx swx-lg shrink-0 {btStatus?.active ? 'swx-glow' : ''}"
-        disabled={busy || (!btStatus?.active && !adapterUsable)}
+        disabled={controlsLocked || (!btStatus?.active && !adapterUsable)}
         data-testid="bt-active-switch"
         onclick={handleToggleActive}
       ></button>
@@ -480,12 +515,12 @@
         <button
           type="button"
           class="btn btn-secondary btn-sm gap-1.5"
-          disabled={busy || !btStatus?.active}
+          disabled={controlsLocked || !btStatus?.active}
           data-testid="bt-discoverable-btn"
           onclick={handleToggleDiscoverable}
         >
           <UiIcon name="radio" size={12} />
-          {#if btStatus && btStatus.adapter.discoverable_remaining_secs > 0}
+          {#if btStatus && btStatus.adapter.discoverable && btStatus.adapter.discoverable_remaining_secs > 0}
             <span>可被发现中（{btStatus.adapter.discoverable_remaining_secs}s）</span>
           {:else if btStatus?.adapter.discoverable}
             <span>关闭可见</span>
@@ -510,7 +545,7 @@
           <button
             type="button"
             class="btn btn-secondary btn-sm gap-1.5"
-            disabled={busy || reconnectingStream}
+            disabled={controlsLocked || reconnectingStream}
             data-testid="bt-reconnect-stream-btn"
             title="重建当前蓝牙音频通路并重新绑定默认播放设备，可快速解决偶发无声问题"
             onclick={handleReconnectStream}
@@ -523,7 +558,7 @@
         <button
           type="button"
           class="btn btn-ghost btn-sm gap-1.5"
-          disabled={busy}
+          disabled={controlsLocked}
           data-testid="bt-refresh-btn"
           onclick={handleRefresh}
         >
@@ -586,7 +621,9 @@
       <div class="mt-3 flex flex-col gap-2">
         {#each btStatus.devices as dev (dev.id)}
           {@const isConnected = dev.state === "connected"}
-          {@const isConnecting = dev.state === "connecting" || connectingId === dev.id}
+          {@const isConnecting =
+            dev.state === "connecting" || (pendingOp?.id === dev.id && pendingOp.kind === "connect")}
+          {@const isDisconnecting = pendingOp?.id === dev.id && pendingOp.kind === "disconnect"}
           <div
             class="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
             style:background={isConnected ? "var(--selected-surface)" : "var(--surface-inset)"}
@@ -600,6 +637,8 @@
                 </span>
                 {#if isConnected}
                   <span class="chip chip-success">已连接 · 播放中</span>
+                {:else if isDisconnecting}
+                  <span class="chip chip-neutral">断开中...</span>
                 {:else if isConnecting}
                   <span class="chip chip-accent">连接中...</span>
                 {:else if dev.state === "ready"}
@@ -624,19 +663,28 @@
               <button
                 type="button"
                 class="btn btn-secondary btn-sm shrink-0"
-                disabled={busy || isConnecting}
+                disabled={controlsLocked || isDisconnecting}
                 onclick={() => handleDisconnectDevice(dev.id)}
               >
-                断开
+                {isDisconnecting ? "断开中..." : "断开"}
+              </button>
+            {:else if isConnecting}
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm shrink-0"
+                disabled={controlsLocked || isDisconnecting}
+                onclick={() => handleDisconnectDevice(dev.id)}
+              >
+                取消
               </button>
             {:else}
               <button
                 type="button"
                 class="btn btn-primary btn-sm shrink-0"
-                disabled={busy || isConnecting || !btStatus.active || !dev.is_enabled}
+                disabled={controlsLocked || Boolean(pendingOp) || !btStatus.active || !dev.is_enabled}
                 onclick={() => handleConnectDevice(dev.id)}
               >
-                {isConnecting ? "连接中..." : "连接"}
+                连接
               </button>
             {/if}
           </div>
@@ -732,6 +780,17 @@
         onInput={handleOutVolChange}
         onCommit={handleOutVolCommit}
       />
+
+      {#if defaultOutIsNonPhysical}
+        <div
+          class="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[length:var(--text-xs)]"
+          style:background="var(--color-warning-soft)"
+          style:color="var(--color-warning-text)"
+          data-testid="bt-output-virtual-alert"
+        >
+          <span>当前系统默认输出落在虚拟音频通道上，蓝牙声音将无声；请在上方选择一台物理耳机或音箱</span>
+        </div>
+      {/if}
 
       {#if defaultOutId && (outMuted || outVolume <= 0.01)}
         <div
@@ -885,9 +944,9 @@
                   class="btn btn-ghost btn-sm"
                   disabled={codBusy}
                   data-testid="bt-cod-restore-btn"
-                  onclick={() => handleApplyCod("default", false)}
+                  onclick={() => handleApplyCod("default", true)}
                 >
-                  还原默认
+                  还原默认并重载
                 </button>
               {/if}
             </div>
