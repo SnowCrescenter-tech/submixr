@@ -187,7 +187,34 @@ pub fn run(args: Vec<String>) {
             {
                 let h_bt = handle.clone();
                 let st_bt = app.state::<Arc<AppState>>();
+                let st_bt_cb = Arc::clone(&st_bt);
                 st_bt.bt_sink.set_change_listener(Arc::new(move |snap| {
+                    // 手机端主动连接时同样持久化最近连接设备 ID，保障下次启动自动重连与偏好切换不回退旧设备
+                    if let Some(conn_id) = snap.connected_device_id.as_deref().filter(|s| !s.is_empty()) {
+                        let need_save = {
+                            let mut cfg = lock_unpoison(&st_bt_cb.settings);
+                            if cfg.bt_sink_last_device_id != conn_id {
+                                cfg.bt_sink_last_device_id = conn_id.to_string();
+                                cfg.sanitize();
+                                Some(cfg.clone())
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(cfg_to_save) = need_save {
+                            let h_save = h_bt.clone();
+                            std::thread::Builder::new()
+                                .name("submixr-bt-save-last".into())
+                                .spawn(move || {
+                                    let _ = app_settings::save_settings_to(
+                                        &app_settings::settings_path(),
+                                        &cfg_to_save,
+                                    );
+                                    let _ = h_save.emit("settings-updated", ());
+                                })
+                                .ok();
+                        }
+                    }
                     let _ = h_bt.emit("bt-sink-updated", snap);
                     tray::sync_tray_icon(&h_bt);
                 }));
@@ -464,8 +491,18 @@ fn spawn_warmup(
         }
 
         window::hide_popover(&h2);
+        // 冷启动收尾时主动挂起未展示的隐藏 WebView2（降为 Low 内存档位并停用合成器），避免常驻内存虚高
+        if !wm2.is_tray_menu_visible() {
+            if let Some(tm) = h2.get_webview_window("tray-menu") {
+                window::suspend_webview(&tm);
+            }
+        }
         if let Some(tab) = open_on_launch {
             window::open_workspace(&h2, tab);
+        } else if !wm2.is_workspace_visible() {
+            if let Some(ws) = h2.get_webview_window("workspace") {
+                window::suspend_webview(&ws);
+            }
         }
         if verbose {
             eprintln!(

@@ -62,6 +62,9 @@ pub async fn set_experimental_audio_devices(
     let st = Arc::clone(&state);
     let snapshot =
         tauri::async_runtime::spawn_blocking(move || -> Result<app_settings::AppSettings, String> {
+            if !enabled {
+                st.wireless_battery.release_native_resources();
+            }
             let mut cfg = lock_unpoison(&st.settings);
             cfg.experimental_audio_devices = enabled;
             cfg.sanitize();
@@ -371,7 +374,10 @@ pub async fn retry_virtual_audio(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<VirtualAudioStatusDto, String> {
     let st = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || restart_virtual_audio_blocking(&app, &st))
+    tauri::async_runtime::spawn_blocking(move || {
+        driver_status::invalidate_driver_health_cache();
+        restart_virtual_audio_blocking(&app, &st)
+    })
         .await
         .map_err(|e| format!("重试挂载任务调度失败：{e}"))
 }
@@ -397,6 +403,7 @@ pub async fn repair_virtual_driver(
         match code {
             0 => {
                 driver_status::write_installer_flag(true);
+                driver_status::invalidate_driver_health_cache();
                 std::thread::sleep(Duration::from_millis(600));
                 Ok(restart_virtual_audio_blocking(&app, &st))
             }

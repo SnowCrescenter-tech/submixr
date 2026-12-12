@@ -10,7 +10,7 @@
    * - 展开后呈现实时电平滑块、角色切换、1.5s 柔和测试音、一键启停与单设备独立电量更新时间。
    */
   import { onDestroy, onMount } from "svelte";
-  import { api } from "../lib/api";
+  import { api, BROWSER_MOCK } from "../lib/api";
   import type {
     AudioDefaultRole,
     AudioDeviceFlow,
@@ -18,6 +18,7 @@
     WirelessBatteryInfo,
   } from "../lib/api";
   import { subscribeTauriEvents } from "../lib/tauri-events";
+  import { onVisibilityChange, visible } from "../lib/ticker";
   import AlertBanner from "./common/AlertBanner.svelte";
   import type { BannerKind } from "./common/AlertBanner.svelte";
   import ScrollFadeArea from "./common/ScrollFadeArea.svelte";
@@ -400,16 +401,32 @@
   }
 
   onMount(() => {
-    void loadDevices(false);
+    let dirty = false;
+    if (visible() || BROWSER_MOCK) {
+      void loadDevices(false);
+    } else {
+      dirty = true;
+    }
     const offEvents = subscribeTauriEvents([
       [
         "routes-updated",
         () => {
+          if (!visible() && !BROWSER_MOCK) {
+            dirty = true;
+            return;
+          }
           void loadDevices(false);
         },
       ],
     ]);
+    const offVis = onVisibilityChange((v) => {
+      if (v && dirty) {
+        dirty = false;
+        void loadDevices(false);
+      }
+    });
     return () => {
+      offVis();
       offEvents();
     };
   });

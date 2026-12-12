@@ -16,7 +16,6 @@
   import { subscribeTauriEvents } from "../lib/tauri-events";
   import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
   import { gatedInterval, onVisibilityChange, visible } from "../lib/ticker";
-  import { shortDeviceName } from "../lib/utils/format";
   import Onboarding from "./Onboarding.svelte";
   import AlertBanner from "./common/AlertBanner.svelte";
   import StatusBadgeIcon from "./icons/StatusBadgeIcon.svelte";
@@ -80,6 +79,7 @@
   }
 
   function schedulePopoverScroll() {
+    if (!BROWSER_MOCK && !visible()) return;
     if (popScrollRaf !== null) return;
     popScrollRaf = window.requestAnimationFrame(() => {
       popScrollRaf = null;
@@ -98,12 +98,12 @@
   );
 
   const traySummary = $derived.by(() => {
-    const defShort = systemDefaultOutName ? shortDeviceName(systemDefaultOutName) : "未检测到输出";
+    const defName = systemDefaultOutName || "未检测到输出";
     if (defaultGroup?.muted) {
-      return { label: `默认输出已静音 · ${defShort}`, tone: "muted" as const, kind: "muted" as const };
+      return { label: `默认输出已静音 · ${defName}`, tone: "muted" as const, kind: "muted" as const };
     }
     if (matrixStatus?.outputs.some((o) => o.state === "failed")) {
-      return { label: `部分设备重连中 · ${defShort}`, tone: "warn" as const, kind: "heal" as const };
+      return { label: `部分设备重连中 · ${defName}`, tone: "warn" as const, kind: "heal" as const };
     }
     if (
       experimentalBtSink &&
@@ -118,17 +118,17 @@
     }
     if (deviceGroups.length > 1) {
       return {
-        label: `共 ${deviceGroups.length} 台输出 · 默认 ${defShort}`,
+        label: `共 ${deviceGroups.length} 台输出 · 默认 ${defName}`,
         tone: "active" as const,
         kind: "active" as const,
       };
     }
-    return { label: `默认输出 · ${defShort}`, tone: "idle" as const, kind: "idle" as const };
+    return { label: `默认输出 · ${defName}`, tone: "idle" as const, kind: "idle" as const };
   });
 
   const micTooltip = $derived.by(() => {
     if (!defaultInId) return "未检测到默认麦克风";
-    const name = defaultInName ? shortDeviceName(defaultInName) : "默认麦克风";
+    const name = defaultInName || "默认麦克风";
     return defaultInMuted ? `取消静音：${name}` : `一键闭麦：${name}`;
   });
 
@@ -198,8 +198,25 @@
   }
 
   onMount(() => {
-    if (BROWSER_MOCK) return;
+    void api
+      .onboardingCompleted()
+      .then((done) => {
+        showOnboarding = !done;
+        syncPopoverHeight();
+      })
+      .catch(() => {});
+
+    if (BROWSER_MOCK) {
+      void refreshAll();
+      return;
+    }
+
+    if (visible()) {
+      void refreshAll();
+    }
+
     const ro = new ResizeObserver(() => {
+      if (!visible()) return;
       syncPopoverHeight();
       schedulePopoverScroll();
     });
@@ -209,31 +226,25 @@
     if (footerEl) ro.observe(footerEl);
     schedulePopoverScroll();
 
-    let dirtyRefresh = false;
     const offEvents = subscribeTauriEvents([
       [
         "routes-updated",
         () => {
-          if (!visible()) {
-            dirtyRefresh = true;
-            return;
-          }
+          if (!visible()) return;
           void refreshAll();
         },
       ],
       [
         "apps-updated",
         () => {
-          if (!visible()) {
-            dirtyRefresh = true;
-            return;
-          }
+          if (!visible()) return;
           void refreshAll();
         },
       ],
       [
         "settings-updated",
         () => {
+          if (!visible()) return;
           void api
             .getAppSettings()
             .then((s) => {
@@ -246,6 +257,7 @@
       [
         "bt-sink-updated",
         (payload) => {
+          if (!visible()) return;
           if (payload && typeof payload === "object" && "adapter" in payload) {
             btStatus = payload as BluetoothSinkStatus;
             syncPopoverHeight();
@@ -264,7 +276,6 @@
 
     const offVis = onVisibilityChange((v) => {
       if (v) {
-        dirtyRefresh = false;
         void refreshAll();
       }
     });
@@ -280,17 +291,6 @@
   });
 
   $effect(() => {
-    void api
-      .onboardingCompleted()
-      .then((done) => {
-        showOnboarding = !done;
-        syncPopoverHeight();
-      })
-      .catch(() => {});
-    void refreshAll();
-  });
-
-  $effect(() => {
     return gatedInterval(async () => {
       try {
         ingestMeterFrame(await api.pollMeter());
@@ -298,13 +298,6 @@
         /* 跳过单帧异常 */
       }
     }, POLL_MS);
-  });
-
-  $effect(() => {
-    return gatedInterval(async () => {
-      if (showOnboarding || busy || deviceVolTimers.size > 0 || appVolTimers.size > 0) return;
-      await refreshAll();
-    }, 2500);
   });
 
   function handleFocusDevice(endpointId: string) {
@@ -436,6 +429,13 @@
     try {
       if (btStatus.overall_state === "streaming" && btStatus.connected_device_id) {
         btStatus = await api.disconnectBtSinkDevice(btStatus.connected_device_id);
+      } else if (btStatus.overall_state === "connecting") {
+        const connectingDev = btStatus.devices.find((d) => d.state === "connecting");
+        if (connectingDev) {
+          btStatus = await api.disconnectBtSinkDevice(connectingDev.id);
+        } else {
+          btStatus = await api.setBtSinkActive(false);
+        }
       } else {
         btStatus = await api.setBtSinkActive(false);
       }
@@ -490,11 +490,11 @@
       </div>
     </header>
 
-    <!-- 活跃设备与应用分组主区：保持 [data-testid="main-panel"] > main 直接子节点结构 -->
+    <!-- 全设备与应用分组主区：保持 [data-testid="main-panel"] > main 直接子节点结构 -->
     <main class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <div
         bind:this={mainScrollEl}
-        class="min-h-0 flex-1 overflow-y-auto"
+        class="min-h-0 flex-1 overflow-y-auto pr-1"
         onscroll={schedulePopoverScroll}
       >
         <div bind:this={contentEl} class="flex flex-col gap-2">

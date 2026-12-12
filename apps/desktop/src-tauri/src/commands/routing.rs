@@ -14,8 +14,8 @@ use crate::dto::{
 };
 use crate::policy;
 use crate::routing_coordinator::{
-    build_current_app_rows, cached_device_options, online_physical_from_eps,
-    reconcile_routes_inner, refresh_device_cache, schedule_routes_save,
+    build_active_session_app_rows, build_current_app_rows, cached_device_options,
+    online_physical_from_eps, reconcile_routes_inner, refresh_device_cache, schedule_routes_save,
 };
 use crate::runtime_util::lock_unpoison;
 use crate::state::AppState;
@@ -513,7 +513,8 @@ fn build_popover_mixer_snapshot(state: &Arc<AppState>) -> PopoverMixerSnapshotDt
         })
         .collect();
 
-    let all_apps = build_current_app_rows(state);
+    // 托盘浮窗仅需存在真实音频会话的应用，跳过后台进程枚举与注册表待机应用扫描
+    let all_apps = build_active_session_app_rows(state);
     let total_app_count = all_apps.len();
     let custom_app_count = all_apps
         .iter()
@@ -564,12 +565,13 @@ fn build_popover_mixer_snapshot(state: &Arc<AppState>) -> PopoverMixerSnapshotDt
         }
     }
 
-    // 返回全部在线物理输出设备，让托盘主菜单一屏直控全设备音量与下挂应用，无需反复切换设备
-    let mut device_groups: Vec<PopoverDeviceGroupDto> = Vec::new();
+    // 返回全部在线物理输出设备，单次 COM 枚举批量读出各设备主音量与静音状态
+    let out_ids: Vec<&str> = all_outputs.iter().map(|d| d.endpoint_id.as_str()).collect();
+    let vol_map = crate::system_audio::get_endpoints_volume_and_mute(&out_ids);
+    let mut device_groups: Vec<PopoverDeviceGroupDto> = Vec::with_capacity(all_outputs.len());
     for dev in &all_outputs {
         let apps = grouped_apps.remove(&dev.endpoint_id).unwrap_or_default();
-        let volume = crate::system_audio::get_endpoint_volume(&dev.endpoint_id).unwrap_or(0.8);
-        let muted = crate::system_audio::get_endpoint_mute(&dev.endpoint_id).unwrap_or(false);
+        let (volume, muted) = vol_map.get(&dev.endpoint_id).copied().unwrap_or((0.8, false));
         device_groups.push(PopoverDeviceGroupDto {
             endpoint_id: dev.endpoint_id.clone(),
             friendly_name: dev.friendly_name.clone(),
@@ -589,18 +591,10 @@ fn build_popover_mixer_snapshot(state: &Arc<AppState>) -> PopoverMixerSnapshotDt
             .then_with(|| a.friendly_name.to_lowercase().cmp(&b.friendly_name.to_lowercase()))
     });
 
-    // 读取默认麦克风最小信息（供底部 32x32 极简闭麦图标按钮使用）
+    // 读取默认麦克风最小信息（单次按 ID 定位属性与静音态，零全量麦克风 IAudioClient 激活开销）
     let default_input_id = crate::system_audio::get_default_capture();
     let (default_input_name, default_input_muted) = if let Some(in_id) = default_input_id.as_deref() {
-        let name = submixr_audio::endpoint::enumerate_capture_endpoints()
-            .ok()
-            .and_then(|list| {
-                list.into_iter()
-                    .find(|e| e.device.endpoint_id.eq_ignore_ascii_case(in_id))
-                    .map(|e| e.device.friendly_name)
-            });
-        let muted = crate::system_audio::get_endpoint_mute(in_id).unwrap_or(false);
-        (name, muted)
+        crate::system_audio::get_endpoint_friendly_name_and_mute(in_id)
     } else {
         (None, false)
     };

@@ -26,13 +26,18 @@
  *    常驻 CPU 会退化成 15.13%。
  */
 
-export type TickHandler = (nowMs: number) => void;
+/**
+ * 每帧动画回调。返回 `false` 表示当前动画已静止/衰减完毕，允许受控循环自动休眠至 0 FPS。
+ */
+export type TickHandler = (nowMs: number) => boolean | void;
 
 interface AnimBridge {
   __run?: boolean;
   __visible?: boolean;
   __tickHandlers?: TickHandler[];
   __tickRef?: (now: number) => void;
+  __scheduleTick?: () => void;
+  __rafId?: number;
   __frames?: number;
   __fps?: number;
   __submixr_anim?: boolean;
@@ -40,6 +45,16 @@ interface AnimBridge {
 
 function bridge(): AnimBridge {
   return window as unknown as AnimBridge;
+}
+
+/**
+ * 主动唤醒处于闲置休眠状态的受控动画循环（例如收到非零音频电平或用户拖动滑块时）。
+ */
+export function wakeAnimationLoop(): void {
+  const b = bridge();
+  if (b.__run && b.__scheduleTick) {
+    b.__scheduleTick();
+  }
 }
 
 /**
@@ -51,6 +66,9 @@ export function onTick(handler: TickHandler): () => void {
   const b = bridge();
   if (!b.__tickHandlers) b.__tickHandlers = [];
   b.__tickHandlers.push(handler);
+  if (b.__run && b.__scheduleTick) {
+    b.__scheduleTick();
+  }
   return () => {
     const arr = bridge().__tickHandlers;
     if (!arr) return;
@@ -94,16 +112,25 @@ export function ensureLoop(): void {
   b.__tickHandlers = [];
   b.__frames = 0;
   b.__fps = 0;
+  b.__rafId = 0;
   let lastFpsAt = performance.now();
   let acc = 0;
 
+  const scheduleTick = () => {
+    if (b.__run && !b.__rafId && b.__tickHandlers && b.__tickHandlers.length > 0) {
+      b.__rafId = requestAnimationFrame(tick);
+    }
+  };
+
   const tick = (now: number) => {
+    b.__rafId = 0;
     b.__frames!++;
     if (!b.__run) return;
+    let needMore = false;
     for (const h of b.__tickHandlers!) {
       try {
-        h(now);
-      } catch (e) {
+        if (h(now) !== false) needMore = true;
+      } catch {
         /* 单个 handler 异常不影响整体 */
       }
     }
@@ -113,10 +140,10 @@ export function ensureLoop(): void {
       acc = 0;
       lastFpsAt = now;
     }
-    requestAnimationFrame(tick);
+    if (needMore) scheduleTick();
   };
   b.__tickRef = tick;
-  requestAnimationFrame(tick);
+  b.__scheduleTick = scheduleTick;
 }
 
 /**

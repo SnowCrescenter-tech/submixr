@@ -5,6 +5,8 @@
    * - 下方仍有待滚内容时：呈现平滑底部渐隐提示层，滚到底部自动隐去
    */
   import { onMount, type Snippet } from "svelte";
+  import { BROWSER_MOCK } from "../../lib/api";
+  import { onVisibilityChange, visible } from "../../lib/ticker";
 
   interface Props {
     class?: string;
@@ -42,6 +44,7 @@
   }
 
   function scheduleMeasure() {
+    if (!BROWSER_MOCK && !visible()) return;
     if (rafId !== null) return;
     rafId = window.requestAnimationFrame(() => {
       rafId = null;
@@ -50,19 +53,22 @@
   }
 
   onMount(() => {
-    measureEdges();
+    if (BROWSER_MOCK || visible()) {
+      measureEdges();
+    }
     const ro = new ResizeObserver(() => scheduleMeasure());
-    const mo = new MutationObserver(() => scheduleMeasure());
     if (viewportEl) {
       ro.observe(viewportEl);
-      mo.observe(viewportEl, { childList: true, subtree: true, attributes: false });
       for (const child of Array.from(viewportEl.children)) {
         ro.observe(child);
       }
     }
+    const offVis = onVisibilityChange((v) => {
+      if (v) scheduleMeasure();
+    });
     return () => {
+      offVis();
       ro.disconnect();
-      mo.disconnect();
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
         rafId = null;

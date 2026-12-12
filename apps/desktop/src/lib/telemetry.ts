@@ -9,6 +9,8 @@
  *   偏移 16..+8N [u32 会话HashID, f32 峰值] × N
  */
 
+import { wakeAnimationLoop } from "./ticker";
+
 export interface MeterFrame {
   seq: number;
   outputPeak: number;
@@ -124,19 +126,32 @@ export const meterStore: MeterStore = {
  * —— 否则两次推送之间电平会掉回 0，视觉上闪烁。
  */
 export function ingestMeterFrame(buf: ArrayBuffer): boolean {
-  const f = decodeMeterFrame(buf);
-  if (!f) return false;
+  if (!buf || buf.byteLength < FRAME_HEADER_BYTES) return false;
+  const dv = new DataView(buf);
+  const seq = dv.getUint32(0, true);
+  const outPeak = clamp01(dv.getFloat32(4, true));
+  const mPeak = clamp01(dv.getFloat32(8, true));
+  const n = dv.getUint32(12, true);
+  if (buf.byteLength < FRAME_HEADER_BYTES + FRAME_ENTRY_BYTES * n) return false;
 
-  meterStore.outputPeak = clamp01(f.outputPeak);
-  meterStore.micPeak = clamp01(f.micPeak);
-  meterStore.seq = f.seq;
+  meterStore.outputPeak = outPeak;
+  meterStore.micPeak = mPeak;
+  meterStore.seq = seq;
   meterStore.hasFrame = true;
   meterStore.lastAt = performance.now();
 
-  // 原地更新，不新建 Map（避免每帧分配 → GC 抖动）
+  let hasSignal = outPeak > 0.001 || mPeak > 0.001;
+  // 原地解码写入 Map，零中间数组与对象分配，彻底消除 20Hz GC 抖动
   meterStore.sessions.clear();
-  for (const s of f.sessions) {
-    meterStore.sessions.set(s.hash, clamp01(s.peak));
+  for (let i = 0; i < n; i++) {
+    const off = FRAME_HEADER_BYTES + FRAME_ENTRY_BYTES * i;
+    const hash = dv.getUint32(off, true);
+    const p = clamp01(dv.getFloat32(off + 4, true));
+    meterStore.sessions.set(hash, p);
+    if (p > 0.001) hasSignal = true;
+  }
+  if (hasSignal) {
+    wakeAnimationLoop();
   }
   return true;
 }

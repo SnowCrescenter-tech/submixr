@@ -7,7 +7,7 @@
    * - 设置（AI 降噪模型与 VAD 门控参数 / 10 段均衡器 / 延迟缓冲与虚拟通道上限 / 外观品牌图标）
    */
   import { onMount } from "svelte";
-  import { api } from "../lib/api";
+  import { api, BROWSER_MOCK } from "../lib/api";
   import type {
     AppRow,
     AppSettings,
@@ -77,6 +77,7 @@
   let matrixStatus = $state<MatrixStatus | null>(null);
   let virtualStatus = $state<VirtualAudioStatus | null>(null);
   let loading = $state(false);
+  let settingsLoaded = $state(false);
   let selectedExe = $state<string | null>(null);
   let settingsSection = $state<SettingsSection>("general");
   let refreshSeq = 0;
@@ -100,8 +101,9 @@
     selectedExe ? apps.find((a) => a.exe_name === selectedExe) ?? null : null,
   );
 
-  // 实验性开关关闭时，若当前停留在对应实验页签，自动切回多媒体控制页
+  // 实验性开关关闭时，若当前停留在对应实验页签，自动切回多媒体控制页（等待设置完成加载后判断，避免冷启动误跳）
   $effect(() => {
+    if (!settingsLoaded) return;
     if (
       (!appSettings.experimental_bt_sink && activeTab === "bluetooth") ||
       (!appSettings.experimental_audio_devices && activeTab === "devices")
@@ -170,6 +172,7 @@
       apps = appList;
       outputs = outList;
       appSettings = cfg;
+      settingsLoaded = true;
       matrixStatus = mx;
       virtualStatus = virt;
       if (bt) btStatus = bt;
@@ -205,10 +208,17 @@
       }
     }
 
-    void refreshData(false);
-
     let dirtyRoutes = false;
     let dirtySettings = false;
+    let dirtyBt = false;
+    let pendingBtPayload: BluetoothSinkStatus | null = null;
+
+    if (visible() || BROWSER_MOCK) {
+      void refreshData(false);
+    } else {
+      dirtyRoutes = true;
+    }
+
     const offEvents = subscribeTauriEvents([
       [
         "routes-updated",
@@ -237,12 +247,25 @@
             dirtySettings = true;
             return;
           }
-          void api.getAppSettings().then((s) => (appSettings = s)).catch(() => {});
+          void api
+            .getAppSettings()
+            .then((s) => {
+              appSettings = s;
+              settingsLoaded = true;
+            })
+            .catch(() => {});
         },
       ],
       [
         "bt-sink-updated",
         (payload) => {
+          if (!visible()) {
+            dirtyBt = true;
+            if (payload && typeof payload === "object" && "adapter" in payload) {
+              pendingBtPayload = payload as BluetoothSinkStatus;
+            }
+            return;
+          }
           if (payload && typeof payload === "object" && "adapter" in payload) {
             btStatus = payload as BluetoothSinkStatus;
           } else {
@@ -257,10 +280,29 @@
       if (dirtyRoutes) {
         dirtyRoutes = false;
         dirtySettings = false;
+        dirtyBt = false;
+        pendingBtPayload = null;
         void refreshData(false);
-      } else if (dirtySettings) {
-        dirtySettings = false;
-        void api.getAppSettings().then((s) => (appSettings = s)).catch(() => {});
+      } else {
+        if (dirtySettings) {
+          dirtySettings = false;
+          void api
+            .getAppSettings()
+            .then((s) => {
+              appSettings = s;
+              settingsLoaded = true;
+            })
+            .catch(() => {});
+        }
+        if (dirtyBt) {
+          dirtyBt = false;
+          if (pendingBtPayload) {
+            btStatus = pendingBtPayload;
+            pendingBtPayload = null;
+          } else {
+            void api.getBtSinkStatus().then((s) => (btStatus = s)).catch(() => {});
+          }
+        }
       }
     });
 
@@ -302,7 +344,6 @@
     if (tab === "apps") {
       void refreshData(false);
     } else if (tab === "bluetooth") {
-      void api.refreshBtSinkDevices().then((s) => (btStatus = s)).catch(() => {});
       void api.listPhysicalOutputs().then((o) => (outputs = o)).catch(() => {});
     }
   }
@@ -458,7 +499,7 @@
           outputs = await api.listPhysicalOutputs().catch(() => outputs);
         }}
       />
-    {:else}
+    {:else if activeTab === "settings"}
       <SettingsPanel
         initialSection={settingsSection}
         settings={appSettings}

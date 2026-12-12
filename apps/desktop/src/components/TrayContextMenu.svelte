@@ -9,6 +9,7 @@
   import { api, BROWSER_MOCK } from "../lib/api";
   import type { AppSettings, BluetoothSinkStatus } from "../lib/api";
   import { subscribeTauriEvents } from "../lib/tauri-events";
+  import { onVisibilityChange, visible } from "../lib/ticker";
   import { subscribeBrandIcon, type BrandIconVariant } from "../lib/theme";
   import BrandIcon from "./icons/BrandIcon.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
@@ -127,13 +128,18 @@
   }
 
   onMount(() => {
-    void refreshState();
+    if (visible() || BROWSER_MOCK) {
+      void refreshState();
+    }
 
     const ro = new ResizeObserver(() => {
+      if (!visible() && !BROWSER_MOCK) return;
       syncHeight();
     });
     if (menuContainerEl) ro.observe(menuContainerEl);
-    requestAnimationFrame(() => syncHeight());
+    if (visible() || BROWSER_MOCK) {
+      requestAnimationFrame(() => syncHeight());
+    }
 
     const offEvents = subscribeTauriEvents([
       [
@@ -146,6 +152,7 @@
       [
         "settings-updated",
         () => {
+          if (!visible()) return;
           void api
             .getAppSettings()
             .then((s) => {
@@ -158,6 +165,7 @@
       [
         "bt-sink-updated",
         (payload) => {
+          if (!visible()) return;
           if (payload && typeof payload === "object" && "adapter" in payload) {
             btStatus = payload as BluetoothSinkStatus;
           }
@@ -165,8 +173,15 @@
       ],
     ]);
 
+    const offVis = onVisibilityChange((v) => {
+      if (v) {
+        void refreshState().then(() => requestAnimationFrame(syncHeight));
+      }
+    });
+
     window.addEventListener("keydown", handleKeyDown);
     return () => {
+      offVis();
       ro.disconnect();
       offEvents();
       window.removeEventListener("keydown", handleKeyDown);
