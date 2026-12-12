@@ -37,8 +37,8 @@
 </script>
 
 <div class="flex flex-1 flex-col justify-center gap-3.5" data-testid="installer-step-options">
-  <section class="wiz-surface flex flex-col gap-3 p-4">
-    <div class="flex items-center gap-3">
+  <section class="wiz-surface px-4 py-1">
+    <div class="flex items-center gap-3 py-3">
       <span class="w-20 shrink-0 text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
         安装位置
       </span>
@@ -61,8 +61,8 @@
     </div>
 
     <div
-      class="flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5"
-      style:background="var(--installer-surface-soft)"
+      class="flex items-center justify-between gap-3 border-t py-3"
+      style:border-color="var(--border-subtle)"
     >
       <div class="flex min-w-0 items-center gap-2">
         <span class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
@@ -78,7 +78,7 @@
       </div>
       <button
         type="button"
-        class="swx swx-lg swx-glow"
+        class="swx swx-glow shrink-0"
         role="switch"
         aria-checked={installDriver}
         disabled={!ctx.driver_payload_available}
@@ -88,13 +88,16 @@
       ></button>
     </div>
 
-    <div class="flex items-center justify-between gap-3 px-1">
+    <div
+      class="flex items-center justify-between gap-3 border-t py-3"
+      style:border-color="var(--border-subtle)"
+    >
       <span class="text-[length:var(--text-sm)] font-medium" style:color="var(--text-primary)">
         创建桌面快捷方式
       </span>
       <button
         type="button"
-        class="swx"
+        class="swx shrink-0"
         role="switch"
         aria-checked={createDesktopShortcut}
         aria-label="创建桌面快捷方式"
@@ -105,12 +108,12 @@
 
   {#if installDriver}
     <section
-      class="wiz-surface flex flex-col gap-3 p-4 notice-warn"
+      class="wiz-surface flex flex-col gap-2.5 p-4 notice-warn"
       data-testid="installer-risk-card"
     >
       <div class="flex items-center justify-between gap-3">
         <div class="flex items-center gap-2.5">
-          <UiIcon name="warning" size={18} class="shrink-0 notice-warn-text" />
+          <UiIcon name="warning" size={16} class="shrink-0 notice-warn-text" />
           <span class="text-[length:var(--text-sm)] font-semibold notice-warn-text">
             安装驱动期间 USB 设备将短暂重连数秒，请避开游戏与通话
           </span>
@@ -136,8 +139,8 @@
       {/if}
 
       <label
-        class="flex cursor-pointer items-center gap-3 rounded-xl px-3.5 py-2.5 transition-colors"
-        style:background={riskAcknowledged ? "var(--color-accent-soft)" : "var(--installer-surface)"}
+        class="flex cursor-pointer items-center gap-2.5 border-t pt-2.5 transition-colors"
+        style:border-color="var(--border-warn)"
         data-testid="installer-risk-checkbox-row"
       >
         <input

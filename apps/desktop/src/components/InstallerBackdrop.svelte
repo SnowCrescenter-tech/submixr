@@ -41,15 +41,15 @@
 
       <linearGradient id="wiz-curve-main" x1="0%" y1="75%" x2="100%" y2="25%">
         <stop offset="0%" stop-color="#3E44E0" stop-opacity="0" />
-        <stop offset="30%" stop-color="#007AFF" stop-opacity={theme === "light" ? "0.18" : "0.26"} />
-        <stop offset="72%" stop-color="#40B0FF" stop-opacity={theme === "light" ? "0.24" : "0.34"} />
+        <stop offset="30%" stop-color="#007AFF" stop-opacity={theme === "light" ? "0.10" : "0.15"} />
+        <stop offset="72%" stop-color="#40B0FF" stop-opacity={theme === "light" ? "0.13" : "0.19"} />
         <stop offset="100%" stop-color="#40B0FF" stop-opacity="0" />
       </linearGradient>
 
       <linearGradient id="wiz-curve-sub" x1="0%" y1="65%" x2="100%" y2="85%">
         <stop offset="0%" stop-color="#5856D6" stop-opacity="0" />
-        <stop offset="35%" stop-color="#5E5CE6" stop-opacity={theme === "light" ? "0.15" : "0.22"} />
-        <stop offset="75%" stop-color="#007AFF" stop-opacity={theme === "light" ? "0.17" : "0.24"} />
+        <stop offset="35%" stop-color="#5E5CE6" stop-opacity={theme === "light" ? "0.08" : "0.13"} />
+        <stop offset="75%" stop-color="#007AFF" stop-opacity={theme === "light" ? "0.10" : "0.14"} />
         <stop offset="100%" stop-color="#007AFF" stop-opacity="0" />
       </linearGradient>
 

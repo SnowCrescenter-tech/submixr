@@ -3,10 +3,13 @@
    * 卸载向导第 1 步：卸载驱动、清理个人配置选项与 USB 断连风险确认。
    */
   import type { InstallerContext } from "../../lib/api";
+  import type { BrandIconVariant } from "../../lib/theme";
+  import BrandIcon from "../icons/BrandIcon.svelte";
   import UiIcon from "../icons/UiIcon.svelte";
 
   interface Props {
     ctx: InstallerContext;
+    brandIcon: BrandIconVariant;
     uninstallDriver: boolean;
     uninstallRiskAck: boolean;
     purgeConfig: boolean;
@@ -17,6 +20,7 @@
 
   let {
     ctx,
+    brandIcon,
     uninstallDriver,
     uninstallRiskAck = $bindable(),
     purgeConfig,
@@ -26,25 +30,30 @@
   }: Props = $props();
 </script>
 
-<div class="flex flex-1 flex-col justify-center gap-4" data-testid="installer-uninstall-options">
-  <div class="px-1">
-    <h1 class="wiz-hero-title">卸载 Submixr {ctx.version}</h1>
-    <p class="mt-1 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
-      位置：{ctx.default_install_dir}
-    </p>
+<div class="flex flex-1 flex-col justify-center gap-3.5" data-testid="installer-uninstall-options">
+  <div class="flex items-center gap-4 px-1">
+    <BrandIcon variant={brandIcon} size={48} />
+    <div class="min-w-0 flex-1">
+      <div class="flex flex-wrap items-center gap-2">
+        <h1 class="wiz-hero-title">卸载 Submixr</h1>
+        {#if ctx.version}
+          <span class="chip chip-neutral tnum">v{ctx.version}</span>
+        {/if}
+      </div>
+      <p class="mt-1 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+        位置：{ctx.default_install_dir}
+      </p>
+    </div>
   </div>
 
-  <section class="wiz-surface flex flex-col gap-2.5 p-4">
-    <div
-      class="flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5"
-      style:background="var(--installer-surface-soft)"
-    >
+  <section class="wiz-surface px-4 py-1">
+    <div class="flex items-center justify-between gap-3 py-3">
       <span class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
         同时卸载虚拟音频驱动
       </span>
       <button
         type="button"
-        class="swx swx-lg swx-glow"
+        class="swx swx-glow shrink-0"
         role="switch"
         aria-checked={uninstallDriver}
         aria-label="同时卸载虚拟音频驱动"
@@ -53,13 +62,16 @@
       ></button>
     </div>
 
-    <div class="flex items-center justify-between gap-3 px-1">
+    <div
+      class="flex items-center justify-between gap-3 border-t py-3"
+      style:border-color="var(--border-subtle)"
+    >
       <span class="text-[length:var(--text-sm)] font-medium" style:color="var(--text-primary)">
         清除个人配置（路由记忆与均衡器参数）
       </span>
       <button
         type="button"
-        class="swx"
+        class="swx shrink-0"
         role="switch"
         aria-checked={purgeConfig}
         aria-label="清除个人配置"
@@ -69,17 +81,17 @@
   </section>
 
   {#if uninstallDriver}
-    <section class="wiz-surface flex flex-col gap-3 p-4 notice-warn" data-testid="uninstall-risk-card">
+    <section class="wiz-surface flex flex-col gap-2.5 p-4 notice-warn" data-testid="uninstall-risk-card">
       <div class="flex items-center gap-2.5">
-        <UiIcon name="warning" size={18} class="shrink-0 notice-warn-text" />
+        <UiIcon name="warning" size={16} class="shrink-0 notice-warn-text" />
         <span class="text-[length:var(--text-sm)] font-semibold notice-warn-text">
           卸载驱动会导致 USB 设备短暂重连数秒，请勿在通话或传输中使用
         </span>
       </div>
 
       <label
-        class="flex cursor-pointer items-center gap-3 rounded-xl px-3.5 py-2.5 transition-colors"
-        style:background={uninstallRiskAck ? "var(--color-accent-soft)" : "var(--installer-surface)"}
+        class="flex cursor-pointer items-center gap-2.5 border-t pt-2.5 transition-colors"
+        style:border-color="var(--border-warn)"
       >
         <input type="checkbox" class="cbx" bind:checked={uninstallRiskAck} />
         <span class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
