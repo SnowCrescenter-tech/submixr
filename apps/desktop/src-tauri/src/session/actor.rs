@@ -82,7 +82,8 @@ fn session_thread(
     let mut last_auto = Instant::now();
     let mut last_debounced = Instant::now();
     let mut fast_poll = false;
-    const AUTO_FAST: Duration = Duration::from_secs(2);
+    // 已有 IAudioSessionNotification 实时通知新会话与退出，可见期兜底全量校正放宽至 8s 降低 COM 枚举开销
+    const AUTO_FAST: Duration = Duration::from_secs(8);
 
     loop {
         let cmd = if fast_poll {
@@ -142,12 +143,18 @@ fn session_thread(
                 output_id,
                 input_id,
             } => {
+                let mut changed = false;
                 if let Ok(m) = mgr.as_mut() {
-                    m.focus_output_id = output_id;
-                    m.focus_input_id = input_id;
-                    m.refresh_endpoint_meters();
+                    if m.focus_output_id != output_id || m.focus_input_id != input_id {
+                        m.focus_output_id = output_id;
+                        m.focus_input_id = input_id;
+                        m.refresh_endpoint_meters();
+                        changed = true;
+                    }
                 }
-                publish_meters(&snap, &mut mgr);
+                if changed {
+                    publish_meters(&snap, &mut mgr);
+                }
             }
             SessionCmd::SetBlacklist(set) => {
                 if let Ok(m) = mgr.as_mut() {

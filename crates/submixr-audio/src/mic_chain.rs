@@ -293,11 +293,15 @@ unsafe fn capture_loop(
                 } else {
                     stats.dropped_frames.fetch_add(1, Ordering::Relaxed);
                     stats.skipped_dsp_frames.fetch_add(1, Ordering::Relaxed);
+                    // 真正 0 Hz 零轮询阻塞：仅在主机开启虚拟麦采集或 stop_mic 唤醒时退出等待
                     let g = lock_unpoison(&capture_wake.0);
                     drop(
                         capture_wake
                             .1
-                            .wait_timeout(g, Duration::from_millis(250))
+                            .wait_while(g, |_| {
+                                !stop.load(Ordering::Acquire)
+                                    && !lock_unpoison(virtual_device).capture_active()
+                            })
                             .unwrap_or_else(|p| p.into_inner()),
                     );
                     continue;

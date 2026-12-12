@@ -28,8 +28,11 @@ function () {
     if (!window.__run) { return; }
 
     var hs = window.__tickHandlers;
+    var needMore = false;
     for (var i = 0; i < hs.length; i++) {
-      try { hs[i](now); } catch (e) { }
+      try {
+        if (hs[i](now) !== false) { needMore = true; }
+      } catch (e) { }
     }
 
     window.__fpsAcc++;
@@ -38,11 +41,13 @@ function () {
       window.__fpsAcc = 0;
       window.__lastFpsAt = now;
     }
-    window.__scheduleTick();
+    if (needMore) {
+      window.__scheduleTick();
+    }
   };
 
   window.__scheduleTick = function() {
-    if (window.__run && !window.__rafId) {
+    if (window.__run && !window.__rafId && window.__tickHandlers && window.__tickHandlers.length > 0) {
       window.__rafId = requestAnimationFrame(window.__tickRef);
     }
   };
@@ -132,7 +137,7 @@ fn set_webview_visibility_and_memory(w: &WebviewWindow, visible: bool) {
 }
 
 /// 统一挂起 WebView2：停前端 rAF/定时器 + 隐藏合成器 + 降内存档位至 Low。
-pub(super) fn suspend_webview(w: &WebviewWindow) {
+pub fn suspend_webview(w: &WebviewWindow) {
     pause_animation(w);
     set_webview_visibility_and_memory(w, false);
 }

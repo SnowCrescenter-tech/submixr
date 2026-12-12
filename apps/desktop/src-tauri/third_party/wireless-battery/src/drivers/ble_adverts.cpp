@@ -202,6 +202,8 @@ struct ReceivedHandler : IUnknown {
 
 ReceivedHandler g_handler;
 IWatcher* g_watcher = nullptr;
+EventRegistrationToken g_token{};
+bool g_hasToken = false;
 bool g_activeWanted = false;  // a driver needs names from scan responses (BleWantActiveScan)
 bool g_activeSet = false;     // the watcher is in active mode
 
@@ -221,11 +223,13 @@ bool EnsureBleWatcher() {
         obj->QueryInterface(IID_Watcher, (void**)&g_watcher);
         obj->Release();
         if (!g_watcher) return false;
-        EventRegistrationToken tok;
+        EventRegistrationToken tok{};
         if (FAILED(g_watcher->add_Received(&g_handler, &tok))) {
             Release(g_watcher);
             return false;
         }
+        g_token = tok;
+        g_hasToken = true;
         if (g_activeWanted && SUCCEEDED(g_watcher->put_ScanningMode(1))) g_activeSet = true;  // 1 = Active
         return SUCCEEDED(g_watcher->Start());
     }
@@ -241,6 +245,19 @@ bool EnsureBleWatcher() {
     }
     if (st == kWatcherStopped || st == kWatcherAborted) return SUCCEEDED(g_watcher->Start());
     return false;
+}
+
+void StopBleWatcher() {
+    if (g_watcher) {
+        g_watcher->Stop();
+        if (g_hasToken) {
+            g_watcher->remove_Received(g_token);
+            g_hasToken = false;
+        }
+        Release(g_watcher);
+    }
+    g_activeWanted = false;
+    g_activeSet = false;
 }
 
 void BleWantActiveScan() { g_activeWanted = true; }

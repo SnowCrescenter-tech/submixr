@@ -217,7 +217,8 @@ export function initTheme(): () => void {
 
   if (!initialized) {
     initialized = true;
-    void refresh(true);
+    // 窗口冷启动阶段由 Rust 侧 init_windows 统一应用初始 DWM 材质，此处免发重复 IPC
+    void refresh(false);
   }
 
   const mq = typeof window !== "undefined" && window.matchMedia

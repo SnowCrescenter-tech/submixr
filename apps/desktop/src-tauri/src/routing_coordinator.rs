@@ -622,6 +622,16 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
 /// 获取在线物理设备与默认物理设备快照并生成全部应用行视图（合并 WASAPI 会话与后台已选输出设备待机应用）。
 #[must_use]
 pub fn build_current_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
+    build_current_app_rows_inner(state, true)
+}
+
+/// 仅基于当前 WASAPI 活跃/非活跃音频会话生成应用行（供托盘浮窗使用，零进程快照与零注册表扫描开销）。
+#[must_use]
+pub fn build_active_session_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
+    build_current_app_rows_inner(state, false)
+}
+
+fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) -> Vec<AppRow> {
     let eps = lock_unpoison(&state.device_cache).clone();
     let online_phys = online_physical_from_eps(&eps);
     let def_id_opt = lock_unpoison(&state.default_render_cache).clone();
@@ -661,145 +671,147 @@ pub fn build_current_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
         ));
     }
 
-    let running_map = collect_running_exe_pids();
+    if include_standby {
+        let running_map = collect_running_exe_pids();
 
-    // 补充通道 A：已在 Submixr 配置自定义输出路线且当前在后台运行的应用（即使尚未开始发声）
-    for route in mgr.all_routes() {
-        let key = app_routing::normalize_exe_key(&route.exe_name);
-        if key.is_empty()
-            || blacklist.contains(&key)
-            || is_current_app_process(0, Some(&route.exe_name))
-            || seen_exe.contains(&key)
-        {
-            continue;
+        // 补充通道 A：已在 Submixr 配置自定义输出路线且当前在后台运行的应用（即使尚未开始发声）
+        for route in mgr.all_routes() {
+            let key = app_routing::normalize_exe_key(&route.exe_name);
+            if key.is_empty()
+                || blacklist.contains(&key)
+                || is_current_app_process(0, Some(&route.exe_name))
+                || seen_exe.contains(&key)
+            {
+                continue;
+            }
+            let Some((live_name, pids)) = running_map.get(&key) else {
+                continue;
+            };
+            let pid = pids
+                .iter()
+                .copied()
+                .find(|&p| exe_path_for_pid(p).is_some())
+                .unwrap_or(pids[0]);
+            let exe_path = exe_path_for_pid(pid);
+            let synthetic = AggregatedApp {
+                exe_name: if route.exe_name.trim().is_empty() {
+                    live_name.clone()
+                } else {
+                    route.exe_name.clone()
+                },
+                exe_path,
+                exe_readable: true,
+                primary_hash: 0,
+                pid,
+                pids: pids.clone(),
+                volume: 1.0,
+                muted: false,
+                session_count: 0,
+                state: SessionState::Inactive,
+                child_hashes: Vec::new(),
+                child_volumes: Vec::new(),
+                peak: 0.0,
+                render_endpoint_id: None,
+            };
+            let bound = applied.get(&pid).cloned().flatten();
+            let mut row = build_app_row(
+                state,
+                &synthetic,
+                &mgr,
+                &online_phys,
+                default_phys.as_ref(),
+                bound,
+            );
+            row.has_session = false;
+            row.session_state = "standby".to_string();
+            rows.push(row);
+            seen_exe.insert(key);
         }
-        let Some((live_name, pids)) = running_map.get(&key) else {
-            continue;
-        };
-        let pid = pids
-            .iter()
-            .copied()
-            .find(|&p| exe_path_for_pid(p).is_some())
-            .unwrap_or(pids[0]);
-        let exe_path = exe_path_for_pid(pid);
-        let synthetic = AggregatedApp {
-            exe_name: if route.exe_name.trim().is_empty() {
-                live_name.clone()
-            } else {
-                route.exe_name.clone()
-            },
-            exe_path,
-            exe_readable: true,
-            primary_hash: 0,
-            pid,
-            pids: pids.clone(),
-            volume: 1.0,
-            muted: false,
-            session_count: 0,
-            state: SessionState::Inactive,
-            child_hashes: Vec::new(),
-            child_volumes: Vec::new(),
-            peak: 0.0,
-            render_endpoint_id: None,
-        };
-        let bound = applied.get(&pid).cloned().flatten();
-        let mut row = build_app_row(
-            state,
-            &synthetic,
-            &mgr,
-            &online_phys,
-            default_phys.as_ref(),
-            bound,
-        );
-        row.has_session = false;
-        row.session_state = "standby".to_string();
-        rows.push(row);
-        seen_exe.insert(key);
-    }
 
-    // 补充通道 B：已在 Windows「应用音量和设备首选项」指定物理输出设备且正在后台运行的应用
-    for entry in policy::list_windows_persisted_render_endpoints() {
-        let key = app_routing::normalize_exe_key(&entry.exe_name);
-        if key.is_empty()
-            || blacklist.contains(&key)
-            || is_current_app_process(0, Some(&entry.exe_name))
-            || seen_exe.contains(&key)
-        {
-            continue;
-        }
-        let Some((live_name, pids)) = running_map.get(&key) else {
-            continue;
-        };
-        let mut matched_pid: Option<(u32, Option<String>)> = None;
-        let mut any_path_readable = false;
-        for &p in pids {
-            if let Some(dos_path) = exe_path_for_pid(p) {
-                any_path_readable = true;
-                if policy::same_nt_and_dos_exe_path(&entry.nt_exe_path, &dos_path) {
-                    matched_pid = Some((p, Some(dos_path)));
-                    break;
+        // 补充通道 B：已在 Windows「应用音量和设备首选项」指定物理输出设备且正在后台运行的应用
+        for entry in policy::list_windows_persisted_render_endpoints() {
+            let key = app_routing::normalize_exe_key(&entry.exe_name);
+            if key.is_empty()
+                || blacklist.contains(&key)
+                || is_current_app_process(0, Some(&entry.exe_name))
+                || seen_exe.contains(&key)
+            {
+                continue;
+            }
+            let Some((live_name, pids)) = running_map.get(&key) else {
+                continue;
+            };
+            let mut matched_pid: Option<(u32, Option<String>)> = None;
+            let mut any_path_readable = false;
+            for &p in pids {
+                if let Some(dos_path) = exe_path_for_pid(p) {
+                    any_path_readable = true;
+                    if policy::same_nt_and_dos_exe_path(&entry.nt_exe_path, &dos_path) {
+                        matched_pid = Some((p, Some(dos_path)));
+                        break;
+                    }
                 }
             }
-        }
-        if matched_pid.is_none() && !any_path_readable {
-            matched_pid = Some((pids[0], None));
-        }
-        let Some((pid, exe_path)) = matched_pid else {
-            continue;
-        };
-        let Some(dev) = online_phys
-            .iter()
-            .find(|d| d.fingerprint.endpoint_id.eq_ignore_ascii_case(&entry.endpoint_id))
-        else {
-            continue;
-        };
+            if matched_pid.is_none() && !any_path_readable {
+                matched_pid = Some((pids[0], None));
+            }
+            let Some((pid, exe_path)) = matched_pid else {
+                continue;
+            };
+            let Some(dev) = online_phys
+                .iter()
+                .find(|d| d.fingerprint.endpoint_id.eq_ignore_ascii_case(&entry.endpoint_id))
+            else {
+                continue;
+            };
 
-        let icon_data_url = state.icon_cache.get_or_extract(exe_path.as_deref());
-        let process_loopback_supported = crate::window::windows_build_number()
-            >= submixr_audio::loopback::MIN_PROCESS_LOOPBACK_BUILD;
-        rows.push(AppRow {
-            hash: 0,
-            exe_name: live_name.clone(),
-            display_name: display_name_from_exe(live_name),
-            exe_readable: true,
-            exe_path,
-            icon_data_url,
-            session_count: 0,
-            pid,
-            routed_endpoint_id: Some(dev.fingerprint.endpoint_id.clone()),
-            active: false,
-            has_session: false,
-            session_state: "standby".to_string(),
-            session_volume: 1.0,
-            session_muted: false,
-            multi_out: false,
-            route_mode: "single".to_string(),
-            multi_out_strategy: app_routing::MultiOutStrategy::VirtualCable
-                .as_str()
-                .to_string(),
-            assigned_cable: None,
-            active_render_endpoint_id: Some(dev.fingerprint.endpoint_id.clone()),
-            loopback_backend: None,
-            process_loopback_supported,
-            active_labels: vec![dev.label.clone()],
-            offline_labels: Vec::new(),
-            effective_targets: vec![AppTargetStatusDto {
-                endpoint_id: dev.fingerprint.endpoint_id.clone(),
-                label: dev.label.clone(),
-                gain: 1.0,
-                delay_ms: 0,
-                online: true,
-                is_fallback: false,
-            }],
-            desired_targets: Vec::new(),
-            degraded: false,
-            notice: Some(
-                "检测到该应用已在系统中指定输出设备，勾选下方设备可交由 Submixr 统一管理或多设备同播"
+            let icon_data_url = state.icon_cache.get_or_extract(exe_path.as_deref());
+            let process_loopback_supported = crate::window::windows_build_number()
+                >= submixr_audio::loopback::MIN_PROCESS_LOOPBACK_BUILD;
+            rows.push(AppRow {
+                hash: 0,
+                exe_name: live_name.clone(),
+                display_name: display_name_from_exe(live_name),
+                exe_readable: true,
+                exe_path,
+                icon_data_url,
+                session_count: 0,
+                pid,
+                routed_endpoint_id: Some(dev.fingerprint.endpoint_id.clone()),
+                active: false,
+                has_session: false,
+                session_state: "standby".to_string(),
+                session_volume: 1.0,
+                session_muted: false,
+                multi_out: false,
+                route_mode: "single".to_string(),
+                multi_out_strategy: app_routing::MultiOutStrategy::VirtualCable
+                    .as_str()
                     .to_string(),
-            ),
-            branch_gains: Vec::new(),
-        });
-        seen_exe.insert(key);
+                assigned_cable: None,
+                active_render_endpoint_id: Some(dev.fingerprint.endpoint_id.clone()),
+                loopback_backend: None,
+                process_loopback_supported,
+                active_labels: vec![dev.label.clone()],
+                offline_labels: Vec::new(),
+                effective_targets: vec![AppTargetStatusDto {
+                    endpoint_id: dev.fingerprint.endpoint_id.clone(),
+                    label: dev.label.clone(),
+                    gain: 1.0,
+                    delay_ms: 0,
+                    online: true,
+                    is_fallback: false,
+                }],
+                desired_targets: Vec::new(),
+                degraded: false,
+                notice: Some(
+                    "检测到该应用已在系统中指定输出设备，勾选下方设备可交由 Submixr 统一管理或多设备同播"
+                        .to_string(),
+                ),
+                branch_gains: Vec::new(),
+            });
+            seen_exe.insert(key);
+        }
     }
 
     rows.sort_by(|a, b| {

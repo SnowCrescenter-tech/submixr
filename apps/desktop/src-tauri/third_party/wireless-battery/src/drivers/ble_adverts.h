@@ -8,6 +8,9 @@
 // Starts the watcher, or restarts it after the radio was switched off. Returns true when it was just
 // started, so the caller can give devices a moment (they broadcast about every 1-2 s) to be heard.
 bool EnsureBleWatcher();
+// Stops and releases the shared BLE advertisement watcher so background radio/CPU usage drops to 0
+// between explicit battery polling windows.
+void StopBleWatcher();
 
 // Apple manufacturer data (company 0x004C), see airpods.cpp.
 void AirPodsOnAdvert(UINT64 addr, int rssi, const BYTE* data, UINT32 len);

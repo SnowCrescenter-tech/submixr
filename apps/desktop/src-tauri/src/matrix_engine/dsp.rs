@@ -159,11 +159,12 @@ impl BranchResampler {
 }
 
 /// 纯函数：将多条虚拟线缆的归一化 48kHz/2ch `f32` 样本混音并限幅至 `[-1.0, 1.0]`。
+///
+/// 延迟线直接归属当前分支按 `cable_idx: usize` 索引，热路径零 `String` 堆分配。
 pub(super) fn mix_cable_feeds_f32(
     cable_pcm: &HashMap<usize, Vec<f32>>,
     feeds: &[MatrixFeed],
-    delays: &mut HashMap<(usize, String), FeedDelayLine>,
-    endpoint_id: &str,
+    delays: &mut HashMap<usize, FeedDelayLine>,
     accum_buf: &mut Vec<f32>,
 ) -> usize {
     let mut max_samples = 0usize;
@@ -186,9 +187,8 @@ pub(super) fn mix_cable_feeds_f32(
         let Some(src) = cable_pcm.get(&f.cable_idx) else {
             continue;
         };
-        let key = (f.cable_idx, endpoint_id.to_string());
         let line = delays
-            .entry(key)
+            .entry(f.cable_idx)
             .or_insert_with(|| FeedDelayLine::new(f.delay_ms));
         line.set_delay_ms(f.delay_ms);
         line.accumulate(src, f.gain.clamp(0.0, 1.0), accum_buf);

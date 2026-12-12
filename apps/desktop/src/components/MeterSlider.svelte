@@ -7,7 +7,7 @@
    * - 设定音量范围：--msl-vol-bg（或 --msl-vol-mic-bg），随拖动滑块实时伸展
    * - 实时响度流：onTick 直接计算 `shown * currentScale` 写入 GPU transform，严格等比例约束在设定音量内
    */
-  import { onTick } from "../lib/ticker";
+  import { onTick, wakeAnimationLoop } from "../lib/ticker";
   import { outputPeak, micPeak, sessionPeak } from "../lib/telemetry";
 
   interface Props {
@@ -47,6 +47,9 @@
   let currentScale = 1;
   $effect(() => {
     currentScale = muted ? 0 : Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
+    if (shown > 0.0005 || peak > 0.0005) {
+      wakeAnimationLoop();
+    }
   });
 
   function readPeak(): number {
@@ -82,8 +85,24 @@
       if (peakEl) peakEl.style.opacity = "0";
       return;
     }
-    return onTick(() => {
+    return onTick((now) => {
       const raw = currentScale <= 0.002 ? 0 : readPeak();
+
+      // 完全静音且残影与峰值线均已归零时主动返回 false，令受控 rAF 休眠至 0 FPS
+      if (raw <= 0.0005 && shown < 0.001 && peak <= 0.008) {
+        shown = 0;
+        peak = 0;
+        if (levelEl && lastScaled !== 0) {
+          lastScaled = 0;
+          levelEl.style.transform = "scaleX(0)";
+        }
+        if (peakEl && lastPeakVisible) {
+          lastPeakVisible = false;
+          peakEl.style.opacity = "0";
+        }
+        return false;
+      }
+
       shown += (raw - shown) * (raw > shown ? 0.72 : 0.14);
       const scaled = Math.max(0, Math.min(1, shown * currentScale));
 
@@ -94,23 +113,24 @@
 
       if (raw > peak) {
         peak = raw;
-        peakAt = performance.now();
-      } else if (peakHoldMs > 0 && performance.now() - peakAt > peakHoldMs) {
+        peakAt = now;
+      } else if (peakHoldMs > 0 && now - peakAt > peakHoldMs) {
         peak += (raw - peak) * 0.12;
       }
 
       if (peakTrackEl && peakEl) {
         const scaledPeak = Math.max(0, Math.min(1, peak * currentScale));
-        const visible = scaledPeak > 0.008;
-        if (visible !== lastPeakVisible) {
-          lastPeakVisible = visible;
-          peakEl.style.opacity = visible ? "1" : "0";
+        const visiblePeak = scaledPeak > 0.008;
+        if (visiblePeak !== lastPeakVisible) {
+          lastPeakVisible = visiblePeak;
+          peakEl.style.opacity = visiblePeak ? "1" : "0";
         }
-        if (visible && Math.abs(scaledPeak - lastPeakScaled) >= 0.001) {
+        if (visiblePeak && Math.abs(scaledPeak - lastPeakScaled) >= 0.001) {
           lastPeakScaled = scaledPeak;
           peakTrackEl.style.transform = `translate3d(${(scaledPeak * 100).toFixed(2)}%, 0, 0)`;
         }
       }
+      return true;
     });
   });
 
@@ -213,7 +233,6 @@
     inset: 0;
     border-radius: var(--radius-pill);
     transform-origin: left center;
-    will-change: transform;
     background: linear-gradient(
       90deg,
       var(--color-accent) 0%,
@@ -232,7 +251,6 @@
     position: absolute;
     inset: 0;
     pointer-events: none;
-    will-change: transform;
   }
 
   .msl-peak {

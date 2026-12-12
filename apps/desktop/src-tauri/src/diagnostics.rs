@@ -50,7 +50,7 @@ pub fn build_diagnostic_snapshot_text(state: &Arc<AppState>) -> String {
         ));
     }
 
-    let health = driver_status::probe_driver_health();
+    let health = driver_status::probe_driver_health_fresh();
     out.push_str(&format!(
         "[驱动全链路自检]\nstate: {}\nhealthy: {}\nsummary: {}\ndetail: {}\ninstaller_flag: {:?}\nservice_registered: {}\ndriver_files_present: {}\nvhci_interface_present: {}\nvhci_interface_path: {:?}\nvhci_accessible: {}\nvhci_open_error_code: {:?}\nvc_runtime_ok: {}\nmissing_vc_dlls: {:?}\nusbip_exe_path: {:?}\nusbip_tools_complete: {}\ndevnode_available: {}\nrepairable: {}\n\n",
         health.state,

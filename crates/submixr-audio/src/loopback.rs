@@ -444,6 +444,9 @@ where
         let silence_48k_samples = (SAMPLE_RATE as usize / 100) * CHANNELS as usize;
         let mut stereo_scratch: Vec<f32> = Vec::with_capacity(silence_48k_samples * 2);
         let mut out_48k: Vec<f32> = Vec::with_capacity(silence_48k_samples * 2);
+        // 连续静默帧计数：排空约 250ms 延迟线尾音后直接短路跳过下游全零 DSP、加锁与重采样
+        const SILENT_TAIL_FLUSH_FRAMES: usize = SAMPLE_RATE as usize / 4;
+        let mut silent_frames_emitted: usize = 0;
 
         while !stop.load(Ordering::Acquire) {
             let mut pkt_frames = match capture.GetNextPacketSize() {
@@ -489,10 +492,14 @@ where
                                 .round() as usize)
                                 .max(1)
                         };
-                        out_48k.clear();
-                        out_48k.resize(out_frames * CHANNELS as usize, 0.0);
-                        on_pcm_f32(&out_48k);
+                        if silent_frames_emitted < SILENT_TAIL_FLUSH_FRAMES {
+                            silent_frames_emitted = silent_frames_emitted.saturating_add(out_frames);
+                            out_48k.clear();
+                            out_48k.resize(out_frames * CHANNELS as usize, 0.0);
+                            on_pcm_f32(&out_48k);
+                        }
                     } else {
+                        silent_frames_emitted = 0;
                         let byte_len = num_frames as usize * frame_bytes;
                         let slice = std::slice::from_raw_parts(data_ptr, byte_len);
                         decode_captured_to_stereo_48k(

@@ -179,6 +179,32 @@ pub fn set_endpoint_mute(endpoint_id: &str, mute: bool) -> Result<bool, String> 
     Ok(got)
 }
 
+/// 批量读取多个端点的主音量（0.0–1.0）与静音状态（共享单一 COM 枚举器与单次接口激活）。
+pub fn get_endpoints_volume_and_mute(
+    endpoint_ids: &[&str],
+) -> std::collections::HashMap<String, (f32, bool)> {
+    let mut out = std::collections::HashMap::with_capacity(endpoint_ids.len());
+    if endpoint_ids.is_empty() {
+        return out;
+    }
+    let _com = ComGuard::new_mta();
+    let Ok(ep) = enumerator() else {
+        return out;
+    };
+    for &id in endpoint_ids {
+        let Ok(dev) = device_by_id(&ep, id) else {
+            continue;
+        };
+        let Ok(vol) = endpoint_volume(&dev) else {
+            continue;
+        };
+        let scalar = vol.get_scalar().unwrap_or(0.8).clamp(0.0, 1.0);
+        let muted = vol.get_mute().unwrap_or(false);
+        out.insert(id.to_string(), (scalar, muted));
+    }
+    out
+}
+
 /// 读取某端点静音状态。
 pub fn get_endpoint_mute(endpoint_id: &str) -> Result<bool, String> {
     let _com = ComGuard::new_mta();

@@ -397,6 +397,23 @@ fn list_devices_for_flow(flow: EDataFlow, unnamed_label: &str) -> Vec<(String, S
     out
 }
 
+/// 轻量读取单个音频端点的友好名称与静音状态（直接按 ID 定位，避免全量枚举并激活全部麦克风的 IAudioClient）。
+#[must_use]
+pub fn get_endpoint_friendly_name_and_mute(endpoint_id: &str) -> (Option<String>, bool) {
+    let _com = ComGuard::new_mta();
+    let Ok(ep) = enumerator() else {
+        return (None, false);
+    };
+    let Ok(dev) = device_by_id(&ep, endpoint_id) else {
+        return (None, false);
+    };
+    let name = friendly_name(&dev);
+    let muted = endpoint_volume(&dev)
+        .and_then(|v| v.get_mute())
+        .unwrap_or(false);
+    (name, muted)
+}
+
 /// 枚举全部活动的录音端点（麦克风列表），按友好名排序。
 #[must_use]
 pub fn list_capture_devices() -> Vec<(String, String)> {
