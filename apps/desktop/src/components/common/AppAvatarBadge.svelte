@@ -24,7 +24,7 @@
     ? 'h-10 w-10 rounded-xl'
     : size === 'xs'
       ? 'h-6 w-6 rounded-md'
-      : 'h-9 w-9 rounded-full'}"
+      : 'h-9 w-9 rounded-xl'}"
   style:background="var(--surface-inset)"
 >
   {#if iconDataUrl}
@@ -38,7 +38,7 @@
       class="font-semibold {size === 'md'
         ? 'text-[length:var(--text-base)]'
         : size === 'xs'
-          ? 'text-[10px]'
+          ? 'text-[length:var(--text-2xs)]'
           : 'text-[length:var(--text-sm)]'}"
       style:color="var(--text-primary)"
     >
@@ -47,7 +47,7 @@
   {/if}
   {#if active}
     <span
-      class="absolute -bottom-0.5 -right-0.5 {size === 'xs' ? 'h-2 w-2' : 'h-2.5 w-2.5'} rounded-full border-2"
+      class="pointer-events-none absolute -bottom-0.5 -right-0.5 box-content {size === 'xs' ? 'h-1.5 w-1.5 border-[1.5px]' : 'h-2 w-2 border-2'} rounded-full"
       style:background="var(--color-success)"
       style:border-color="var(--surface-card)"
       title="正在输出音频"

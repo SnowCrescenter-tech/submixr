@@ -57,17 +57,31 @@
       measureEdges();
     }
     const ro = new ResizeObserver(() => scheduleMeasure());
+    const observed = new Set<Element>();
+    const observeChildren = () => {
+      if (!viewportEl) return;
+      for (const child of Array.from(viewportEl.children)) {
+        if (!observed.has(child)) {
+          observed.add(child);
+          ro.observe(child);
+        }
+      }
+    };
+    const mo = new MutationObserver(() => {
+      observeChildren();
+      scheduleMeasure();
+    });
     if (viewportEl) {
       ro.observe(viewportEl);
-      for (const child of Array.from(viewportEl.children)) {
-        ro.observe(child);
-      }
+      observeChildren();
+      mo.observe(viewportEl, { childList: true });
     }
     const offVis = onVisibilityChange((v) => {
       if (v) scheduleMeasure();
     });
     return () => {
       offVis();
+      mo.disconnect();
       ro.disconnect();
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
@@ -83,7 +97,7 @@
 >
   <div
     bind:this={viewportEl}
-    class="scroll-fade-viewport min-h-0 flex-1 overflow-y-auto pr-1 {contentClass}"
+    class="scroll-fade-viewport min-h-0 flex-1 overflow-y-auto pr-1 pb-3 {contentClass}"
     data-testid={testId}
     onscroll={scheduleMeasure}
   >

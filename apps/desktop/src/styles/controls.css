@@ -1,7 +1,8 @@
 /* =============================================================================
- * Submixr — 原子控件外观（完全由 tokens.css 驱动，零硬编码）
+ * Submixr — 原子控件外观（完全由 tokens.css 驱动，置于 @layer components 确保 Tailwind 工具类可按需覆盖）
  * ========================================================================== */
 
+@layer components {
 /* ==========================================================================
  * A. iOS 风格开关（Switch）
  * ========================================================================== */
@@ -103,17 +104,23 @@
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 4px;
+  height: 5px;
   margin: 0;
   border-radius: var(--radius-pill);
-  background: var(--control-range-track);
+  background: linear-gradient(
+    90deg,
+    var(--color-accent) 0%,
+    var(--color-accent) var(--range-pct, 0%),
+    var(--control-range-track) var(--range-pct, 0%),
+    var(--control-range-track) 100%
+  );
   cursor: pointer;
   outline: none;
   transition: background-color var(--dur-fast) var(--ease-apple);
 }
 
 .rng::-webkit-slider-runnable-track {
-  height: 4px;
+  height: 5px;
   border-radius: var(--radius-pill);
   background: transparent;
 }
@@ -121,8 +128,8 @@
 .rng::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
   margin-top: -4px;
   border-radius: 50%;
   background: var(--control-thumb);
@@ -254,8 +261,18 @@
 }
 
 .btn:disabled {
-  opacity: 0.4;
+  opacity: 0.48;
   cursor: not-allowed;
+}
+
+/* 禁用实底主/危险按钮使用明确中性色阶，避免浅色粉/蓝底白字发虚 */
+.btn-primary:disabled,
+.btn-danger:disabled {
+  opacity: 1;
+  background: var(--surface-chip-neutral);
+  border-color: var(--border-subtle);
+  color: var(--text-tertiary);
+  box-shadow: none;
 }
 
 /* 主按钮（使用 --color-accent-fill 保证白字对比度达标 WCAG AA） */
@@ -279,17 +296,17 @@
   background: var(--color-danger-fill-hover);
 }
 
-/* 次按钮（微浮凸奢石瓷片感，嵌套于凹槽内也能呈现清晰层次） */
+/* 次按钮（微浮凸奢石瓷片感，浅色增加细腻轮廓线避免白贴白隐形） */
 .btn-secondary {
   background: var(--surface-control);
   color: var(--text-secondary);
-  border-color: transparent;
+  border-color: var(--border-subtle);
   box-shadow: var(--shadow-control);
 }
 .btn-secondary:hover:not(:disabled) {
   background: var(--surface-control-hover);
   color: var(--text-primary);
-  border-color: transparent;
+  border-color: var(--border-default);
 }
 
 /* 幽灵按钮 */
@@ -330,6 +347,14 @@
 .btn-sm {
   height: var(--ctrl-h-sm);
   padding: 0 10px;
+  font-size: var(--text-2xs);
+  border-radius: var(--radius-xs);
+}
+
+.btn-xs {
+  height: 24px;
+  padding: 0 8px;
+  gap: 4px;
   font-size: var(--text-2xs);
   border-radius: var(--radius-xs);
 }
@@ -496,7 +521,7 @@
   z-index: 60;
   overflow-y: auto;
   padding: 4px;
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--border-float);
   border-radius: var(--radius-md);
   background: var(--surface-float);
   box-shadow: var(--shadow-float);
@@ -585,10 +610,30 @@
     transform var(--dur-instant) ease-out;
 }
 .seg-btn-nav {
-  padding: 0 18px;
-  gap: 7px;
+  padding: 0 15px;
+  gap: 6px;
   font-size: var(--text-sm);
 }
+@media (max-width: 720px) {
+  .seg-btn-nav {
+    padding: 0 9px;
+    gap: 5px;
+    font-size: var(--text-xs);
+  }
+}
+
+/* 次级分段导航：克制微浮凸中性激活，不与顶栏亮蓝主导航视觉竞争 */
+.seg-ctrl-sub {
+  background: var(--surface-inset);
+  box-shadow: var(--shadow-inset-well);
+}
+.seg-ctrl-sub .seg-btn-active,
+.seg-ctrl-sub .seg-btn-active:hover {
+  background: var(--seg-sub-active-bg);
+  color: var(--seg-sub-active-text);
+  box-shadow: var(--seg-sub-active-shadow);
+}
+
 .seg-btn:hover {
   color: var(--text-primary);
   background: var(--surface-inset-hover);
@@ -605,9 +650,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 9px 14px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-pill);
+  padding: 10px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
   cursor: pointer;
@@ -617,6 +662,7 @@
 }
 .app-pill:hover {
   background: var(--surface-card-hover);
+  border-color: var(--border-default);
 }
 
 .app-tile {
@@ -625,8 +671,8 @@
   justify-content: space-between;
   gap: 10px;
   padding: 12px 13px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
   cursor: pointer;
@@ -636,6 +682,7 @@
 }
 .app-tile:hover {
   background: var(--surface-card-hover);
+  border-color: var(--border-default);
 }
 
 .target-row {
@@ -659,7 +706,7 @@
   width: 100%;
   height: var(--ctrl-h-md);
   padding: 0 10px;
-  border: 1px solid transparent;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--surface-inset);
   box-shadow: var(--shadow-inset-well);
@@ -674,6 +721,15 @@
   transition: background-color var(--dur-fast) var(--ease-apple),
     border-color var(--dur-fast) var(--ease-apple),
     box-shadow var(--dur-fast) var(--ease-apple);
+}
+
+/* 多行文本域自然展开高度，严禁被单行 .inpx 的 32px 锁死，隐藏原生拖拽斜纹手柄 */
+textarea.inpx {
+  height: auto;
+  min-height: 96px;
+  padding: 8px 10px;
+  line-height: 1.5;
+  resize: none;
 }
 
 /* 标准带图标搜索输入容器（彻底防止图标与输入文字重叠，与工具栏严格 32px 等高） */
@@ -780,8 +836,9 @@
 }
 
 .inpx:focus {
+  outline: none;
   border-color: var(--color-accent);
-  box-shadow: var(--focus-ring-soft);
+  box-shadow: 0 0 0 2px var(--color-accent-softer);
 }
 
 /* ==========================================================================
@@ -789,7 +846,7 @@
  * ========================================================================== */
 
 .card {
-  border: 1px solid transparent;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-card);
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
@@ -853,9 +910,10 @@
   color: var(--seg-active-text);
   box-shadow: var(--seg-active-shadow);
 }
+}
 
 /* ==========================================================================
- * H. 无障碍：减弱动效 与 增强对比度（仅高对比度模式下补回显式结构框线）
+ * H. 无障碍：减弱动效 与 增强对比度（保持层外最高优先级）
  * ========================================================================== */
 
 @media (prefers-contrast: more) {
@@ -869,9 +927,19 @@
   .inpx {
     border-color: var(--border-default) !important;
   }
+  .btn-ghost {
+    color: var(--text-primary) !important;
+  }
+  .chip {
+    border: 1px solid currentColor !important;
+  }
+  .seg-btn-active {
+    outline: 1.5px solid var(--text-on-accent) !important;
+    outline-offset: -1.5px;
+  }
   .option-card-active,
   .option-pill-on {
-    border-color: var(--color-accent);
+    border-color: var(--color-accent) !important;
   }
 }
 

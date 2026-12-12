@@ -15,6 +15,21 @@ export function shortDeviceName(full: string): string {
   return idx > 1 ? full.slice(0, idx).trim() : full;
 }
 
+/** 将物理音频设备全称拆分为主名称与括号内驱动/型号副标题，兼顾简洁扫描与完整辨识 */
+export function splitDeviceName(full: string): { primary: string; detail: string | null } {
+  const trimmed = full.trim();
+  const openIdx = trimmed.indexOf("(");
+  if (openIdx <= 1) {
+    return { primary: trimmed, detail: null };
+  }
+  const primary = trimmed.slice(0, openIdx).trim();
+  let detail = trimmed.slice(openIdx + 1).trim();
+  if (detail.endsWith(")")) {
+    detail = detail.slice(0, -1).trim();
+  }
+  return { primary, detail: detail || null };
+}
+
 /** 取应用名称首字母作为缺省头像字符 */
 export function initialLetter(name: string): string {
   const ch = name.trim().charAt(0).toUpperCase();
