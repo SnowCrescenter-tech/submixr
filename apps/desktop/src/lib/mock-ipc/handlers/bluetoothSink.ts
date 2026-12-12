@@ -53,8 +53,44 @@ export function handleBluetoothSinkMock(
       return { ...mockStore.settings };
     }
 
-    case "connect_bt_sink_device":
-    case "disconnect_bt_sink_device":
+    case "connect_bt_sink_device": {
+      const devId = String(args?.deviceId ?? "");
+      const target = mockStore.btSink.devices.find((d) => d.id === devId);
+      if (target) {
+        mockStore.btSink = {
+          ...mockStore.btSink,
+          active: true,
+          overall_state: "streaming",
+          connected_device_id: target.id,
+          connected_device_name: target.name,
+          devices: mockStore.btSink.devices.map((d) => ({
+            ...d,
+            state: d.id === target.id ? "connected" : "idle",
+            is_last_connected: d.id === target.id,
+          })),
+        };
+      }
+      return { ...mockStore.btSink };
+    }
+    case "disconnect_bt_sink_device": {
+      const devId = String(args?.deviceId ?? "");
+      mockStore.btSink = {
+        ...mockStore.btSink,
+        overall_state: mockStore.btSink.active ? "listening" : "inactive",
+        connected_device_id:
+          mockStore.btSink.connected_device_id === devId
+            ? null
+            : mockStore.btSink.connected_device_id,
+        connected_device_name:
+          mockStore.btSink.connected_device_id === devId
+            ? null
+            : mockStore.btSink.connected_device_name,
+        devices: mockStore.btSink.devices.map((d) =>
+          d.id === devId ? { ...d, state: "ready" } : d,
+        ),
+      };
+      return { ...mockStore.btSink };
+    }
     case "reconnect_bt_sink_stream":
     case "open_bt_system_settings":
     case "open_bt_about_settings":

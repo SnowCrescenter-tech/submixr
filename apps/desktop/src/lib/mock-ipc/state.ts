@@ -496,4 +496,43 @@ export function initMockBrowserEnvironment() {
   if (sp.get("elevated") === "1") mockStore.startup.is_elevated = true;
   if (sp.get("experimentalBt") === "1") mockStore.settings.experimental_bt_sink = true;
   if (sp.get("experimentalDevices") === "1") mockStore.settings.experimental_audio_devices = true;
+  if (sp.get("blacklist") === "1") {
+    mockStore.settings.blacklisted_apps = ["NahimicSvc64.exe", "WavesSvc64.exe"];
+  }
+  const btState = sp.get("btState");
+  if (btState === "streaming" || btState === "listening") {
+    const isStreaming = btState === "streaming";
+    mockStore.settings.experimental_bt_sink = true;
+    mockStore.settings.bt_sink_enabled = true;
+    mockStore.btSink = {
+      ...mockStore.btSink,
+      active: true,
+      overall_state: isStreaming ? "streaming" : "listening",
+      connected_device_id: isStreaming ? "bt-dev-iphone-16" : null,
+      connected_device_name: isStreaming ? "iPhone 16 Pro" : null,
+      adapter: {
+        ...mockStore.btSink.adapter,
+        discoverable: !isStreaming,
+        discoverable_remaining_secs: isStreaming ? 0 : 98,
+      },
+      devices: [
+        {
+          id: "bt-dev-iphone-16",
+          name: "iPhone 16 Pro",
+          is_enabled: true,
+          state: isStreaming ? "connected" : "ready",
+          is_last_connected: true,
+          last_error: null,
+        },
+        {
+          id: "bt-dev-switch",
+          name: "Nintendo Switch",
+          is_enabled: true,
+          state: "idle",
+          is_last_connected: false,
+          last_error: null,
+        },
+      ],
+    };
+  }
 }

@@ -7,6 +7,7 @@
 # 刻意与 dist/ 分开：dist/ 是出包时被 tauri-build 嵌进 exe 的那份，
 # CI 不该去改写它。
 /apps/desktop/dist-ci/
+/apps/desktop/dist-ui-audit/
 /apps/desktop/dist_probe/
 /apps/desktop/node_modules/
 
