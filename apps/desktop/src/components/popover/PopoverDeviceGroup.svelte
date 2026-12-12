@@ -5,7 +5,6 @@
    * 下方凹面槽采用极简紧凑单行（应用 Logo + 静音按钮 + 60fps 实时响度音量条 + 百分比），不显示冗长应用名。
    */
   import type { PopoverDeviceGroup } from "../../lib/api";
-  import { shortDeviceName } from "../../lib/utils/format";
   import AppAvatarBadge from "../common/AppAvatarBadge.svelte";
   import VolumeMeterRow from "../common/VolumeMeterRow.svelte";
   import MeterSlider from "../MeterSlider.svelte";
@@ -48,7 +47,7 @@
   let collapsed = $state(false);
 
   const deviceKind = $derived(inferDeviceKind(group.friendly_name));
-  const shortName = $derived(shortDeviceName(group.friendly_name));
+  const fullName = $derived(group.friendly_name);
 
   function toggleCollapsed() {
     collapsed = !collapsed;
@@ -74,11 +73,11 @@
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-1.5">
           <span
-            class="truncate text-[length:var(--text-sm)] font-semibold"
+            class="truncate text-[length:var(--text-xs)] font-semibold"
             style:color="var(--text-primary)"
-            title={group.friendly_name}
+            title={fullName}
           >
-            {shortName}
+            {fullName}
           </span>
           {#if group.is_default}
             <span class="chip chip-accent shrink-0">默认</span>
@@ -123,10 +122,10 @@
       disabled={busy}
       tone="output"
       compact={true}
-      ariaLabel={`${shortName} 主音量`}
+      ariaLabel={`${fullName} 主音量`}
       testId={group.is_default ? "popover-default-out-meter" : undefined}
       muteTitle={group.muted ? "取消设备静音" : "静音此设备"}
-      muteAriaLabel={group.muted ? `取消静音 ${shortName}` : `静音 ${shortName}`}
+      muteAriaLabel={group.muted ? `取消静音 ${fullName}` : `静音 ${fullName}`}
       onToggleMute={() => onToggleDeviceMute(group.endpoint_id)}
       onInput={(v) => {
         onFocusDevice(group.endpoint_id);
