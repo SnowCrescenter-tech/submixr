@@ -41,7 +41,7 @@ pub async fn set_bt_sink_active(
             st.bt_sink
                 .activate(auto_discover, auto_reconnect, last_id)
         } else {
-            Ok(st.bt_sink.deactivate())
+            st.bt_sink.deactivate()
         }
     })
     .await

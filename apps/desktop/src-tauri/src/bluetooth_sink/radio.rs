@@ -5,7 +5,7 @@ use windows::Devices::Bluetooth::BluetoothAdapter;
 use windows::Devices::Radios::RadioState;
 use windows::Win32::Devices::Bluetooth::{
     BluetoothEnableDiscovery, BluetoothEnableIncomingConnections, BluetoothFindFirstRadio,
-    BluetoothFindRadioClose, BluetoothGetRadioInfo, BluetoothIsConnectable,
+    BluetoothFindNextRadio, BluetoothFindRadioClose, BluetoothGetRadioInfo, BluetoothIsConnectable,
     BluetoothIsDiscoverable, BLUETOOTH_FIND_RADIO_PARAMS, BLUETOOTH_RADIO_INFO,
 };
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE};
@@ -96,37 +96,66 @@ pub fn format_bt_address(raw: u64) -> String {
     )
 }
 
-/// 通过 Win32 蓝牙栈读取首块活跃蓝牙无线电的名称、地址与硬件实时广播 CoD。
-fn query_first_win32_radio() -> Result<Option<(String, String, u32)>, String> {
+/// 通过 Win32 蓝牙栈读取指定地址（优先匹配 WinRT 默认适配器 MAC，否则回退首块）的蓝牙无线电信息。
+fn query_matching_win32_radio(
+    preferred_addr: Option<u64>,
+) -> Result<Option<(String, String, u32)>, String> {
     let params = BLUETOOTH_FIND_RADIO_PARAMS {
         dwSize: std::mem::size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32,
     };
     let mut hradio = HANDLE::default();
-    // SAFETY: `params` 与 `hradio` 均已初始化且大小正确；获取的搜索/无线电句柄在本函数返回前完整释放。
+    // SAFETY: `params` 与 `hradio` 均已初始化且大小正确；每次枚举获取的无线电句柄均及时关闭。
     unsafe {
         let hfind = match BluetoothFindFirstRadio(&params, &mut hradio) {
             Ok(h) => h,
             Err(_) => return Ok(None),
         };
-        let mut info = BLUETOOTH_RADIO_INFO {
-            dwSize: std::mem::size_of::<BLUETOOTH_RADIO_INFO>() as u32,
-            ..Default::default()
-        };
-        let rc = BluetoothGetRadioInfo(hradio, &mut info);
-        let _ = CloseHandle(hradio);
-        let _ = BluetoothFindRadioClose(hfind);
-        if rc != ERROR_SUCCESS.0 {
-            return Err(format!("读取本机蓝牙控制器信息失败（Win32={rc}）"));
+        let mut fallback: Option<(String, String, u32)> = None;
+        let mut matched: Option<(String, String, u32)> = None;
+        let mut last_err: Option<u32> = None;
+
+        loop {
+            let mut info = BLUETOOTH_RADIO_INFO {
+                dwSize: std::mem::size_of::<BLUETOOTH_RADIO_INFO>() as u32,
+                ..Default::default()
+            };
+            let rc = BluetoothGetRadioInfo(hradio, &mut info);
+            let _ = CloseHandle(hradio);
+            if rc == ERROR_SUCCESS.0 {
+                let raw_addr = info.address.Anonymous.ullLong;
+                let name = utf16_nul_terminated_to_string(&info.szName);
+                let addr = format_bt_address(raw_addr);
+                let cod = info.ulClassofDevice;
+                if preferred_addr.is_some_and(|p| p != 0 && p == raw_addr) {
+                    matched = Some((name, addr, cod));
+                    break;
+                }
+                if fallback.is_none() {
+                    fallback = Some((name, addr, cod));
+                }
+            } else {
+                last_err = Some(rc);
+            }
+
+            hradio = HANDLE::default();
+            if BluetoothFindNextRadio(hfind, &mut hradio).is_err() {
+                break;
+            }
         }
-        let name = utf16_nul_terminated_to_string(&info.szName);
-        let addr = format_bt_address(info.address.Anonymous.ullLong);
-        let cod = info.ulClassofDevice;
-        Ok(Some((name, addr, cod)))
+        let _ = BluetoothFindRadioClose(hfind);
+
+        if let Some(hit) = matched.or(fallback) {
+            Ok(Some(hit))
+        } else if let Some(rc) = last_err {
+            Err(format!("读取本机蓝牙控制器信息失败（Win32={rc}）"))
+        } else {
+            Ok(None)
+        }
     }
 }
 
-/// 在已初始化 WinRT MTA 上下文中探测 `BluetoothAdapter` 经典蓝牙支持与物理开关状态。
-fn query_winrt_radio_state() -> (bool, bool, String, Option<String>) {
+/// 在已初始化 WinRT MTA 上下文中探测 `BluetoothAdapter` 经典蓝牙支持、物理开关状态与默认 MAC 地址。
+fn query_winrt_radio_state() -> (bool, bool, String, Option<u64>, Option<String>) {
     let adapter = match BluetoothAdapter::GetDefaultAsync().and_then(|op| op.get()) {
         Ok(a) => a,
         Err(e) => {
@@ -134,12 +163,14 @@ fn query_winrt_radio_state() -> (bool, bool, String, Option<String>) {
                 false,
                 false,
                 "unavailable".to_string(),
+                None,
                 Some(format!("获取默认蓝牙适配器失败：{e}")),
             );
         }
     };
 
     let classic_supported = adapter.IsClassicSupported().unwrap_or(false);
+    let bt_addr = adapter.BluetoothAddress().ok().filter(|&a| a != 0);
     let radio_state = match adapter.GetRadioAsync().and_then(|op| op.get()) {
         Ok(radio) => match radio.State() {
             Ok(RadioState::On) => "on",
@@ -152,12 +183,25 @@ fn query_winrt_radio_state() -> (bool, bool, String, Option<String>) {
                 true,
                 classic_supported,
                 "unknown".to_string(),
+                bt_addr,
                 Some(format!("读取蓝牙无线电开关状态失败：{e}")),
             );
         }
     };
 
-    (true, classic_supported, radio_state.to_string(), None)
+    (true, classic_supported, radio_state.to_string(), bt_addr, None)
+}
+
+/// 微秒级无阻塞读取当前系统蓝牙连接与发现开关状态（用于倒计时 tick 轻量校验，避免每秒重跑 WinRT 枚举）。
+#[must_use]
+pub fn query_radio_visibility_flags() -> (bool, bool) {
+    // SAFETY: Win32 只读查询默认蓝牙无线电可见性标志。
+    unsafe {
+        (
+            BluetoothIsConnectable(None).as_bool(),
+            BluetoothIsDiscoverable(None).as_bool(),
+        )
+    }
 }
 
 /// 采集本机蓝牙控制器实时状态快照与原始 CoD 值（须在 MTA 线程调用 WinRT 部分）。
@@ -166,22 +210,17 @@ pub fn probe_radio_snapshot(
     discoverable_remaining_secs: u32,
 ) -> (BluetoothAdapterInfoDto, Option<u32>) {
     let os_supported = os_build == 0 || os_build >= MIN_A2DP_SINK_BUILD;
-    let (winrt_has_adapter, classic_supported, radio_state, winrt_err) = query_winrt_radio_state();
+    let (winrt_has_adapter, classic_supported, radio_state, preferred_addr, winrt_err) =
+        query_winrt_radio_state();
 
     let (local_name, local_address, live_cod, win32_has_radio, win32_err) =
-        match query_first_win32_radio() {
+        match query_matching_win32_radio(preferred_addr) {
             Ok(Some((name, addr, cod))) => (name, addr, Some(cod), true, None),
             Ok(None) => (String::new(), String::new(), None, false, None),
             Err(e) => (String::new(), String::new(), None, false, Some(e)),
         };
 
-    // SAFETY: Win32 只读探测全局蓝牙连接与发现开关状态，传 `None` 代表所有本机无线电。
-    let (connectable, discoverable) = unsafe {
-        (
-            BluetoothIsConnectable(None).as_bool(),
-            BluetoothIsDiscoverable(None).as_bool(),
-        )
-    };
+    let (connectable, discoverable) = query_radio_visibility_flags();
 
     let has_adapter = winrt_has_adapter || win32_has_radio;
     let resolved_state = if !has_adapter {
@@ -192,6 +231,12 @@ pub fn probe_radio_snapshot(
         radio_state
     };
 
+    let effective_classic = if winrt_has_adapter {
+        classic_supported
+    } else {
+        win32_has_radio
+    };
+
     let adapter_error = if !os_supported {
         Some(format!(
             "当前 Windows 版本（Build {os_build}）过低，需 Windows 10 2004（Build {MIN_A2DP_SINK_BUILD}）或 Windows 11 才能启用原生蓝牙音频接收"
@@ -200,7 +245,7 @@ pub fn probe_radio_snapshot(
         Some("未检测到可用的本机蓝牙适配器，请确认蓝牙硬件已插入并启用".to_string())
     } else if resolved_state == "off" || resolved_state == "disabled" {
         Some("本机蓝牙开关当前处于关闭状态，请先在 Windows 设置中开启蓝牙".to_string())
-    } else if !classic_supported && winrt_has_adapter {
+    } else if !effective_classic {
         Some("当前蓝牙适配器不支持经典蓝牙（BR/EDR A2DP）音频接收".to_string())
     } else {
         win32_err.or(winrt_err)
@@ -210,13 +255,17 @@ pub fn probe_radio_snapshot(
         os_supported,
         os_build,
         has_adapter,
-        classic_supported: classic_supported || win32_has_radio,
+        classic_supported: effective_classic,
         radio_state: resolved_state,
         local_name,
         local_address,
         connectable,
         discoverable,
-        discoverable_remaining_secs,
+        discoverable_remaining_secs: if discoverable {
+            discoverable_remaining_secs
+        } else {
+            0
+        },
         adapter_error,
     };
     (dto, live_cod)
@@ -224,7 +273,8 @@ pub fn probe_radio_snapshot(
 
 /// 控制本机蓝牙是否允许传入连接及是否可被外部设备发现。
 ///
-/// 根据微软 Win32 文档要求：开启发现前必须先开启允许传入连接。
+/// 根据微软 Win32 文档要求：开启发现前必须先开启允许传入连接；
+/// 且部分驱动在目标状态已经满足时返回 `FALSE`，因此操作前后均复查真实状态避免误报。
 pub fn set_radio_visibility(
     allow_incoming: Option<bool>,
     allow_discovery: Option<bool>,
@@ -232,7 +282,10 @@ pub fn set_radio_visibility(
     // SAFETY: 调用标准 Win32 蓝牙可见性控制接口，传 `None` 作用于默认本机无线电。
     unsafe {
         if let Some(incoming) = allow_incoming {
-            if !BluetoothEnableIncomingConnections(None, incoming).as_bool() {
+            if BluetoothIsConnectable(None).as_bool() != incoming
+                && !BluetoothEnableIncomingConnections(None, incoming).as_bool()
+                && BluetoothIsConnectable(None).as_bool() != incoming
+            {
                 return Err(format!(
                     "设置本机蓝牙传入连接开关（{incoming}）失败，请确认蓝牙已开启"
                 ));
@@ -242,7 +295,10 @@ pub fn set_radio_visibility(
             if discovery && !BluetoothIsConnectable(None).as_bool() {
                 let _ = BluetoothEnableIncomingConnections(None, true);
             }
-            if !BluetoothEnableDiscovery(None, discovery).as_bool() {
+            if BluetoothIsDiscoverable(None).as_bool() != discovery
+                && !BluetoothEnableDiscovery(None, discovery).as_bool()
+                && BluetoothIsDiscoverable(None).as_bool() != discovery
+            {
                 return Err(format!(
                     "设置本机蓝牙可发现模式（{discovery}）失败，请确认蓝牙已开启"
                 ));

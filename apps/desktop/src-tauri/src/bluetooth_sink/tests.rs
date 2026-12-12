@@ -127,6 +127,8 @@ fn cli_apply_cod_parses_valid_and_rejects_invalid() {
         "--reload-adapter".to_string(),
         "--backup".to_string(),
         r"C:\Temp\bt_cod_backup.json".to_string(),
+        "--error-file".to_string(),
+        r"C:\Temp\bt_cod_err.txt".to_string(),
     ];
     let parsed = parse_apply_cod_cli(&args).expect("合法参数应解析成功");
     assert_eq!(parsed.preset, CodProfilePreset::Loudspeaker);
@@ -135,6 +137,10 @@ fn cli_apply_cod_parses_valid_and_rejects_invalid() {
     assert_eq!(
         parsed.backup_path.as_deref(),
         Some(std::path::Path::new(r"C:\Temp\bt_cod_backup.json"))
+    );
+    assert_eq!(
+        parsed.error_file.as_deref(),
+        Some(std::path::Path::new(r"C:\Temp\bt_cod_err.txt"))
     );
 
     let recover_args = vec![
