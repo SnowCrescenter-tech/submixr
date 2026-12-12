@@ -37,18 +37,99 @@ pub fn current_position(w: &WebviewWindow) -> Option<(i32, i32, f64)> {
     }
 }
 
-/// 查询窗口所在显示器的可用工作区边界 `(left, top, right, bottom)`（物理像素）。
-pub(super) fn work_area_tuple(w: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
-    let Ok(Some(monitor)) = w.current_monitor() else {
-        return None;
-    };
+/// 托盘浮窗/右键菜单相对显示器工作区保留的上下安全总边距（逻辑像素）。
+pub(super) const TRAY_WORK_AREA_MARGIN_Y: f64 = 16.0;
+
+fn monitor_work_area_tuple(monitor: &tauri::Monitor) -> (i32, i32, i32, i32) {
     let wa = monitor.work_area();
-    Some((
+    (
         wa.position.x,
         wa.position.y,
         wa.position.x + wa.size.width as i32,
         wa.position.y + wa.size.height as i32,
-    ))
+    )
+}
+
+/// 查询窗口所在显示器的可用工作区边界 `(left, top, right, bottom)`（物理像素），
+/// 若尚未定位则回退到主显示器。
+pub(super) fn work_area_tuple(w: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
+    work_area_and_scale(w).0
+}
+
+/// 查询窗口所在显示器的工作区边界与 DPI 缩放倍率（回退至主显示器）。
+pub(super) fn work_area_and_scale(w: &WebviewWindow) -> (Option<(i32, i32, i32, i32)>, f64) {
+    let fallback_scale = w.scale_factor().unwrap_or(1.0);
+    let monitor = w
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| w.primary_monitor().ok().flatten());
+    match monitor {
+        Some(m) => (Some(monitor_work_area_tuple(&m)), m.scale_factor()),
+        None => (None, fallback_scale),
+    }
+}
+
+/// 按物理屏幕坐标（如系统托盘图标中心）匹配对应显示器的工作区边界与 DPI 缩放倍率。
+/// 使用整块显示器矩形判定，以正确命中位于任务栏内的托盘图标坐标。
+pub(super) fn work_area_and_scale_for_point(
+    w: &WebviewWindow,
+    px: i32,
+    py: i32,
+) -> (Option<(i32, i32, i32, i32)>, f64) {
+    if let Ok(monitors) = w.available_monitors() {
+        for m in monitors {
+            let pos = m.position();
+            let size = m.size();
+            let left = pos.x;
+            let top = pos.y;
+            let right = pos.x + size.width as i32;
+            let bottom = pos.y + size.height as i32;
+            if px >= left && px < right && py >= top && py < bottom {
+                return (Some(monitor_work_area_tuple(&m)), m.scale_factor());
+            }
+        }
+    }
+    work_area_and_scale(w)
+}
+
+/// 计算托盘窗口的目标逻辑高度：不施加固定像素上限，仅在已知显示器工作区时钳位到可用工作区高度内，
+/// 使所有设备尽可能完整展开展示，同时绝不超出屏幕上下边界。
+#[must_use]
+pub fn compute_fit_height(
+    logical_h: f64,
+    min_h: f64,
+    work_area: Option<(i32, i32, i32, i32)>,
+    scale: f64,
+    margin_y: f64,
+) -> f64 {
+    let safe_min = if min_h.is_finite() && min_h > 0.0 {
+        min_h
+    } else {
+        160.0
+    };
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let safe_margin = if margin_y.is_finite() && margin_y >= 0.0 {
+        margin_y
+    } else {
+        0.0
+    };
+    let requested = if logical_h.is_finite() {
+        logical_h.max(safe_min)
+    } else {
+        safe_min
+    };
+    match work_area {
+        Some((_l, top, _r, bottom)) => {
+            let max_h = ((bottom - top) as f64 / safe_scale - safe_margin).max(safe_min);
+            requested.min(max_h)
+        }
+        None => requested,
+    }
 }
 
 /// 将任意矩形尺寸与坐标约束到显示器工作区内（防止超屏与右/下溢出）。
@@ -138,7 +219,8 @@ pub fn compute_anchored_position(
 
     if let Some((left, top, right, bottom)) = work_area {
         x = x.clamp(left, (right - win_w).max(left));
-        y = y.clamp(top, (bottom - 8).max(top));
+        // 钳位窗口顶边与底边均保持在工作区内，防止高浮窗顶破屏幕上沿或压入任务栏
+        y = y.clamp(top, (bottom - win_h).max(top));
     }
     (x, y)
 }
