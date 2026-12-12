@@ -87,6 +87,18 @@
   );
   const currentStepIndex = $derived(ctx.mode === "install" ? installStep : uninstallStep);
   const totalSteps = $derived(ctx.mode === "install" ? 4 : 3);
+  const currentStepLabel = $derived.by(() => {
+    if (ctx.mode === "install") {
+      return ["欢迎", "安装选项", "正在安装", "完成"][installStep - 1] ?? "";
+    }
+    return ["卸载选项", "正在卸载", "完成"][uninstallStep - 1] ?? "";
+  });
+  const hasRetryPrimaryCta = $derived(
+    ctx.mode === "install" &&
+      installStep === 4 &&
+      Boolean(progress.finishWarning || progress.finishError) &&
+      ctx.driver_payload_available,
+  );
   const usbBootBlocked = $derived(usbCheck !== null && usbCheck.status !== "ok");
   const canStartInstall = $derived(
     !usbBootBlocked &&
@@ -318,6 +330,9 @@
             class:wiz-step-now={stepNum === currentStepIndex}
           ></span>
         {/each}
+        <span class="tnum ml-1 text-[length:var(--text-2xs)] font-medium" style:color="var(--text-tertiary)">
+          {currentStepIndex}/{totalSteps} {currentStepLabel}
+        </span>
       </div>
     </div>
 
@@ -400,6 +415,7 @@
     {:else if uninstallStep === 1}
       <UninstallOptionsStep
         {ctx}
+        {brandIcon}
         {uninstallDriver}
         bind:uninstallRiskAck
         {purgeConfig}
@@ -478,18 +494,18 @@
         <span class="text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
           正在后台部署，请稍候…
         </span>
-        <button type="button" class="btn btn-secondary" disabled>
-          安装进行中
-        </button>
+        <span class="tnum chip chip-neutral">
+          已完成 {progress.percent}%
+        </span>
       {:else}
         <div></div>
         <button
           type="button"
-          class="btn btn-primary"
+          class="btn {hasRetryPrimaryCta ? 'btn-secondary' : 'btn-primary'}"
           data-testid="installer-finish-btn"
           onclick={() => api.installerLaunchAppAndExit(!progress.finishError && launchAfterInstall)}
         >
-          完成
+          {hasRetryPrimaryCta ? "稍后处理并完成" : "完成"}
         </button>
       {/if}
     {:else if uninstallStep === 1}
@@ -516,9 +532,9 @@
       <span class="text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
         正在移除文件与系统配置…
       </span>
-      <button type="button" class="btn btn-secondary" disabled>
-        卸载进行中
-      </button>
+      <span class="tnum chip chip-neutral">
+        已完成 {progress.percent}%
+      </span>
     {:else}
       <div></div>
       <button type="button" class="btn btn-primary" onclick={() => api.installerClose()}>
