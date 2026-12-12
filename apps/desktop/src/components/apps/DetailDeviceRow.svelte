@@ -46,11 +46,13 @@
   }: Props = $props();
 
   const effectivePct = $derived(Math.round((sessionMuted ? 0 : sessionVolume) * dev.gain * 100));
+  const gainPct = $derived(Math.round(Math.max(0, Math.min(1, dev.gain)) * 100));
 </script>
 
 <div
   class="target-row"
-  class:target-row-selected={dev.checked}
+  class:target-row-selected={dev.checked && dev.online}
+  class:target-row-offline={dev.checked && !dev.online}
   data-testid="detail-device-{dev.endpoint_id}"
 >
   <label class="flex cursor-pointer items-center justify-between gap-2.5">
@@ -81,7 +83,7 @@
       {#if !dev.online}
         <span class="chip chip-warning">
           <UiIcon name="link-off" size={10} />
-          <span>已断开</span>
+          <span>已断开 · 等待重连</span>
         </span>
       {:else if dev.checked}
         {#if mirrorRole === "primary"}
@@ -120,39 +122,42 @@
             step="0.01"
             value={dev.gain}
             disabled={!dev.online && desiredCount <= 1}
+            style:--range-pct={`${gainPct}%`}
             oninput={(e) => onTargetGainInput(dev.endpoint_id, Number((e.currentTarget as HTMLInputElement).value))}
             onchange={(e) => onTargetGainCommit(dev.endpoint_id, Number((e.currentTarget as HTMLInputElement).value))}
             class="rng min-w-0 flex-1"
             aria-label="{dev.label} 独立输出音量"
           />
           <span class="tnum w-10 shrink-0 text-right text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-            {Math.round(dev.gain * 100)}%
+            {gainPct}%
           </span>
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          <span class="tnum">实际输出：{effectivePct}%</span>
+          <span class="tnum">实际输出：{dev.online ? `${effectivePct}%` : "已断开"}</span>
 
           {#if desiredCount >= 2}
-            <div class="flex items-center gap-1">
+            <div class="flex items-center gap-1.5">
               <span>延迟微调</span>
-              <button
-                type="button"
-                class="btn btn-secondary btn-sm h-5 px-1.5"
-                onclick={() => onStepDelay(dev.endpoint_id, dev.delay_ms, -5)}
-              >
-                -5ms
-              </button>
-              <span class="tnum w-12 text-center font-medium" style:color="var(--text-secondary)">
-                {dev.delay_ms > 0 ? `+${dev.delay_ms}` : dev.delay_ms} ms
-              </span>
-              <button
-                type="button"
-                class="btn btn-secondary btn-sm h-5 px-1.5"
-                onclick={() => onStepDelay(dev.endpoint_id, dev.delay_ms, 5)}
-              >
-                +5ms
-              </button>
+              <div class="delay-stepper">
+                <button
+                  type="button"
+                  class="delay-step-btn"
+                  onclick={() => onStepDelay(dev.endpoint_id, dev.delay_ms, -5)}
+                >
+                  -5ms
+                </button>
+                <span class="delay-step-val tnum">
+                  {dev.delay_ms > 0 ? `+${dev.delay_ms}ms` : `${dev.delay_ms}ms`}
+                </span>
+                <button
+                  type="button"
+                  class="delay-step-btn"
+                  onclick={() => onStepDelay(dev.endpoint_id, dev.delay_ms, 5)}
+                >
+                  +5ms
+                </button>
+              </div>
             </div>
           {/if}
         </div>
@@ -160,3 +165,51 @@
     {/if}
   {/if}
 </div>
+
+<style>
+  .target-row-offline {
+    border-color: var(--border-warn);
+    background: var(--color-warning-soft);
+    box-shadow: none;
+  }
+
+  .delay-stepper {
+    display: inline-flex;
+    align-items: center;
+    height: 24px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-xs);
+    background: var(--surface-control);
+    overflow: hidden;
+  }
+
+  .delay-step-btn {
+    height: 100%;
+    padding: 0 7px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-instant) var(--ease-apple),
+      color var(--dur-instant) var(--ease-apple);
+  }
+  .delay-step-btn:hover {
+    background: var(--surface-inset-hover);
+    color: var(--text-primary);
+  }
+  .delay-step-val {
+    min-width: 44px;
+    padding: 0 6px;
+    border-left: 1px solid var(--border-subtle);
+    border-right: 1px solid var(--border-subtle);
+    text-align: center;
+    font-size: var(--text-2xs);
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 22px;
+  }
+</style>

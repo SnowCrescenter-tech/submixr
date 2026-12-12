@@ -4,6 +4,7 @@
    */
   import type { VirtualAudioStatus } from "../../lib/api";
   import { summarizeDriverStatus } from "../../lib/domain/driverHealth";
+  import UiIcon from "../icons/UiIcon.svelte";
 
   interface Props {
     virtualStatus: VirtualAudioStatus;
@@ -25,15 +26,20 @@
 </script>
 
 <div
-  class="flex flex-wrap items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-[length:var(--text-xs)] leading-relaxed notice-danger notice-danger-text"
+  class="flex flex-wrap items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-[length:var(--text-xs)] leading-relaxed notice-danger notice-danger-text"
   data-testid="detail-virtual-banner"
 >
-  <span class="min-w-0 flex-1">{summary.compactBannerText}</span>
+  <div class="flex min-w-0 flex-1 items-start gap-2">
+    <span class="mt-0.5 inline-flex shrink-0" aria-hidden="true">
+      <UiIcon name="warning" size={14} />
+    </span>
+    <span class="min-w-0 flex-1">{summary.compactBannerText}</span>
+  </div>
   <div class="flex shrink-0 items-center gap-1.5">
     {#if virtualStatus.repairable}
       <button
         type="button"
-        class="btn btn-primary btn-sm"
+        class="btn btn-danger btn-sm"
         disabled={busy}
         data-testid="detail-repair-driver-btn"
         onclick={onRepair}

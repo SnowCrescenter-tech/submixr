@@ -82,9 +82,9 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="app-audio-panel">
-  <!-- 顶部 12 栏栅格副导航栏：全员严格 32px 等高对齐 -->
-  <div class="toolbar-grid shrink-0">
-    <div class="g-col-5">
+  <!-- 顶部弹性工具栏：全员严格 32px 等高对齐，窄窗自动缩放搜索框防吃字 -->
+  <div class="flex min-h-[var(--ctrl-h-md)] shrink-0 items-center gap-2">
+    <div class="min-w-[136px] flex-1">
       <div class="search-field">
         <span class="search-field-icon" aria-hidden="true">
           <UiIcon name="search" size={13} />
@@ -110,11 +110,20 @@
       </div>
     </div>
 
-    <div class="g-col-7 flex items-center justify-end gap-2">
-      <span class="tnum shrink-0 text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
-        共 {filteredApps.length} 个应用
-      </span>
+    <span
+      class="tnum hidden shrink-0 text-[length:var(--text-xs)] sm:inline"
+      style:color="var(--text-tertiary)"
+    >
+      共 {filteredApps.length} 个应用
+    </span>
+    <span
+      class="tnum inline shrink-0 text-[length:var(--text-xs)] sm:hidden"
+      style:color="var(--text-tertiary)"
+    >
+      {filteredApps.length} 项
+    </span>
 
+    <div class="flex shrink-0 items-center gap-1.5">
       <ProfilePopoverMenu
         bind:activeProfile
         onApplied={(_, report) => {
@@ -124,14 +133,14 @@
         onError={(err) => (profileError = err)}
       />
 
-      <div class="seg-ctrl shrink-0" role="group" aria-label="视图切换" data-testid="apps-view-switch">
+      <div class="seg-ctrl seg-ctrl-sub shrink-0" role="group" aria-label="视图切换" data-testid="apps-view-switch">
         <button
           type="button"
           class="seg-btn"
           class:seg-btn-active={viewMode === "list"}
           data-testid="view-mode-list"
           onclick={() => onChangeViewMode("list")}
-          title="列表胶囊视图"
+          title="列表视图"
           aria-pressed={viewMode === "list"}
         >
           <UiIcon name="list" size={12} />
