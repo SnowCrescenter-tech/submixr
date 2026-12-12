@@ -8,7 +8,10 @@ use tauri::Manager;
 
 use crate::runtime_util::lock_unpoison;
 
-use super::geometry::{compute_anchored_position, compute_expanded_position, logical_size, work_area_tuple};
+use super::geometry::{
+    compute_anchored_position, compute_expanded_position, compute_fit_height, logical_size,
+    work_area_and_scale, work_area_and_scale_for_point, work_area_tuple, TRAY_WORK_AREA_MARGIN_Y,
+};
 use super::state::{
     PopoverState, EXPANDED_WIDTH, EXPAND_DURATION_MS, HEIGHT_MAX, HEIGHT_MIN, POPOVER_WIDTH,
 };
@@ -129,13 +132,9 @@ pub fn anchor_to_tray(app: &tauri::AppHandle, tray_rect: &tauri::Rect) {
         return;
     };
 
-    let scale = w.scale_factor().unwrap_or(1.0);
-    let (logical_w, logical_h) = logical_size(&w);
-    let phys_w = (logical_w * scale).round() as i32;
-    let phys_h = (logical_h * scale).round() as i32;
-
-    let tray_pos = tray_rect.position.to_physical::<i32>(scale);
-    let tray_size = tray_rect.size.to_physical::<u32>(scale);
+    let init_scale = w.scale_factor().unwrap_or(1.0);
+    let tray_pos = tray_rect.position.to_physical::<i32>(init_scale);
+    let tray_size = tray_rect.size.to_physical::<u32>(init_scale);
     let tray_tuple = (
         tray_pos.x,
         tray_pos.y,
@@ -144,7 +143,21 @@ pub fn anchor_to_tray(app: &tauri::AppHandle, tray_rect: &tauri::Rect) {
     );
     *lock_unpoison(&app.state::<Arc<crate::state::AppState>>().wm.last_tray_rect) = Some(tray_tuple);
 
-    let wa = work_area_tuple(&w);
+    let (wa, scale) = work_area_and_scale_for_point(
+        &w,
+        tray_tuple.0 + tray_tuple.2 / 2,
+        tray_tuple.1 + tray_tuple.3 / 2,
+    );
+    let (logical_w, cur_h) = logical_size(&w);
+    // 跨不同分辨率/缩放显示器切换时，预先确保浮窗高度不超过目标显示器工作区
+    let fitted_h = compute_fit_height(cur_h, HEIGHT_MIN, wa, scale, TRAY_WORK_AREA_MARGIN_Y);
+    if (cur_h - fitted_h).abs() >= 1.0 {
+        let _ = w.set_size(tauri::LogicalSize::new(logical_w, fitted_h));
+        super::dwm_backdrop::refresh_window_corners(&w);
+    }
+
+    let phys_w = (logical_w * scale).round() as i32;
+    let phys_h = (fitted_h * scale).round() as i32;
     let (x, y) = compute_anchored_position(
         tray_tuple.0,
         tray_tuple.1,
@@ -156,29 +169,35 @@ pub fn anchor_to_tray(app: &tauri::AppHandle, tray_rect: &tauri::Rect) {
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
-/// 动态调整托盘浮窗高度（变化 >= 1px 时同步刷新托盘锚定位置）。
+/// 动态调整托盘浮窗高度：不设硬编码高度上限，按当前显示器工作区可用高度自动防超屏，
+/// 变化 >= 1px 时同步刷新圆角与底部锚定位置。
 pub fn set_popover_height(app: &tauri::AppHandle, logical_h: f64) {
     let Some(w) = app.get_webview_window("popover") else {
         return;
     };
-    let scale = w.scale_factor().unwrap_or(1.0);
-    let wa = work_area_tuple(&w);
-    let max_logical_h = match wa {
-        Some((_l, top, _r, bottom)) => ((bottom - top) as f64 / scale - 24.0).max(240.0),
-        None => 640.0,
+    let cached_rect = *lock_unpoison(&app.state::<Arc<crate::state::AppState>>().wm.last_tray_rect);
+    let (wa, scale) = match cached_rect {
+        Some((tx, ty, tw, th)) => work_area_and_scale_for_point(&w, tx + tw / 2, ty + th / 2),
+        None => work_area_and_scale(&w),
     };
-    let clamped_h = logical_h.clamp(240.0, max_logical_h);
+    let clamped_h = compute_fit_height(logical_h, HEIGHT_MIN, wa, scale, TRAY_WORK_AREA_MARGIN_Y);
     let (lw, cur_h) = logical_size(&w);
     if (cur_h - clamped_h).abs() < 1.0 {
         return;
     }
     let _ = w.set_size(tauri::LogicalSize::new(lw, clamped_h));
+    super::dwm_backdrop::refresh_window_corners(&w);
 
-    let cached_rect = *lock_unpoison(&app.state::<Arc<crate::state::AppState>>().wm.last_tray_rect);
+    let pw = (lw * scale).round() as i32;
+    let ph = (clamped_h * scale).round() as i32;
     if let Some((tx, ty, tw, _th)) = cached_rect {
-        let pw = (lw * scale).round() as i32;
-        let ph = (clamped_h * scale).round() as i32;
         let (x, y) = compute_anchored_position(tx, ty, tw, pw, ph, wa);
+        let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    } else if let Some((left, top, right, bottom)) = wa {
+        // 无托盘点击记录（如经右键菜单直接打开）时同样保持贴合右下角向上生长，避免向下超屏
+        let margin = (12.0 * scale).round() as i32;
+        let x = (right - pw - margin).max(left);
+        let y = (bottom - ph - margin).max(top);
         let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     }
 }
@@ -189,11 +208,18 @@ pub fn anchor_to_last_or_bottom_right(app: &tauri::AppHandle) {
         return;
     };
     let cached_rect = *lock_unpoison(&app.state::<Arc<crate::state::AppState>>().wm.last_tray_rect);
-    let scale = w.scale_factor().unwrap_or(1.0);
-    let (lw, lh) = logical_size(&w);
+    let (wa, scale) = match cached_rect {
+        Some((tx, ty, tw, th)) => work_area_and_scale_for_point(&w, tx + tw / 2, ty + th / 2),
+        None => work_area_and_scale(&w),
+    };
+    let (lw, cur_h) = logical_size(&w);
+    let lh = compute_fit_height(cur_h, HEIGHT_MIN, wa, scale, TRAY_WORK_AREA_MARGIN_Y);
+    if (cur_h - lh).abs() >= 1.0 {
+        let _ = w.set_size(tauri::LogicalSize::new(lw, lh));
+        super::dwm_backdrop::refresh_window_corners(&w);
+    }
     let pw = (lw * scale).round() as i32;
     let ph = (lh * scale).round() as i32;
-    let wa = work_area_tuple(&w);
     let (x, y) = if let Some((tx, ty, tw, _th)) = cached_rect {
         compute_anchored_position(tx, ty, tw, pw, ph, wa)
     } else if let Some((left, top, right, bottom)) = wa {

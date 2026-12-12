@@ -9,8 +9,9 @@ use super::frameless::{
 };
 use super::geometry::{
     clamp_window_to_work_area, compute_anchored_position, compute_expanded_position,
-    compute_workspace_centered,
+    compute_fit_height, compute_workspace_centered, TRAY_WORK_AREA_MARGIN_Y,
 };
+use super::state::HEIGHT_MIN;
 
 #[test]
 fn anchors_above_and_centered() {
@@ -169,4 +170,60 @@ fn software_rounded_window_only_enabled_on_win10_builds() {
     assert!(needs_software_rounded_window(19_045));
     assert!(!needs_software_rounded_window(22_000));
     assert!(!needs_software_rounded_window(26_100));
+}
+
+#[test]
+fn tray_fit_height_has_no_hard_cap_within_work_area() {
+    let wa_1080p = Some((0, 0, 1920, 1040));
+    assert_eq!(
+        compute_fit_height(880.0, HEIGHT_MIN, wa_1080p, 1.0, TRAY_WORK_AREA_MARGIN_Y),
+        880.0,
+        "1080p 工作区内 880px 不得再被 560/620/640 截断"
+    );
+
+    let wa_1440p = Some((0, 0, 2560, 1400));
+    assert_eq!(
+        compute_fit_height(1260.0, HEIGHT_MIN, wa_1440p, 1.0, TRAY_WORK_AREA_MARGIN_Y),
+        1260.0,
+        "1440p 工作区内高列表应完整展示"
+    );
+
+    assert_eq!(
+        compute_fit_height(1100.0, HEIGHT_MIN, None, 1.0, TRAY_WORK_AREA_MARGIN_Y),
+        1100.0,
+        "无工作区信息时不施加 640px 硬编码上限"
+    );
+}
+
+#[test]
+fn tray_fit_height_clamps_to_scaled_work_area_and_min() {
+    // 2560x1440 @ 125% 缩放：工作区物理高 1390 -> 逻辑高 1112 -> 扣除 16px 余量后 1096
+    let wa_1440p_125 = Some((0, 0, 2560, 1390));
+    let fitted = compute_fit_height(1500.0, HEIGHT_MIN, wa_1440p_125, 1.25, TRAY_WORK_AREA_MARGIN_Y);
+    assert!((fitted - 1096.0).abs() < 0.01, "应钳位到缩放后工作区可用高度：{fitted}");
+
+    assert_eq!(
+        compute_fit_height(120.0, HEIGHT_MIN, wa_1440p_125, 1.25, TRAY_WORK_AREA_MARGIN_Y),
+        HEIGHT_MIN,
+        "低于下限时保持 HEIGHT_MIN"
+    );
+    assert_eq!(
+        compute_fit_height(f64::NAN, HEIGHT_MIN, wa_1440p_125, 1.25, TRAY_WORK_AREA_MARGIN_Y),
+        HEIGHT_MIN,
+        "非有限输入安全回退到下限"
+    );
+}
+
+#[test]
+fn anchored_position_keeps_tall_popover_inside_work_area() {
+    let wa = Some((0, 0, 1920, 1040));
+    // 托盘图标坐标落在任务栏内部 (tray_y=1048 > bottom=1040)，高浮窗接近满屏 (1024px)
+    let (_x, y) = compute_anchored_position(1800, 1048, 32, 380, 1024, wa);
+    assert_eq!(y, 16, "高浮窗底边应紧贴工作区底边 (16 + 1024 = 1040)，不压入任务栏");
+
+    // 任务栏在顶部时 (work_area top=40)，窗口顶边贴齐 top，底边不超 bottom
+    let wa_top_bar = Some((0, 40, 1920, 1080));
+    let (_x2, y2) = compute_anchored_position(1800, 8, 32, 380, 960, wa_top_bar);
+    assert_eq!(y2, 40);
+    assert!(y2 + 960 <= 1080);
 }
