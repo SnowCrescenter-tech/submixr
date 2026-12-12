@@ -23,12 +23,14 @@ pub(super) fn handle_connection(
     shutdown: &Arc<AtomicBool>,
     verbose: bool,
 ) -> Result<(), UsbIpError> {
-    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    // 仅对实际执行读操作的 reader 句柄设置握手超时，避免 Windows Winsock 下
+    // try_clone() 继承 SO_RCVTIMEO 导致后续只清除原始 stream 时 reader 残留 30s 超时。
     let mut reader = BufReader::with_capacity(64 * 1024, stream.try_clone()?);
     let writer = Arc::new(Mutex::new(BufWriter::with_capacity(
         64 * 1024,
         stream.try_clone()?,
     )));
+    reader.get_ref().set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
 
     let header = protocol::read_op_header(&mut reader)?;
     if verbose {
@@ -65,7 +67,9 @@ pub(super) fn handle_connection(
                 return Ok(());
             };
             send_frame(&writer, &protocol::encode_import_reply(0, Some(&info)))?;
-            stream.set_read_timeout(None)?;
+            // 必须显式清除 reader 句柄自身的读超时，防止空闲 30s 后触发 WSAETIMEDOUT 踢断虚拟声卡
+            reader.get_ref().set_read_timeout(None)?;
+            let _ = stream.set_read_timeout(None);
             if verbose {
                 eprintln!("submixr-virt: IMPORT 成功 {busid}");
             }

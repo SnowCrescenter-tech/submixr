@@ -423,6 +423,17 @@ pub(super) fn urb_loop(
                 Err(UsbIpError::Io(error))
                     if matches!(
                         error.kind(),
+                        io::ErrorKind::TimedOut
+                            | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    // 空闲期无音频 URB 属正常状态，只要未请求关机就继续等待，绝不误断长连接
+                    continue;
+                }
+                Err(UsbIpError::Io(error))
+                    if matches!(
+                        error.kind(),
                         io::ErrorKind::UnexpectedEof
                             | io::ErrorKind::ConnectionReset
                             | io::ErrorKind::ConnectionAborted
