@@ -47,20 +47,37 @@ body {
   width: 100%;
 }
 
-/* 细滚动条 */
+/* 极简现代细滚动条：透明留白包边（实际可见条芯 4px），未悬停时极轻克制，悬停滚动区时柔和浮现 */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  background-color: var(--scrollbar-thumb-idle);
   border-radius: var(--radius-pill);
+  transition: background-color 180ms var(--ease-apple);
+}
+*:hover::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--scrollbar-thumb-hover);
+  background-color: var(--scrollbar-thumb-hover);
+}
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--color-accent);
 }
 
 /* 原生 range 复位 */
@@ -120,12 +137,12 @@ input[type="range"] {
   -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
 }
 
-/* 滚动容器顶部高斯模糊过渡与底部渐隐提示（避开右侧 5px 滚动条） */
+/* 滚动容器顶部高斯模糊过渡与底部渐隐提示（避开右侧极简细滚动条） */
 .scroll-fade-top {
   position: absolute;
   top: 0;
   left: 0;
-  right: 6px;
+  right: 8px;
   height: 28px;
   z-index: 15;
   opacity: 0;
@@ -149,7 +166,7 @@ input[type="range"] {
   position: absolute;
   bottom: 0;
   left: 0;
-  right: 6px;
+  right: 8px;
   height: 32px;
   z-index: 15;
   opacity: 0;

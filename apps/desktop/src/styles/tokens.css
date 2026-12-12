@@ -113,8 +113,9 @@
   --control-checkbox-bg: rgb(255 255 255 / 0.04);
   --control-checkbox-hover-border: rgb(255 255 255 / 0.32);
   --control-thumb: #ffffff;
-  --scrollbar-thumb: rgb(255 255 255 / 0.16);
-  --scrollbar-thumb-hover: rgb(255 255 255 / 0.28);
+  --scrollbar-thumb-idle: rgb(255 255 255 / 0.08);
+  --scrollbar-thumb: rgb(255 255 255 / 0.18);
+  --scrollbar-thumb-hover: rgb(255 255 255 / 0.34);
 
   /* 电平条、EQ 与引导进度表面 */
   --meter-track-bg: rgb(255 255 255 / 0.1);
@@ -323,8 +324,9 @@
   --control-range-track: rgb(0 0 0 / 0.12);
   --control-checkbox-bg: rgb(255 255 255 / 0.9);
   --control-checkbox-hover-border: rgb(0 0 0 / 0.34);
-  --scrollbar-thumb: rgb(0 0 0 / 0.18);
-  --scrollbar-thumb-hover: rgb(0 0 0 / 0.32);
+  --scrollbar-thumb-idle: rgb(15 23 42 / 0.09);
+  --scrollbar-thumb: rgb(15 23 42 / 0.20);
+  --scrollbar-thumb-hover: rgb(15 23 42 / 0.36);
 
   --meter-track-bg: rgb(0 0 0 / 0.09);
   --meter-peak-color: rgb(29 29 31 / 0.72);

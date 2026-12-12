@@ -7,7 +7,6 @@
   import { tick } from "svelte";
   import { api } from "../../lib/api";
   import type { ProfileSummary } from "../../lib/api";
-  import { shortDeviceName } from "../../lib/utils/format";
   import UiIcon from "../icons/UiIcon.svelte";
 
   interface Props {
@@ -523,8 +522,8 @@
                         <span class="chip chip-neutral">不改路由</span>
                       {/if}
                       {#if item.default_output_label}
-                        <span class="chip chip-neutral max-w-[130px] truncate" title={item.default_output_label}>
-                          默认: {shortDeviceName(item.default_output_label)}
+                        <span class="chip chip-neutral max-w-[180px] truncate" title={item.default_output_label}>
+                          默认: {item.default_output_label}
                         </span>
                       {/if}
                       {#if item.denoise_mix > 0}

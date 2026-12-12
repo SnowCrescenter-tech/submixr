@@ -3,7 +3,6 @@
    * 单个音频应用的列表胶囊 / 网格卡片通用条目。
    */
   import type { AppRow } from "../../lib/api";
-  import { shortDeviceName } from "../../lib/utils/format";
   import AppAvatarBadge from "../common/AppAvatarBadge.svelte";
   import VolumeMeterRow from "../common/VolumeMeterRow.svelte";
   import UiIcon from "../icons/UiIcon.svelte";
@@ -30,25 +29,25 @@
 
   const badge = $derived.by(() => {
     if (app.route_mode === "fallback") {
-      const defName = shortDeviceName(app.effective_targets[0]?.label ?? "系统默认");
+      const defName = app.effective_targets[0]?.label ?? "系统默认";
       return { text: `全断回退默认 · ${defName}`, tone: "warn" as const };
     }
     if (app.degraded) {
-      const onlineNames = app.effective_targets.map((t) => shortDeviceName(t.label)).join(" + ");
+      const onlineNames = app.effective_targets.map((t) => t.label).join(" + ");
       return { text: `${onlineNames}（部分已断开）`, tone: "warn" as const };
     }
     if (app.route_mode === "multi" && app.effective_targets.length >= 2) {
       return {
         text: `${app.effective_targets.length} 台同播 · ${app.effective_targets
-          .map((t) => shortDeviceName(t.label))
+          .map((t) => t.label)
           .join(" + ")}`,
         tone: "accent" as const,
       };
     }
     if (app.route_mode === "single" && app.effective_targets[0]) {
-      return { text: `定向 · ${shortDeviceName(app.effective_targets[0].label)}`, tone: "accent" as const };
+      return { text: `定向 · ${app.effective_targets[0].label}`, tone: "accent" as const };
     }
-    const defName = shortDeviceName(app.effective_targets[0]?.label ?? "跟随系统默认");
+    const defName = app.effective_targets[0]?.label ?? "跟随系统默认";
     return { text: `系统默认 · ${defName}`, tone: "neutral" as const };
   });
 
