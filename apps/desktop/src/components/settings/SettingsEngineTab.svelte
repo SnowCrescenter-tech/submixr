@@ -330,7 +330,7 @@
       </button>
       <button
         type="button"
-        class="disclosure-btn"
+        class="btn btn-secondary btn-sm"
         disabled={debugBusy}
         data-testid="btn-export-driver-diag"
         onclick={onExportDiagReport}

@@ -26,6 +26,8 @@
 
   // svelte-ignore non_reactive_update
   const bandValueEls: Array<HTMLSpanElement | undefined> = [];
+  // svelte-ignore non_reactive_update
+  const bandFillEls: Array<HTMLDivElement | undefined> = [];
 
   const PRESETS: Record<string, number[]> = {
     平直: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -33,6 +35,10 @@
     古典: [2, 2.5, 1.5, 0.5, -0.5, -1, -0.5, 1, 2, 2.5],
     人声: [-2, -1, 0.5, 2, 3, 3, 2.5, 1, 0, -1],
   };
+
+  const anyPresetActive = $derived(
+    Object.keys(PRESETS).some((name) => isPresetActive(name)),
+  );
 
   const bandUpdater = createKeyedUpdater<number, number>(80, async (index, gainDb) => {
     try {
@@ -56,10 +62,24 @@
     }
   }
 
+  function barHalfPct(db: number): number {
+    // 严格锚定至旋转后 112px 轨道与 8px 推子帽的真实物理中心位移，绝不穿出推子帽外侧
+    if (Math.abs(db) < 0.05) return 0;
+    const norm = Math.min(Math.abs(db) / 24, 1);
+    return Number((norm * 46.43).toFixed(2));
+  }
+
   function onBandInput(index: number, e: Event) {
     const v = Number((e.currentTarget as HTMLInputElement).value);
     const lbl = bandValueEls[index];
     if (lbl) lbl.textContent = formatSignedDb(v);
+    const fill = bandFillEls[index];
+    if (fill) {
+      const pct = barHalfPct(v);
+      fill.style.background = barColor(v);
+      fill.style.top = v >= 0 ? `${50 - pct}%` : "50%";
+      fill.style.height = `${pct}%`;
+    }
     bandUpdater.scheduleThrottled(index, v);
   }
 
@@ -110,20 +130,15 @@
     return db >= 0 ? "var(--color-warning)" : "var(--color-accent)";
   }
 
-  function barWidth(db: number): string {
-    return `${Math.min(Math.abs(db) / 24, 1) * 100}%`;
-  }
-
   function fmtFreq(hz: number): string {
     return hz >= 1000 ? `${hz / 1000}k` : `${hz}`;
   }
 </script>
 
-<div class="dsp-card">
+<section class="card p-4">
   <div class="flex items-center justify-between gap-2">
     <div class="flex min-w-0 items-center gap-2">
-      <UiIcon name="sliders" size={14} class="text-[var(--color-info-text)]" />
-      <span class="dsp-card-title">10 段均衡器</span>
+      <h3 class="dsp-card-title">10 段均衡器</h3>
       {#if settings.eq_enabled}
         <span class="chip chip-success">已开启</span>
       {:else}
@@ -140,7 +155,7 @@
     ></button>
   </div>
 
-  <div class="mt-2.5 flex flex-wrap gap-1.5">
+  <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
     {#each Object.keys(PRESETS) as name}
       <button
         type="button"
@@ -152,43 +167,70 @@
         {name}
       </button>
     {/each}
+    {#if settings.eq_enabled && !anyPresetActive}
+      <span class="chip chip-accent">自定义曲线</span>
+    {/if}
   </div>
 
-  <div class="mt-3 flex items-end justify-between gap-1.5">
-    {#each settings.band_gains as gain, i}
-      <div class="flex min-w-0 flex-1 flex-col items-center gap-1">
-        <span bind:this={bandValueEls[i]} class="dsp-db tnum">
-          {formatSignedDb(gain)}
-        </span>
-        <div class="eq-bar-track">
-          <div class="eq-zero-line"></div>
-          <div
-            class="eq-bar-fill"
-            style:background={barColor(gain)}
-            style:width="46%"
-            style:top={gain >= 0 ? `calc(50% - ${barWidth(gain)} / 2)` : "50%"}
-            style:height={`calc(${barWidth(gain)} / 2)`}
-          ></div>
+  <!-- 标准 10 段纵向专业推子矩阵（带贯穿 0 dB 基准线与双向着色增益填充） -->
+  <div
+    class="mt-3 rounded-xl px-2.5 py-3"
+    style:background="var(--surface-inset)"
+  >
+    <div class="relative grid grid-cols-10 gap-1">
+      <!-- 贯穿 10 段的 0 dB 水平基准参考线 -->
+      <div class="eq-matrix-zero-line" aria-hidden="true"></div>
+
+      {#each settings.band_gains as gain, i}
+        {@const halfPct = barHalfPct(gain)}
+        <div class="relative z-[1] flex min-w-0 flex-col items-center gap-2">
+          <span
+            bind:this={bandValueEls[i]}
+            class="dsp-db tnum"
+            style:color={gain > 0.05
+              ? "var(--color-warning-text)"
+              : gain < -0.05
+                ? "var(--color-accent-text)"
+                : "var(--text-secondary)"}
+          >
+            {formatSignedDb(gain)}
+          </span>
+
+          <div class="eq-fader-stage" class:is-disabled={!settings.eq_enabled}>
+            <div class="eq-vtrack" aria-hidden="true">
+              <div class="eq-vzero"></div>
+              <div
+                bind:this={bandFillEls[i]}
+                class="eq-vfill"
+                style:background={barColor(gain)}
+                style:top={gain >= 0 ? `${50 - halfPct}%` : "50%"}
+                style:height={`${halfPct}%`}
+              ></div>
+            </div>
+            <input
+              type="range"
+              min="-24"
+              max="24"
+              step="0.5"
+              value={gain}
+              disabled={!settings.eq_enabled}
+              oninput={(e) => onBandInput(i, e)}
+              onchange={(e) => onBandChange(i, e)}
+              class="eq-vrange"
+              class:is-boost={gain > 0.05}
+              class:is-cut={gain < -0.05}
+              aria-label="{fmtFreq(settings.band_freqs[i])} Hz 增益"
+            />
+          </div>
+
+          <span class="dsp-freq tnum">{fmtFreq(settings.band_freqs[i])}</span>
         </div>
-        <input
-          type="range"
-          min="-24"
-          max="24"
-          step="0.5"
-          value={gain}
-          disabled={!settings.eq_enabled}
-          oninput={(e) => onBandInput(i, e)}
-          onchange={(e) => onBandChange(i, e)}
-          class="rng rng-compact w-full"
-          aria-label="{fmtFreq(settings.band_freqs[i])} Hz 增益"
-        />
-        <span class="dsp-freq tnum">{fmtFreq(settings.band_freqs[i])}</span>
-      </div>
-    {/each}
+      {/each}
+    </div>
   </div>
 
   <div
-    class="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t pt-2"
+    class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5"
     style:border-color="var(--border-subtle)"
   >
     <div class="flex items-center gap-2">
@@ -206,33 +248,37 @@
         <UiIcon name="code" size={12} />
         <span>导入 EqualizerAPO 配置</span>
       </button>
+    {:else}
+      <button
+        type="button"
+        onclick={() => {
+          eqapoFormOpen = false;
+          eqapoDraft = "";
+        }}
+        class="btn btn-secondary btn-sm"
+      >
+        <UiIcon name="chevron-up" size={12} />
+        <span>收起导入面板</span>
+      </button>
     {/if}
   </div>
 
   {#if eqapoFormOpen}
-    <div class="eqapo-box mt-2">
+    <div class="eqapo-box mt-2.5">
       <div class="flex items-center justify-between">
-        <span class="text-[length:var(--text-2xs)] font-semibold" style:color="var(--text-secondary)">
+        <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-secondary)">
           粘贴 EqualizerAPO 配置文本
         </span>
-        <button
-          type="button"
-          class="btn btn-ghost btn-icon h-5 w-5"
-          onclick={() => {
-            eqapoFormOpen = false;
-            eqapoDraft = "";
-          }}
-          aria-label="取消导入"
-        >
-          <UiIcon name="close" size={11} />
-        </button>
+        <span class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+          输入有效配置后可点击应用
+        </span>
       </div>
       <textarea
         bind:this={eqapoTextareaEl}
         bind:value={eqapoDraft}
-        rows="3"
-        class="inpx mt-1.5 font-mono text-[10px]"
-        placeholder="Preamp: -2.0 dB&#10;Filter 1: ON PK Fc 100 Hz Gain 3.0 dB Q 1.41"
+        rows="4"
+        class="inpx mt-2 min-h-[112px] font-mono text-[length:var(--text-xs)]"
+        placeholder="示例：Preamp: -2.0 dB&#10;Filter 1: ON PK Fc 100 Hz Gain 3.0 dB Q 1.41"
         onkeydown={(e) => {
           if (e.key === "Escape") {
             eqapoFormOpen = false;
@@ -240,10 +286,10 @@
           }
         }}
       ></textarea>
-      <div class="mt-1.5 flex justify-end gap-1.5">
+      <div class="mt-2 flex justify-end gap-1.5">
         <button
           type="button"
-          class="btn btn-ghost btn-sm"
+          class="btn btn-secondary btn-sm"
           onclick={() => {
             eqapoFormOpen = false;
             eqapoDraft = "";
@@ -273,16 +319,9 @@
       {/each}
     </ul>
   {/if}
-</div>
+</section>
 
 <style>
-  .dsp-card {
-    padding: 12px 13px;
-    border: none;
-    border-radius: var(--radius-card);
-    background: var(--surface-card);
-    box-shadow: var(--shadow-card);
-  }
   .dsp-card-title {
     font-size: var(--text-sm);
     font-weight: 600;
@@ -301,17 +340,18 @@
     color: var(--text-primary);
   }
   .dsp-freq {
-    font-size: 10.5px;
+    font-size: var(--text-2xs);
     color: var(--text-tertiary);
+    line-height: 1.1;
   }
   .dsp-db {
-    font-size: 10.5px;
-    line-height: 1;
-    color: var(--text-secondary);
+    font-size: var(--text-2xs);
+    font-weight: 600;
+    line-height: 1.1;
   }
   .preset-chip {
-    padding: 3px 10px;
-    border: 1px solid transparent;
+    padding: 4px 11px;
+    border: 1px solid var(--border-subtle);
     border-radius: var(--radius-pill);
     background: var(--surface-inset);
     color: var(--text-secondary);
@@ -338,34 +378,133 @@
     opacity: 0.42;
     cursor: not-allowed;
   }
-  .eq-bar-track {
-    position: relative;
-    height: 46px;
-    width: 100%;
-    overflow: hidden;
-    border-radius: 4px;
-    background: var(--eq-track-bg);
+
+  .eq-matrix-zero-line {
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    /* 12px(顶部读数) + 8px(gap) + 56px(推子半高) = 76px 精准穿过 0 dB 中位 */
+    top: 76px;
+    height: 1px;
+    border-top: 1px dashed var(--eq-zero-line);
+    pointer-events: none;
+    z-index: 0;
   }
-  .eq-zero-line {
+
+  .eq-fader-stage {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 112px;
+  }
+  .eq-fader-stage.is-disabled {
+    opacity: 0.42;
+  }
+  .eq-vtrack {
+    position: relative;
+    width: 6px;
+    height: 100%;
+    border-radius: var(--radius-pill);
+    background: var(--eq-track-bg);
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .eq-vzero {
     position: absolute;
     left: 0;
     right: 0;
     top: 50%;
-    height: 1px;
+    height: 1.5px;
     transform: translateY(-50%);
     background: var(--eq-zero-line);
   }
-  .eq-bar-fill {
+  .eq-vfill {
     position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
-    border-radius: 2px;
-    transition: height 75ms linear, top 75ms linear;
+    left: 0;
+    right: 0;
+    border-radius: var(--radius-pill);
   }
+
+  .eq-vrange {
+    -webkit-appearance: none;
+    appearance: none;
+    position: absolute;
+    width: 112px;
+    height: 22px;
+    margin: 0;
+    background: transparent;
+    transform: rotate(-90deg);
+    cursor: pointer;
+    outline: none;
+  }
+  .eq-vrange::-webkit-slider-runnable-track {
+    height: 6px;
+    background: transparent;
+  }
+  /* 专业调音台风格胶囊推子帽（旋转 -90deg：宽 8px=垂直高，高 15px=水平宽，内嵌极细中心刻度线） */
+  .eq-vrange::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 8px;
+    height: 15px;
+    margin-top: -4.5px;
+    border-radius: 3px;
+    background: linear-gradient(
+      90deg,
+      var(--control-thumb) 0%,
+      var(--control-thumb) 38%,
+      var(--border-strong) 38%,
+      var(--border-strong) 62%,
+      var(--control-thumb) 62%,
+      var(--control-thumb) 100%
+    );
+    box-shadow: var(--shadow-thumb);
+    transition:
+      transform var(--dur-instant) var(--ease-apple),
+      box-shadow var(--dur-fast) var(--ease-apple);
+  }
+  .eq-vrange.is-boost::-webkit-slider-thumb {
+    background: linear-gradient(
+      90deg,
+      var(--control-thumb) 0%,
+      var(--control-thumb) 38%,
+      var(--color-warning) 38%,
+      var(--color-warning) 62%,
+      var(--control-thumb) 62%,
+      var(--control-thumb) 100%
+    );
+  }
+  .eq-vrange.is-cut::-webkit-slider-thumb {
+    background: linear-gradient(
+      90deg,
+      var(--control-thumb) 0%,
+      var(--control-thumb) 38%,
+      var(--color-accent) 38%,
+      var(--color-accent) 62%,
+      var(--control-thumb) 62%,
+      var(--control-thumb) 100%
+    );
+  }
+  .eq-vrange:hover:not(:disabled)::-webkit-slider-thumb {
+    transform: scale(1.14);
+  }
+  .eq-vrange:active:not(:disabled)::-webkit-slider-thumb {
+    transform: scale(1.18);
+    box-shadow: var(--shadow-thumb-active);
+  }
+  .eq-vrange:focus-visible::-webkit-slider-thumb {
+    box-shadow: var(--focus-ring-soft);
+  }
+  .eq-vrange:disabled {
+    cursor: not-allowed;
+  }
+
   .eqapo-box {
-    padding: 9px;
-    border: none;
-    border-radius: var(--radius-sm);
+    padding: 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
     background: var(--surface-inset);
   }
 </style>

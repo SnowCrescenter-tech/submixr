@@ -4,7 +4,6 @@
    */
   import type { DspSettings, MicChainStatus } from "../../lib/api";
   import { createLatestUpdater } from "../../lib/utils/debounce";
-  import UiIcon from "../icons/UiIcon.svelte";
 
   interface Props {
     settings: DspSettings;
@@ -76,7 +75,9 @@
   }
 
   function onMixInput(e: Event) {
-    const v = Number((e.currentTarget as HTMLInputElement).value);
+    const input = e.currentTarget as HTMLInputElement;
+    const v = Number(input.value);
+    input.style.setProperty("--range-pct", `${v}%`);
     if (mixValueEl) mixValueEl.textContent = `${v}%`;
     mixUpdater.scheduleThrottled(v);
   }
@@ -87,7 +88,9 @@
   }
 
   function onVadInput(e: Event) {
-    const v = Number((e.currentTarget as HTMLInputElement).value);
+    const input = e.currentTarget as HTMLInputElement;
+    const v = Number(input.value);
+    input.style.setProperty("--range-pct", `${Math.round((v / 0.95) * 100)}%`);
     if (vadValueEl) vadValueEl.textContent = v <= 0.001 ? "关闭" : `${Math.round(v * 100)}%`;
     vadUpdater.scheduleThrottled(v);
   }
@@ -98,7 +101,9 @@
   }
 
   function onAttenInput(e: Event) {
-    const v = Number((e.currentTarget as HTMLInputElement).value);
+    const input = e.currentTarget as HTMLInputElement;
+    const v = Number(input.value);
+    input.style.setProperty("--range-pct", `${Math.round((v / 40) * 100)}%`);
     if (attenValueEl) attenValueEl.textContent = `${v.toFixed(0)} dB`;
     attenUpdater.scheduleThrottled(v);
   }
@@ -109,11 +114,10 @@
   }
 </script>
 
-<div class="dsp-card">
+<section class="card p-4">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div class="flex min-w-0 items-center gap-2">
-      <UiIcon name="sparkles" size={14} class="text-[var(--color-accent-text)]" />
-      <span class="dsp-card-title">AI 降噪</span>
+      <h3 class="dsp-card-title">AI 降噪</h3>
       {#if settings.denoise_enabled}
         <span class="chip chip-success">运行中</span>
       {:else}
@@ -145,6 +149,7 @@
         max="100"
         value={settings.denoise_mix}
         disabled={!settings.denoise_enabled}
+        style:--range-pct={`${Math.max(0, Math.min(100, settings.denoise_mix))}%`}
         oninput={onMixInput}
         onchange={onMixChange}
         class="rng mt-2.5 w-full"
@@ -166,6 +171,7 @@
         step="0.05"
         value={settings.vad_threshold}
         disabled={!settings.denoise_enabled}
+        style:--range-pct={`${Math.round((settings.vad_threshold / 0.95) * 100)}%`}
         oninput={onVadInput}
         onchange={onVadChange}
         class="rng mt-2.5 w-full"
@@ -187,6 +193,7 @@
         step="1"
         value={settings.max_attenuation_db}
         disabled={!settings.denoise_enabled || settings.vad_threshold <= 0.001}
+        style:--range-pct={`${Math.round((settings.max_attenuation_db / 40) * 100)}%`}
         oninput={onAttenInput}
         onchange={onAttenChange}
         class="rng mt-2.5 w-full"
@@ -231,16 +238,9 @@
       </div>
     </div>
   </div>
-</div>
+</section>
 
 <style>
-  .dsp-card {
-    padding: 12px 13px;
-    border: none;
-    border-radius: var(--radius-card);
-    background: var(--surface-card);
-    box-shadow: var(--shadow-card);
-  }
   .dsp-card-title {
     font-size: var(--text-sm);
     font-weight: 600;
