@@ -5,6 +5,7 @@
    * 下方凹面槽采用极简紧凑单行（应用 Logo + 静音按钮 + 60fps 实时响度音量条 + 百分比），不显示冗长应用名。
    */
   import type { PopoverDeviceGroup } from "../../lib/api";
+  import { splitDeviceName } from "../../lib/utils/format";
   import AppAvatarBadge from "../common/AppAvatarBadge.svelte";
   import VolumeMeterRow from "../common/VolumeMeterRow.svelte";
   import MeterSlider from "../MeterSlider.svelte";
@@ -48,6 +49,7 @@
 
   const deviceKind = $derived(inferDeviceKind(group.friendly_name));
   const fullName = $derived(group.friendly_name);
+  const nameParts = $derived(splitDeviceName(group.friendly_name));
 
   function toggleCollapsed() {
     collapsed = !collapsed;
@@ -73,16 +75,25 @@
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-1.5">
           <span
-            class="truncate text-[length:var(--text-xs)] font-semibold"
+            class="truncate text-[length:var(--text-xs)] font-semibold leading-snug"
             style:color="var(--text-primary)"
             title={fullName}
           >
-            {fullName}
+            {nameParts.primary}
           </span>
           {#if group.is_default}
             <span class="chip chip-accent shrink-0">默认</span>
           {/if}
         </div>
+        {#if nameParts.detail}
+          <div
+            class="truncate text-[length:var(--text-2xs)] leading-tight"
+            style:color="var(--text-tertiary)"
+            title={fullName}
+          >
+            {nameParts.detail}
+          </div>
+        {/if}
       </div>
     </div>
 
@@ -90,7 +101,7 @@
       {#if !group.is_default && canSetDefault}
         <button
           type="button"
-          class="btn btn-ghost btn-xs px-1.5"
+          class="btn btn-secondary btn-xs"
           disabled={busy}
           title="将此设备设为系统默认播放设备"
           onclick={() => onSetDefault(group.endpoint_id)}
@@ -137,7 +148,8 @@
 
   {#if !collapsed && group.apps.length > 0}
     <div
-      class="surface-well mt-2 flex flex-col gap-1.5 rounded-xl px-2 py-1.5"
+      class="mt-2 flex flex-col gap-1.5 border-t pt-2"
+      style:border-color="var(--border-subtle)"
       data-testid="popover-device-apps"
     >
       {#each group.apps as app (app.exe_name + ":" + app.hash)}
@@ -146,10 +158,10 @@
           : app.route_mode === "single"
             ? `${app.display_name}（定向输出 · 点击打开多媒体控制）`
             : `${app.display_name}（点击打开多媒体控制）`}
-        <div class="flex items-center gap-1.5" data-testid="popover-app-row">
+        <div class="flex items-center gap-2" data-testid="popover-app-row">
           <button
             type="button"
-            class="relative shrink-0 cursor-pointer rounded-md transition-transform active:scale-95"
+            class="relative flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-transform active:scale-95"
             title={appTooltip}
             aria-label={appTooltip}
             onclick={onOpenAppsWorkspace}
@@ -160,26 +172,17 @@
               active={app.active}
               size="xs"
             />
-            {#if app.multi_out}
-              <span
-                class="tnum pointer-events-none absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-0.5 text-[9px] font-bold leading-none"
-                style:background="var(--color-accent-fill)"
-                style:color="var(--text-on-accent)"
-              >
-                {app.effective_targets.length}
-              </span>
-            {/if}
           </button>
 
           <button
             type="button"
-            class="btn btn-secondary btn-icon h-[22px] w-[22px] shrink-0"
+            class="btn btn-ghost btn-icon h-6 w-6 shrink-0"
             class:mute-active={app.session_muted}
             title={app.session_muted ? `取消静音 ${app.display_name}` : `静音 ${app.display_name}`}
             aria-label={app.session_muted ? `取消静音 ${app.display_name}` : `静音 ${app.display_name}`}
             onclick={() => onToggleAppMute(app.hash, !app.session_muted)}
           >
-            <UiIcon name={app.session_muted ? "volume-off" : "volume-on"} size={11} />
+            <UiIcon name={app.session_muted ? "volume-off" : "volume-on"} size={12} />
           </button>
 
           <div class="min-w-0 flex-1">
@@ -195,7 +198,7 @@
           </div>
 
           <span
-            class="tnum w-8 shrink-0 text-right text-[length:var(--text-2xs)] font-medium"
+            class="tnum w-10 shrink-0 text-right text-[length:var(--text-2xs)] font-medium"
             style:color={app.session_muted ? "var(--color-danger-text)" : "var(--text-secondary)"}
           >
             {app.session_muted ? "静音" : `${Math.round(app.session_volume * 100)}%`}

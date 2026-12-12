@@ -31,7 +31,7 @@
             ? "var(--color-warning-soft)"
             : "var(--color-accent-softer)"}
         style:color={isStreaming
-          ? "var(--color-success)"
+          ? "var(--color-success-text)"
           : isUnavailable || isError
             ? "var(--color-warning-text)"
             : "var(--color-accent-text)"}
@@ -74,7 +74,7 @@
     <div class="flex shrink-0 items-center gap-1">
       <button
         type="button"
-        class="btn btn-ghost px-2 py-1 text-[length:var(--text-2xs)]"
+        class="btn btn-ghost btn-xs"
         disabled={busy}
         data-testid="popover-bt-action-btn"
         onclick={onDisconnectOrStop}
@@ -83,7 +83,7 @@
       </button>
       <button
         type="button"
-        class="btn btn-secondary px-2 py-1 text-[length:var(--text-2xs)]"
+        class="btn btn-secondary btn-xs"
         data-testid="popover-bt-open-btn"
         onclick={onOpenBluetoothPage}
       >

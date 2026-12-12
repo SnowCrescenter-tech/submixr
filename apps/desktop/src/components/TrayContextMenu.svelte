@@ -23,6 +23,7 @@
     icon: UiIconName;
     danger?: boolean;
     dotTone?: "success" | "accent";
+    statusText?: string;
     group: "main" | "system";
   }
 
@@ -58,6 +59,12 @@
             : btStatus?.active
               ? "accent"
               : undefined,
+        statusText:
+          btStatus?.overall_state === "streaming"
+            ? "播放中"
+            : btStatus?.active
+              ? "待命"
+              : undefined,
         group: "main",
       });
     }
@@ -66,7 +73,7 @@
   });
 
   const systemItems: MenuItemDef[] = [
-    { id: "hide", label: "隐藏全部窗口", icon: "minimize", group: "system" },
+    { id: "hide", label: "隐藏全部窗口", icon: "eye-off", group: "system" },
     { id: "quit", label: "退出 Submixr", icon: "power", danger: true, group: "system" },
   ];
 
@@ -191,15 +198,15 @@
 
 <div
   bind:this={menuContainerEl}
-  class="tray-menu-root flex w-full flex-col gap-1.5 p-2 select-none"
+  class="tray-menu-root flex w-full flex-col gap-1 p-1.5 select-none"
   role="menu"
   aria-label="Submixr 托盘菜单"
   data-testid="tray-context-menu"
 >
-  <!-- 顶部奢石凹面品牌标题栏 -->
-  <div class="surface-well flex items-center justify-between gap-2 px-2.5 py-2">
+  <!-- 顶部扁平品牌标题栏（去除突兀嵌套凹盒，版本号弱化为轻量文本） -->
+  <div class="flex items-center justify-between gap-2 px-2 py-1.5">
     <div class="flex min-w-0 items-center gap-2">
-      <BrandIcon variant={brandIcon} size={18} />
+      <BrandIcon variant={brandIcon} size={17} />
       <span
         class="truncate text-[length:var(--text-xs)] font-semibold tracking-tight"
         style:color="var(--text-primary)"
@@ -208,9 +215,13 @@
       </span>
     </div>
     {#if version}
-      <span class="tnum chip chip-neutral shrink-0">v{version}</span>
+      <span class="tnum shrink-0 text-[length:var(--text-2xs)] font-medium" style:color="var(--text-tertiary)">
+        v{version}
+      </span>
     {/if}
   </div>
+
+  <div class="tray-menu-sep" role="separator"></div>
 
   <!-- 主导航菜单组 -->
   <div class="flex flex-col gap-0.5">
@@ -230,15 +241,15 @@
         </span>
         <span class="min-w-0 flex-1 truncate text-left">{item.label}</span>
         {#if item.dotTone === "success"}
-          <span
-            class="h-1.5 w-1.5 shrink-0 rounded-full"
-            style:background="var(--color-success)"
-          ></span>
+          <span class="flex shrink-0 items-center gap-1 text-[length:var(--text-2xs)] font-medium" style:color="var(--color-success-text)">
+            <span class="h-1.5 w-1.5 rounded-full" style:background="var(--color-success)"></span>
+            {#if item.statusText}<span>{item.statusText}</span>{/if}
+          </span>
         {:else if item.dotTone === "accent"}
-          <span
-            class="h-1.5 w-1.5 shrink-0 rounded-full"
-            style:background="var(--color-accent)"
-          ></span>
+          <span class="flex shrink-0 items-center gap-1 text-[length:var(--text-2xs)] font-medium" style:color="var(--color-accent-text)">
+            <span class="h-1.5 w-1.5 rounded-full" style:background="var(--color-accent)"></span>
+            {#if item.statusText}<span>{item.statusText}</span>{/if}
+          </span>
         {/if}
       </button>
     {/each}
@@ -280,10 +291,10 @@
   .tray-menu-item {
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
     width: 100%;
-    height: 34px;
-    padding: 0 10px;
+    height: 30px;
+    padding: 0 9px;
     border: none;
     border-radius: var(--radius-sm);
     background: transparent;
@@ -349,6 +360,6 @@
   .tray-menu-sep {
     height: 1px;
     margin: 2px 6px;
-    background: var(--border-subtle);
+    background: var(--border-default);
   }
 </style>

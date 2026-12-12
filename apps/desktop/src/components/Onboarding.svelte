@@ -83,7 +83,7 @@
   }
 </script>
 
-<div class="flex h-full flex-col px-4 py-3.5" data-testid="onboarding-panel">
+<div class="flex h-full flex-col px-1 py-1" data-testid="onboarding-panel">
   <!-- 顶部 2 步进度与永久关闭按钮 -->
   <div class="flex items-center justify-between gap-2">
     <div class="flex items-center gap-2">
@@ -98,7 +98,7 @@
 
     <button
       type="button"
-      class="btn btn-ghost btn-icon"
+      class="btn btn-ghost btn-icon h-6 w-6"
       data-testid="onboarding-close"
       disabled={saving}
       onclick={handleSkip}
@@ -109,46 +109,58 @@
     </button>
   </div>
 
-  <!-- 主体 -->
-  <div class="mt-2.5 flex min-h-0 flex-1 flex-col">
+  <!-- 主体（垂直视觉居中，消除底部空洞断层） -->
+  <div class="my-auto flex min-h-0 flex-col gap-3 py-2">
     {#if step === 1}
-      <div class="card flex flex-col items-center px-3.5 py-2.5 text-center">
-        <BrandIcon variant={brandIcon} size={42} />
-        <h1 class="mt-1.5 text-[length:var(--text-md)] font-semibold" style:color="var(--text-primary)">
+      <div class="card flex flex-col items-center px-4 py-4 text-center">
+        <div class="ob-brand-stage">
+          <BrandIcon variant={brandIcon} size={44} />
+        </div>
+        <h1 class="mt-3 text-[length:var(--text-base)] font-semibold tracking-tight" style:color="var(--text-primary)">
           每个应用的音频，自由去往任意设备
         </h1>
 
-        <!-- 三款品牌图标即时对比选择 -->
-        <div
-          class="mt-2 flex items-center justify-center gap-1.5"
-          data-testid="onboarding-icon-variants"
-        >
-          {#each ICON_VARIANTS as opt (opt.id)}
-            <button
-              type="button"
-              class="ob-icon-pill"
-              class:ob-icon-pill-active={brandIcon === opt.id}
-              data-testid="onboarding-icon-opt-{opt.id}"
-              onclick={() => setBrandIconPreference(opt.id)}
-            >
-              <BrandMark variant={opt.id} size={15} />
-              <span class="text-[length:var(--text-2xs)] font-medium">{opt.label}</span>
-            </button>
-          {/each}
+        <div class="mt-3 flex flex-col items-center gap-1.5">
+          <span class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+            选择喜欢的品牌图标风格
+          </span>
+          <!-- 三款品牌图标即时对比选择 -->
+          <div
+            class="flex items-center justify-center gap-1.5"
+            data-testid="onboarding-icon-variants"
+          >
+            {#each ICON_VARIANTS as opt (opt.id)}
+              <button
+                type="button"
+                class="ob-icon-pill"
+                class:ob-icon-pill-active={brandIcon === opt.id}
+                data-testid="onboarding-icon-opt-{opt.id}"
+                onclick={() => setBrandIconPreference(opt.id)}
+              >
+                <BrandMark variant={opt.id} size={15} />
+                <span class="text-[length:var(--text-2xs)] font-medium">{opt.label}</span>
+              </button>
+            {/each}
+          </div>
         </div>
       </div>
 
-      <div class="mt-2 flex flex-col gap-1.5">
+      <div class="card overflow-hidden">
         <div class="ob-item">
-          <UiIcon name="sliders" size={14} class="mt-0.5 shrink-0 text-[var(--color-accent-text)]" />
-          <div>
+          <div class="ob-item-icon">
+            <UiIcon name="sliders" size={15} />
+          </div>
+          <div class="min-w-0">
             <div class="ob-item-title">按应用自由组合多路输出</div>
             <div class="ob-item-desc">不同应用独立输出到各自勾选的设备并分别调音。</div>
           </div>
         </div>
+        <div class="mx-3 h-px" style:background="var(--border-subtle)"></div>
         <div class="ob-item">
-          <UiIcon name="auto-heal" size={14} class="mt-0.5 shrink-0 text-[var(--color-success-text)]" />
-          <div>
+          <div class="ob-item-icon">
+            <UiIcon name="auto-heal" size={15} />
+          </div>
+          <div class="min-w-0">
             <div class="ob-item-title">热插拔自动流转与默认回退</div>
             <div class="ob-item-desc">断开保留其余出声，全部断开回退默认，重连自动恢复。</div>
           </div>
@@ -199,11 +211,11 @@
   </div>
 
   <!-- 底部动作 -->
-  <div class="mt-2.5 flex items-center justify-between gap-2">
+  <div class="flex shrink-0 items-center justify-between gap-2 border-t pt-2.5" style:border-color="var(--border-subtle)">
     {#if step === 1}
       <button
         type="button"
-        class="btn btn-ghost btn-sm"
+        class="btn btn-secondary btn-sm"
         disabled={saving}
         onclick={handleSkip}
       >
@@ -211,12 +223,12 @@
       </button>
       <button
         type="button"
-        class="btn btn-primary"
+        class="btn btn-primary gap-1"
         data-testid="onboarding-next"
         onclick={() => (step = 2)}
       >
         <span>下一步</span>
-        <UiIcon name="chevron-right" size={13} />
+        <UiIcon name="chevron-right" size={12} />
       </button>
     {:else}
       <button
@@ -259,12 +271,22 @@
     background: var(--color-accent);
   }
 
+  .ob-brand-stage {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px;
+    border-radius: 15px;
+    border: 1px solid var(--border-subtle);
+    background: radial-gradient(circle at 50% 35%, var(--color-accent-softer), transparent 72%);
+  }
+
   .ob-icon-pill {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 3px 8px;
-    border: 1px solid transparent;
+    padding: 4px 9px;
+    border: 1px solid var(--border-default);
     border-radius: var(--radius-pill);
     background: var(--surface-inset);
     color: var(--text-secondary);
@@ -285,13 +307,20 @@
 
   .ob-item {
     display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 8px 10px;
-    border: none;
-    border-radius: var(--radius-md);
-    background: var(--surface-card);
-    box-shadow: var(--shadow-card);
+    align-items: center;
+    gap: 10px;
+    padding: 11px 12px;
+  }
+  .ob-item-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius-sm);
+    background: var(--color-accent-softer);
+    color: var(--color-accent-text);
+    flex-shrink: 0;
   }
   .ob-item-title {
     font-size: var(--text-xs);

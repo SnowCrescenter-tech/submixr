@@ -16,6 +16,7 @@
   import { subscribeTauriEvents } from "../lib/tauri-events";
   import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
   import { gatedInterval, onVisibilityChange, visible } from "../lib/ticker";
+  import { shortDeviceName } from "../lib/utils/format";
   import Onboarding from "./Onboarding.svelte";
   import AlertBanner from "./common/AlertBanner.svelte";
   import StatusBadgeIcon from "./icons/StatusBadgeIcon.svelte";
@@ -98,12 +99,12 @@
   );
 
   const traySummary = $derived.by(() => {
-    const defName = systemDefaultOutName || "未检测到输出";
+    const defShort = shortDeviceName(systemDefaultOutName) || "未检测到输出";
     if (defaultGroup?.muted) {
-      return { label: `默认输出已静音 · ${defName}`, tone: "muted" as const, kind: "muted" as const };
+      return { label: `默认输出已静音 · ${defShort}`, tone: "muted" as const, kind: "muted" as const };
     }
     if (matrixStatus?.outputs.some((o) => o.state === "failed")) {
-      return { label: `部分设备重连中 · ${defName}`, tone: "warn" as const, kind: "heal" as const };
+      return { label: `部分设备重连中 · ${defShort}`, tone: "warn" as const, kind: "heal" as const };
     }
     if (
       experimentalBtSink &&
@@ -112,18 +113,18 @@
     ) {
       return {
         label: `蓝牙播放中 · ${btStatus.connected_device_name}`,
-        tone: "active" as const,
+        tone: "bt" as const,
         kind: "active" as const,
       };
     }
     if (deviceGroups.length > 1) {
       return {
-        label: `共 ${deviceGroups.length} 台输出 · 默认 ${defName}`,
-        tone: "active" as const,
+        label: `${deviceGroups.length} 台输出在线 · 默认 ${defShort}`,
+        tone: "idle" as const,
         kind: "active" as const,
       };
     }
-    return { label: `默认输出 · ${defName}`, tone: "idle" as const, kind: "idle" as const };
+    return { label: `默认输出 · ${defShort}`, tone: "idle" as const, kind: "idle" as const };
   });
 
   const micTooltip = $derived.by(() => {
@@ -139,14 +140,31 @@
     if (showOnboarding) {
       needed = Math.max(410, rootPanelEl.scrollHeight + 8);
     } else if (headerEl && contentEl && footerEl) {
-      needed = Math.ceil(
-        headerEl.offsetHeight + contentEl.offsetHeight + footerEl.offsetHeight + 44,
+      const rootStyle = window.getComputedStyle(rootPanelEl);
+      const padY =
+        (parseFloat(rootStyle.paddingTop) || 0) + (parseFloat(rootStyle.paddingBottom) || 0);
+      const rowGap = parseFloat(rootStyle.rowGap || rootStyle.gap) || 0;
+      const contentH = Math.max(
+        contentEl.offsetHeight,
+        contentEl.scrollHeight,
+        contentEl.getBoundingClientRect().height,
       );
+      const chromeH =
+        headerEl.getBoundingClientRect().height +
+        footerEl.getBoundingClientRect().height +
+        padY +
+        rowGap * 2 +
+        4; // 含外框边线与亚像素舍入余量，确保设备全部展开时不出现伪滚动条
+      needed = Math.ceil(chromeH + contentH);
     }
-    const target = Math.max(240, Math.min(620, needed));
+    // 不在前端限制最大高度，完整上报所需高度；仅由后端按当前屏幕工作区高度防超屏
+    const target = Math.max(240, needed);
     if (Math.abs(target - lastSentHeight) < 1) return;
     lastSentHeight = target;
-    void api.setPopoverHeight(target);
+    void api
+      .setPopoverHeight(target)
+      .then(() => schedulePopoverScroll())
+      .catch(() => {});
   }
 
   function syncPopoverHeight() {
@@ -206,17 +224,8 @@
       })
       .catch(() => {});
 
-    if (BROWSER_MOCK) {
-      void refreshAll();
-      return;
-    }
-
-    if (visible()) {
-      void refreshAll();
-    }
-
     const ro = new ResizeObserver(() => {
-      if (!visible()) return;
+      if (!BROWSER_MOCK && !visible()) return;
       syncPopoverHeight();
       schedulePopoverScroll();
     });
@@ -224,6 +233,18 @@
     if (contentEl) ro.observe(contentEl);
     if (headerEl) ro.observe(headerEl);
     if (footerEl) ro.observe(footerEl);
+
+    if (BROWSER_MOCK) {
+      void refreshAll();
+      return () => {
+        ro.disconnect();
+        if (popScrollRaf !== null) window.cancelAnimationFrame(popScrollRaf);
+      };
+    }
+
+    if (visible()) {
+      void refreshAll();
+    }
     schedulePopoverScroll();
 
     const offEvents = subscribeTauriEvents([
@@ -276,6 +297,8 @@
 
     const offVis = onVisibilityChange((v) => {
       if (v) {
+        // 每次重新弹出时重置缓存高度，确保切换显示器或分辨率后仍按新工作区重算
+        lastSentHeight = 0;
         void refreshAll();
       }
     });
@@ -472,21 +495,22 @@
   {:else}
     <header
       bind:this={headerEl}
-      class="flex w-full shrink-0 flex-col gap-2"
+      class="flex w-full shrink-0 items-center justify-between gap-2 px-0.5 py-0.5"
       data-testid="popover-status-bar"
     >
-      <div class="flex items-center gap-1.5">
-        <div
-          class="flex min-w-0 flex-1 items-center gap-1.5 rounded-full px-3 py-1.5 text-[length:var(--text-xs)] font-medium
-            {traySummary.tone === 'active'
-              ? 'notice-ok notice-ok-text'
-              : traySummary.tone === 'warn'
-                ? 'notice-warn notice-warn-text'
-                : 'chip-neutral'}"
-        >
-          <StatusBadgeIcon status={traySummary.kind} size={11} class="shrink-0" />
-          <span class="truncate">{traySummary.label}</span>
-        </div>
+      <div
+        class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-[length:var(--text-xs)] font-medium
+          {traySummary.tone === 'bt'
+            ? 'notice-ok notice-ok-text'
+            : traySummary.tone === 'warn'
+              ? 'notice-warn notice-warn-text'
+              : ''}"
+        style:color={traySummary.tone === "idle" || traySummary.tone === "muted"
+          ? "var(--text-secondary)"
+          : undefined}
+      >
+        <StatusBadgeIcon status={traySummary.kind} size={11} class="shrink-0" />
+        <span class="truncate">{traySummary.label}</span>
       </div>
     </header>
 
@@ -494,7 +518,7 @@
     <main class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <div
         bind:this={mainScrollEl}
-        class="min-h-0 flex-1 overflow-y-auto pr-1"
+        class="min-h-0 flex-1 overflow-y-auto pr-1 pb-2"
         onscroll={schedulePopoverScroll}
       >
         <div bind:this={contentEl} class="flex flex-col gap-2">
@@ -564,12 +588,13 @@
 
     <footer
       bind:this={footerEl}
-      class="flex shrink-0 items-center gap-2"
+      class="flex shrink-0 items-center gap-2 border-t pt-2"
+      style:border-color="var(--border-subtle)"
       data-testid="popover-footer"
     >
       <button
         type="button"
-        class="btn btn-secondary btn-icon h-8 w-8 shrink-0"
+        class="btn btn-secondary btn-icon-md relative shrink-0"
         class:mute-active={defaultInMuted}
         disabled={!defaultInId || busy}
         title={micTooltip}
@@ -578,11 +603,17 @@
         onclick={() => void handleToggleMicMute()}
       >
         <UiIcon name={defaultInMuted ? "mic-off" : "mic-on"} size={14} />
+        {#if defaultInId && !defaultInMuted}
+          <span
+            class="pointer-events-none absolute top-1 right-1 h-1.5 w-1.5 rounded-full"
+            style:background="var(--color-success)"
+          ></span>
+        {/if}
       </button>
 
       <button
         type="button"
-        class="btn btn-secondary h-8 flex-1 justify-center gap-1.5"
+        class="btn btn-secondary flex-1 justify-center gap-1.5"
         data-testid="btn-open-settings"
         onclick={() => void api.openWorkspace("settings")}
       >
@@ -592,7 +623,7 @@
 
       <button
         type="button"
-        class="btn btn-primary h-8 flex-[1.55] justify-center gap-1.5"
+        class="btn btn-primary flex-[1.55] justify-center gap-1.5"
         data-testid="btn-open-apps"
         onclick={openAppsWorkspace}
       >
@@ -601,8 +632,8 @@
         {#if totalAppCount > 0}
           <span
             class="tnum ml-0.5 rounded-full px-1.5 py-0 text-[length:var(--text-2xs)] font-semibold"
-            style:background="rgb(0 0 0 / 0.24)"
-            style:color="#ffffff"
+            style:background="var(--badge-on-accent-bg)"
+            style:color="var(--text-on-accent)"
           >
             {customAppCount > 0 ? `${customAppCount}/${totalAppCount}` : totalAppCount}
           </span>
