@@ -233,18 +233,10 @@
     inset: 0;
     border-radius: var(--radius-pill);
     transform-origin: left center;
-    background: linear-gradient(
-      90deg,
-      var(--color-accent) 0%,
-      var(--color-accent-grad-from) 100%
-    );
+    background: var(--msl-level-overlay);
   }
   .msl-level-mic {
-    background: linear-gradient(
-      90deg,
-      var(--color-success) 0%,
-      var(--color-info) 100%
-    );
+    background: var(--msl-level-mic-overlay);
   }
 
   .msl-peak-track {
@@ -316,6 +308,15 @@
   }
   .msl-input:disabled {
     cursor: not-allowed;
+  }
+
+  @media (prefers-contrast: more) {
+    .msl-bar {
+      outline: 1px solid var(--border-default);
+    }
+    .msl-input::-webkit-slider-thumb {
+      outline: 1.5px solid var(--surface-window);
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {

@@ -339,19 +339,19 @@
 
   {#if menuOpen}
     <div class="scene-popover" role="menu" data-testid="profile-popover-menu">
-      <div class="flex items-center justify-between gap-2 px-3 py-2.5">
+      <div class="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5" style:border-color="var(--border-subtle)">
         <div class="min-w-0">
           <div class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
             全路由场景方案
           </div>
-          <div class="text-[10px]" style:color="var(--text-tertiary)">
-            左键一键切换 · 右键方案管理明细与编辑
+          <div class="truncate text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+            左键一键切换 · 右键管理方案
           </div>
         </div>
         <div class="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            class="btn btn-ghost btn-xs px-1.5"
+            class="btn btn-ghost btn-xs"
             title="从剪贴板 JSON 导入场景方案"
             onclick={openImportForm}
           >
@@ -360,11 +360,11 @@
           </button>
           <button
             type="button"
-            class="btn btn-secondary btn-xs gap-1 px-2 text-[var(--color-accent-text)]"
+            class="btn btn-secondary btn-xs text-[var(--color-accent-text)]"
             data-testid="scene-save-trigger"
             onclick={openSaveForm}
           >
-            <UiIcon name="plus" size={10} />
+            <UiIcon name="plus" size={11} />
             <span>保存当前</span>
           </button>
         </div>
@@ -389,67 +389,71 @@
       {/if}
 
       {#if saveFormOpen}
-        <div class="surface-well mx-2.5 mb-2 flex flex-col gap-2 rounded-xl p-2.5" data-testid="scene-save-form">
-          <input
-            bind:this={saveInputEl}
-            bind:value={saveDraftName}
-            type="text"
-            placeholder="方案名称（如：下班听歌 / 游戏开黑）"
-            class="inpx"
-            onkeydown={(e) => {
-              if (e.key === "Enter") void submitSaveScene();
-              if (e.key === "Escape") saveFormOpen = false;
-            }}
-          />
-          <label class="flex cursor-pointer items-center gap-2 text-[length:var(--text-2xs)]" style:color="var(--text-secondary)">
-            <input type="checkbox" bind:checked={saveIncludeDsp} class="accent-[var(--color-accent)]" />
-            <span>同时记录当前 AI 降噪与 10 段均衡器</span>
-          </label>
-          <div class="text-[10px]" style:color="var(--text-tertiary)">
-            将完整保存当前默认播放/录音设备与全部应用定向/多路分流配置
-          </div>
-          <div class="flex justify-end gap-1.5">
-            <button type="button" class="btn btn-ghost btn-xs" onclick={() => (saveFormOpen = false)}>
-              取消
-            </button>
-            <button
-              type="button"
-              class="btn btn-primary btn-xs"
-              disabled={!saveDraftName.trim() || busy}
-              onclick={submitSaveScene}
-            >
-              保存场景
-            </button>
+        <div class="border-b px-2.5 py-2" style:border-color="var(--border-subtle)" data-testid="scene-save-form">
+          <div class="surface-well flex shrink-0 flex-col gap-2 rounded-xl p-2.5">
+            <input
+              bind:this={saveInputEl}
+              bind:value={saveDraftName}
+              type="text"
+              placeholder="方案名称（如：下班听歌 / 游戏开黑）"
+              class="inpx"
+              onkeydown={(e) => {
+                if (e.key === "Enter") void submitSaveScene();
+                if (e.key === "Escape") saveFormOpen = false;
+              }}
+            />
+            <label class="flex cursor-pointer items-center gap-2 text-[length:var(--text-2xs)]" style:color="var(--text-secondary)">
+              <input type="checkbox" bind:checked={saveIncludeDsp} class="cbx" />
+              <span>同时记录当前 AI 降噪与 10 段均衡器</span>
+            </label>
+            <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+              将完整保存当前默认播放/录音设备与全部应用分流配置
+            </div>
+            <div class="flex justify-end gap-1.5">
+              <button type="button" class="btn btn-ghost btn-xs" onclick={() => (saveFormOpen = false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary btn-xs"
+                disabled={!saveDraftName.trim() || busy}
+                onclick={submitSaveScene}
+              >
+                保存场景
+              </button>
+            </div>
           </div>
         </div>
       {/if}
 
       {#if importFormOpen}
-        <div class="surface-well mx-2.5 mb-2 flex flex-col gap-2 rounded-xl p-2.5" data-testid="scene-import-form">
-          <textarea
-            bind:this={importInputEl}
-            bind:value={importJsonText}
-            rows="4"
-            placeholder="粘贴导出的场景方案 JSON 内容..."
-            class="inpx min-h-[76px] resize-none py-1.5 font-mono text-[11px]"
-          ></textarea>
-          <div class="flex justify-end gap-1.5">
-            <button type="button" class="btn btn-ghost btn-xs" onclick={() => (importFormOpen = false)}>
-              取消
-            </button>
-            <button
-              type="button"
-              class="btn btn-primary btn-xs"
-              disabled={!importJsonText.trim() || busy}
-              onclick={submitImportJson}
-            >
-              确认导入
-            </button>
+        <div class="border-b px-2.5 py-2" style:border-color="var(--border-subtle)" data-testid="scene-import-form">
+          <div class="surface-well flex shrink-0 flex-col gap-2 rounded-xl p-2.5">
+            <textarea
+              bind:this={importInputEl}
+              bind:value={importJsonText}
+              rows="3"
+              placeholder="粘贴导出的场景方案 JSON 内容..."
+              class="inpx min-h-[64px] font-mono text-[length:var(--text-2xs)]"
+            ></textarea>
+            <div class="flex justify-end gap-1.5">
+              <button type="button" class="btn btn-ghost btn-xs" onclick={() => (importFormOpen = false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary btn-xs"
+                disabled={!importJsonText.trim() || busy}
+                onclick={submitImportJson}
+              >
+                确认导入
+              </button>
+            </div>
           </div>
         </div>
       {/if}
 
-      <div class="max-h-80 overflow-y-auto px-2 pb-2">
+      <div class="scene-list-scroll min-h-0 flex-1 overflow-y-auto px-2 py-2">
         <div class="flex flex-col gap-1">
           {#each profiles as item (item.name)}
             {@const isExpanded = expandedDetailName === item.name}
@@ -554,13 +558,13 @@
                     {:else}
                       <button
                         type="button"
-                        class="btn btn-ghost btn-icon h-6 w-6"
+                        class="btn btn-ghost btn-icon h-7 w-7"
                         title="管理此方案（也可直接右键条目）"
                         aria-label={`管理方案 ${item.name}`}
                         data-testid="scene-more-btn"
                         onclick={(e) => handleMoreBtnClick(e, item)}
                       >
-                        <UiIcon name="sliders-h" size={12} />
+                        <UiIcon name="sliders-h" size={14} />
                       </button>
                     {/if}
                   </div>
@@ -683,24 +687,40 @@
     right: 0;
     top: calc(100% + 6px);
     z-index: 65;
-    width: 326px;
+    width: 348px;
+    max-height: min(426px, calc(100vh - 118px));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--border-float);
     border-radius: var(--radius-lg);
     background: var(--surface-float);
     box-shadow: var(--shadow-float), inset 0 1px 0 var(--surface-stone-edge);
   }
 
+  .scene-list-scroll {
+    scrollbar-gutter: stable;
+  }
+  .scene-list-scroll::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+  }
+
   .scene-item-card {
+    border: 1px solid transparent;
     border-radius: var(--radius-md);
     padding: 8px 9px;
     background: transparent;
-    transition: background-color var(--dur-instant) var(--ease-apple);
+    transition:
+      background-color var(--dur-instant) var(--ease-apple),
+      border-color var(--dur-instant) var(--ease-apple);
   }
   .scene-item-card:hover {
     background: var(--surface-inset-hover);
+    border-color: var(--border-subtle);
   }
   .scene-item-active {
     background: var(--selected-surface);
-    box-shadow: inset 0 0 0 1px var(--selected-border);
+    border-color: var(--selected-border);
   }
 
   .scene-ctx-menu {
@@ -708,6 +728,7 @@
     z-index: 120;
     width: 196px;
     padding: 5px;
+    border: 1px solid var(--border-float);
     border-radius: var(--radius-md);
     background: var(--surface-float);
     box-shadow: var(--shadow-float), inset 0 1px 0 var(--surface-stone-edge);

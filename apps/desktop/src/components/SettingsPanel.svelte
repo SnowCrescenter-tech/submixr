@@ -129,10 +129,10 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="settings-panel">
-  <!-- 设置二级导航（12 栏栅格，严格 32px 等高对齐） -->
+  <!-- 设置二级导航（柔和中性次级分段，不与顶栏亮蓝主导航竞争焦点） -->
   <div class="toolbar-grid shrink-0">
     <div class="g-col-12 flex items-center">
-      <div class="seg-ctrl" role="tablist" aria-label="设置分类">
+      <div class="seg-ctrl seg-ctrl-sub" role="tablist" aria-label="设置分类">
         {#each TABS as tab (tab.id)}
           <button
             type="button"

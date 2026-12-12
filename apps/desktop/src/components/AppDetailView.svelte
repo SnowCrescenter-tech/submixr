@@ -81,7 +81,7 @@
       return {
         endpoint_id: phys.endpoint_id,
         label: phys.friendly_name,
-        online: true,
+        online: want ? want.online : true,
         isDefault: phys.is_default,
         checked: Boolean(want),
         gain: want?.gain ?? 1.0,
@@ -268,7 +268,7 @@
     <div class="flex min-w-0 items-center gap-2.5">
       <button
         type="button"
-        class="btn btn-secondary btn-icon h-8 w-8"
+        class="btn btn-secondary btn-icon-md"
         data-testid="detail-back-btn"
         onclick={onBack}
         aria-label="返回应用列表"
@@ -418,31 +418,22 @@
       </AlertBanner>
     {/if}
 
-    <!-- 1. 应用音量 -->
-    <section class="card p-3.5">
-      <div class="flex items-center justify-between gap-2">
-        <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+    <!-- 1. 应用音量（紧凑单行布局，为下方输出设备列表留足首屏空间） -->
+    <section class="card px-3.5 py-2.5">
+      <div class="flex items-center gap-2.5">
+        <h3 class="shrink-0 text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
           应用音量
         </h3>
-        <span class="tnum text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-          {#if !app.has_session}
-            待发声
-          {:else}
-            {app.session_muted ? "已静音" : `${Math.round(app.session_volume * 100)}%`}
-          {/if}
-        </span>
-      </div>
 
-      <div class="mt-2.5 flex items-center gap-2.5">
         <button
           type="button"
-          class="btn btn-secondary btn-icon h-7 w-7"
+          class="btn btn-ghost btn-icon h-7 w-7 shrink-0"
           class:mute-active={app.has_session && app.session_muted}
           disabled={!app.has_session}
           onclick={onToggleSessionMute}
           aria-label={app.session_muted ? "取消应用静音" : "静音应用"}
         >
-          <UiIcon name={app.session_muted ? "volume-off" : "volume-on"} size={13} />
+          <UiIcon name={app.session_muted ? "volume-off" : "volume-on"} size={14} />
         </button>
 
         <div class="min-w-0 flex-1">
@@ -458,10 +449,21 @@
             onCommit={onSessionVolCommit}
           />
         </div>
+
+        <span
+          class="tnum w-11 shrink-0 text-right text-[length:var(--text-xs)] font-semibold"
+          style:color={app.session_muted ? "var(--color-danger-text)" : "var(--text-primary)"}
+        >
+          {#if !app.has_session}
+            待发声
+          {:else}
+            {app.session_muted ? "已静音" : `${Math.round(app.session_volume * 100)}%`}
+          {/if}
+        </span>
       </div>
 
       {#if !app.has_session}
-        <p class="mt-2 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+        <p class="mt-1.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
           该应用当前在后台尚未建立音频流，现在即可预先勾选下方输出设备；开始播放或暂停后将自动开放音量调节。
         </p>
       {/if}
@@ -475,7 +477,7 @@
             输出设备
           </h3>
           <div
-            class="seg-ctrl"
+            class="seg-ctrl seg-ctrl-sub"
             role="group"
             aria-label="多设备输出模式"
             data-testid="detail-strategy-switch"
@@ -485,20 +487,22 @@
               class="seg-btn"
               class:seg-btn-active={!isMirrorMode}
               disabled={busy}
+              title="虚拟线缆：通过独立虚拟通道隔离输出，各分支可精细分路控音"
               data-testid="strategy-virtual-cable"
               onclick={() => handleStrategyChange("virtual_cable")}
             >
-              虚拟线缆（独立隔离）
+              虚拟线缆
             </button>
             <button
               type="button"
               class="seg-btn"
               class:seg-btn-active={isMirrorMode}
               disabled={busy}
+              title="拷贝镜像：通过环回抓取声音并镜像至副设备，兼容锁死输出设备的应用"
               data-testid="strategy-loopback-mirror"
               onclick={() => handleStrategyChange("loopback_mirror")}
             >
-              拷贝镜像（兼容锁死设备应用）
+              拷贝镜像
             </button>
           </div>
         </div>

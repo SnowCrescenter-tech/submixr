@@ -43,14 +43,21 @@
           : "alert-banner-info",
   );
 
+  const iconName = $derived(
+    kind === "ok" ? "check" : kind === "warn" || kind === "danger" ? "warning" : "info",
+  );
+
   const rootClass = $derived(
     variant === "banner"
       ? `alert-banner alert-banner-${kind} ${extraClass}`
-      : `flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[length:var(--text-2xs)] ${noticeClass} ${extraClass}`,
+      : `flex items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-[length:var(--text-xs)] ${noticeClass} ${extraClass}`,
   );
 </script>
 
 <div class={rootClass} {role} data-testid={testId}>
+  <span class="mt-0.5 inline-flex shrink-0" aria-hidden="true">
+    <UiIcon name={iconName} size={13} />
+  </span>
   <span class="min-w-0 flex-1 {clampTwoLines ? 'line-clamp-2' : ''}">{text}</span>
   {#if actions}
     <div class="flex shrink-0 items-center gap-1.5">

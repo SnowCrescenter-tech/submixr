@@ -31,6 +31,7 @@
   --color-accent-fill: #0066d6;
   --color-accent-fill-hover: #005ec4;
   --color-accent-fill-pressed: #0052ad;
+  --badge-on-accent-bg: rgb(0 0 0 / 0.26);
 
   --color-accent-soft: rgb(0 122 255 / 0.16);
   --color-accent-softer: rgb(0 122 255 / 0.09);
@@ -79,7 +80,9 @@
   /* 二级微浮凸控件表面（凹面内的输入/下拉/次按钮，告别灰套灰） */
   --surface-control: #1f2430;
   --surface-control-hover: #262c3a;
-  --surface-float: rgb(26 30 39 / 0.99);
+  --surface-float: rgb(30 35 47 / 0.99);
+  --surface-stone-edge: rgb(255 255 255 / 0.12);
+  --border-float: rgb(255 255 255 / 0.16);
   --surface-chip-neutral: rgb(255 255 255 / 0.085);
   --surface-audit-backdrop: #18181b;
 
@@ -87,21 +90,26 @@
   --seg-active-bg: var(--color-accent-fill);
   --seg-active-text: var(--text-on-accent);
   --seg-active-shadow: 0 1px 4px rgb(0 0 0 / 0.34), inset 0 1px 0 rgb(255 255 255 / 0.22);
-  --selected-surface: rgb(0 122 255 / 0.24);
-  --selected-border: rgb(64 176 255 / 0.68);
+  --seg-sub-active-bg: #262d3d;
+  --seg-sub-active-text: #f5f5f7;
+  --seg-sub-active-shadow: 0 1px 3px rgb(0 0 0 / 0.32), inset 0 1px 0 rgb(255 255 255 / 0.1);
+  --selected-surface: rgb(0 122 255 / 0.12);
+  --selected-border: rgb(64 176 255 / 0.62);
 
-  /* 安装/卸载向导专用无毛玻璃表面层 */
+  /* 安装/卸载向导专用高遮蔽表面层（避免背景几何线穿透干扰阅读） */
   --installer-bg: #0c0e14;
-  --installer-surface: rgb(22 25 35 / 0.88);
+  --installer-surface: rgb(21 25 35 / 0.96);
   --installer-surface-soft: rgb(255 255 255 / 0.055);
   --installer-surface-hover: rgb(255 255 255 / 0.095);
-  --installer-border: rgb(255 255 255 / 0.11);
-  --installer-shadow: 0 12px 32px -12px rgb(0 0 0 / 0.55);
+  --installer-border: rgb(255 255 255 / 0.12);
+  --installer-shadow: 0 12px 32px -12px rgb(0 0 0 / 0.58);
 
-  /* 响度融合音量条轨道与音量填充色 */
-  --msl-track-bg: rgb(255 255 255 / 0.11);
-  --msl-vol-bg: rgb(0 122 255 / 0.28);
-  --msl-vol-mic-bg: rgb(52 199 89 / 0.26);
+  /* 响度融合音量条轨道与清晰设定音量填充色（静止态亦具原生高辨识度） */
+  --msl-track-bg: rgb(255 255 255 / 0.13);
+  --msl-vol-bg: linear-gradient(90deg, #0070e8 0%, #2494ff 100%);
+  --msl-vol-mic-bg: linear-gradient(90deg, #24a948 0%, #38ce62 100%);
+  --msl-level-overlay: linear-gradient(90deg, rgb(125 216 255 / 0.72) 0%, rgb(190 238 255 / 0.92) 100%);
+  --msl-level-mic-overlay: linear-gradient(90deg, rgb(118 242 152 / 0.72) 0%, rgb(172 248 214 / 0.92) 100%);
 
   /* 窗口左上角极轻氛围光 */
   --window-ambient-glow: rgb(0 122 255 / 0.07);
@@ -120,8 +128,8 @@
   /* 电平条、EQ 与引导进度表面 */
   --meter-track-bg: rgb(255 255 255 / 0.1);
   --meter-peak-color: rgb(255 255 255 / 0.82);
-  --eq-track-bg: rgb(0 0 0 / 0.34);
-  --eq-zero-line: rgb(255 255 255 / 0.16);
+  --eq-track-bg: rgb(255 255 255 / 0.14);
+  --eq-zero-line: rgb(255 255 255 / 0.24);
   --step-seg-bg: rgb(255 255 255 / 0.14);
   --step-seg-done-bg: rgb(0 122 255 / 0.45);
 
@@ -271,9 +279,12 @@
   --color-accent-soft: rgb(0 122 255 / 0.14);
   --color-accent-softer: rgb(0 122 255 / 0.09);
 
-  --selected-surface: rgb(0 102 214 / 0.14);
-  --selected-border: rgb(0 102 214 / 0.58);
+  --selected-surface: rgb(0 102 214 / 0.07);
+  --selected-border: rgb(0 102 214 / 0.52);
   --seg-active-shadow: 0 1px 4px rgb(0 72 156 / 0.25), inset 0 1px 0 rgb(255 255 255 / 0.24);
+  --seg-sub-active-bg: #ffffff;
+  --seg-sub-active-text: #1d1d1f;
+  --seg-sub-active-shadow: 0 1px 3px rgb(15 23 42 / 0.1), 0 0 0 0.5px rgb(15 23 42 / 0.06);
 
   --color-success-text: #186c2d;
   --color-success-soft: rgb(52 199 89 / 0.15);
@@ -301,21 +312,25 @@
   --surface-control: #ffffff;
   --surface-control-hover: #f9fbfe;
   --surface-float: rgb(255 255 255 / 0.995);
+  --surface-stone-edge: rgb(255 255 255 / 0.9);
+  --border-float: rgb(15 23 42 / 0.14);
   --surface-chip-neutral: rgb(15 23 42 / 0.06);
   --surface-audit-backdrop: #f1f3f7;
 
-  /* 安装/卸载向导专用无毛玻璃表面层 */
+  /* 安装/卸载向导专用高遮蔽表面层 */
   --installer-bg: #f5f7fb;
-  --installer-surface: rgb(255 255 255 / 0.92);
+  --installer-surface: rgb(255 255 255 / 0.97);
   --installer-surface-soft: rgb(15 23 42 / 0.045);
   --installer-surface-hover: rgb(15 23 42 / 0.08);
-  --installer-border: rgb(15 23 42 / 0.09);
-  --installer-shadow: 0 10px 28px -12px rgb(15 23 42 / 0.12);
+  --installer-border: rgb(15 23 42 / 0.11);
+  --installer-shadow: 0 10px 28px -12px rgb(15 23 42 / 0.14);
 
-  /* 响度融合音量条轨道与音量填充色 */
-  --msl-track-bg: rgb(15 23 42 / 0.10);
-  --msl-vol-bg: rgb(0 102 214 / 0.24);
-  --msl-vol-mic-bg: rgb(22 128 52 / 0.24);
+  /* 响度融合音量条轨道与清晰设定音量填充色 */
+  --msl-track-bg: rgb(15 23 42 / 0.12);
+  --msl-vol-bg: linear-gradient(90deg, #0066d6 0%, #1a84ff 100%);
+  --msl-vol-mic-bg: linear-gradient(90deg, #1b8a39 0%, #28b14c 100%);
+  --msl-level-overlay: linear-gradient(90deg, rgb(158 222 255 / 0.62) 0%, rgb(255 255 255 / 0.72) 100%);
+  --msl-level-mic-overlay: linear-gradient(90deg, rgb(148 242 174 / 0.58) 0%, rgb(255 255 255 / 0.68) 100%);
 
   --window-ambient-glow: rgb(0 122 255 / 0.045);
 
@@ -330,14 +345,14 @@
 
   --meter-track-bg: rgb(0 0 0 / 0.09);
   --meter-peak-color: rgb(29 29 31 / 0.72);
-  --eq-track-bg: rgb(0 0 0 / 0.08);
-  --eq-zero-line: rgb(0 0 0 / 0.18);
+  --eq-track-bg: rgb(15 23 42 / 0.12);
+  --eq-zero-line: rgb(15 23 42 / 0.22);
   --step-seg-bg: rgb(0 0 0 / 0.12);
   --step-seg-done-bg: rgb(0 102 214 / 0.45);
 
-  --border-subtle: rgb(15 23 42 / 0.06);
-  --border-default: rgb(15 23 42 / 0.10);
-  --border-strong: rgb(15 23 42 / 0.18);
+  --border-subtle: rgb(15 23 42 / 0.08);
+  --border-default: rgb(15 23 42 / 0.12);
+  --border-strong: rgb(15 23 42 / 0.20);
   --border-highlight: rgb(255 255 255 / 0.92);
   --border-warn: rgb(178 107 0 / 0.32);
   --border-info: rgb(0 102 214 / 0.28);
@@ -363,8 +378,8 @@
     0 0 0 0.5px rgb(15 23 42 / 0.045),
     inset 0 1px 0 rgb(255 255 255 / 0.9);
   --shadow-float: 0 6px 18px rgb(15 23 42 / 0.10), 0 20px 40px -12px rgb(15 23 42 / 0.18);
-  --shadow-thumb: 0 1px 3px rgb(0 0 0 / 0.26), 0 0 0 0.5px rgb(0 0 0 / 0.14);
-  --shadow-thumb-active: 0 1px 4px rgb(0 0 0 / 0.3), 0 0 0 4px var(--color-accent-softer);
+  --shadow-thumb: 0 1px 3px rgb(15 23 42 / 0.28), 0 0 0 1px rgb(15 23 42 / 0.12);
+  --shadow-thumb-active: 0 1px 4px rgb(15 23 42 / 0.34), 0 0 0 4px var(--color-accent-softer);
   --shadow-switch-thumb: 0 1px 3px rgb(0 0 0 / 0.24), 0 0 0 0.5px rgb(0 0 0 / 0.08);
   --shadow-accent-glow: 0 0 0 1px rgb(0 102 214 / 0.28), 0 4px 12px -4px rgb(0 102 214 / 0.26);
 }
@@ -417,30 +432,43 @@
 
 @media (prefers-contrast: more) {
   :root {
-    --surface-window: #0d0d10;
-    --surface-drawer: #141418;
-    --surface-card: #18181d;
-    --surface-card-hover: #202026;
-    --surface-float: #1c1c22;
-    --border-subtle: rgb(255 255 255 / 0.28);
-    --border-default: rgb(255 255 255 / 0.38);
-    --border-strong: rgb(255 255 255 / 0.56);
+    --surface-window: #000000;
+    --surface-drawer: #0a0a0e;
+    --surface-card: #101116;
+    --surface-card-hover: #181a22;
+    --surface-inset: #08090c;
+    --surface-control: #171920;
+    --surface-float: #12141c;
+    --border-subtle: rgb(255 255 255 / 0.34);
+    --border-default: rgb(255 255 255 / 0.52);
+    --border-strong: rgb(255 255 255 / 0.78);
+    --border-float: rgb(255 255 255 / 0.72);
+    --text-primary: #ffffff;
     --text-secondary: #f5f5f7;
-    --text-tertiary: #e5e5ea;
-    --text-quaternary: #c7c7cc;
+    --text-tertiary: #e6e6ed;
+    --text-quaternary: #d8d8e0;
+    --msl-track-bg: rgb(255 255 255 / 0.26);
+    --msl-vol-bg: linear-gradient(90deg, #38a8ff 0%, #66c2ff 100%);
+    --control-range-track: rgb(255 255 255 / 0.28);
   }
 
   :root[data-theme="light"] {
-    --surface-window: #f5f5f7;
-    --surface-drawer: #ebedf0;
+    --surface-window: #ffffff;
+    --surface-drawer: #f2f4f8;
     --surface-card: #ffffff;
-    --surface-card-hover: #ffffff;
+    --surface-card-hover: #f7f9fc;
+    --surface-inset: #f0f2f6;
+    --surface-control: #ffffff;
     --surface-float: #ffffff;
-    --border-subtle: rgb(0 0 0 / 0.28);
-    --border-default: rgb(0 0 0 / 0.38);
-    --border-strong: rgb(0 0 0 / 0.58);
-    --text-secondary: #1d1d1f;
-    --text-tertiary: #2c2c2e;
-    --text-quaternary: #3a3a3c;
+    --border-subtle: rgb(0 0 0 / 0.34);
+    --border-default: rgb(0 0 0 / 0.52);
+    --border-strong: rgb(0 0 0 / 0.78);
+    --border-float: rgb(0 0 0 / 0.72);
+    --text-primary: #000000;
+    --text-secondary: #111114;
+    --text-tertiary: #1f1f24;
+    --text-quaternary: #2b2b30;
+    --msl-track-bg: rgb(0 0 0 / 0.22);
+    --msl-vol-bg: linear-gradient(90deg, #00449e 0%, #0058cc 100%);
   }
 }

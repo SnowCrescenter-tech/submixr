@@ -53,14 +53,14 @@
 <div class="flex items-center {small ? 'gap-1.5' : 'gap-2'}">
   <button
     type="button"
-    class="btn btn-secondary btn-icon {small ? 'h-6 w-6' : 'h-7 w-7'}"
+    class="btn btn-ghost btn-icon {small ? 'h-6 w-6' : 'h-7 w-7'}"
     class:mute-active={muted}
     onclick={onToggleMute}
     {disabled}
     title={muteTitle}
     aria-label={muteAriaLabel}
   >
-    <UiIcon name={iconName} size={small ? 12 : 13} />
+    <UiIcon name={iconName} size={small ? 12 : 14} />
   </button>
 
   <div class="min-w-0 flex-1">
@@ -79,10 +79,14 @@
   </div>
 
   <span
-    class="tnum w-10 shrink-0 text-right font-{labelSecondary ? 'medium' : 'semibold'} {small
+    class="tnum w-10 shrink-0 text-right {labelSecondary ? 'font-medium' : 'font-semibold'} {small
       ? 'text-[length:var(--text-2xs)]'
       : 'text-[length:var(--text-xs)]'}"
-    style:color={labelSecondary ? "var(--text-secondary)" : "var(--text-primary)"}
+    style:color={muted
+      ? "var(--color-danger-text)"
+      : labelSecondary
+        ? "var(--text-secondary)"
+        : "var(--text-primary)"}
   >
     {muted ? mutedLabel : `${Math.round(value * 100)}%`}
   </span>

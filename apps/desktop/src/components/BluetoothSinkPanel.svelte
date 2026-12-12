@@ -3,7 +3,7 @@
    * 蓝牙音频接收主面板（虚拟蓝牙耳机 / Windows 原生 A2DP Sink + 可选 CoD 伪装）。
    */
   import { onMount } from "svelte";
-  import { api } from "../lib/api";
+  import { api, BROWSER_MOCK } from "../lib/api";
   import type {
     AppSettings,
     BluetoothSinkStatus,
@@ -69,18 +69,18 @@
     badge?: string;
     desc: string;
   }> = [
-    { id: "default", name: "默认（系统自动）", desc: "保持 Windows 计算机默认蓝牙标识" },
+    { id: "default", name: "默认（系统自动）", desc: "保持 Windows 计算机默认蓝牙类别" },
     {
       id: "headphones",
       name: "头戴式耳机",
       badge: "手机推荐",
-      desc: "Major=4, Type=6 · 声明为双声道立体声耳机，最不易被误判为车载",
+      desc: "Major=4, Type=6 · 声明为双声道立体声耳机",
     },
     {
       id: "loudspeaker",
       name: "蓝牙音箱",
       badge: "Switch 推荐",
-      desc: "Major=4, Type=5 · 适配游戏机/音频发射器识别",
+      desc: "Major=4, Type=5 · 适配游戏机与音频发射器",
     },
     {
       id: "wearable_headset",
@@ -106,7 +106,7 @@
   });
 
   onMount(() => {
-    if (visible()) {
+    if (visible() || BROWSER_MOCK) {
       void api.refreshBtSinkDevices().then((s) => onBtStatusUpdated(s)).catch(() => {});
     }
     const offEvents = subscribeTauriEvents([
@@ -432,8 +432,7 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 flex-col" data-testid="bt-sink-panel">
-  <ScrollFadeArea contentClass="flex flex-col gap-3">
+<div class="flex h-full min-h-0 flex-col gap-2.5" data-testid="bt-sink-panel">
   {#if notice}
     <AlertBanner
       kind={notice.kind}
@@ -454,36 +453,34 @@
     />
   {/if}
 
+  <ScrollFadeArea contentClass="flex flex-col gap-2.5">
   <!-- 卡 1：虚拟蓝牙耳机接收总控 -->
-  <section class="card p-4" data-testid="bt-controller-card">
+  <section class="card p-3.5" data-testid="bt-controller-card">
     <div class="flex items-center justify-between gap-4">
       <div class="flex min-w-0 flex-1 items-center gap-3">
         <div
-          class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
           style:background={btStatus?.active ? "var(--color-accent-soft)" : "var(--surface-inset)"}
           style:color={btStatus?.active ? "var(--color-accent-text)" : "var(--text-secondary)"}
         >
-          <UiIcon name="headphones" size={19} />
+          <UiIcon name="headphones" size={18} />
         </div>
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
             <h2 class="text-[length:var(--text-base)] font-semibold" style:color="var(--text-primary)">
               虚拟蓝牙音频接收（A2DP Sink）
             </h2>
-            <span class="chip chip-warning">实验性</span>
-            <span class="chip chip-neutral" title="Windows 10/11 原生 A2DP Sink 驱动栈硬编码仅支持 SBC 媒体编码">
-              媒体接收 · SBC
-            </span>
             <span class="chip {stateBadge.cls}" data-testid="bt-overall-badge">
               {stateBadge.text}
             </span>
           </div>
-          <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+          <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
             <span class="truncate">
-              本机蓝牙广播名：<strong style:color="var(--text-primary)">{btStatus?.adapter.local_name || "本机电脑"}</strong>
+              广播名：<strong style:color="var(--text-primary)">{btStatus?.adapter.local_name || "本机电脑"}</strong>
               {#if btStatus?.adapter.local_address}
-                <span class="tnum ml-1.5" style:color="var(--text-tertiary)">({btStatus.adapter.local_address})</span>
+                <span class="tnum ml-1">({btStatus.adapter.local_address})</span>
               {/if}
+              <span> · SBC 媒体接收 · 实验性</span>
             </span>
             <button
               type="button"
@@ -510,7 +507,7 @@
       ></button>
     </div>
 
-    <div class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5" style:border-color="var(--border-subtle)">
+    <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5" style:border-color="var(--border-subtle)">
       <div class="flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -557,7 +554,7 @@
 
         <button
           type="button"
-          class="btn btn-ghost btn-sm gap-1.5"
+          class="btn btn-secondary btn-sm gap-1.5"
           disabled={controlsLocked}
           data-testid="bt-refresh-btn"
           onclick={handleRefresh}
@@ -570,7 +567,7 @@
   </section>
 
   <!-- 卡 2：已配对蓝牙音频源设备 -->
-  <section class="card p-4" data-testid="bt-devices-card">
+  <section class="card p-3.5" data-testid="bt-devices-card">
     <div class="flex items-start justify-between gap-3">
       <div class="min-w-0">
         <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
@@ -585,7 +582,7 @@
 
     {#if !btStatus || btStatus.devices.length === 0}
       <div
-        class="mt-3 rounded-xl p-3.5 text-[length:var(--text-xs)]"
+        class="mt-2.5 rounded-xl p-3 text-[length:var(--text-xs)]"
         style:background="var(--surface-inset)"
         style:color="var(--text-secondary)"
       >
@@ -593,7 +590,7 @@
         <ol class="mt-2 space-y-1.5">
           <li class="flex items-start gap-2">
             <span
-              class="tnum mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold"
+              class="tnum mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[length:var(--text-2xs)] font-semibold"
               style:background="var(--color-accent-soft)"
               style:color="var(--color-accent-text)"
             >1</span>
@@ -601,7 +598,7 @@
           </li>
           <li class="flex items-start gap-2">
             <span
-              class="tnum mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold"
+              class="tnum mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[length:var(--text-2xs)] font-semibold"
               style:background="var(--color-accent-soft)"
               style:color="var(--color-accent-text)"
             >2</span>
@@ -609,7 +606,7 @@
           </li>
           <li class="flex items-start gap-2">
             <span
-              class="tnum mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold"
+              class="tnum mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[length:var(--text-2xs)] font-semibold"
               style:background="var(--color-accent-soft)"
               style:color="var(--color-accent-text)"
             >3</span>
@@ -618,51 +615,61 @@
         </ol>
       </div>
     {:else}
-      <div class="mt-3 flex flex-col gap-2">
-        {#each btStatus.devices as dev (dev.id)}
+      <div class="mt-2.5 flex flex-col overflow-hidden rounded-xl border" style:border-color="var(--border-subtle)">
+        {#each btStatus.devices as dev, idx (dev.id)}
           {@const isConnected = dev.state === "connected"}
           {@const isConnecting =
             dev.state === "connecting" || (pendingOp?.id === dev.id && pendingOp.kind === "connect")}
           {@const isDisconnecting = pendingOp?.id === dev.id && pendingOp.kind === "disconnect"}
+          {@const devIcon = /switch|steam|deck|xbox|ps5|controller/i.test(dev.name) ? "gamepad" : "phone"}
           <div
-            class="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
-            style:background={isConnected ? "var(--selected-surface)" : "var(--surface-inset)"}
-            style:border={isConnected ? "1px solid var(--selected-border)" : "1px solid transparent"}
+            class="flex items-center justify-between gap-3 px-3 py-2.5 {idx > 0 ? 'border-t' : ''}"
+            style:background={isConnected ? "var(--selected-surface)" : "transparent"}
+            style:border-color="var(--border-subtle)"
             data-testid="bt-device-row"
           >
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="truncate text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-                  {dev.name}
-                </span>
-                {#if isConnected}
-                  <span class="chip chip-success">已连接 · 播放中</span>
-                {:else if isDisconnecting}
-                  <span class="chip chip-neutral">断开中...</span>
-                {:else if isConnecting}
-                  <span class="chip chip-accent">连接中...</span>
-                {:else if dev.state === "ready"}
-                  <span class="chip chip-neutral">就绪</span>
-                {:else if dev.state === "error"}
-                  <span class="chip chip-danger">异常</span>
-                {:else}
-                  <span class="chip chip-neutral">未激活</span>
-                {/if}
-                {#if dev.is_last_connected && !isConnected}
-                  <span class="chip chip-neutral">上次连接</span>
+            <div class="flex min-w-0 flex-1 items-center gap-2.5">
+              <div
+                class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                style:background={isConnected ? "var(--color-accent-soft)" : "var(--surface-inset)"}
+                style:color={isConnected ? "var(--color-accent-text)" : "var(--text-secondary)"}
+              >
+                <UiIcon name={devIcon} size={14} />
+              </div>
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="truncate text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+                    {dev.name}
+                  </span>
+                  {#if isConnected}
+                    <span class="chip chip-success">已连接 · 播放中</span>
+                  {:else if isDisconnecting}
+                    <span class="chip chip-neutral">断开中...</span>
+                  {:else if isConnecting}
+                    <span class="chip chip-accent">连接中...</span>
+                  {:else if dev.state === "ready"}
+                    <span class="chip chip-neutral">就绪</span>
+                  {:else if dev.state === "error"}
+                    <span class="chip chip-danger">异常</span>
+                  {:else}
+                    <span class="chip chip-neutral">未激活</span>
+                  {/if}
+                  {#if dev.is_last_connected && !isConnected}
+                    <span class="chip chip-neutral">上次连接</span>
+                  {/if}
+                </div>
+                {#if dev.last_error}
+                  <p class="mt-1 text-[length:var(--text-2xs)]" style:color="var(--color-danger-text)">
+                    {dev.last_error}
+                  </p>
                 {/if}
               </div>
-              {#if dev.last_error}
-                <p class="mt-1 text-[length:var(--text-2xs)]" style:color="var(--color-danger-text)">
-                  {dev.last_error}
-                </p>
-              {/if}
             </div>
 
             {#if isConnected}
               <button
                 type="button"
-                class="btn btn-secondary btn-sm shrink-0"
+                class="btn btn-secondary btn-sm min-w-[68px] shrink-0"
                 disabled={controlsLocked || isDisconnecting}
                 onclick={() => handleDisconnectDevice(dev.id)}
               >
@@ -671,7 +678,7 @@
             {:else if isConnecting}
               <button
                 type="button"
-                class="btn btn-secondary btn-sm shrink-0"
+                class="btn btn-secondary btn-sm min-w-[68px] shrink-0"
                 disabled={controlsLocked || isDisconnecting}
                 onclick={() => handleDisconnectDevice(dev.id)}
               >
@@ -680,7 +687,7 @@
             {:else}
               <button
                 type="button"
-                class="btn btn-primary btn-sm shrink-0"
+                class="btn btn-primary btn-sm min-w-[68px] shrink-0"
                 disabled={controlsLocked || Boolean(pendingOp) || !btStatus.active || !dev.is_enabled}
                 onclick={() => handleConnectDevice(dev.id)}
               >
@@ -692,11 +699,8 @@
       </div>
     {/if}
 
-    <div class="grid-12-tight mt-3">
-      <div
-        class="g-col-6 flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
-        style:background="var(--surface-inset)"
-      >
+    <div class="mt-2.5 grid grid-cols-1 gap-2 border-t pt-2.5 sm:grid-cols-2" style:border-color="var(--border-subtle)">
+      <div class="flex items-center justify-between gap-3 px-1 py-0.5">
         <div class="min-w-0">
           <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
             激活时自动开放配对发现
@@ -716,10 +720,7 @@
         ></button>
       </div>
 
-      <div
-        class="g-col-6 flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
-        style:background="var(--surface-inset)"
-      >
+      <div class="flex items-center justify-between gap-3 px-1 py-0.5">
         <div class="min-w-0">
           <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
             激活时自动重连上次设备
@@ -742,7 +743,7 @@
   </section>
 
   <!-- 卡 3：电脑目标播放输出 -->
-  <section class="card p-4" data-testid="bt-output-card">
+  <section class="card p-3.5" data-testid="bt-output-card">
     <div class="flex items-start justify-between gap-3">
       <div class="min-w-0">
         <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
@@ -814,7 +815,7 @@
   </section>
 
   <!-- 卡 4：高级 · 蓝牙耳机身份伪装（CoD） -->
-  <section class="card p-4" data-testid="bt-cod-card">
+  <section class="card p-3.5" data-testid="bt-cod-card">
     <button
       type="button"
       class="flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg text-left transition-opacity hover:opacity-85"
@@ -846,34 +847,17 @@
     </button>
 
     {#if codExpanded}
-      <div class="mt-3 flex flex-col gap-3 border-t pt-3" style:border-color="var(--border-subtle)">
-        <p class="text-[length:var(--text-xs)] leading-relaxed" style:color="var(--text-secondary)">
-          修改本机蓝牙 Class of Device 可让手机或 Nintendo Switch 将电脑识别为立体声耳机/音箱。修改前将自动备份原始设置，随时可一键还原。
-        </p>
-
-        {#if btStatus?.cod.live_cod_hex || (btStatus?.cod.live_service_flags.length ?? 0) > 0}
-          <div class="surface-well flex flex-col gap-1.5 rounded-xl px-3 py-2.5 text-[length:var(--text-2xs)]" style:color="var(--text-secondary)">
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span>
-                硬件实时 CoD：<strong class="tnum" style:color="var(--text-primary)">{btStatus?.cod.live_cod_hex || "未读取"}</strong>
-              </span>
-              <span>
-                协议能力：<strong style:color="var(--text-primary)">{btStatus?.codec_label || "SBC（Windows 原生 A2DP Sink）"}</strong>
-              </span>
-            </div>
-            {#if (btStatus?.cod.live_service_flags.length ?? 0) > 0}
-              <div class="flex flex-wrap items-center gap-1">
-                <span style:color="var(--text-tertiary)">系统附加服务位：</span>
-                {#each btStatus?.cod.live_service_flags ?? [] as flag}
-                  <span class="chip chip-neutral">{flag}</span>
-                {/each}
-              </div>
-            {/if}
-            <p class="leading-relaxed" style:color="var(--text-tertiary)">
-              系统边界说明：Windows 原生 A2DP Sink 驱动栈硬编码仅支持 SBC 媒体播放，且不向第三方开放 HFP 双向通话接口（微信/电话语音请使用手机或独立蓝牙耳麦）。
-            </p>
-          </div>
-        {/if}
+      <div class="mt-2.5 flex flex-col gap-2.5 border-t pt-2.5" style:border-color="var(--border-subtle)">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-2xs)]" style:color="var(--text-secondary)">
+          <span>
+            修改本机蓝牙类别可让手机或 Switch 将电脑识别为立体声耳机/音箱（修改前自动备份）。
+          </span>
+          {#if btStatus?.cod.live_cod_hex}
+            <span class="tnum shrink-0 font-medium" style:color="var(--text-tertiary)">
+              实时 CoD: {btStatus.cod.live_cod_hex}
+            </span>
+          {/if}
+        </div>
 
         <div class="grid-12-tight">
           {#each COD_PRESETS as item (item.id)}
@@ -902,7 +886,7 @@
         <AlertBanner
           kind="info"
           variant="notice"
-          text="生效步骤：1) 推荐手机端优先选「头戴式耳机」并点写入重载；2) 必须同时在手机蓝牙列表中“忽略/取消配对”并在 Windows 蓝牙中删除旧配对记录后重新配对，才能清除手机缓存的“车载/电脑”旧图标（iOS 也可在蓝牙详情页手动切换设备类型为耳机）。若驱动不支持热重载，重启电脑即可生效。"
+          text="生效步骤：写入并重载后，请同时在手机与 Windows 蓝牙中删除旧配对记录并重新配对以清除缓存；原生 A2DP Sink 仅支持 SBC 媒体播放。"
         />
 
         <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">

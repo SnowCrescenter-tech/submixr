@@ -19,6 +19,7 @@
   } from "../lib/api";
   import { subscribeTauriEvents } from "../lib/tauri-events";
   import { onVisibilityChange, visible } from "../lib/ticker";
+  import { splitDeviceName } from "../lib/utils/format";
   import AlertBanner from "./common/AlertBanner.svelte";
   import type { BannerKind } from "./common/AlertBanner.svelte";
   import ScrollFadeArea from "./common/ScrollFadeArea.svelte";
@@ -365,12 +366,12 @@
 
   function batteryToneColor(bat: WirelessBatteryInfo): string {
     if (bat.asleep) return "var(--text-tertiary)";
-    if (bat.charging || bat.full) return "var(--color-success)";
+    if (bat.charging || bat.full) return "var(--color-success-text)";
     const pct = effectiveBatteryPercent(bat);
     if (pct === null) return "var(--text-secondary)";
-    if (pct <= 15) return "var(--color-danger)";
-    if (pct <= 30) return "var(--color-warning)";
-    return "var(--color-success)";
+    if (pct <= 15) return "var(--color-danger-text)";
+    if (pct <= 30) return "var(--color-warning-text)";
+    return "var(--color-success-text)";
   }
 
   function peripheralIconName(kind: string): UiIconName {
@@ -445,10 +446,10 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="audio-devices-panel">
-  <!-- 顶部弹性等高副导航栏：小分辨率安全间距 >= 10px，全员严格 32px 等高 -->
+  <!-- 顶部弹性等高副导航栏：对称短文案防跳变、全员严格 32px 等高 -->
   <div class="devices-toolbar shrink-0" data-testid="devices-toolbar">
     <div
-      class="seg-ctrl shrink-0"
+      class="seg-ctrl seg-ctrl-sub shrink-0"
       role="tablist"
       aria-label="音频设备方向"
       data-testid="devices-flow-tabs"
@@ -463,9 +464,9 @@
         onclick={() => switchFlow("render")}
       >
         <UiIcon name="volume-on" size={13} />
-        <span>{flow === "render" ? "播放设备" : "播放"}</span>
+        <span>播放</span>
         {#if flow === "render"}
-          <span class="tnum text-[length:var(--text-2xs)] opacity-85">{activeCount}</span>
+          <span class="tnum text-[length:var(--text-2xs)] font-semibold">{activeCount}</span>
         {/if}
       </button>
       <button
@@ -478,9 +479,9 @@
         onclick={() => switchFlow("capture")}
       >
         <UiIcon name="mic-on" size={13} />
-        <span>{flow === "capture" ? "录音设备" : "录音"}</span>
+        <span>录音</span>
         {#if flow === "capture"}
-          <span class="tnum text-[length:var(--text-2xs)] opacity-85">{activeCount}</span>
+          <span class="tnum text-[length:var(--text-2xs)] font-semibold">{activeCount}</span>
         {/if}
       </button>
     </div>
@@ -521,28 +522,30 @@
         <span>已禁用/未插入</span>
       </button>
 
-      <button
-        type="button"
-        class="btn btn-secondary btn-icon-md shrink-0"
-        disabled={loading}
-        data-testid="btn-refresh-devices"
-        title="刷新设备状态与无线电量（10 秒冷却）"
-        aria-label="刷新设备列表"
-        onclick={() => void loadDevices(true)}
-      >
-        <UiIcon name="refresh" size={13} class={loading ? "animate-spin" : ""} />
-      </button>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          class="btn btn-secondary btn-icon-md shrink-0"
+          disabled={loading}
+          data-testid="btn-refresh-devices"
+          title="刷新设备状态与无线电量（10 秒冷却）"
+          aria-label="刷新设备列表"
+          onclick={() => void loadDevices(true)}
+        >
+          <UiIcon name="refresh" size={13} class={loading ? "animate-spin" : ""} />
+        </button>
 
-      <button
-        type="button"
-        class="btn btn-secondary shrink-0"
-        data-testid="btn-open-win-sound"
-        title="打开 Windows 经典声音控制面板"
-        onclick={handleOpenWindowsSoundPanel}
-      >
-        <UiIcon name="external-link" size={13} />
-        <span>声音面板</span>
-      </button>
+        <button
+          type="button"
+          class="btn btn-secondary shrink-0"
+          data-testid="btn-open-win-sound"
+          title="打开 Windows 经典声音控制面板"
+          onclick={handleOpenWindowsSoundPanel}
+        >
+          <UiIcon name="external-link" size={13} />
+          <span>声音面板</span>
+        </button>
+      </div>
     </div>
   </div>
 
@@ -599,12 +602,14 @@
           {@const batColor = dev.battery ? batteryToneColor(dev.battery) : "var(--text-secondary)"}
           {@const devBatTime = dev.battery ? formatEpochTime(dev.battery.updated_at_epoch_ms) : ""}
           {@const volPct = Math.round(Math.max(0, Math.min(1, dev.volume)) * 100)}
+          {@const nameParts = splitDeviceName(dev.friendly_name)}
 
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <div
             class="device-tile"
             class:device-tile-expanded={isExpanded}
-            class:device-tile-default={isActive && (dev.is_default || dev.is_default_comm)}
+            class:device-tile-default={isActive && dev.is_default}
+            class:device-tile-comm={isActive && !dev.is_default && dev.is_default_comm}
             class:device-tile-inactive={!isActive}
             role="button"
             tabindex="0"
@@ -614,76 +619,99 @@
             onclick={(e) => handleCardTogglePin(dev, e)}
             onkeydown={(e) => handleCardKeyDown(dev, e)}
           >
-            <!-- 顶层摘要区 -->
-            <div class="device-tile-head">
-              <div class="flex min-w-0 flex-1 items-center gap-2.5">
-                <div
-                  class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
-                  style:background={dev.is_default
-                    ? "var(--color-accent-soft)"
-                    : "var(--surface-inset)"}
-                  style:color={dev.is_default ? "var(--color-accent-text)" : "var(--text-secondary)"}
-                >
-                  <DeviceIcon kind={inferDeviceKind(dev.friendly_name, dev.flow)} size={18} />
-                </div>
+            <!-- 顶层两行清晰摘要区：第一行独占名称与音量，第二行承载规格、角色与无线电量 -->
+            <div class="flex flex-col gap-1.5">
+              <div class="device-tile-head">
+                <div class="flex min-w-0 flex-1 items-center gap-2.5">
+                  <div
+                    class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                    style:background={dev.is_default
+                      ? "var(--color-accent-soft)"
+                      : "var(--surface-inset)"}
+                    style:color={dev.is_default ? "var(--color-accent-text)" : "var(--text-secondary)"}
+                  >
+                    <DeviceIcon kind={inferDeviceKind(dev.friendly_name, dev.flow)} size={16} />
+                  </div>
 
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-1.5">
-                    <span
-                      class="truncate text-[length:var(--text-sm)] font-semibold"
+                  <div class="min-w-0 flex-1">
+                    <div
+                      class="truncate text-[length:var(--text-sm)] font-semibold leading-snug"
                       style:color={isActive ? "var(--text-primary)" : "var(--text-secondary)"}
                       title={dev.friendly_name}
                     >
-                      {dev.friendly_name}
-                    </span>
-                    {#if isActive && dev.is_default}
-                      <span class="chip chip-accent shrink-0" data-testid="badge-default-role">
-                        默认
-                      </span>
-                    {/if}
-                    {#if isActive && dev.is_default_comm}
-                      <span class="chip chip-success shrink-0" data-testid="badge-comm-role">
-                        通信
-                      </span>
-                    {/if}
-                    {#if !isActive}
-                      <span class="chip chip-neutral shrink-0">{stateLabel(dev.state)}</span>
-                    {/if}
-                  </div>
-
-                  <div
-                    class="mt-0.5 flex items-center gap-1.5 text-[length:var(--text-2xs)]"
-                    style:color="var(--text-tertiary)"
-                  >
-                    {#if isActive && dev.format}
-                      <span class="tnum truncate">{dev.format}</span>
-                    {:else if dev.device_desc && dev.device_desc !== dev.friendly_name}
-                      <span class="truncate">{dev.device_desc}</span>
-                    {:else}
-                      <span>{stateLabel(dev.state)}</span>
-                    {/if}
-
-                    {#if isFocused}
-                      <span
-                        class="inline-flex shrink-0 items-center gap-1"
-                        style:color="var(--color-accent-text)"
+                      {nameParts.primary}
+                    </div>
+                    {#if nameParts.detail}
+                      <div
+                        class="truncate text-[length:var(--text-2xs)] leading-tight"
+                        style:color="var(--text-tertiary)"
+                        title={dev.friendly_name}
                       >
-                        <span
-                          class="h-1.5 w-1.5 rounded-full"
-                          style:background="var(--color-accent)"
-                        ></span>
-                        <span>实时电平</span>
-                      </span>
+                        {nameParts.detail}
+                      </div>
                     {/if}
                   </div>
                 </div>
+
+                <div class="flex shrink-0 items-center gap-1.5">
+                  {#if isActive && !isExpanded}
+                    <span
+                      class="tnum w-10 shrink-0 text-right text-[length:var(--text-xs)] font-semibold"
+                      style:color={dev.muted ? "var(--color-danger-text)" : "var(--text-secondary)"}
+                    >
+                      {dev.muted ? "静音" : `${volPct}%`}
+                    </span>
+                  {/if}
+
+                  <span
+                    class="device-tile-chevron inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md"
+                    class:is-rotated={isExpanded}
+                    style:color={isExpanded ? "var(--color-accent-text)" : "var(--text-tertiary)"}
+                    aria-hidden="true"
+                  >
+                    <UiIcon name="chevron-down" size={13} />
+                  </span>
+                </div>
               </div>
 
-              <!-- 右侧精简指标：电量胶囊 + 音量 + 旋转箭头 -->
-              <div class="flex shrink-0 items-center gap-1.5">
+              <!-- 次行：固定最小高度 24px，确保并排卡片底部进度条严格水平齐平 -->
+              <div class="flex min-h-[24px] flex-wrap items-center justify-between gap-1.5 pl-[42px]">
+                <div class="flex min-w-0 flex-wrap items-center gap-1.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+                  {#if isActive && dev.is_default}
+                    <span class="chip chip-accent shrink-0" data-testid="badge-default-role">
+                      默认
+                    </span>
+                  {/if}
+                  {#if isActive && dev.is_default_comm}
+                    <span class="chip chip-success shrink-0" data-testid="badge-comm-role">
+                      通信
+                    </span>
+                  {/if}
+                  {#if !isActive}
+                    <span class="chip chip-neutral shrink-0">{stateLabel(dev.state)}</span>
+                  {/if}
+                  {#if isActive && dev.format}
+                    <span class="tnum truncate">{dev.format}</span>
+                  {:else if dev.device_desc && dev.device_desc !== dev.friendly_name}
+                    <span class="truncate">{dev.device_desc}</span>
+                  {/if}
+                  {#if isFocused}
+                    <span
+                      class="inline-flex shrink-0 items-center gap-1"
+                      style:color="var(--color-accent-text)"
+                    >
+                      <span
+                        class="h-1.5 w-1.5 rounded-full"
+                        style:background="var(--color-accent)"
+                      ></span>
+                      <span>实时电平</span>
+                    </span>
+                  {/if}
+                </div>
+
                 {#if dev.battery}
                   <div
-                    class="battery-pill tnum inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[length:var(--text-2xs)] font-medium"
+                    class="battery-pill tnum inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[length:var(--text-2xs)] font-semibold"
                     style:background="var(--surface-inset)"
                     style:color={batColor}
                     title="{dev.battery.name}（{dev.battery.via || '无线'}）"
@@ -691,7 +719,7 @@
                   >
                     <svg
                       viewBox="0 0 24 14"
-                      width="15"
+                      width="14"
                       height="9"
                       fill="none"
                       aria-hidden="true"
@@ -724,24 +752,6 @@
                     <span>{formatBatteryText(dev.battery)}</span>
                   </div>
                 {/if}
-
-                {#if isActive && !isExpanded}
-                  <span
-                    class="tnum w-8 shrink-0 text-right text-[length:var(--text-xs)] font-semibold"
-                    style:color={dev.muted ? "var(--color-danger-text)" : "var(--text-secondary)"}
-                  >
-                    {dev.muted ? "静音" : `${volPct}%`}
-                  </span>
-                {/if}
-
-                <span
-                  class="device-tile-chevron inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md"
-                  class:is-rotated={isExpanded}
-                  style:color={isExpanded ? "var(--color-accent-text)" : "var(--text-tertiary)"}
-                  aria-hidden="true"
-                >
-                  <UiIcon name="chevron-down" size={13} />
-                </span>
               </div>
             </div>
 
@@ -792,7 +802,7 @@
 
                   {#if isActive}
                     <div
-                      class="surface-well rounded-xl px-2.5 py-2"
+                      class="py-0.5"
                       role="group"
                       aria-label="{dev.friendly_name} 音量控制区"
                       onpointerdown={() => (draggingEndpointId = dev.endpoint_id)}
@@ -819,11 +829,11 @@
                       />
                     </div>
 
-                    <div class="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
+                    <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                       <div class="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
-                          class="btn btn-sm {dev.is_default ? 'btn-ghost' : 'btn-secondary'}"
+                          class="btn btn-sm {dev.is_default ? 'device-role-active' : 'btn-secondary'}"
                           disabled={isBusy || dev.is_default || !policyConfigAvailable}
                           data-testid="btn-set-default"
                           onclick={() => void handleSetRole(dev, "default")}
@@ -834,7 +844,7 @@
 
                         <button
                           type="button"
-                          class="btn btn-sm {dev.is_default_comm ? 'btn-ghost' : 'btn-secondary'}"
+                          class="btn btn-sm {dev.is_default_comm ? 'device-role-active-comm' : 'btn-secondary'}"
                           disabled={isBusy || dev.is_default_comm || !policyConfigAvailable}
                           data-testid="btn-set-comm"
                           onclick={() => void handleSetRole(dev, "communications")}
@@ -861,7 +871,7 @@
 
                       <button
                         type="button"
-                        class="btn btn-ghost btn-sm"
+                        class="btn btn-secondary btn-sm"
                         disabled={isBusy || !policyConfigAvailable}
                         data-testid="btn-disable-device"
                         title="禁用该音频端点（可随时重新启用）"
@@ -903,19 +913,19 @@
       </div>
     {/if}
 
-    <!-- 其他无线外设电量：可折叠区，内部采用同款圆角卡片与原地平滑展开 -->
+    <!-- 其他无线外设电量：轻量分组标题栏 + 扁平标准网格卡，告别大卡套小卡四层嵌套 -->
     {#if otherBatteries.length > 0}
-      <section class="card card-pad-sm flex flex-col gap-2.5" data-testid="other-wireless-batteries-card">
+      <section class="flex flex-col gap-2 pt-1" data-testid="other-wireless-batteries-card">
         <button
           type="button"
-          class="flex w-full cursor-pointer items-center justify-between gap-2 px-1 py-0.5 text-left"
+          class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-card)]"
           onclick={() => (otherSectionOpen = !otherSectionOpen)}
           aria-expanded={otherSectionOpen}
         >
           <div class="flex items-center gap-2">
             <span
               class="text-[length:var(--text-xs)] font-semibold"
-              style:color="var(--text-primary)"
+              style:color="var(--text-secondary)"
             >
               其他无线外设电量
             </span>
@@ -937,7 +947,7 @@
           inert={!otherSectionOpen}
         >
           <div class="device-collapse-inner">
-            <div class="devices-card-grid pt-1">
+            <div class="devices-card-grid pt-0.5">
               {#each otherBatteries as item (item.key)}
                 {@const expanded = isOtherExpanded(item.key)}
                 {@const tone = batteryToneColor(item)}
@@ -946,7 +956,7 @@
 
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
                 <div
-                  class="device-tile device-tile-peripheral"
+                  class="device-tile"
                   class:device-tile-expanded={expanded}
                   role="button"
                   tabindex="0"
@@ -963,7 +973,7 @@
                     <div class="flex min-w-0 flex-1 items-center gap-2.5">
                       <div
                         class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-                        style:background="var(--surface-control)"
+                        style:background="var(--surface-inset)"
                         style:color="var(--text-secondary)"
                       >
                         <UiIcon name={peripheralIconName(item.kind)} size={15} />
@@ -988,7 +998,7 @@
                     <div class="flex shrink-0 items-center gap-1.5">
                       <div
                         class="battery-pill tnum inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[length:var(--text-2xs)] font-semibold"
-                        style:background="var(--surface-control)"
+                        style:background="var(--surface-inset)"
                         style:color={tone}
                       >
                         {#if item.charging}
@@ -1019,7 +1029,7 @@
                   >
                     <div class="device-collapse-inner">
                       <div class="device-collapse-body">
-                        <div class="surface-well grid-12-tight rounded-xl px-3 py-2 text-[length:var(--text-2xs)]">
+                        <div class="grid-12-tight text-[length:var(--text-2xs)]">
                           <div class="g-col-6 flex flex-col gap-0.5">
                             <span style:color="var(--text-tertiary)">设备状态</span>
                             <span class="font-medium" style:color="var(--text-primary)">
@@ -1087,12 +1097,22 @@
     gap: 8px;
   }
 
-  /* 对齐多媒体控制网格卡片体系：默认 2 列（宽屏 3 列），独立行高且原地展开不跨列 */
+  /* 对齐多媒体控制网格卡片体系：窄屏单列，标准 2 列（宽屏 3 列），展开卡片跨全宽消除右侧空白空洞 */
   .devices-card-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
     gap: 10px;
+  }
+
+  @media (max-width: 719px) {
+    .devices-card-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .devices-toolbar-actions {
+      width: 100%;
+      justify-content: space-between;
+    }
   }
 
   @media (min-width: 1040px) {
@@ -1106,8 +1126,8 @@
     flex-direction: column;
     min-width: 0;
     padding: 12px 13px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
     background: var(--surface-card);
     box-shadow: var(--shadow-card);
     cursor: pointer;
@@ -1119,20 +1139,10 @@
       opacity var(--dur-fast) var(--ease-apple);
   }
 
-  .device-tile-peripheral {
-    background: var(--surface-inset);
-    box-shadow: var(--shadow-inset-well);
-  }
-
   @media (hover: hover) and (pointer: fine) {
     .device-tile:hover:not(.device-tile-expanded) {
       background: var(--surface-card-hover);
       border-color: var(--border-default);
-    }
-
-    .device-tile-peripheral:hover:not(.device-tile-expanded) {
-      background: var(--surface-control);
-      box-shadow: var(--shadow-control);
     }
   }
 
@@ -1142,13 +1152,36 @@
   }
 
   .device-tile-default {
-    border-color: color-mix(in srgb, var(--color-accent) 30%, var(--border-subtle));
+    border-color: color-mix(in srgb, var(--color-accent) 36%, var(--border-subtle));
+  }
+
+  .device-tile-comm {
+    border-color: color-mix(in srgb, var(--color-success) 26%, var(--border-subtle));
   }
 
   .device-tile-expanded {
+    grid-column: 1 / -1;
     border-color: var(--selected-border);
     background: var(--surface-card);
-    box-shadow: var(--shadow-float);
+    box-shadow: var(--shadow-card);
+    cursor: default;
+  }
+
+  .device-role-active,
+  .device-role-active:disabled {
+    opacity: 1;
+    background: var(--color-accent-soft);
+    border-color: color-mix(in srgb, var(--color-accent) 32%, transparent);
+    color: var(--color-accent-text);
+    cursor: default;
+  }
+
+  .device-role-active-comm,
+  .device-role-active-comm:disabled {
+    opacity: 1;
+    background: var(--color-success-soft);
+    border-color: color-mix(in srgb, var(--color-success) 32%, transparent);
+    color: var(--color-success-text);
     cursor: default;
   }
 

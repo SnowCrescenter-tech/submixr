@@ -350,15 +350,15 @@
 </script>
 
 <div class="flex h-full w-full flex-col overflow-hidden select-none" data-testid="workspace-window">
-  <!-- 可拖拽无边框顶栏（三栏对称确保主导航严格水平居中） -->
+  <!-- 可拖拽无边框顶栏（三栏对称，窄窗自动收紧导航避免挤出右侧窗口控制键） -->
   <header
-    class="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-b px-4 py-2.5"
+    class="ws-header grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 border-b px-3.5 py-2.5"
     style:border-color="var(--border-subtle)"
     data-tauri-drag-region
   >
-    <div class="flex items-center gap-2 justify-self-start" data-tauri-drag-region>
+    <div class="flex min-w-0 items-center gap-2 justify-self-start" data-tauri-drag-region>
       <BrandIcon variant={brandIcon} size={20} />
-      <span class="text-[length:var(--text-base)] font-semibold tracking-tight" style:color="var(--text-primary)">
+      <span class="ws-brand-name truncate text-[length:var(--text-base)] font-semibold tracking-tight" style:color="var(--text-primary)">
         Submixr
       </span>
     </div>
@@ -398,9 +398,15 @@
           <UiIcon name="bluetooth" size={13} />
           <span>蓝牙接收</span>
           {#if btStatus?.overall_state === "streaming"}
-            <span class="h-1.5 w-1.5 rounded-full" style:background="var(--color-success)"></span>
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              style:background={activeTab === "bluetooth" ? "#ffffff" : "var(--color-success)"}
+            ></span>
           {:else if btStatus?.active}
-            <span class="h-1.5 w-1.5 rounded-full" style:background="var(--color-accent)"></span>
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              style:background={activeTab === "bluetooth" ? "rgb(255 255 255 / 0.85)" : "var(--color-accent)"}
+            ></span>
           {/if}
         </button>
       {/if}
@@ -416,7 +422,7 @@
       </button>
     </nav>
 
-    <div class="flex items-center gap-1 justify-self-end">
+    <div class="flex shrink-0 items-center gap-1 justify-self-end">
       <button
         type="button"
         class="btn btn-ghost btn-icon h-7 w-7"

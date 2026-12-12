@@ -42,23 +42,25 @@
   }));
 </script>
 
-<div class="flex flex-col gap-2.5" data-testid="settings-appearance-view">
+<div class="flex flex-col gap-3" data-testid="settings-appearance-view">
   <!-- 主题配色模式 -->
-  <section class="card p-3.5">
+  <section class="card p-4">
     <div class="flex items-center justify-between gap-2">
       <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-        主题
+        主题配色
       </h3>
-      <span class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-        当前：{resolvedTheme === "light" ? "浅色" : "深色"}
-      </span>
+      {#if themePref === "auto"}
+        <span class="chip chip-neutral">
+          跟随系统（当前{resolvedTheme === "light" ? "浅色" : "深色"}）
+        </span>
+      {/if}
     </div>
 
-    <div class="mt-2 grid grid-cols-3 gap-2">
+    <div class="mt-2.5 grid grid-cols-3 gap-2">
       {#each THEME_OPTIONS as opt (opt.id)}
         <button
           type="button"
-          class="option-card flex items-center justify-center py-2 text-center"
+          class="option-card flex items-center justify-center py-2.5 text-center"
           class:option-card-active={themePref === opt.id}
           data-testid="settings-theme-{opt.id}"
           onclick={() => setThemePreference(opt.id)}
@@ -72,33 +74,48 @@
   </section>
 
   <!-- 三款主品牌图标切换 -->
-  <section class="card p-3.5" data-testid="settings-brand-icons">
+  <section class="card p-4" data-testid="settings-brand-icons">
     <div class="flex items-center justify-between gap-2">
-      <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-        应用图标
-      </h3>
+      <div class="flex items-center gap-2">
+        <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+          应用图标
+        </h3>
+        {#if brandIconPref === "auto"}
+          <span class="chip chip-accent">自动跟随主题</span>
+        {/if}
+      </div>
       <button
         type="button"
-        class="btn btn-secondary btn-sm"
-        class:option-pill-on={brandIconPref === "auto"}
+        class="btn btn-sm {brandIconPref === 'auto' ? 'btn-primary' : 'btn-secondary'}"
         onclick={() => setBrandIconPreference("auto")}
       >
         跟随主题
       </button>
     </div>
 
-    <div class="mt-2 grid grid-cols-3 gap-2">
+    <div class="mt-2.5 grid grid-cols-3 gap-2">
       {#each BRAND_ICONS as icon (icon.id)}
+        {@const isCurrent = resolvedBrandIcon === icon.id}
         <button
           type="button"
-          class="option-card flex flex-col items-center py-2.5 text-center"
-          class:option-card-active={resolvedBrandIcon === icon.id && brandIconPref !== "auto"}
+          class="option-card flex flex-col items-center py-3 text-center"
+          class:option-card-active={isCurrent && brandIconPref !== "auto"}
           data-testid="settings-icon-{icon.id}"
           onclick={() => setBrandIconPreference(icon.id)}
         >
-          <BrandIcon variant={icon.id} size={40} />
-          <div class="mt-1.5 text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-            {icon.title}
+          <span
+            class="inline-flex items-center justify-center rounded-[13px] border p-0.5"
+            style:border-color="var(--border-default)"
+          >
+            <BrandIcon variant={icon.id} size={40} />
+          </span>
+          <div class="mt-2 flex items-center gap-1.5">
+            <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
+              {icon.title}
+            </span>
+            {#if isCurrent && brandIconPref === "auto"}
+              <span class="chip chip-neutral">当前</span>
+            {/if}
           </div>
         </button>
       {/each}
