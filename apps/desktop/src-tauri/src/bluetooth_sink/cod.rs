@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 use crate::platform::process::{is_process_elevated, resolve_64bit_powershell, shell_execute_runas_wait, CREATE_NO_WINDOW};
 use crate::platform::registry::query_reg_dword_ex;
-use crate::platform::win_str::to_wide;
+use crate::platform::win_str::{decode_console_bytes, to_wide};
 use crate::storage::{config_dir, read_json_opt, write_json_atomic};
 
 use super::dto::{BluetoothCodStatusDto, CodProfilePreset};
@@ -212,58 +212,91 @@ pub fn apply_cod_registry_direct(
 
 /// 重载本机主蓝牙控制器 PowerShell 脚本（纯函数，便于测试校验）。
 ///
-/// 1. 仅匹配真实在位的 `USB/PCI/ACPI` 主控制器（不再要求初始 `Status -eq 'OK'`，从而可拉起异常/禁用态控制器）；
-/// 2. 通过 `try ... finally` 保证任何中断或异常后均执行 `Enable-PnpDevice` 并确保 `bthserv` 服务运行；
-/// 3. 启用后轮询等待最多 15 秒确认控制器恢复 `OK` 状态。
+/// 1. 强制 UTF-8 控制台输出编码，避免中文 Windows 报错乱码；
+/// 2. 仅匹配真实在位的 `USB/PCI/ACPI` 主控制器（不要求初始 `Status -eq 'OK'`，从而可拉起异常/禁用态控制器）；
+/// 3. 优先通过系统原生 `pnputil /restart-device` 与 `/disable-device` + `/enable-device` 重载，
+///    绕过 WMI/CIM `Disable-PnpDevice` 在 Intel/Realtek 蓝牙控制器上常见的 `Generic failure / 常规失败`；
+/// 4. 通过 `try ... finally` 保证任何中断或异常后均重新启用控制器并确保 `bthserv` 运行；
+/// 5. 若 `pnputil` 返回 `3010`（需重启系统生效），标记 `SUBMIXR_REBOOT_REQUIRED` 并正常返回，避免误判回滚。
 #[must_use]
 pub(super) fn build_reload_adapter_ps_script() -> &'static str {
     concat!(
         "$ErrorActionPreference='Stop';",
+        "$OutputEncoding = [System.Text.UTF8Encoding]::new($false);",
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);",
+        "$pnputil = Join-Path $env:SystemRoot 'System32\\pnputil.exe';",
+        "if (-not (Test-Path $pnputil)) { $pnputil = 'pnputil.exe' }",
         "$devs = @(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | ",
         "Where-Object { $_.InstanceId -match '^(USB|PCI|ACPI)\\\\' -and ($_.Present -eq $true -or $null -eq $_.Present) });",
         "if ($devs.Count -eq 0) { throw '未找到可用的本机蓝牙主控制器（USB/PCI/ACPI）' }",
         "$failedMsg = $null;",
+        "$rebootRequired = $false;",
         "try {",
-        "  Stop-Service -Name 'bthserv' -Force -ErrorAction SilentlyContinue | Out-Null;",
-        "  Start-Sleep -Milliseconds 300;",
         "  foreach ($d in $devs) {",
-        "    if ($d.Status -eq 'OK') {",
-        "      Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false | Out-Null;",
+        "    if ($d.Status -ne 'OK') { continue }",
+        "    $id = $d.InstanceId;",
+        "    $out = (& $pnputil /restart-device $id 2>&1 | Out-String).Trim();",
+        "    $rc = $LASTEXITCODE;",
+        "    if ($rc -eq 0) { continue }",
+        "    if ($rc -eq 3010) { $rebootRequired = $true; continue }",
+        "    $outDis = (& $pnputil /disable-device $id 2>&1 | Out-String).Trim();",
+        "    $rcDis = $LASTEXITCODE;",
+        "    if ($rcDis -eq 0 -or $rcDis -eq 3010) {",
+        "      if ($rcDis -eq 3010) { $rebootRequired = $true }",
+        "      for ($w = 0; $w -lt 12; $w++) {",
+        "        Start-Sleep -Milliseconds 300;",
+        "        $cur = Get-PnpDevice -InstanceId $id -ErrorAction SilentlyContinue;",
+        "        if (-not $cur -or $cur.Status -ne 'OK') { break }",
+        "      }",
+        "      continue;",
         "    }",
-        "  }",
-        "  for ($w = 0; $w -lt 16; $w++) {",
-        "    Start-Sleep -Milliseconds 500;",
-        "    $stillOk = $false;",
-        "    foreach ($d in $devs) {",
-        "      $cur = Get-PnpDevice -InstanceId $d.InstanceId -ErrorAction SilentlyContinue;",
-        "      if ($cur -and $cur.Status -eq 'OK') { $stillOk = $true }",
+        "    try {",
+        "      Disable-PnpDevice -InstanceId $id -Confirm:$false -ErrorAction Stop | Out-Null;",
+        "      for ($w = 0; $w -lt 12; $w++) {",
+        "        Start-Sleep -Milliseconds 300;",
+        "        $cur = Get-PnpDevice -InstanceId $id -ErrorAction SilentlyContinue;",
+        "        if (-not $cur -or $cur.Status -ne 'OK') { break }",
+        "      }",
+        "    } catch {",
+        "      $detail = if ($outDis) { $outDis } elseif ($out) { $out } else { $_.Exception.Message };",
+        "      $failedMsg = \"pnputil(restart=$rc,disable=$rcDis) 与 Disable-PnpDevice 均失败: $detail\";",
+        "      break;",
         "    }",
-        "    if (-not $stillOk) { break }",
         "  }",
         "} catch {",
         "  $failedMsg = $_.Exception.Message;",
         "} finally {",
         "  foreach ($d in $devs) {",
-        "    Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null;",
+        "    $cur = Get-PnpDevice -InstanceId $d.InstanceId -ErrorAction SilentlyContinue;",
+        "    if (-not $cur -or $cur.Status -ne 'OK') {",
+        "      & $pnputil /enable-device $d.InstanceId 2>&1 | Out-Null;",
+        "      if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) {",
+        "        Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null;",
+        "      }",
+        "    }",
         "  }",
-        "  Start-Sleep -Milliseconds 350;",
-        "  Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue | Out-Null;",
+        "  Start-Sleep -Milliseconds 300;",
+        "  $svc = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue;",
+        "  if ($svc -and $svc.Status -ne 'Running') {",
+        "    Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue | Out-Null;",
+        "  }",
         "}",
         "if ($failedMsg) { throw $failedMsg }",
         "$allOk = $false;",
         "for ($i = 0; $i -lt 30; $i++) {",
-        "  Start-Sleep -Milliseconds 500;",
         "  $allOk = $true;",
         "  foreach ($d in $devs) {",
         "    $cur = Get-PnpDevice -InstanceId $d.InstanceId -ErrorAction SilentlyContinue;",
         "    if (-not $cur -or $cur.Status -ne 'OK') { $allOk = $false; break }",
         "  }",
         "  if ($allOk) { break }",
+        "  Start-Sleep -Milliseconds 400;",
         "}",
         "if (-not $allOk) {",
         "  $bad = @($devs | ForEach-Object { $c = Get-PnpDevice -InstanceId $_.InstanceId -ErrorAction SilentlyContinue; if ($c) { \"$($c.FriendlyName):$($c.Status)\" } else { \"$($_.FriendlyName):Missing\" } });",
         "  throw ('蓝牙控制器未能恢复就绪: ' + ($bad -join '; '));",
-        "}"
+        "}",
+        "if ($rebootRequired) { Write-Output 'SUBMIXR_REBOOT_REQUIRED' }"
     )
 }
 
@@ -272,40 +305,46 @@ pub(super) fn build_reload_adapter_ps_script() -> &'static str {
 pub(super) fn build_recover_adapter_ps_script() -> &'static str {
     concat!(
         "$ErrorActionPreference='Stop';",
+        "$OutputEncoding = [System.Text.UTF8Encoding]::new($false);",
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);",
+        "$pnputil = Join-Path $env:SystemRoot 'System32\\pnputil.exe';",
+        "if (-not (Test-Path $pnputil)) { $pnputil = 'pnputil.exe' }",
         "$devs = @(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | ",
         "Where-Object { $_.InstanceId -match '^(USB|PCI|ACPI)\\\\' -and ($_.Present -eq $true -or $null -eq $_.Present) });",
         "if ($devs.Count -eq 0) { throw '未找到本机蓝牙主控制器' }",
         "foreach ($d in $devs) {",
+        "  & $pnputil /enable-device $d.InstanceId 2>&1 | Out-Null;",
         "  Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null;",
         "}",
         "Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue | Out-Null;",
         "$allOk = $false;",
         "for ($i = 0; $i -lt 24; $i++) {",
-        "  Start-Sleep -Milliseconds 500;",
         "  $allOk = $true;",
         "  foreach ($d in $devs) {",
         "    $cur = Get-PnpDevice -InstanceId $d.InstanceId -ErrorAction SilentlyContinue;",
         "    if (-not $cur -or $cur.Status -ne 'OK') { $allOk = $false; break }",
         "  }",
         "  if ($allOk) { break }",
+        "  Start-Sleep -Milliseconds 400;",
         "}",
         "if (-not $allOk) {",
         "  foreach ($d in $devs) {",
-        "    Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null;",
-        "  }",
-        "  Start-Sleep -Milliseconds 1200;",
-        "  foreach ($d in $devs) {",
-        "    Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null;",
+        "    & $pnputil /restart-device $d.InstanceId 2>&1 | Out-Null;",
+        "    if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) {",
+        "      & $pnputil /disable-device $d.InstanceId 2>&1 | Out-Null;",
+        "      Start-Sleep -Milliseconds 800;",
+        "      & $pnputil /enable-device $d.InstanceId 2>&1 | Out-Null;",
+        "    }",
         "  }",
         "  Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue | Out-Null;",
         "  for ($i = 0; $i -lt 20; $i++) {",
-        "    Start-Sleep -Milliseconds 500;",
         "    $allOk = $true;",
         "    foreach ($d in $devs) {",
         "      $cur = Get-PnpDevice -InstanceId $d.InstanceId -ErrorAction SilentlyContinue;",
         "      if (-not $cur -or $cur.Status -ne 'OK') { $allOk = $false; break }",
         "    }",
         "    if ($allOk) { break }",
+        "    Start-Sleep -Milliseconds 400;",
         "  }",
         "}",
         "if (-not $allOk) {",
@@ -315,7 +354,21 @@ pub(super) fn build_recover_adapter_ps_script() -> &'static str {
     )
 }
 
-fn run_bt_powershell(script: &str, action_label: &str) -> Result<(), String> {
+/// 精简 PowerShell 报错文本，提取首段可读原因并过滤冗长脚本定位堆栈。
+pub(super) fn summarize_ps_error(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let first_line = trimmed
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("+ ") && !line.starts_with("At ") && !line.starts_with("所在位置"))
+        .unwrap_or(trimmed);
+    first_line.chars().take(240).collect()
+}
+
+fn run_bt_powershell(script: &str, action_label: &str) -> Result<String, String> {
     let ps = resolve_64bit_powershell();
     let out = Command::new(&ps)
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
@@ -323,27 +376,37 @@ fn run_bt_powershell(script: &str, action_label: &str) -> Result<(), String> {
         .output()
         .map_err(|e| format!("启动 PowerShell {action_label}失败：{e}"))?;
 
+    let stdout = decode_console_bytes(&out.stdout).trim().to_string();
+    let stderr = decode_console_bytes(&out.stderr).trim().to_string();
+
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let msg = if stderr.is_empty() { stdout } else { stderr };
+        let raw_msg = if stderr.is_empty() { &stdout } else { &stderr };
+        let msg = summarize_ps_error(raw_msg);
         return Err(if msg.is_empty() {
             format!("{action_label}失败（退出码 {:?}）", out.status.code())
         } else {
             format!("{action_label}失败：{msg}")
         });
     }
-    Ok(())
+    Ok(stdout)
 }
 
 /// 重载本机主蓝牙控制器（仅针对 `USB/PCI/ACPI` 总线节点，不触碰子设备和配对关系）。
 pub fn reload_primary_bluetooth_adapter() -> Result<(), String> {
-    run_bt_powershell(build_reload_adapter_ps_script(), "重载蓝牙适配器")
+    let out = run_bt_powershell(build_reload_adapter_ps_script(), "重载蓝牙适配器")?;
+    if out.contains("SUBMIXR_REBOOT_REQUIRED") {
+        crate::debug_log::info(
+            "bt",
+            "蓝牙适配器重载返回 3010（需重启系统完成驱动重载），保留已写入的 CoD 注册表配置",
+        );
+    }
+    Ok(())
 }
 
 /// 强制重新启用并恢复卡死/禁用态的主蓝牙控制器。
 pub fn recover_primary_bluetooth_adapter() -> Result<(), String> {
-    run_bt_powershell(build_recover_adapter_ps_script(), "恢复蓝牙适配器")
+    let _ = run_bt_powershell(build_recover_adapter_ps_script(), "恢复蓝牙适配器")?;
+    Ok(())
 }
 
 /// 进程内提权执行注册表写入与可选重载；若非 `Default` 预设在线重载失败，则自动回滚默认并拉起蓝牙。

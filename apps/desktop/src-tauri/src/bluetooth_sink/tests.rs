@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::cod::{
     build_recover_adapter_ps_script, build_reload_adapter_ps_script, compute_pending_reload,
-    ensure_backup_written_at, parse_apply_cod_cli, CodBackupRecord,
+    ensure_backup_written_at, parse_apply_cod_cli, summarize_ps_error, CodBackupRecord,
 };
 use super::dto::CodProfilePreset;
 use super::radio::{
@@ -162,13 +162,22 @@ fn cli_apply_cod_parses_valid_and_rejects_invalid() {
 fn adapter_ps_scripts_recover_non_ok_and_guard_enable() {
     let reload = build_reload_adapter_ps_script();
     assert!(!reload.contains("Where-Object { $_.InstanceId -match '^(USB|PCI|ACPI)\\\\' -and $_.Status -eq 'OK' }"));
+    assert!(reload.contains("UTF8Encoding"));
+    assert!(reload.contains("/restart-device"));
     assert!(reload.contains("try {"));
-    assert!(reload.contains("Stop-Service -Name 'bthserv'"));
     assert!(reload.contains("finally {"));
+    assert!(reload.contains("/enable-device"));
     assert!(reload.contains("Enable-PnpDevice"));
     assert!(reload.contains("Start-Service -Name 'bthserv'"));
+    assert!(reload.contains("SUBMIXR_REBOOT_REQUIRED"));
 
     let recover = build_recover_adapter_ps_script();
+    assert!(recover.contains("UTF8Encoding"));
+    assert!(recover.contains("/enable-device"));
+    assert!(recover.contains("/restart-device"));
     assert!(recover.contains("Enable-PnpDevice"));
     assert!(recover.contains("bthserv"));
+
+    let summarized = summarize_ps_error("常规失败\r\n所在位置 行:1 字符: 1166\r\n+ throw $failedMsg");
+    assert_eq!(summarized, "常规失败");
 }
