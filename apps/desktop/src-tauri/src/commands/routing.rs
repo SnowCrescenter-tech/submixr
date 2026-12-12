@@ -564,13 +564,10 @@ fn build_popover_mixer_snapshot(state: &Arc<AppState>) -> PopoverMixerSnapshotDt
         }
     }
 
-    // 仅保留系统默认输出设备 + 当前有真实音频应用发声/挂载的活跃输出设备
+    // 返回全部在线物理输出设备，让托盘主菜单一屏直控全设备音量与下挂应用，无需反复切换设备
     let mut device_groups: Vec<PopoverDeviceGroupDto> = Vec::new();
     for dev in &all_outputs {
         let apps = grouped_apps.remove(&dev.endpoint_id).unwrap_or_default();
-        if !dev.is_default && apps.is_empty() {
-            continue;
-        }
         let volume = crate::system_audio::get_endpoint_volume(&dev.endpoint_id).unwrap_or(0.8);
         let muted = crate::system_audio::get_endpoint_mute(&dev.endpoint_id).unwrap_or(false);
         device_groups.push(PopoverDeviceGroupDto {
@@ -583,10 +580,11 @@ fn build_popover_mixer_snapshot(state: &Arc<AppState>) -> PopoverMixerSnapshotDt
         });
     }
 
-    // 系统默认输出始终排首位，其余活跃设备按挂靠应用数降序、名称升序排列
+    // 系统默认输出始终排首位，其余设备按有活跃应用优先、应用数降序、名称升序排列
     device_groups.sort_by(|a, b| {
         b.is_default
             .cmp(&a.is_default)
+            .then_with(|| (!b.apps.is_empty()).cmp(&(!a.apps.is_empty())))
             .then_with(|| b.apps.len().cmp(&a.apps.len()))
             .then_with(|| a.friendly_name.to_lowercase().cmp(&b.friendly_name.to_lowercase()))
     });
