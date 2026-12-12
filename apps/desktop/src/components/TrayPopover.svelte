@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * 托盘左键音量控制浮窗（380px 定宽）：
-   * 展示活跃输出设备分组与下挂应用独立音量/60fps 实时电平条，
-   * 底部集成极简闭麦快捷按钮、设置入口与多媒体控制入口。
+   * 直接平铺展示全部在线物理输出设备与下挂应用单行 Logo+音量/电平条，
+   * 无需切设备下拉菜单；底部集成极简闭麦快捷按钮、设置入口与多媒体控制入口。
    */
   import { onMount, tick } from "svelte";
   import { api, BROWSER_MOCK } from "../lib/api";
@@ -18,9 +18,7 @@
   import { gatedInterval, onVisibilityChange, visible } from "../lib/ticker";
   import { shortDeviceName } from "../lib/utils/format";
   import Onboarding from "./Onboarding.svelte";
-  import SelectMenu, { type SelectOption } from "./SelectMenu.svelte";
   import AlertBanner from "./common/AlertBanner.svelte";
-  import { inferDeviceKind } from "./icons/deviceKind";
   import StatusBadgeIcon from "./icons/StatusBadgeIcon.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
   import PopoverBluetoothCard from "./popover/PopoverBluetoothCard.svelte";
@@ -39,7 +37,6 @@
   let sysAudio = $state<SystemAudioSupport | null>(null);
   let actionError = $state<string | null>(null);
   let busy = $state(false);
-  let switcherOpen = $state(false);
 
   let customAppCount = $state(0);
   let totalAppCount = $state(0);
@@ -100,15 +97,6 @@
       "",
   );
 
-  const outputOptions: SelectOption[] = $derived(
-    allOutputs.map((o) => ({
-      value: o.endpoint_id,
-      label: o.friendly_name,
-      iconKind: inferDeviceKind(o.friendly_name),
-      badge: o.endpoint_id === systemDefaultOutId ? "当前默认" : undefined,
-    })),
-  );
-
   const traySummary = $derived.by(() => {
     const defShort = systemDefaultOutName ? shortDeviceName(systemDefaultOutName) : "未检测到输出";
     if (defaultGroup?.muted) {
@@ -130,7 +118,7 @@
     }
     if (deviceGroups.length > 1) {
       return {
-        label: `${deviceGroups.length} 台活跃输出 · 默认 ${defShort}`,
+        label: `共 ${deviceGroups.length} 台输出 · 默认 ${defShort}`,
         tone: "active" as const,
         kind: "active" as const,
       };
@@ -155,7 +143,7 @@
         headerEl.offsetHeight + contentEl.offsetHeight + footerEl.offsetHeight + 44,
       );
     }
-    const target = Math.max(240, Math.min(560, needed));
+    const target = Math.max(240, Math.min(620, needed));
     if (Math.abs(target - lastSentHeight) < 1) return;
     lastSentHeight = target;
     void api.setPopoverHeight(target);
@@ -331,7 +319,6 @@
     actionError = null;
     try {
       await api.setDefaultOutput(endpointId);
-      switcherOpen = false;
       focusedOutId = endpointId;
       await refreshAll();
     } catch (e) {
@@ -500,40 +487,7 @@
           <StatusBadgeIcon status={traySummary.kind} size={11} class="shrink-0" />
           <span class="truncate">{traySummary.label}</span>
         </div>
-
-        {#if allOutputs.length > 1 && sysAudio?.available !== false}
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm h-[30px] shrink-0 gap-1 px-2"
-            aria-expanded={switcherOpen}
-            title="快速切换 Windows 默认播放设备"
-            data-testid="popover-switch-default-btn"
-            onclick={() => {
-              switcherOpen = !switcherOpen;
-              syncPopoverHeight();
-            }}
-          >
-            <UiIcon name="chevron-down" size={11} />
-            <span>切设备</span>
-          </button>
-        {/if}
       </div>
-
-      {#if switcherOpen && allOutputs.length > 1}
-        <div class="surface-well rounded-xl p-2" data-testid="popover-default-switcher">
-          <div class="mb-1.5 text-[length:var(--text-2xs)] font-medium" style:color="var(--text-tertiary)">
-            切换系统默认播放设备（其余空闲设备收纳于此）
-          </div>
-          <SelectMenu
-            options={outputOptions}
-            value={systemDefaultOutId}
-            disabled={busy}
-            placeholder="选择默认输出设备"
-            ariaLabel="切换系统默认播放设备"
-            onSelect={(id) => void handleSetDefaultOutput(id)}
-          />
-        </div>
-      {/if}
     </header>
 
     <!-- 活跃设备与应用分组主区：保持 [data-testid="main-panel"] > main 直接子节点结构 -->

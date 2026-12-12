@@ -1,12 +1,14 @@
 <script lang="ts">
   /**
-   * 托盘左键浮窗中的单个活跃输出设备分组卡片：
-   * 顶部展示设备主音量与静音控制，下方凹面槽展示该设备上活跃应用的独立音量与 60fps 实时电平条。
+   * 托盘左键浮窗中的单个输出设备分组卡片：
+   * 顶部展示设备图标、名称、设为默认与主音量滑块；
+   * 下方凹面槽采用极简紧凑单行（应用 Logo + 静音按钮 + 60fps 实时响度音量条 + 百分比），不显示冗长应用名。
    */
   import type { PopoverDeviceGroup } from "../../lib/api";
   import { shortDeviceName } from "../../lib/utils/format";
   import AppAvatarBadge from "../common/AppAvatarBadge.svelte";
   import VolumeMeterRow from "../common/VolumeMeterRow.svelte";
+  import MeterSlider from "../MeterSlider.svelte";
   import DeviceIcon from "../icons/DeviceIcon.svelte";
   import { inferDeviceKind } from "../icons/deviceKind";
   import UiIcon from "../icons/UiIcon.svelte";
@@ -113,13 +115,14 @@
     </div>
   </div>
 
-  <div class="mt-2">
+  <div class="mt-1.5">
     <VolumeMeterRow
       source={focused ? "output" : "none"}
       value={group.volume}
       muted={group.muted}
       disabled={busy}
       tone="output"
+      compact={true}
       ariaLabel={`${shortName} 主音量`}
       testId={group.is_default ? "popover-default-out-meter" : undefined}
       muteTitle={group.muted ? "取消设备静音" : "静音此设备"}
@@ -133,73 +136,73 @@
     />
   </div>
 
-  {#if !collapsed}
-    {#if group.apps.length > 0}
-      <div
-        class="surface-well mt-2 flex flex-col gap-1.5 rounded-xl p-2"
-        data-testid="popover-device-apps"
-      >
-        {#each group.apps as app (app.exe_name + ":" + app.hash)}
-          <div class="flex flex-col gap-1" data-testid="popover-app-row">
-            <div class="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                class="group flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
-                title="点击打开多媒体控制调整此应用的多设备输出"
-                onclick={onOpenAppsWorkspace}
+  {#if !collapsed && group.apps.length > 0}
+    <div
+      class="surface-well mt-2 flex flex-col gap-1.5 rounded-xl px-2 py-1.5"
+      data-testid="popover-device-apps"
+    >
+      {#each group.apps as app (app.exe_name + ":" + app.hash)}
+        {@const appTooltip = app.multi_out
+          ? `${app.display_name}（同时输出至 ${app.effective_targets.length} 台设备 · 点击打开多媒体控制）`
+          : app.route_mode === "single"
+            ? `${app.display_name}（定向输出 · 点击打开多媒体控制）`
+            : `${app.display_name}（点击打开多媒体控制）`}
+        <div class="flex items-center gap-1.5" data-testid="popover-app-row">
+          <button
+            type="button"
+            class="relative shrink-0 cursor-pointer rounded-md transition-transform active:scale-95"
+            title={appTooltip}
+            aria-label={appTooltip}
+            onclick={onOpenAppsWorkspace}
+          >
+            <AppAvatarBadge
+              displayName={app.display_name}
+              iconDataUrl={app.icon_data_url}
+              active={app.active}
+              size="xs"
+            />
+            {#if app.multi_out}
+              <span
+                class="tnum pointer-events-none absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-0.5 text-[9px] font-bold leading-none"
+                style:background="var(--color-accent-fill)"
+                style:color="var(--text-on-accent)"
               >
-                <AppAvatarBadge
-                  displayName={app.display_name}
-                  iconDataUrl={app.icon_data_url}
-                  active={app.active}
-                  size="xs"
-                />
-                <span
-                  class="truncate text-[length:var(--text-xs)] font-medium transition-colors group-hover:text-[var(--color-accent-text)]"
-                  style:color="var(--text-primary)"
-                >
-                  {app.display_name}
-                </span>
-              </button>
+                {app.effective_targets.length}
+              </span>
+            {/if}
+          </button>
 
-              <div class="flex shrink-0 items-center gap-1">
-                {#if app.multi_out}
-                  <span
-                    class="chip chip-accent"
-                    title={`正在同时输出至 ${app.effective_targets.length} 台设备`}
-                  >
-                    {app.effective_targets.length} 路
-                  </span>
-                {:else if app.route_mode === "single"}
-                  <span class="chip chip-neutral">定向</span>
-                {/if}
-              </div>
-            </div>
+          <button
+            type="button"
+            class="btn btn-secondary btn-icon h-[22px] w-[22px] shrink-0"
+            class:mute-active={app.session_muted}
+            title={app.session_muted ? `取消静音 ${app.display_name}` : `静音 ${app.display_name}`}
+            aria-label={app.session_muted ? `取消静音 ${app.display_name}` : `静音 ${app.display_name}`}
+            onclick={() => onToggleAppMute(app.hash, !app.session_muted)}
+          >
+            <UiIcon name={app.session_muted ? "volume-off" : "volume-on"} size={11} />
+          </button>
 
-            <VolumeMeterRow
+          <div class="min-w-0 flex-1">
+            <MeterSlider
               source={{ session: app.hash }}
               value={app.session_volume}
               muted={app.session_muted}
               tone="output"
               compact={true}
-              small={true}
-              labelSecondary={true}
               ariaLabel={`${app.display_name} 应用音量`}
-              muteTitle={app.session_muted ? `取消静音 ${app.display_name}` : `静音 ${app.display_name}`}
-              muteAriaLabel={app.session_muted ? `取消静音 ${app.display_name}` : `静音 ${app.display_name}`}
-              onToggleMute={() => onToggleAppMute(app.hash, !app.session_muted)}
               onInput={(v) => onAppVolumeInput(app.hash, v)}
             />
           </div>
-        {/each}
-      </div>
-    {:else if group.is_default}
-      <div
-        class="surface-well mt-2 rounded-xl px-2.5 py-2 text-center text-[length:var(--text-2xs)]"
-        style:color="var(--text-tertiary)"
-      >
-        当前暂无活跃音频应用
-      </div>
-    {/if}
+
+          <span
+            class="tnum w-8 shrink-0 text-right text-[length:var(--text-2xs)] font-medium"
+            style:color={app.session_muted ? "var(--color-danger-text)" : "var(--text-secondary)"}
+          >
+            {app.session_muted ? "静音" : `${Math.round(app.session_volume * 100)}%`}
+          </span>
+        </div>
+      {/each}
+    </div>
   {/if}
 </section>
