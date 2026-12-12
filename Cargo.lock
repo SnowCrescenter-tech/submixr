@@ -287,7 +287,7 @@ checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
 
 [[package]]
 name = "submixr-audio"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rtrb",
  "rubato",
@@ -301,14 +301,14 @@ dependencies = [
 
 [[package]]
 name = "submixr-dsp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "nnnoiseless",
 ]
 
 [[package]]
 name = "submixr-virt"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "syn"
