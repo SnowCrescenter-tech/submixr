@@ -26,7 +26,7 @@ fn mixes_multiple_cables_with_independent_gains_without_overflow() {
     ];
     let mut delays = HashMap::new();
     let mut out = Vec::new();
-    let samples = mix_cable_feeds_f32(&cable_pcm, &feeds, &mut delays, "{b}", &mut out);
+    let samples = mix_cable_feeds_f32(&cable_pcm, &feeds, &mut delays, &mut out);
     assert_eq!(samples, 4);
     assert_eq!(out.len(), 4);
 
@@ -50,11 +50,11 @@ fn delay_line_pads_initial_zeros_then_outputs_original_signal() {
     let mut delays = HashMap::new();
     let mut out = Vec::new();
 
-    mix_cable_feeds_f32(&cable_pcm, &feeds, &mut delays, "{b}", &mut out);
+    mix_cable_feeds_f32(&cable_pcm, &feeds, &mut delays, &mut out);
     assert!(out.iter().all(|&v| v == 0.0));
 
     cable_pcm.insert(0, vec![0.0f32; 480]);
-    mix_cable_feeds_f32(&cable_pcm, &feeds, &mut delays, "{b}", &mut out);
+    mix_cable_feeds_f32(&cable_pcm, &feeds, &mut delays, &mut out);
     assert_eq!(out, input);
 }
 

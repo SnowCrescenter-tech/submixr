@@ -7,6 +7,7 @@
 #include <cwchar>
 
 #include "battery_history.h"
+#include "drivers/ble_adverts.h"
 #include "drivers/drivers.h"
 #include "report.h"
 #include "hid.h"
@@ -169,6 +170,8 @@ std::vector<DeviceStatus> PollAllDevices() {
     PollArmorX(ctx);  // claims 045E:0B12 so the Xbox fallback skips the dongle's fake "Full" (PR #145)
     PollXInput(ctx);
     PollUnsupported(ctx);  // menu only: "No battery info"
+    // 采样窗口结束后立即停用共享 BLE 广播监听，避免常驻后台持续回调与 2.4GHz 射频干扰
+    StopBleWatcher();
     return DedupeByKey(std::move(ctx.out));
 }
 
@@ -188,5 +191,6 @@ std::wstring DumpHidCollections() {
 }
 
 void ShutdownDevices() {
+    StopBleWatcher();
     ShutdownAirPods();
 }

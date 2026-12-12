@@ -325,8 +325,10 @@ impl AudioEngine {
             .map_err(|e| format!("启动麦克风线程失败：{e}"))?;
 
         let endpoint_label = mic.device.friendly_name.clone();
+        let capture_wake = lock_unpoison(&device).capture_wake_handle();
         *lock_unpoison(&self.mic) = Some(MicRuntime {
             stop,
+            capture_wake,
             handle: Some(handle),
             stats,
             endpoint_id: mic.device.endpoint_id,
@@ -353,6 +355,7 @@ impl AudioEngine {
         let rt = lock_unpoison(&self.mic).take();
         if let Some(mut rt) = rt {
             rt.stop.store(true, Ordering::Release);
+            rt.capture_wake.1.notify_all();
             if let Some(h) = rt.handle.take() {
                 let _ = h.join();
             }

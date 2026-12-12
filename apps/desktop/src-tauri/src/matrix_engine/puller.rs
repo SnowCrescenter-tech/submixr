@@ -33,6 +33,8 @@ struct PullerBranch {
     producer: Producer<f32>,
     stats: Arc<OutStats>,
     resampler: BranchResampler,
+    /// 按 `cable_idx` 索引的本分支专属延迟线（消除热路径 `(usize, String)` 分配与全表 retain）。
+    delays: HashMap<usize, FeedDelayLine>,
 }
 
 fn push_branch_samples(branch: &mut PullerBranch, samples: &[f32], max_samples: usize) {
@@ -73,6 +75,16 @@ fn apply_puller_cmd(
             }
             *plan = next_plan;
             *max_samples = next_max.max(STEREO_CH);
+            // 仅在路由拓扑更新时同步清理不再使用的延迟线，不在 2ms 音频热路径反复 retain
+            for (ep_id, branch) in branches.iter_mut() {
+                if let Some(feeds) = plan.get(ep_id) {
+                    branch
+                        .delays
+                        .retain(|c_idx, _| feeds.iter().any(|f| f.cable_idx == *c_idx));
+                } else {
+                    branch.delays.clear();
+                }
+            }
             true
         }
         PullerCmd::AddBranch {
@@ -86,6 +98,7 @@ fn apply_puller_cmd(
                     producer,
                     stats,
                     resampler: BranchResampler::new(),
+                    delays: HashMap::new(),
                 },
             );
             true
@@ -114,7 +127,6 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
     let mut branches: HashMap<String, PullerBranch> = HashMap::new();
 
     let mut read_scratch = vec![0u8; MAX_PULL_BYTES];
-    let mut delays: HashMap<(usize, String), FeedDelayLine> = HashMap::new();
     let mut accum_buf: Vec<f32> = Vec::with_capacity(MAX_PULL_BYTES / 2);
     let mut resampled_buf: Vec<f32> = Vec::with_capacity(MAX_PULL_BYTES / 2 + 64);
     let mut active_cables: Vec<usize> = Vec::with_capacity(8);
@@ -133,7 +145,9 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
         if !active {
             timer_guard = None;
             idle_streak = 0;
-            delays.clear();
+            for branch in branches.values_mut() {
+                branch.delays.clear();
+            }
             match rx.recv() {
                 Ok(cmd) => {
                     if !apply_puller_cmd(
@@ -149,10 +163,6 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
                 Err(_) => return,
             }
             continue;
-        }
-
-        if timer_guard.is_none() {
-            timer_guard = Some(TimerResolutionGuard::acquire());
         }
 
         let Some(reg) = registry.as_ref() else {
@@ -180,11 +190,13 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
         if want_chunk == 0 {
             idle_streak = idle_streak.saturating_add(1);
             if idle_streak >= 10 {
+                // 静默期立即释放全局 1ms 系统时钟精度，恢复系统节能 C-states，避免影响待机功耗与游戏调度
+                timer_guard = None;
                 let wait_timeout = if active_cables.len() <= 1 {
-                    Duration::from_millis(20)
+                    Duration::from_millis(60)
                 } else {
-                    // 多条活跃线缆并存时缩短等待，防止非首条线缆的数据唤醒被拖慢
-                    Duration::from_millis(4)
+                    // 多条活跃线缆静默期收敛至 25ms（40Hz），而非 4ms（250Hz）空转，同时在任何数据到达时立刻唤醒
+                    Duration::from_millis(25)
                 };
                 if let Some(wake_dev) = active_cables.first().and_then(|&idx| reg.device(idx)) {
                     let (wake, waiters) = lock_unpoison(&wake_dev).playback_wake_handle();
@@ -203,6 +215,10 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
             continue;
         }
         idle_streak = 0;
+        // 仅在真正有音频 PCM 数据流经时按需申请 1ms 高精度定时器
+        if timer_guard.is_none() {
+            timer_guard = Some(TimerResolutionGuard::acquire());
+        }
 
         for buf in cable_pcm.values_mut() {
             buf.clear();
@@ -233,17 +249,11 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
             continue;
         }
 
-        delays.retain(|(c_idx, ep_id), _| {
-            plan.get(ep_id)
-                .map(|feeds| feeds.iter().any(|f| f.cable_idx == *c_idx))
-                .unwrap_or(false)
-        });
-
         for (ep_id, branch) in branches.iter_mut() {
             let Some(feeds) = plan.get(ep_id) else {
                 continue;
             };
-            let n = mix_cable_feeds_f32(&cable_pcm, feeds, &mut delays, ep_id, &mut accum_buf);
+            let n = mix_cable_feeds_f32(&cable_pcm, feeds, &mut branch.delays, &mut accum_buf);
             if n == 0 || accum_buf.is_empty() {
                 continue;
             }

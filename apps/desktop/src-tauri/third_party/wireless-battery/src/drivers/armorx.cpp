@@ -71,7 +71,8 @@ void ArmorXOnAdvert(UINT64 addr) {
 
 void PollArmorX(PollContext& ctx) {
     if (!DonglePresent()) return;  // no Bluetooth scan for everyone else
-    BleWantActiveScan();
+    // 严禁因普通 Xbox Series 手柄共享 VID_045E&PID_0B12 而永久触发 2.4GHz BLE 主动扫描（Active Scan），
+    // 仅在被动短窗口扫描期间监听，避免干扰无线鼠标与蓝牙耳机
     EnsureBleWatcher();
     if (!g_address) return;
     // The dongle's "Full" is never real. 0B12 is also a real Xbox Series pad, so it is only hidden once

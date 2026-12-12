@@ -60,6 +60,7 @@ impl DspParams {
 /// 麦克风链路运行期句柄。
 pub(super) struct MicRuntime {
     pub(super) stop: Arc<AtomicBool>,
+    pub(super) capture_wake: Arc<(std::sync::Mutex<()>, std::sync::Condvar)>,
     pub(super) handle: Option<std::thread::JoinHandle<()>>,
     pub(super) stats: Arc<MicChainStats>,
     pub(super) endpoint_id: String,

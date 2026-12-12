@@ -179,16 +179,25 @@ impl WirelessBatteryManager {
         }
     }
 
-    /// 进程退出时幂等释放底层无线驱动会话。
-    pub fn shutdown(&self) {
-        if self.shutting_down.swap(true, Ordering::SeqCst) {
-            return;
-        }
+    /// 关闭实验开关时即时释放底层无线驱动会话并清空缓存（支持重新开启后再次按需采样）。
+    pub fn release_native_resources(&self) {
         let _guard = lock_unpoison(&self.poll_lock);
         // SAFETY: 由 C ABI 桥接层内部做完整异常捕获与资源释放。
         unsafe {
             submixr_shutdown_wireless_batteries();
         }
+        let mut g = lock_unpoison(&self.cache);
+        g.items.clear();
+        g.last_polled = None;
+        g.updated_at_epoch_ms = 0;
+    }
+
+    /// 进程退出时幂等释放底层无线驱动会话。
+    pub fn shutdown(&self) {
+        if self.shutting_down.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.release_native_resources();
     }
 }
 
