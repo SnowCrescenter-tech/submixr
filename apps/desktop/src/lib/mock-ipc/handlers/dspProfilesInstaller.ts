@@ -170,11 +170,11 @@ export function handleDspProfilesAndInstallerMock(
     case "installer_get_context": {
       const ctx: InstallerContext = {
         mode: mockStore.mockInstallerMode,
-        version: "0.2.0",
+        version: "0.3.2",
         default_install_dir: "C:\\Program Files\\Submixr",
         existing_install_dir:
           mockStore.mockInstallerMode === "uninstall" ? "C:\\Program Files\\Submixr" : null,
-        existing_version: mockStore.mockInstallerMode === "uninstall" ? "0.2.0" : null,
+        existing_version: mockStore.mockInstallerMode === "uninstall" ? "0.3.2" : null,
         driver_payload_available: true,
         driver_installed: mockStore.mockInstallerDriverInstalled,
         is_admin: true,
