@@ -49,6 +49,15 @@ static LAST_LOGGED_SIG: Mutex<Option<(String, bool, Option<u32>, Option<String>)
 /// 驱动健康自检短时缓存 TTL（避免高频 UI 刷新重复加载 VC++ DLL / 扫描 DriverStore / 刷屏日志）。
 const HEALTH_CACHE_TTL: Duration = Duration::from_secs(45);
 
+/// 将注册表安装标记转换为人类可读的中文描述（避免向 UI 泄漏 Rust Debug 格式）。
+fn format_installer_flag(flag: Option<bool>) -> &'static str {
+    match flag {
+        Some(true) => "已记录",
+        Some(false) => "未安装",
+        None => "未记录",
+    }
+}
+
 /// 驱动层分项健康分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriverHealthState {
@@ -445,7 +454,8 @@ fn probe_driver_health_inner(force_log: bool) -> DriverHealthDto {
                 (
                     "虚拟音频组件未完成安装".to_string(),
                     format!(
-                        "driver_files_present=true, service_registered=false, filter_service_registered={filter_service_registered}, installer_flag={installer_flag:?}（仅驱动包暂存在 DriverStore，尚未注册内核服务并创建虚拟设备节点{vc_hint}）"
+                        "driver_files_present=true, service_registered=false, filter_service_registered={filter_service_registered}, 安装标记={}（仅驱动包暂存在 DriverStore，尚未注册内核服务并创建虚拟设备节点{vc_hint}）",
+                        format_installer_flag(installer_flag)
                     ),
                     repair_payload_exists,
                 )
@@ -462,12 +472,16 @@ fn probe_driver_health_inner(force_log: bool) -> DriverHealthDto {
         DriverHealthState::UdeNodeMissing => (
             "虚拟音频组件需要修复".to_string(),
             format!(
-                "service_registered={service_registered}, filter_service_registered={filter_service_registered}, driver_files_present={driver_files_present}, installer_flag={installer_flag:?}，但未枚举到在线 VHCI 接口{vc_hint}"
+                "service_registered={service_registered}, filter_service_registered={filter_service_registered}, driver_files_present={driver_files_present}, 安装标记={}，但未枚举到在线 VHCI 接口{vc_hint}",
+                format_installer_flag(installer_flag)
             ),
             repair_payload_exists,
         ),
         DriverHealthState::VhciAccessDenied => {
             let is_perm_denied = vhci_open_error_code == Some(5);
+            let err_code_text = vhci_open_error_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "未知".to_string());
             (
                 if is_perm_denied {
                     "系统策略拦截了虚拟音频访问".to_string()
@@ -475,9 +489,9 @@ fn probe_driver_health_inner(force_log: bool) -> DriverHealthDto {
                     "虚拟音频接口暂时无法连接".to_string()
                 },
                 format!(
-                    "接口 {} 打开失败（Win32 错误码 {:?}{}）",
+                    "接口 {} 打开失败（Win32 错误码 {}{}）",
                     vhci_interface_path.as_deref().unwrap_or("<unknown>"),
-                    vhci_open_error_code,
+                    err_code_text,
                     if is_perm_denied { "，拒绝访问" } else { "" }
                 ),
                 !is_perm_denied && repair_payload_exists,

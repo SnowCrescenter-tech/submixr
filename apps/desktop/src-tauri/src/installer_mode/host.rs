@@ -65,6 +65,23 @@ fn installer_get_context(state: tauri::State<'_, Arc<WizardState>>) -> Installer
     }
 }
 
+/// 查找 `UsbBootGuard.ps1` 脚本路径（依次检查暂存目录、暂存驱动目录与目标安装目录）。
+fn locate_usb_boot_guard_script(stage_dir: Option<&PathBuf>, install_dir: &PathBuf) -> Option<PathBuf> {
+    stage_dir
+        .and_then(|s| {
+            let root = s.join("UsbBootGuard.ps1");
+            if root.is_file() {
+                return Some(root);
+            }
+            let drv = s.join("driver").join("UsbBootGuard.ps1");
+            drv.is_file().then_some(drv)
+        })
+        .or_else(|| {
+            let fallback = install_dir.join("UsbBootGuard.ps1");
+            fallback.is_file().then_some(fallback)
+        })
+}
+
 #[tauri::command]
 async fn installer_check_usb_boot(
     state: tauri::State<'_, Arc<WizardState>>,
@@ -77,22 +94,15 @@ async fn installer_check_usb_boot(
             details: Vec::new(),
         });
     }
-    let guard_script = state
-        .stage_dir
-        .as_ref()
-        .map(|s| s.join("UsbBootGuard.ps1"))
-        .filter(|p| p.exists())
-        .or_else(|| {
-            let fallback = state.install_dir.join("UsbBootGuard.ps1");
-            fallback.exists().then_some(fallback)
-        });
+    let guard_script = locate_usb_boot_guard_script(state.stage_dir.as_ref(), &state.install_dir);
 
     let Some(script_path) = guard_script else {
+        // fail-closed：缺少安全校验脚本时不得放行驱动安装，回退为仅允许安装基础版
         return Ok(UsbBootCheckDto {
-            status: "ok".into(),
-            exit_code: 0,
-            summary: "未附带 USB 启动检测脚本，跳过预检。".into(),
-            details: Vec::new(),
+            status: "unknown".into(),
+            exit_code: 2,
+            summary: "安装包缺少系统盘安全检测脚本（UsbBootGuard.ps1），出于安全原则已禁用虚拟音频驱动，仅支持安装基础版。".into(),
+            details: vec!["系统盘检测：缺少 UsbBootGuard.ps1（仅支持安装基础版）".to_string()],
         });
     };
 
@@ -150,7 +160,7 @@ async fn installer_create_restore_point() -> RestorePointResultDto {
 }
 
 #[tauri::command]
-fn installer_start_install(
+async fn installer_start_install(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<WizardState>>,
     request: InstallRequestDto,
@@ -163,6 +173,36 @@ fn installer_start_install(
         state.busy.store(false, Ordering::SeqCst);
         return Err("缺少安装包释放源目录，无法继续安装".into());
     };
+
+    // 防线 3：只要请求安装虚拟音频驱动，后端必须强制同步通过 UsbBootGuard 校验（fail-closed）
+    if request.install_driver {
+        let guard_script = locate_usb_boot_guard_script(Some(&stage_dir), &state.install_dir);
+        let Some(script_path) = guard_script else {
+            state.busy.store(false, Ordering::SeqCst);
+            return Err(
+                "安装包缺少 USB 启动安全检查脚本（UsbBootGuard.ps1），已拒绝安装虚拟音频驱动；可关闭「安装虚拟音频支持」后仅安装基础版。"
+                    .into(),
+            );
+        };
+        let check = tauri::async_runtime::spawn_blocking(move || {
+            run_usb_boot_guard_script(&script_path)
+        })
+        .await
+        .map_err(|e| {
+            state.busy.store(false, Ordering::SeqCst);
+            format!("执行系统盘安全校验失败：{e}")
+        })?;
+        if check.status != "ok" {
+            state.busy.store(false, Ordering::SeqCst);
+            let msg = if check.status == "usb_boot" {
+                "检测到当前 Windows 从 USB 介质启动，出于防变砖安全原则禁止安装虚拟音频驱动；请关闭「安装虚拟音频支持」后安装基础版。"
+            } else {
+                "无法确认当前系统盘类型，出于安全原则已拒绝安装虚拟音频驱动；请关闭「安装虚拟音频支持」后安装基础版。"
+            };
+            return Err(msg.into());
+        }
+    }
+
     *state.final_install_dir.lock().unwrap() = target_dir.clone();
     state
         .progress

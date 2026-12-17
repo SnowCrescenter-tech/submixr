@@ -25,6 +25,7 @@
 #   3 = 驱动已导入但系统缺少新版 Visual C++ 运行库（usbip.exe 无法加载）
 #   4 = 驱动包已导入但 UDE 设备节点创建或端到端自检未通过
 #   5 = 驱动包与设备节点已部署，但系统要求重启后生效（3010）
+#   6 = USB 启动盘安全预检未通过（检测到 USB 启动或无法确认系统盘/缺少校验脚本）
 
 param(
     [switch]$Uninstall,
@@ -844,6 +845,54 @@ try {
     # ═══════════════════════════════════════════════════════════════
     #  安装 / 修复分支
     # ═══════════════════════════════════════════════════════════════
+    # 防线 1（usbip-win2 Issue #201）：安装驱动前强制执行 UsbBootGuard.ps1，
+    # 仅阻断安装/修复分支，绝不阻断上方 -Uninstall 与 -VerifyOnly 分支（fail-closed）。
+    Write-Step2 '执行 USB 启动盘安全预检（防变砖保护）'
+    $guardCandidates = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        $guardCandidates.Add((Join-Path $PSScriptRoot 'UsbBootGuard.ps1'))
+        $scriptParent = Split-Path -Parent $PSScriptRoot
+        if (-not [string]::IsNullOrWhiteSpace($scriptParent)) {
+            $guardCandidates.Add((Join-Path $scriptParent 'UsbBootGuard.ps1'))
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($DriverDir)) {
+        $guardCandidates.Add((Join-Path $DriverDir 'UsbBootGuard.ps1'))
+        $drvParent = Split-Path -Parent $DriverDir
+        if (-not [string]::IsNullOrWhiteSpace($drvParent)) {
+            $guardCandidates.Add((Join-Path $drvParent 'UsbBootGuard.ps1'))
+        }
+    }
+    $guardScript = $null
+    foreach ($cand in $guardCandidates) {
+        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath $cand -PathType Leaf)) {
+            $guardScript = $cand
+            break
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($guardScript)) {
+        Write-Bad2 '未找到安全检查脚本 UsbBootGuard.ps1，出于防变砖安全原则拒绝安装虚拟音频驱动'
+        Exit-WithCode 6
+    }
+
+    $ps64 = if (-not [Environment]::Is64BitProcess) {
+        Join-Path $env:SystemRoot 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
+    } else {
+        Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    }
+    if (-not (Test-Path -LiteralPath $ps64)) { $ps64 = 'powershell.exe' }
+
+    $guardRes = Invoke-NativeQuiet -FilePath $ps64 -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $guardScript)
+    if ($guardRes.ExitCode -eq 0) {
+        Write-Ok2 'USB 启动盘安全预检通过（系统运行于本地内置磁盘）'
+    } elseif ($guardRes.ExitCode -eq 1) {
+        Write-Bad2 '检测到当前系统从 USB 介质启动：安装虚拟音频驱动可能导致系统无法开机，已阻止安装'
+        Exit-WithCode 6
+    } else {
+        Write-Bad2 "无法确认当前系统盘类型（UsbBootGuard 退出码=$($guardRes.ExitCode)），出于防变砖原则已拒绝安装虚拟音频驱动"
+        Exit-WithCode 6
+    }
+
     Write-Step2 '检查系统 Visual C++ (x64) 运行库状态'
     $vcCheck = Test-VcRuntimeAvailable
     if ($vcCheck.Ok) {
