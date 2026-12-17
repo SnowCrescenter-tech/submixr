@@ -1059,8 +1059,8 @@ JS_AUDIT_SCRIPT = """
     }
   }
 
-  if (sc.id.endsWith('-onboarding') && !document.querySelector('[data-testid="onboarding-icon-variants"]')) {
-    errors.push('引导页未展示 3 款主图标预览');
+  if (sc.id.endsWith('-onboarding') && !document.querySelector('[data-testid="onboarding-routing-diagram"]')) {
+    errors.push('引导页未展示应用分流示意图');
   }
   if (sc.id.includes('-apps-list') && !document.querySelector('[data-testid="apps-list-view"]')) {
     errors.push('未渲染列表胶囊视图 apps-list-view');
