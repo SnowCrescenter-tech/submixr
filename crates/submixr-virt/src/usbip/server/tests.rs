@@ -8,7 +8,7 @@ use crate::uac1::Device;
 
 use super::super::protocol::{self, BasicHeader, SubmitRequest, CMD_SUBMIT, DIRECTION_IN, DIRECTION_OUT, SPEED_FULL};
 use super::handshake::device_info_from;
-use super::urb_session::{effective_direction, endpoint_number, IsoScheduler};
+use super::urb_session::{endpoint_number, IsoScheduler};
 use super::timer::InflightGate;
 use super::*;
 
@@ -58,12 +58,12 @@ fn endpoint_normalization() {
         out: Vec::new(),
         packets: Vec::new(),
     };
-    assert_eq!(effective_direction(&submit), DIRECTION_IN);
+    assert_eq!(submit.header.effective_direction(), DIRECTION_IN);
     submit.header.direction = DIRECTION_OUT;
     submit.header.ep = 0x82;
-    assert_eq!(effective_direction(&submit), DIRECTION_IN);
+    assert_eq!(submit.header.effective_direction(), DIRECTION_IN);
     submit.header.ep = 0x01;
-    assert_eq!(effective_direction(&submit), DIRECTION_OUT);
+    assert_eq!(submit.header.effective_direction(), DIRECTION_OUT);
 }
 
 #[test]
@@ -185,7 +185,14 @@ fn urb_loop_stays_alive_across_idle_timeouts() {
     let shutdown_t = Arc::clone(&shutdown);
 
     let handle = std::thread::spawn(move || {
-        urb_loop(reader, writer, device, shutdown_t, false)
+        urb_loop(
+            reader,
+            writer,
+            device,
+            shutdown_t,
+            DEFAULT_MAX_ISO_INFLIGHT,
+            false,
+        )
     });
 
     // 空闲超过 4 倍读超时窗口，连接必须保持存活并能正常响应后续命令

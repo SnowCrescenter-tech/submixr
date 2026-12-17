@@ -321,6 +321,47 @@ fn unlink_reply() {
 }
 
 #[test]
+fn submit_with_in_endpoint_bit_preserves_next_header() {
+    // 兼容只在端点地址标记 IN 的主机，读取时不能把描述符或后续命令当作 OUT 数据。
+    let request = iso_request(42, 0x82, DIRECTION_OUT, 2, 192);
+    let mut raw = request.body.encode().to_vec();
+    for packet in &request.packets {
+        raw.extend_from_slice(&packet.encode());
+    }
+    let next = BasicHeader {
+        command: CMD_UNLINK,
+        sequence: 43,
+        ..Default::default()
+    };
+    raw.extend_from_slice(&next.encode());
+    let mut cursor = raw.as_slice();
+    let parsed = read_submit(&mut cursor, request.header).expect("读取录音请求");
+    assert!(parsed.out.is_empty());
+    assert_eq!(parsed.packets, request.packets);
+    assert_eq!(read_basic_header(&mut cursor).expect("读取后续命令"), next);
+}
+
+#[test]
+fn iso_packets_decode_multiple_batches_and_reject_truncation() {
+    let request = iso_request(7, 0x82, DIRECTION_IN, 65, 192);
+    let mut raw = Vec::new();
+    for packet in &request.packets {
+        raw.extend_from_slice(&packet.encode());
+    }
+    let mut cursor = raw.as_slice();
+    assert_eq!(
+        read_iso_packets(&mut cursor, 65).expect("解析多批描述符"),
+        request.packets
+    );
+    assert!(cursor.is_empty());
+    raw.pop();
+    assert!(matches!(
+        read_iso_packets(&mut raw.as_slice(), 65),
+        Err(UsbIpError::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof
+    ));
+}
+
+#[test]
 fn submit_read_path_limits() {
     let header = BasicHeader {
         command: CMD_SUBMIT,
