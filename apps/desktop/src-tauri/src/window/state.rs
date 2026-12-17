@@ -83,6 +83,8 @@ impl WindowManager {
 
     /// 通知可见性等待者（托盘浮窗或工作主窗口弹出时触发）。
     pub fn notify_visibility(&self) {
+        // 等待者检查可见性与进入休眠之间不能丢失唯一一次显示通知。
+        let _guard = lock_unpoison(&self.vis_wake.0);
         self.vis_wake.1.notify_all();
     }
 

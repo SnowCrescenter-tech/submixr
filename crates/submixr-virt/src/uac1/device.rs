@@ -67,6 +67,8 @@ pub struct Device {
     pub(super) playback_wake: Arc<(Mutex<()>, Condvar)>,
     /// 当前正在等待播放数据通知的消费者数量（无等待者时跳过锁通知，热路径零锁）。
     pub(super) playback_waiters: Arc<AtomicUsize>,
+    /// 单消费者混音线程的单次通知，多个设备可共享同一唤醒目标。
+    playback_reader: Option<std::task::Waker>,
 }
 
 impl Device {
@@ -99,6 +101,7 @@ impl Device {
             capture_wake: Arc::new((Mutex::new(()), Condvar::new())),
             playback_wake: Arc::new((Mutex::new(()), Condvar::new())),
             playback_waiters: Arc::new(AtomicUsize::new(0)),
+            playback_reader: None,
         })
     }
 
@@ -167,6 +170,17 @@ impl Device {
         self.configuration == 1 && self.alt_setting[INTERFACE_STREAMING_CAPTURE as usize] == 1
     }
 
+    /// 已有完整采样帧时返回 true，否则登记下一次写入通知。
+    /// 在同一次设备借用中检查和登记，避免首包落在两步之间。
+    pub fn poll_playback_ready(&mut self, waker: &std::task::Waker) -> bool {
+        let sample_frame = CHANNELS as usize * (BIT_RESOLUTION as usize / 8);
+        if self.playback_buffered() >= sample_frame {
+            return true;
+        }
+        self.playback_reader = Some(waker.clone());
+        false
+    }
+
     /// 写入播放数据（主机 -> 设备方向）。
     ///
     /// 未激活时接受并丢弃输入（返回 `data.len()`），避免 Windows 抢跑首包触发重置；
@@ -176,6 +190,11 @@ impl Device {
             return data.len();
         }
         let written = self.playback_ring.write(data);
+        if written > 0 {
+            if let Some(reader) = self.playback_reader.take() {
+                reader.wake();
+            }
+        }
         if written > 0 && self.playback_waiters.load(Ordering::Relaxed) > 0 {
             self.playback_wake.1.notify_all();
         }

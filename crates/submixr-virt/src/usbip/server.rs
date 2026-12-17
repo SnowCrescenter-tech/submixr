@@ -137,6 +137,7 @@ impl Server {
                         lock(&registry).insert(connection_id, clone);
                     }
                     let devices = self.config.devices.clone();
+                    let max_iso_inflight = self.config.max_iso_inflight;
                     let connection_shutdown = shutdown.clone();
                     let verbose = self.config.verbose;
                     let registry_thread = registry.clone();
@@ -149,6 +150,7 @@ impl Server {
                             &occupancy_thread,
                             connection_id,
                             &connection_shutdown,
+                            max_iso_inflight,
                             verbose,
                         ) {
                             if verbose {

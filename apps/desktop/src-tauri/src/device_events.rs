@@ -109,7 +109,7 @@ impl DeviceEvent {
 /// 用 `AtomicU64` 计数单调递增，引擎记录自己上次处理到哪个号：
 /// 号变了 = 有新事件。这样：
 ///
-/// * 回调侧零分配、零加锁（只做 `fetch_add`）
+/// * 回调侧递增序号，非阻塞投递合并通知
 /// * 多个事件在引擎没来得及处理时**合并**成一次（正是想要的：
 ///   插一排设备不该触发八轮重建）
 /// * 不会丢"还有事件没处理"这个事实
@@ -126,16 +126,13 @@ pub struct DeviceEventSignal {
     default_render_changed: AtomicU64,
     /// 最近一次记录的默认播放端点 ID（用于去重冗余回调，避免未真正切换设备时误拆蓝牙流）。
     last_default_render_id: Mutex<String>,
-    /// 供路由监视器等消费者零轮询阻塞等待设备事件变更。
-    wake: (Mutex<()>, Condvar),
-    /// 可选的外部汇总唤醒器（用于把设备事件与会话变更合并到同一路由监视器）。
-    extra_wake: Mutex<Option<Arc<(Mutex<()>, Condvar)>>>,
+    extra_wake: crate::runtime_util::RouteWake,
 }
 
 impl DeviceEventSignal {
     /// 绑定外部共享唤醒器（例如 `submixr-route-watcher` 的多源等待器）。
-    pub fn bind_extra_wake(&self, w: Arc<(Mutex<()>, Condvar)>) {
-        *self.extra_wake.lock().unwrap_or_else(|p| p.into_inner()) = Some(w);
+    pub fn bind_extra_wake(&self, tx: std::sync::mpsc::SyncSender<()>) {
+        self.extra_wake.bind(tx);
     }
 
     /// 投递一个事件（**在 COM 回调里调用，必须极轻**）。
@@ -148,12 +145,7 @@ impl DeviceEventSignal {
             DeviceEvent::DefaultChanged => &self.default_changed,
         };
         ctr.fetch_add(1, Ordering::Relaxed);
-        self.wake.1.notify_all();
-        if let Ok(g) = self.extra_wake.try_lock() {
-            if let Some(w) = g.as_ref() {
-                w.1.notify_all();
-            }
-        }
+        self.extra_wake.notify();
     }
 
     /// 当前事件序号（引擎用来判断"上次之后有没有新事件"）。

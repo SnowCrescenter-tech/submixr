@@ -23,7 +23,7 @@ pub struct MatrixEngine {
     stop: Arc<AtomicBool>,
     outputs_active: Arc<AtomicBool>,
     wake: Arc<(Mutex<()>, Condvar)>,
-    failure_wake: Mutex<Option<Arc<(Mutex<()>, Condvar)>>>,
+    failure_wake: Arc<crate::runtime_util::RouteWake>,
     puller_tx: Mutex<Option<mpsc::Sender<PullerCmd>>>,
     puller: Mutex<Option<JoinHandle<()>>>,
     monitor: Mutex<Option<JoinHandle<()>>>,
@@ -49,7 +49,7 @@ impl MatrixEngine {
             stop: Arc::new(AtomicBool::new(false)),
             outputs_active: Arc::new(AtomicBool::new(false)),
             wake: Arc::new((Mutex::new(()), Condvar::new())),
-            failure_wake: Mutex::new(None),
+            failure_wake: Arc::default(),
             puller_tx: Mutex::new(None),
             puller: Mutex::new(None),
             monitor: Mutex::new(None),
@@ -57,8 +57,8 @@ impl MatrixEngine {
     }
 
     /// 绑定物理输出分支失败时的外部唤醒器（供事件驱动监视器进入 5s 兜底自愈周期）。
-    pub fn bind_failure_wake(&self, w: Arc<(Mutex<()>, Condvar)>) {
-        *lock_unpoison(&self.failure_wake) = Some(w);
+    pub fn bind_failure_wake(&self, tx: mpsc::SyncSender<()>) {
+        self.failure_wake.bind(tx);
     }
 
     /// 绑定虚拟设备注册表并启动后台 Puller 与 PI 监控线程（幂等）。
@@ -77,7 +77,7 @@ impl MatrixEngine {
                 max_samples,
             });
         }
-        self.wake.1.notify_all();
+        self.notify_monitor();
     }
 
     /// 运行期更新目标缓冲延迟（同步重建现存物理分支 `rtrb` 队列与 Puller 容量上限）。
@@ -234,7 +234,6 @@ impl MatrixEngine {
         let Some(cmd_tx) = tx_opt else {
             return;
         };
-        let failure_wake_opt = lock_unpoison(&self.failure_wake).clone();
         let mut started = Vec::with_capacity(to_start.len());
         for (ep_id, label, native_fmt, feed_count) in to_start {
             match PhysOutRuntime::start(
@@ -244,7 +243,7 @@ impl MatrixEngine {
                 buffer_ms,
                 feed_count,
                 cmd_tx.clone(),
-                failure_wake_opt.clone(),
+                Arc::clone(&self.failure_wake),
             ) {
                 Ok(rt) => {
                     crate::debug_log::info(
@@ -285,7 +284,21 @@ impl MatrixEngine {
             plan,
             max_samples: cap_samples_for_ms(buffer_ms),
         });
+        self.notify_monitor();
+    }
+
+    fn notify_monitor(&self) {
+        // 与监控线程检查停止和输出标记的临界区同步，避免空闲关机时丢失唤醒。
+        let _guard = lock_unpoison(&self.wake.0);
         self.wake.1.notify_all();
+    }
+
+    /// 重试判断只需检查分支状态，避免构造完整状态快照。
+    pub fn has_failed_outputs(&self) -> bool {
+        self.lock_inner()
+            .outputs
+            .values()
+            .any(|rt| lock_unpoison(&rt.state).is_failed())
     }
 
     /// 快照当前矩阵引擎状态。
@@ -327,7 +340,7 @@ impl MatrixEngine {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
         self.outputs_active.store(false, Ordering::Release);
-        self.wake.1.notify_all();
+        self.notify_monitor();
         if let Ok(mut tx_slot) = self.puller_tx.lock() {
             if let Some(tx) = tx_slot.take() {
                 let _ = tx.send(PullerCmd::Shutdown);
@@ -362,9 +375,10 @@ impl MatrixEngine {
             if pull_slot.is_none() || tx_slot.is_none() {
                 let (sender, receiver) = mpsc::channel();
                 let stop = Arc::clone(&self.stop);
+                let wake_tx = sender.clone();
                 *pull_slot = std::thread::Builder::new()
                     .name("submixr-matrix-puller".into())
-                    .spawn(move || run_puller_loop(receiver, stop))
+                    .spawn(move || run_puller_loop(receiver, wake_tx, stop))
                     .ok();
                 *tx_slot = Some(sender.clone());
                 Some(sender)

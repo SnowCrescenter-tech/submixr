@@ -21,6 +21,7 @@ pub(super) fn handle_connection(
     occupancy: &Occupancy,
     connection_id: u64,
     shutdown: &Arc<AtomicBool>,
+    max_iso_inflight: usize,
     verbose: bool,
 ) -> Result<(), UsbIpError> {
     // 仅对实际执行读操作的 reader 句柄设置握手超时，避免 Windows Winsock 下
@@ -73,7 +74,14 @@ pub(super) fn handle_connection(
             if verbose {
                 eprintln!("submixr-virt: IMPORT 成功 {busid}");
             }
-            urb_loop(reader, writer, device, shutdown.clone(), verbose)
+            urb_loop(
+                reader,
+                writer,
+                device,
+                shutdown.clone(),
+                max_iso_inflight,
+                verbose,
+            )
         }
         other => Err(UsbIpError::UnsupportedOperation(other)),
     }

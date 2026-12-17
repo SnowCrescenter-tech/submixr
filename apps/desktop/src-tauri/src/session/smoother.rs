@@ -63,7 +63,7 @@ impl PeakSmoothers {
     pub fn session(&mut self, hash: u32, raw: f32) -> f32 {
         self.by_hash
             .entry(hash)
-            .or_insert_with(|| PeakSmoother::new(PEAK_DECAY))
+            .or_insert_with(|| PeakSmoother::new(self.output.decay))
             .update(raw)
     }
 
@@ -77,12 +77,20 @@ impl PeakSmoothers {
         self.mic.update(raw)
     }
 
-    /// 回收已消失会话的平滑器槽位，防止长时运行内存累积。
-    pub fn prune(&mut self, alive: &[u32]) {
-        if self.by_hash.len() <= alive.len() {
+    /// 仅聚合仍处于活跃集合中的子会话，休眠的子会话不应保留旧峰值。
+    pub fn group_peak(&self, hashes: &[u32]) -> f32 {
+        hashes
+            .iter()
+            .filter_map(|h| self.by_hash.get(h).map(PeakSmoother::value))
+            .fold(0.0, f32::max)
+    }
+
+    /// 活跃集合等长替换时也可能出现过期槽位。
+    pub fn prune(&mut self, alive: impl IntoIterator<Item = u32>) {
+        if self.by_hash.is_empty() {
             return;
         }
-        let keep: HashSet<u32> = alive.iter().copied().collect();
+        let keep: HashSet<u32> = alive.into_iter().collect();
         self.by_hash.retain(|h, _| keep.contains(h));
     }
 }

@@ -103,8 +103,8 @@ impl DynamicEq {
 
         let mut bands = Vec::with_capacity(num_bands);
         for i in 0..num_bands {
-            let freq = if i < DEFAULT_FREQUENCIES.len() {
-                DEFAULT_FREQUENCIES[i]
+            let freq = if let Some(&freq) = DEFAULT_FREQUENCIES.get(i) {
+                freq
             } else {
                 // 超出默认表：从 16kHz 继续按倍频程外推，但不超过奈奎斯特
                 let extra = (i - DEFAULT_FREQUENCIES.len() + 1) as f64;
@@ -154,8 +154,11 @@ impl DynamicEq {
         self.enabled
     }
 
-    /// 设置预放大（dB），会钳到 [-20, +20]。
+    /// 设置预放大（dB），会钳到 [-20, +20]，非有限值保留原设置。
     pub fn set_preamp(&mut self, db: f32) {
+        if !db.is_finite() {
+            return;
+        }
         let clamped = db.clamp(PREAMP_MIN_DB, PREAMP_MAX_DB);
         self.preamp_db = clamped;
         self.preamp_linear = 10f64.powf(clamped as f64 / 20.0);
@@ -212,6 +215,22 @@ impl DynamicEq {
         gain_db: f32,
         q: f32,
     ) -> Result<(), DspError> {
+        self.configure_band(idx, kind, freq, gain_db, q, self.is_band_enabled(idx))
+    }
+
+    /// 导入配置时将开关和参数一起应用，避免在相邻两次设置间启动多余的淡化。
+    pub(crate) fn configure_band(
+        &mut self,
+        idx: usize,
+        kind: FilterKind,
+        freq: f64,
+        gain_db: f32,
+        q: f32,
+        enabled: bool,
+    ) -> Result<(), DspError> {
+        if !gain_db.is_finite() || !q.is_finite() {
+            return Err(DspError::InvalidParameter("增益和 Q 必须是有限数值".into()));
+        }
         if !(1.0..=self.sample_rate * 0.49).contains(&freq) {
             return Err(DspError::InvalidParameter(format!(
                 "频率 {freq} 超出范围 (1, {})",
@@ -225,6 +244,7 @@ impl DynamicEq {
             .get_mut(idx)
             .ok_or(DspError::BandOutOfRange { index: idx, count })?;
 
+        band.enabled = enabled;
         band.kind = kind;
         band.freq = freq;
         band.gain_db = gain_db.clamp(GAIN_MIN_DB, GAIN_MAX_DB) as f64;
@@ -270,14 +290,27 @@ impl DynamicEq {
         self.bands.get(idx).is_some_and(|b| b.enabled)
     }
 
-    /// 对单个样本依次应用预放大与全部级联滤波器（供 `f32`/`i16` 处理路径共用）。
-    #[inline]
-    fn process_sample(&mut self, sample: f64) -> f64 {
-        let mut x = sample * self.preamp_linear;
-        for rt in self.runtimes.iter_mut() {
-            x = rt.process(x);
+    /// 每块只筛选一次有效段。栈上的引用按级联顺序排列，淡出中的段仍参与计算。
+    fn process_block<T: Copy + Into<f64>>(
+        &mut self,
+        samples: &mut [T],
+        convert: impl Fn(f64) -> T,
+    ) {
+        let mut stages = self.runtimes.iter_mut().filter(|rt| !rt.can_bypass());
+        let mut active: [_; MAX_BANDS] = std::array::from_fn(|_| stages.next());
+        if active[0].is_none() {
+            for sample in samples {
+                *sample = convert((*sample).into() * self.preamp_linear);
+            }
+            return;
         }
-        x
+        for sample in samples {
+            let mut x = (*sample).into() * self.preamp_linear;
+            for stage in active.iter_mut().map_while(Option::as_deref_mut) {
+                x = stage.process(x);
+            }
+            *sample = convert(x);
+        }
     }
 
     /// 处理一段 f32 样本（范围 -1.0..=1.0），原地修改。
@@ -293,22 +326,17 @@ impl DynamicEq {
         if !self.enabled {
             return;
         }
-        for s in samples.iter_mut() {
-            // 输出限幅：多段叠加后可能超过 ±1.0
-            *s = self.process_sample(*s as f64).clamp(-1.0, 1.0) as f32;
-        }
+        self.process_block(samples, |x| x.clamp(-1.0, 1.0) as f32);
     }
 
     /// 处理 i16 样本（范围为 i16 量级），原地修改。
     ///
     /// 这是给虚拟麦克风链路用的：`nnnoiseless` 与 UAC1 都是 i16 量级。
     pub fn process_i16(&mut self, samples: &mut [i16]) {
-        if !self.enabled {
+        if !self.enabled || self.is_flat() {
             return;
         }
-        for s in samples.iter_mut() {
-            *s = self.process_sample(*s as f64).clamp(-32_768.0, 32_767.0) as i16;
-        }
+        self.process_block(samples, |x| x.clamp(-32_768.0, 32_767.0) as i16);
     }
 
     /// 计算当前配置的整体幅度响应（dB），用于测试与 UI 绘制曲线。
@@ -334,12 +362,8 @@ impl DynamicEq {
         }
     }
 
-    /// 是否所有段都是 0 dB 且预放大为 0（等价于直通）。
+    /// 是否所有段都已直通、淡化已结束且预放大为单位增益。
     pub fn is_flat(&self) -> bool {
-        self.preamp_db.abs() < 1e-6
-            && self
-                .bands
-                .iter()
-                .all(|b| !b.enabled || b.gain_db.abs() < 1e-6)
+        self.preamp_linear == 1.0 && self.runtimes.iter().all(BandRuntime::can_bypass)
     }
 }

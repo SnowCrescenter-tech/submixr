@@ -59,13 +59,18 @@ pub fn read_iso_packets<R: Read>(
     if count > MAX_ISO_PACKETS {
         return Err(UsbIpError::TooManyIsoPackets(count));
     }
-    let total = count as usize * ISO_PACKET_SIZE;
-    let mut buffer = vec![0u8; total];
-    reader.read_exact(&mut buffer)?;
-    buffer
-        .chunks_exact(ISO_PACKET_SIZE)
-        .map(UsbipIsoPacketDescriptor::decode)
-        .collect()
+    // 常见 10 ms 请求一次读完，长表分批解码，避免每个音频请求额外分配临时字节表。
+    let count = count as usize;
+    let mut packets = Vec::with_capacity(count);
+    let mut buffer = [0u8; 16 * ISO_PACKET_SIZE];
+    while packets.len() < count {
+        let bytes = ((count - packets.len()) * ISO_PACKET_SIZE).min(buffer.len());
+        reader.read_exact(&mut buffer[..bytes])?;
+        for raw in buffer[..bytes].chunks_exact(ISO_PACKET_SIZE) {
+            packets.push(UsbipIsoPacketDescriptor::decode(raw)?);
+        }
+    }
+    Ok(packets)
 }
 
 /// 读一个完整的 CMD_SUBMIT（主体 + OUT 数据 + 等时包描述符）。
@@ -78,7 +83,7 @@ pub fn read_submit<R: Read>(
         return Err(UsbIpError::TransferTooLarge(body.transfer_len));
     }
 
-    let out = if header.direction == DIRECTION_OUT && body.transfer_len > 0 {
+    let out = if header.effective_direction() == DIRECTION_OUT && body.transfer_len > 0 {
         let mut buffer = vec![0u8; body.transfer_len as usize];
         reader.read_exact(&mut buffer)?;
         buffer

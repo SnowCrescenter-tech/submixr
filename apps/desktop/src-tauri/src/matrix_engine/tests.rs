@@ -141,3 +141,65 @@ fn render_step_ignores_partial_fill_and_buffered_padding_empty_reads() {
     assert!(!primed);
     assert_eq!(active_preroll, 1920);
 }
+
+#[test]
+fn silent_matrix_resumes_from_second_cable_and_accepts_shutdown() {
+    use super::dto::{MatrixPlan, OutStats, PullerCmd};
+    use super::puller::run_puller_loop;
+    use std::sync::{atomic::AtomicBool, mpsc, Arc};
+    use std::time::{Duration, Instant};
+    use submixr_audio::{registry::DeviceRegistry, rtrb::RingBuffer};
+    use submixr_virt::uac1::SetupPacket;
+
+    let registry = Arc::new(DeviceRegistry::new(2, 140).unwrap());
+    let second = registry.device(1).unwrap();
+    {
+        let mut dev = second.lock().unwrap();
+        // 模拟主机配置第二条线缆并开启播放接口，第一条始终静默。
+        for (request, index) in [(0x09, 0), (0x0b, 1)] {
+            let setup = SetupPacket::parse(&[0, request, 1, 0, index, 0, 0, 0]);
+            assert_eq!(dev.handle_control(setup, &[]).1, 0);
+        }
+    }
+    let feeds = (0..2)
+        .map(|cable_idx| MatrixFeed {
+            cable_idx,
+            gain: 1.0,
+            delay_ms: 0,
+        })
+        .collect();
+    let (producer, mut consumer) = RingBuffer::<f32>::new(128);
+    let (tx, rx) = mpsc::channel();
+    let wake_tx = tx.clone();
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        run_puller_loop(rx, wake_tx, Arc::new(AtomicBool::new(false)));
+        done_tx.send(()).unwrap();
+    });
+    tx.send(PullerCmd::SyncPlan {
+        registry: Some(registry),
+        plan: MatrixPlan::from([("out".into(), feeds)]),
+        max_samples: 128,
+    })
+    .unwrap();
+    tx.send(PullerCmd::AddBranch {
+        endpoint_id: "out".into(),
+        producer,
+        stats: Arc::new(OutStats::new(128)),
+    })
+    .unwrap();
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(60));
+        second.lock().unwrap().write_playback(&[0, 64, 0, 192]);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while consumer.slots() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(consumer.pop().unwrap(), 0.5);
+        assert_eq!(consumer.pop().unwrap(), -0.5);
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    tx.send(PullerCmd::Shutdown).unwrap();
+    done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    worker.join().unwrap();
+}

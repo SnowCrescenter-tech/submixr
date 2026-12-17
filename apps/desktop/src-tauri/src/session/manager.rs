@@ -128,14 +128,16 @@ pub struct SessionManager {
     mic_meter: Option<IAudioMeterInformation>,
     pub(super) focus_output_id: Option<String>,
     pub(super) focus_input_id: Option<String>,
-    meter_error: Option<String>,
+    pub(super) meter_error: Option<String>,
+    pub(super) refresh_error: Option<String>,
     smoothers: PeakSmoothers,
+    active_meters: Vec<(usize, u32)>,
     blacklist: std::collections::HashSet<String>,
 }
 
 impl SessionManager {
     /// 初始化 COM 单元并执行首次会话与端点枚举。
-    pub(super) fn new() -> Result<Self, String> {
+    pub(super) fn new() -> Self {
         // SAFETY: 专属线程内以 MTA 初始化 COM；返回 S_FALSE 同样配对释放。
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let com_owned = hr.is_ok();
@@ -151,27 +153,41 @@ impl SessionManager {
             focus_output_id: None,
             focus_input_id: None,
             meter_error: None,
+            refresh_error: None,
             smoothers: PeakSmoothers::new(PEAK_DECAY),
+            active_meters: Vec::new(),
             blacklist: std::collections::HashSet::new(),
         };
-        mgr.refresh()?;
-        Ok(mgr)
+        mgr.refresh();
+        mgr
     }
 
     /// 重新执行全量 WASAPI 会话枚举并刷新聚合视图与端点电平表。
-    pub(super) fn refresh(&mut self) -> Result<(), String> {
+    pub(super) fn refresh(&mut self) {
         let t0 = Instant::now();
-        let raw = enumerate_sessions(&mut self.pid_cache)?;
+        // 启动时音频服务或默认设备可能尚未就绪。保留管理器和用户设置，后续刷新可自行恢复。
+        let raw = match enumerate_sessions(&mut self.pid_cache) {
+            Ok(raw) => raw,
+            Err(err) => {
+                if self.refresh_error.as_ref() != Some(&err) {
+                    crate::debug_log::error("session", format!("枚举音频会话失败：{err}"));
+                }
+                self.refresh_error = Some(err);
+                return;
+            }
+        };
+        self.refresh_error = None;
         self.last_refresh_us = t0.elapsed().as_micros() as u64;
         let now = Instant::now();
 
+        let previous: HashMap<_, _> = self
+            .live
+            .iter()
+            .filter_map(|s| s.last_active.map(|t| (s.session_id.as_str(), t)))
+            .collect();
         let mut live: Vec<LiveSession> = Vec::with_capacity(raw.len());
         for r in raw {
-            let prev_active = self
-                .live
-                .iter()
-                .find(|s| s.session_id == r.session_id)
-                .and_then(|s| s.last_active);
+            let prev_active = previous.get(r.session_id.as_str()).copied();
 
             let (state, last_active) = match r.raw_state {
                 RawSessionState::Active => (SessionState::Active, Some(now)),
@@ -199,7 +215,6 @@ impl SessionManager {
         self.live = live;
         self.rebuild_aggregate();
         self.refresh_endpoint_meters();
-        Ok(())
     }
 
     /// 重建物理渲染与采集端点的缓存 meter 接口。
@@ -223,7 +238,7 @@ impl SessionManager {
     }
 
     /// 采一帧电平并经过轻量去抖平滑（纯热路径，无新分配或重枚举）。
-    pub(super) fn sample_meters(&mut self) -> MeterSample {
+    pub(super) fn sample_meters(&mut self, sample: &mut MeterSample) {
         let output = self
             .output_meter
             .as_ref()
@@ -235,35 +250,17 @@ impl SessionManager {
             .map(|m| unsafe { m.GetPeakValue().unwrap_or(0.0) })
             .unwrap_or(0.0);
 
-        let mut per_session: Vec<(u32, f32)> = Vec::with_capacity(self.live.len());
-        for s in &self.live {
-            if s.state != SessionState::Active || self.is_blacklisted(s.exe_name.as_deref()) {
-                continue;
-            }
-            per_session.push((s.hash_id(), s.current_peak()));
+        // 活跃集合只在聚合重建时变化。复用平滑器中的最新值，避免逐帧构建索引。
+        for &(idx, hash) in &self.active_meters {
+            self.smoothers.session(hash, self.live[idx].current_peak());
         }
-        for (hash, raw) in per_session.iter_mut() {
-            *raw = self.smoothers.session(*hash, *raw);
-        }
-
-        let alive: Vec<u32> = per_session.iter().map(|(h, _)| *h).collect();
-        self.smoothers.prune(&alive);
-
-        let mut sessions: Vec<(u32, f32)> = Vec::with_capacity(self.aggregated.len());
-        for row in &self.aggregated {
-            let peak = row
-                .child_hashes
-                .iter()
-                .filter_map(|h| per_session.iter().find(|(ph, _)| ph == h).map(|(_, p)| *p))
-                .fold(0.0f32, f32::max);
-            sessions.push((row.primary_hash, peak));
-        }
-
-        MeterSample {
-            output_peak: self.smoothers.output(output),
-            mic_peak: self.smoothers.mic(mic),
-            sessions,
-        }
+        sample.sessions.clear();
+        sample.sessions.extend(self.aggregated.iter().map(|row| {
+            let peak = self.smoothers.group_peak(&row.child_hashes);
+            (row.primary_hash, peak)
+        }));
+        sample.output_peak = self.smoothers.output(output);
+        sample.mic_peak = self.smoothers.mic(mic);
     }
 
     /// 更新应用黑名单集合并立即重建聚合视图，隐藏被屏蔽应用的会话。
@@ -286,12 +283,16 @@ impl SessionManager {
     /// 按 executable 名把同应用会话聚合成一行展示视图。
     fn rebuild_aggregate(&mut self) {
         let mut map: HashMap<String, Vec<&LiveSession>> = HashMap::new();
-        for s in &self.live {
+        self.active_meters.clear();
+        for (idx, s) in self.live.iter().enumerate() {
             if s.state == SessionState::Expired
                 || is_current_app_process(s.pid, s.exe_name.as_deref())
                 || self.is_blacklisted(s.exe_name.as_deref())
             {
                 continue;
+            }
+            if s.state == SessionState::Active {
+                self.active_meters.push((idx, s.hash_id()));
             }
             let key = s
                 .exe_name
@@ -299,6 +300,8 @@ impl SessionManager {
                 .unwrap_or_else(|| format!("PID {}", s.pid));
             map.entry(key).or_default().push(s);
         }
+
+        self.smoothers.prune(self.active_meters.iter().map(|&(_, hash)| hash));
 
         let mut rows: Vec<AggregatedApp> = map
             .into_iter()

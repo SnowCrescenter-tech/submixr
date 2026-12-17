@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use tauri::Emitter;
@@ -1216,13 +1216,6 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
     std::thread::Builder::new()
         .name("submixr-route-watcher".into())
         .spawn(move || {
-            let watcher_wake = Arc::new((Mutex::new(()), Condvar::new()));
-            if let Some(sig) = engine_watch.device_event_signal() {
-                sig.bind_extra_wake(Arc::clone(&watcher_wake));
-            }
-            st_watch.sessions.bind_watcher_wake(Arc::clone(&watcher_wake));
-            st_watch.matrix_engine.bind_failure_wake(Arc::clone(&watcher_wake));
-
             let mut last_dev_seq = engine_watch.device_event_seq().unwrap_or(0);
             let mut last_def_render_seq = engine_watch
                 .device_event_signal()
@@ -1230,52 +1223,36 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                 .unwrap_or(0);
             let mut last_sess_seq = st_watch.sessions.change_seq();
 
+            let (tx, rx) = mpsc::sync_channel(1);
+            if let Some(sig) = engine_watch.device_event_signal() {
+                sig.bind_extra_wake(tx.clone());
+            }
+            st_watch.sessions.bind_watcher_wake(tx.clone());
+            st_watch.matrix_engine.bind_failure_wake(tx);
+
             loop {
-                let (limit, active) = st_watch
-                    .app_routes
-                    .lock()
-                    .map(|m| (m.cable_limit(), m.active_cable_count()))
-                    .unwrap_or((4, 0));
-                let has_failed = st_watch
-                    .matrix_engine
-                    .status(limit, active)
-                    .outputs
-                    .iter()
-                    .any(|o| o.state == "failed");
-
-                let should_wait = || {
-                    engine_watch.device_event_seq().unwrap_or(last_dev_seq) == last_dev_seq
-                        && st_watch.sessions.change_seq() == last_sess_seq
-                };
-
-                let guard = watcher_wake.0.lock().unwrap_or_else(|p| p.into_inner());
-                if has_failed {
-                    drop(
-                        watcher_wake
-                            .1
-                            .wait_timeout_while(guard, Duration::from_secs(5), |_| should_wait())
-                            .unwrap_or_else(|p| p.into_inner()),
-                    );
+                // 注册前后可能已有事件。首次失败通知只启动重试计时，避免坏设备反复立即重连。
+                let changed = engine_watch.device_event_seq().unwrap_or(last_dev_seq) != last_dev_seq
+                    || st_watch.sessions.change_seq() != last_sess_seq;
+                let retry_due = if changed {
+                    false
+                } else if st_watch.matrix_engine.has_failed_outputs() {
+                    match rx.recv_timeout(Duration::from_secs(5)) {
+                        Ok(()) => false,
+                        Err(mpsc::RecvTimeoutError::Timeout) => true,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
                 } else {
-                    drop(
-                        watcher_wake
-                            .1
-                            .wait_while(guard, |_| should_wait())
-                            .unwrap_or_else(|p| p.into_inner()),
-                    );
-                }
+                    if rx.recv().is_err() {
+                        break;
+                    }
+                    false
+                };
 
                 let cur_dev_seq = engine_watch.device_event_seq().unwrap_or(last_dev_seq);
                 let dev_changed = cur_dev_seq != last_dev_seq;
                 let cur_sess_seq = st_watch.sessions.change_seq();
                 let sess_changed = cur_sess_seq != last_sess_seq;
-
-                let has_failed_now = st_watch
-                    .matrix_engine
-                    .status(limit, active)
-                    .outputs
-                    .iter()
-                    .any(|o| o.state == "failed");
 
                 if dev_changed {
                     let start_seq = last_dev_seq;
@@ -1315,13 +1292,13 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                     let _ = h_watch.emit("routes-updated", ());
                     let _ = h_watch.emit("apps-updated", ());
                     sync_tray_icon(&h_watch);
-                } else if has_failed_now && !sess_changed {
+                } else if retry_due && !sess_changed && st_watch.matrix_engine.has_failed_outputs() {
                     reconcile_routes_inner(&st_watch, true);
                     let _ = h_watch.emit("routes-updated", ());
                     sync_tray_icon(&h_watch);
                 }
 
-                if sess_changed {
+                if sess_changed && !dev_changed {
                     last_sess_seq = cur_sess_seq;
                     reconcile_routes_inner(&st_watch, false);
                     let _ = h_watch.emit("routes-updated", ());

@@ -16,8 +16,7 @@ use super::super::protocol::{
     STATUS_CONN_RESET, STATUS_OK, STATUS_PIPE,
 };
 use super::config::{
-    lock, SharedDevice, DEFAULT_MAX_ISO_INFLIGHT, ENDPOINT_CAPTURE, ENDPOINT_CONTROL,
-    ENDPOINT_PLAYBACK, TIMER_IDLE_RELEASE,
+    lock, SharedDevice, ENDPOINT_CAPTURE, ENDPOINT_CONTROL, ENDPOINT_PLAYBACK, TIMER_IDLE_RELEASE,
 };
 use super::handshake::send_frame;
 use super::timeline::IsoTimeline;
@@ -124,13 +123,17 @@ impl IsoScheduler {
         let order = st.next_order;
         st.next_order = st.next_order.wrapping_add(1);
         st.active_seqs.insert(seq);
+        // 调度线程只等待最早的截止时刻，后续同端点排队无需打断它。
+        let wake = st.heap.peek().is_none_or(|head| deadline < head.0.deadline);
         st.heap.push(Reverse(ScheduledIso {
             deadline,
             order,
             submit,
             precomputed,
         }));
-        cv.notify_one();
+        if wake {
+            cv.notify_one();
+        }
     }
 
     pub(super) fn cancel(&self, sequence: u32) -> bool {
@@ -331,9 +334,12 @@ impl UrbSession {
                 .reserve(endpoint, submit.body.number_of_packets, Instant::now());
         // 播放 OUT 在主循环阶段就地入队，防止并发或延迟写入造成帧序错乱
         let is_playback =
-            endpoint == ENDPOINT_PLAYBACK && effective_direction(&submit) == DIRECTION_OUT;
+            endpoint == ENDPOINT_PLAYBACK && submit.header.effective_direction() == DIRECTION_OUT;
         let precomputed = if is_playback {
-            Some(process_data_urb(&self.device, &mut submit))
+            let result = process_data_urb(&self.device, &mut submit);
+            // 播放数据已交给设备，待回复队列仅需保留包描述符和处理结果。
+            submit.out = Vec::new();
+            Some(result)
         } else {
             None
         };
@@ -344,7 +350,7 @@ impl UrbSession {
 
     /// 输出 verbose 模式下的 URB 诊断日志。
     fn trace_submit(&self, submit: &SubmitRequest) {
-        let direction = if effective_direction(submit) == DIRECTION_IN {
+        let direction = if submit.header.effective_direction() == DIRECTION_IN {
             "IN"
         } else {
             "OUT"
@@ -394,9 +400,10 @@ pub(super) fn urb_loop(
     writer: Arc<Mutex<BufWriter<TcpStream>>>,
     device: SharedDevice,
     shutdown: Arc<AtomicBool>,
+    max_iso_inflight: usize,
     verbose: bool,
 ) -> Result<(), UsbIpError> {
-    let gate = Arc::new(InflightGate::new(DEFAULT_MAX_ISO_INFLIGHT));
+    let gate = Arc::new(InflightGate::new(max_iso_inflight));
     let scheduler = IsoScheduler::spawn(
         writer.clone(),
         device.clone(),
@@ -476,7 +483,7 @@ pub(super) fn urb_loop(
 /// 处理一条 SUBMIT 的纯数据面操作（不含网络 I/O）。
 fn process_data_urb(device: &SharedDevice, submit: &mut SubmitRequest) -> (i32, u32, Vec<u8>) {
     let endpoint = endpoint_number(submit.header.ep);
-    let direction = effective_direction(submit);
+    let direction = submit.header.effective_direction();
     match (endpoint, direction) {
         (ENDPOINT_CONTROL, _) => handle_control(device, submit),
         (ENDPOINT_PLAYBACK, DIRECTION_OUT) => handle_playback(device, submit),
@@ -499,7 +506,7 @@ fn handle_control(device: &SharedDevice, submit: &SubmitRequest) -> (i32, u32, V
         data.truncate(limit);
     }
 
-    if effective_direction(submit) == DIRECTION_OUT {
+    if submit.header.effective_direction() == DIRECTION_OUT {
         let actual_length = if status == STATUS_OK {
             submit.out.len() as u32
         } else {
@@ -542,13 +549,4 @@ fn handle_capture(device: &SharedDevice, submit: &mut SubmitRequest) -> (i32, u3
 /// 剥离方向位提取 7-bit 端点号，兼容带方向位（如 `0x82`）与裸端点号（如 `2`）。
 pub(super) fn endpoint_number(ep: u32) -> u32 {
     ep & 0x7F
-}
-
-/// 综合 `header.direction` 与 `header.ep` 方向位计算有效传输方向。
-pub(super) fn effective_direction(submit: &SubmitRequest) -> u32 {
-    if submit.header.direction == DIRECTION_IN || submit.header.ep & 0x80 != 0 {
-        DIRECTION_IN
-    } else {
-        DIRECTION_OUT
-    }
 }

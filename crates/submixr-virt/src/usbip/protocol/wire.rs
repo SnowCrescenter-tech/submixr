@@ -1,9 +1,9 @@
 //! USB/IP 线协议报文结构与内存编解码辅助。
 
 use super::constants::{
-    BASIC_HEADER_SIZE, BUSID_SIZE, DEVICE_INFO_SIZE, DEVICE_LIST_ENTRY_SIZE, INTERFACE_CLASSES,
-    ISO_PACKET_SIZE, MAX_TRANSFER_LENGTH, NO_ISO_PACKETS, OP_HEADER_SIZE, OP_REP_DEVLIST,
-    OP_REP_IMPORT, PATH_SIZE, PROTOCOL_VERSION, STATUS_OK, SUBMIT_BODY_SIZE,
+    BASIC_HEADER_SIZE, BUSID_SIZE, DEVICE_INFO_SIZE, DEVICE_LIST_ENTRY_SIZE, DIRECTION_IN,
+    INTERFACE_CLASSES, ISO_PACKET_SIZE, MAX_TRANSFER_LENGTH, NO_ISO_PACKETS, OP_HEADER_SIZE,
+    OP_REP_DEVLIST, OP_REP_IMPORT, PATH_SIZE, PROTOCOL_VERSION, STATUS_OK, SUBMIT_BODY_SIZE,
 };
 use super::error::{protocol_error, UsbIpError};
 
@@ -107,6 +107,15 @@ pub struct BasicHeader {
 }
 
 impl BasicHeader {
+    /// 接收和分发必须使用相同的方向，兼容只在端点地址中标记 IN 的主机。
+    pub(crate) fn effective_direction(&self) -> u32 {
+        if self.ep & 0x80 != 0 {
+            DIRECTION_IN
+        } else {
+            self.direction
+        }
+    }
+
     /// 构造回复用的 BasicHeader（强制把 `devid`/`direction`/`ep` 置 0）。
     pub fn reply(command: u32, sequence: u32) -> Self {
         Self {

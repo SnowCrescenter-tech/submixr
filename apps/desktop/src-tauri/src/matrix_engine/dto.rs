@@ -109,6 +109,8 @@ pub(super) enum PullerCmd {
     RemoveBranch {
         endpoint_id: String,
     },
+    /// 任一静默线缆重新收到数据，与路由指令共用等待队列。
+    PlaybackReady,
     Shutdown,
 }
 

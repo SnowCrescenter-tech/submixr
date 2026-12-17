@@ -123,6 +123,10 @@ impl TestServer {
             max_iso_inflight: DEFAULT_MAX_ISO_INFLIGHT,
             verbose: false,
         };
+        Self::start_config(config)
+    }
+
+    fn start_config(config: ServerConfig) -> Self {
         let server = Arc::new(Server::new(config).expect("构造服务端"));
         let address = server.bind().expect("绑定端口");
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -689,6 +693,22 @@ fn integration_iso_pacing_is_per_endpoint() {
     let playback = read_reply(&mut stream, DIRECTION_OUT);
     assert_eq!(playback.header.sequence, 52);
     assert_eq!(playback.status, STATUS_OK);
+}
+
+#[test]
+fn integration_iso_inflight_limit_applies_across_endpoints() {
+    let mut config = ServerConfig::from_owned_devices(vec![Device::new(1, 40).expect("创建设备")])
+        .with_port(0);
+    config.max_iso_inflight = 1;
+    let server = TestServer::start_config(config);
+    let mut stream = import_device(&server, "1-1");
+
+    // 第二个端点虽先到期，但并发上限为 1 时必须等待首条回复发出。
+    let mut batch = iso_submit(54, ENDPOINT_PLAYBACK, DIRECTION_OUT, 100, 192, 19200);
+    batch.extend_from_slice(&iso_submit(55, 0x82, DIRECTION_IN, 1, 192, 0));
+    stream.write_all(&batch).expect("提交双端点请求");
+    assert_eq!(read_reply(&mut stream, DIRECTION_OUT).header.sequence, 54);
+    assert_eq!(read_reply(&mut stream, DIRECTION_IN).header.sequence, 55);
 }
 
 #[test]

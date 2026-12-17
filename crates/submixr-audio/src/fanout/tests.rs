@@ -58,6 +58,55 @@ fn engine_requires_at_least_one_target() {
 }
 
 #[test]
+fn incompatible_target_leaves_every_branch_writable() {
+    let mut incompatible = fmt16();
+    incompatible.sample_rate = 44_100;
+    let targets = vec![
+        TargetSpec::new("a", fmt16()),
+        TargetSpec::new("b", incompatible),
+    ];
+    let mut engine = FanoutEngine::new(FakeSource::new(fmt16()), targets).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            engine.start(),
+            Err(AudioError::UnsupportedFormat(_))
+        ));
+        for branch in engine.branches_mut() {
+            assert_eq!(branch.write(&[0; 4]), 4, "格式校验失败不应丢失生产者");
+        }
+    }
+}
+
+#[test]
+fn mixed_targets_receive_exact_pcm_in_branch_order() {
+    let mut fmt24 = fmt16();
+    fmt24.bits = crate::format::SampleBits::Int24;
+    let float = AudioFormat::float32_stereo();
+    let formats = [float, fmt16(), fmt24, float];
+    let targets = formats.map(|f| TargetSpec::new("设备", f)).to_vec();
+    let pcm: Vec<u8> = [i16::MIN, i16::MAX, 0, 16_384]
+        .into_iter()
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    let mut src = FakeSource::new(fmt16());
+    src.feed(&pcm);
+    let mut engine = FanoutEngine::new(src, targets).unwrap();
+    engine.start().unwrap();
+    engine.stop();
+    for (branch, format) in engine.branches_mut().iter_mut().zip(formats) {
+        let mut expected = vec![0; 2 * format.frame_bytes()];
+        crate::format::PcmConverter::new(fmt16(), format)
+            .unwrap()
+            .convert(&pcm, &mut expected);
+        let mut consumer = branch.take_consumer().unwrap();
+        assert_eq!(consumer.slots(), expected.len());
+        for byte in expected {
+            assert_eq!(consumer.pop().unwrap(), byte);
+        }
+    }
+}
+
+#[test]
 fn branch_buffer_is_frame_aligned() {
     let b = FanoutBranch::new("dev", fmt16(), 1001);
     assert_eq!(b.capacity_bytes(), 1000, "容量必须对齐到整帧（4 字节）");

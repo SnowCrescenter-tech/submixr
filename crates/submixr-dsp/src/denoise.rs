@@ -70,8 +70,6 @@ pub struct NoiseSuppressor {
     input_f32: [f32; DENOISE_FRAME_SIZE],
     /// 模型推理的 f32 输出缓冲。
     output_f32: [f32; DENOISE_FRAME_SIZE],
-    /// 原始信号副本（用于干湿混合）。
-    dry: [i16; DENOISE_FRAME_SIZE],
     /// 是否已经过第一帧（首帧有 fade-in 伪影，需要特殊处理）。
     warmed_up: bool,
     /// 累计处理的帧数（诊断用）。
@@ -113,7 +111,6 @@ impl NoiseSuppressor {
             mix_percent: mix_percent.min(100),
             input_f32: [0.0; DENOISE_FRAME_SIZE],
             output_f32: [0.0; DENOISE_FRAME_SIZE],
-            dry: [0; DENOISE_FRAME_SIZE],
             warmed_up: false,
             frames_processed: 0,
             last_vad: 0.0,
@@ -192,7 +189,6 @@ impl NoiseSuppressor {
         self.state = nnnoiseless::DenoiseState::new();
         self.input_f32 = [0.0; DENOISE_FRAME_SIZE];
         self.output_f32 = [0.0; DENOISE_FRAME_SIZE];
-        self.dry = [0; DENOISE_FRAME_SIZE];
         self.warmed_up = false;
         self.last_vad = 0.0;
         self.gate_gain = 1.0;
@@ -214,9 +210,6 @@ impl NoiseSuppressor {
                 expected: DENOISE_FRAME_SIZE,
             });
         }
-
-        // 保存原始信号（干信号）
-        self.dry.copy_from_slice(frame);
 
         // i16 → f32：**保持 i16 量级**（nnnoiseless 的契约，见模块文档）
         for (dst, src) in self.input_f32.iter_mut().zip(frame.iter()) {
@@ -256,11 +249,9 @@ impl NoiseSuppressor {
             1.0
         };
 
-        for (out, (d, w)) in frame
-            .iter_mut()
-            .zip(self.dry.iter().zip(self.output_f32.iter()))
-        {
-            let mixed = (*d as f32 * dry_gain + *w * wet) * gate;
+        // 模型只写入独立输出缓冲，原帧中的干信号可直接参与混合。
+        for (out, w) in frame.iter_mut().zip(self.output_f32.iter()) {
+            let mixed = (*out as f32 * dry_gain + *w * wet) * gate;
             *out = to_i16_saturating(mixed);
         }
 
