@@ -8,6 +8,7 @@
     displayName: string;
     iconDataUrl?: string | null;
     active?: boolean;
+    muted?: boolean;
     size?: "xs" | "sm" | "md";
   }
 
@@ -15,6 +16,7 @@
     displayName,
     iconDataUrl = null,
     active = false,
+    muted = false,
     size = "sm",
   }: Props = $props();
 </script>
@@ -47,10 +49,10 @@
   {/if}
   {#if active}
     <span
-      class="pointer-events-none absolute -bottom-0.5 -right-0.5 box-content {size === 'xs' ? 'h-1.5 w-1.5 border-[1.5px]' : 'h-2 w-2 border-2'} rounded-full"
-      style:background="var(--color-success)"
+      class="pointer-events-none absolute -bottom-0.5 -right-0.5 box-content {size === 'xs' ? 'h-1.5 w-1.5' : 'h-2 w-2'} rounded-full border-2"
+      style:background={muted ? "var(--text-disabled)" : "var(--color-success)"}
       style:border-color="var(--surface-card)"
-      title="正在输出音频"
+      title={muted ? "应用已静音" : "正在输出音频"}
     ></span>
   {/if}
 </div>

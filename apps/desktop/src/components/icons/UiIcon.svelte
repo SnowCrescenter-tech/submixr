@@ -42,6 +42,7 @@
     | "folder"
     | "shield-check"
     | "terminal"
+    | "eye"
     | "eye-off"
     | "bluetooth"
     | "headphones"
@@ -49,6 +50,9 @@
     | "external-link"
     | "speaker-wave"
     | "phone"
+    | "smartphone"
+    | "pencil"
+    | "more-horizontal"
     | "power"
     | "zap"
     | "play"
@@ -199,6 +203,9 @@
     <rect x="3" y="4.5" width="18" height="15" rx="2.5" stroke="currentColor" stroke-width="1.8" />
     <polyline points="7.5 9.5 10.5 12 7.5 14.5" stroke="currentColor" stroke-width="1.8" />
     <line x1="12.5" y1="14.5" x2="16.5" y2="14.5" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "eye"}
+    <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" stroke="currentColor" stroke-width="1.8" />
+    <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8" />
   {:else if name === "eye-off"}
     <path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.77 21.77 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.72 21.72 0 0 1-2.16 3.19" stroke="currentColor" stroke-width="1.8" />
     <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" stroke="currentColor" stroke-width="1.8" />
@@ -224,6 +231,16 @@
     <circle cx="12" cy="14.5" r="0.9" fill="currentColor" />
   {:else if name === "phone"}
     <path d="M21 16.5v2.6a1.8 1.8 0 0 1-2 1.8 17.5 17.5 0 0 1-7.6-2.7 17.2 17.2 0 0 1-5.3-5.3A17.5 17.5 0 0 1 3.4 5.2a1.8 1.8 0 0 1 1.8-2h2.6a1.8 1.8 0 0 1 1.8 1.5c.1.9.3 1.7.6 2.5a1.8 1.8 0 0 1-.4 1.9l-1.1 1.1a14 14 0 0 0 5.3 5.3l1.1-1.1a1.8 1.8 0 0 1 1.9-.4c.8.3 1.6.5 2.5.6a1.8 1.8 0 0 1 1.5 1.9Z" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "smartphone"}
+    <rect x="6" y="2.5" width="12" height="19" rx="2.4" fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-width="1.8" />
+    <line x1="10.5" y1="18" x2="13.5" y2="18" stroke="currentColor" stroke-width="1.9" />
+  {:else if name === "pencil"}
+    <path d="M16.86 3.49a2.1 2.1 0 0 1 2.97 2.97L7.5 18.8 3 20l1.2-4.5L16.86 3.49Z" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1.8" />
+    <path d="m14.5 5.8 3.7 3.7" stroke="currentColor" stroke-width="1.8" />
+  {:else if name === "more-horizontal"}
+    <circle cx="5.5" cy="12" r="1.5" fill="currentColor" />
+    <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+    <circle cx="18.5" cy="12" r="1.5" fill="currentColor" />
   {:else if name === "power"}
     <path d="M12 2.8v8.4" stroke="currentColor" stroke-width="2" />
     <path d="M17.4 6.2a8 8 0 1 1-10.8 0" stroke="currentColor" stroke-width="1.9" />

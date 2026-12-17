@@ -10,12 +10,16 @@
   import { onTick, wakeAnimationLoop } from "../lib/ticker";
   import { outputPeak, micPeak, sessionPeak } from "../lib/telemetry";
 
+  export type MeterSliderTier = "primary" | "secondary" | "app";
+
   interface Props {
     source?: "output" | "mic" | "none" | { session: number };
     value: number;
     muted?: boolean;
     disabled?: boolean;
     tone?: "output" | "mic";
+    tier?: MeterSliderTier;
+    wheelStep?: number;
     compact?: boolean;
     peakHoldMs?: number;
     ariaLabel: string;
@@ -30,6 +34,8 @@
     muted = false,
     disabled = false,
     tone = "output",
+    tier = "primary",
+    wheelStep = 0,
     compact = false,
     peakHoldMs = 750,
     ariaLabel,
@@ -38,12 +44,13 @@
     onCommit,
   }: Props = $props();
 
+  // 静音时仍保留原音量位置记忆，不强行归零；通过静音态轨道灰化清晰表达静音
   const effectiveValue = $derived(
-    muted ? 0 : Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)),
+    Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)),
   );
   const effectivePct = $derived(Math.round(effectiveValue * 1000) / 10);
 
-  // 非响应式动画基准（60fps rAF 直接读取，绝不触发 Svelte 树更新）
+  // 非响应式动画基准（60fps rAF 直接读取，静音时归零确保 rAF 休眠至 0 FPS）
   let currentScale = 1;
   $effect(() => {
     currentScale = muted ? 0 : Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
@@ -145,13 +152,31 @@
     const v = Number((e.currentTarget as HTMLInputElement).value);
     onCommit?.(v);
   }
+
+  function handleWheel(e: WheelEvent) {
+    if (!wheelStep || wheelStep <= 0 || disabled) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const dir = e.deltaY < 0 ? 1 : -1;
+    const next = Math.round(Math.max(0, Math.min(1, effectiveValue + dir * wheelStep)) * 100) / 100;
+    if (Math.abs(next - effectiveValue) >= 0.0001) {
+      onInput(next);
+      onCommit?.(next);
+    }
+  }
 </script>
 
 <div
   class="msl-wrap"
   class:msl-compact={compact}
   class:msl-disabled={disabled}
+  class:msl-muted={muted}
+  class:msl-tier-primary={tier === "primary"}
+  class:msl-tier-secondary={tier === "secondary"}
+  class:msl-tier-app={tier === "app"}
+  class:msl-tone-mic={tone === "mic"}
   data-testid={testId}
+  onwheel={handleWheel}
 >
   <div class="msl-bar" aria-hidden="true">
     <div
@@ -190,6 +215,9 @@
 
 <style>
   .msl-wrap {
+    --msl-track-h: 6px;
+    --msl-thumb-size: 14px;
+    --msl-thumb-core-active: var(--msl-thumb-core);
     position: relative;
     display: flex;
     align-items: center;
@@ -199,6 +227,33 @@
   }
   .msl-compact {
     height: 16px;
+    --msl-track-h: 5.5px;
+    --msl-thumb-size: 12px;
+  }
+  /* 三层视觉权重：主设备稍粗主题蓝，非默认设备中等灰蓝，子应用纤细克制且 Hover/拖动时高亮 */
+  .msl-tier-secondary {
+    --msl-track-h: 5px;
+    --msl-thumb-size: 12px;
+    --msl-thumb-core-active: var(--msl-thumb-core-secondary);
+  }
+  .msl-compact.msl-tier-secondary {
+    --msl-track-h: 4.5px;
+    --msl-thumb-size: 11px;
+  }
+  .msl-tier-app {
+    --msl-track-h: 4px;
+    --msl-thumb-size: 11px;
+    --msl-thumb-core-active: var(--msl-thumb-core-secondary);
+  }
+  .msl-compact.msl-tier-app {
+    --msl-track-h: 3.5px;
+    --msl-thumb-size: 10px;
+  }
+  .msl-tone-mic {
+    --msl-thumb-core-active: var(--msl-thumb-core-mic);
+  }
+  .msl-muted {
+    --msl-thumb-core-active: var(--msl-thumb-core-muted);
   }
   .msl-disabled {
     opacity: 0.45;
@@ -207,14 +262,11 @@
   .msl-bar {
     position: relative;
     width: 100%;
-    height: 6px;
+    height: var(--msl-track-h);
     border-radius: var(--radius-pill);
     background: var(--msl-track-bg);
     overflow: hidden;
     pointer-events: none;
-  }
-  .msl-compact .msl-bar {
-    height: 5px;
   }
 
   .msl-vol {
@@ -222,10 +274,29 @@
     inset: 0 auto 0 0;
     border-radius: var(--radius-pill);
     background: var(--msl-vol-bg);
-    transition: width 40ms linear;
+    transition:
+      width 40ms linear,
+      background var(--dur-fast) var(--ease-apple);
   }
   .msl-vol-mic {
     background: var(--msl-vol-mic-bg);
+  }
+  .msl-tier-secondary:not(.msl-tone-mic) .msl-vol {
+    background: var(--msl-vol-secondary-bg);
+  }
+  .msl-tier-app:not(.msl-tone-mic) .msl-vol {
+    background: var(--msl-vol-app-bg);
+  }
+  .msl-tier-app:not(.msl-tone-mic):not(.msl-muted):hover .msl-vol,
+  .msl-tier-app:not(.msl-tone-mic):not(.msl-muted):focus-within .msl-vol {
+    background: var(--msl-vol-bg);
+  }
+  .msl-tier-app:not(.msl-tone-mic):not(.msl-muted):hover,
+  .msl-tier-app:not(.msl-tone-mic):not(.msl-muted):focus-within {
+    --msl-thumb-core-active: var(--msl-thumb-core);
+  }
+  .msl-muted .msl-vol {
+    background: var(--msl-vol-muted-bg);
   }
 
   .msl-level {
@@ -272,29 +343,29 @@
     height: 16px;
   }
   .msl-input::-webkit-slider-runnable-track {
-    height: 6px;
+    height: var(--msl-track-h);
     background: transparent;
   }
-  .msl-compact .msl-input::-webkit-slider-runnable-track {
-    height: 5px;
-  }
+  /* Fluent 精致圆点：纯白外壳搭配居中主题色内芯，Hover 与拖动平滑放大 */
   .msl-input::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 12px;
-    height: 12px;
-    margin-top: -3px;
+    width: var(--msl-thumb-size);
+    height: var(--msl-thumb-size);
+    margin-top: calc((var(--msl-track-h) - var(--msl-thumb-size)) / 2);
     border-radius: 50%;
-    background: var(--control-thumb);
+    background: radial-gradient(
+      circle,
+      var(--msl-thumb-core-active) 0%,
+      var(--msl-thumb-core-active) 34%,
+      var(--control-thumb) 40%,
+      var(--control-thumb) 100%
+    );
+    border: 1px solid rgb(15 23 42 / 0.12);
     box-shadow: var(--shadow-thumb);
     transition:
       transform var(--dur-instant) var(--ease-apple),
       box-shadow var(--dur-fast) var(--ease-apple);
-  }
-  .msl-compact .msl-input::-webkit-slider-thumb {
-    width: 11px;
-    height: 11px;
-    margin-top: -2.5px;
   }
   .msl-input:hover:not(:disabled)::-webkit-slider-thumb {
     transform: scale(1.12);
