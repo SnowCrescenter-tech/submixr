@@ -19,7 +19,7 @@ pub(super) const PCM_FRAME_BYTES: usize = 4;
 pub(super) const STEREO_CH: usize = 2;
 /// 矩阵统一下发流格式（48kHz / 2ch / Float32），单帧 8 字节。
 pub(super) const STREAM_FORMAT: AudioFormat = AudioFormat::float32_stereo();
-/// Puller 有活动矩阵时的轮询间隔（配合 1ms Windows 定时器精度稳定 ~2ms）。
+/// 小包聚合间隔，也是多线缆等待同一混音块的最长目标时间。
 pub(super) const PULLER_ACTIVE_SLEEP: Duration = Duration::from_millis(2);
 /// 监控线程（PI 漂移闭环）节奏（200ms）。
 pub(super) const MONITOR_TICK: Duration = Duration::from_millis(DRIFT_OBSERVE_INTERVAL_MS);
@@ -109,7 +109,7 @@ pub(super) enum PullerCmd {
     RemoveBranch {
         endpoint_id: String,
     },
-    /// 任一静默线缆重新收到数据，与路由指令共用等待队列。
+    /// 任一已登记的线缆收到数据，与路由指令共用等待队列。
     PlaybackReady,
     Shutdown,
 }

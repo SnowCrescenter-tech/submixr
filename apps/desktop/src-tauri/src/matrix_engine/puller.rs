@@ -4,12 +4,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::task::{Wake, Waker};
+use std::time::{Duration, Instant};
 
 use submixr_audio::registry::DeviceRegistry;
 use submixr_audio::rtrb::Producer;
 use submixr_audio::TimerResolutionGuard;
-use submixr_virt::uac1::Device;
+use submixr_audio::SAMPLE_RATE;
 use submixr_virt::usbip::SharedDevice;
+use submixr_virt::MAX_CABLE_COUNT;
 
 use crate::runtime_util::lock_unpoison;
 
@@ -21,12 +23,14 @@ use super::dto::{
 
 fn lock_device_read(dev: &SharedDevice, buf: &mut [u8]) -> usize {
     let mut d = lock_unpoison(dev);
-    Device::read_playback_data(&mut d, buf)
+    // 另一条线缆就绪时也不能取走本线缆的半帧，否则后续左右声道会错位。
+    let n = d.playback_buffered().min(buf.len()) / PCM_FRAME_BYTES * PCM_FRAME_BYTES;
+    d.read_playback_data(&mut buf[..n])
 }
 
 pub(super) fn lock_device_buffered(dev: &SharedDevice) -> usize {
     let d = lock_unpoison(dev);
-    Device::playback_buffered(&d)
+    d.playback_buffered()
 }
 
 struct PullerBranch {
@@ -136,6 +140,17 @@ impl Wake for PlaybackWake {
     }
 }
 
+/// 只为同一输出上缺少的已启用线缆留出等待时间。独立输出之间无需对齐。
+fn needs_gather(plan: &MatrixPlan, ready: &[bool], missing: &[bool]) -> bool {
+    plan.values().any(|feeds| {
+        feeds.len() > 1
+            && feeds.iter().any(|f| ready.get(f.cable_idx) == Some(&true))
+            && feeds
+                .iter()
+                .any(|f| missing.get(f.cable_idx) == Some(&true))
+    })
+}
+
 /// 数据和控制命令共享阻塞点，停机、切换计划和任意线缆首包均能立即唤醒。
 pub(super) fn run_puller_loop(
     rx: mpsc::Receiver<PullerCmd>,
@@ -154,11 +169,26 @@ pub(super) fn run_puller_loop(
     let mut active_cables: Vec<(usize, SharedDevice)> = Vec::with_capacity(8);
     let mut cable_pcm: HashMap<usize, Vec<f32>> = HashMap::new();
     let mut timer_guard: Option<TimerResolutionGuard> = None;
-    let mut idle_streak: u32 = 0;
-
+    let mut gather_until: Option<Instant> = None;
     let mut wait_for_event = true;
     while !stop.load(Ordering::Acquire) {
-        let first = if wait_for_event {
+        let first = if let Some(deadline) = gather_until {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else if wait_for_event && timer_guard.is_some() {
+            // 活跃期间复用定时器精度请求，静默 20ms 后释放并恢复无限期等待。
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    timer_guard = None;
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else if wait_for_event {
             let Ok(cmd) = rx.recv() else { return };
             Some(cmd)
         } else {
@@ -180,7 +210,7 @@ pub(super) fn run_puller_loop(
 
         if active_cables.is_empty() || branches.is_empty() {
             timer_guard = None;
-            idle_streak = 0;
+            gather_until = None;
             for branch in branches.values_mut() {
                 branch.delays.clear();
             }
@@ -188,31 +218,37 @@ pub(super) fn run_puller_loop(
             continue;
         }
 
-        let mut want_chunk = 0usize;
-        for (_, dev) in &active_cables {
-            let avail = lock_device_buffered(dev);
-            let aligned = (avail / PCM_FRAME_BYTES) * PCM_FRAME_BYTES;
-            want_chunk = want_chunk.max(aligned.min(MAX_PULL_BYTES));
-        }
-
-        if want_chunk == 0 {
-            idle_streak = idle_streak.saturating_add(1);
-            if idle_streak >= 10 {
-                timer_guard = None;
-                // 登记时再次检查缓冲，覆盖首次检查后、进入等待前到达的数据。
-                wait_for_event = active_cables
-                    .iter()
-                    .all(|(_, dev)| !lock_unpoison(dev).poll_playback_ready(&waker));
-            } else {
-                std::thread::sleep(PULLER_ACTIVE_SLEEP);
+        let mut want_chunk = MAX_PULL_BYTES;
+        let mut largest = 0;
+        let mut ready = [false; MAX_CABLE_COUNT];
+        let mut missing = [false; MAX_CABLE_COUNT];
+        for (idx, dev) in &active_cables {
+            let mut d = lock_unpoison(dev);
+            if d.poll_playback_ready(&waker) {
+                ready[*idx] = true;
+                let aligned = d.playback_buffered() / PCM_FRAME_BYTES * PCM_FRAME_BYTES;
+                // 仅混合已就绪线缆的公共前缀，较快线缆的余量留到下次。
+                want_chunk = want_chunk.min(aligned);
+                largest = largest.max(aligned);
+            } else if d.playback_active() {
+                missing[*idx] = true;
             }
+        }
+        if largest == 0 {
+            gather_until = None;
+            wait_for_event = true;
             continue;
         }
-        idle_streak = 0;
-        // 仅在真正有音频 PCM 数据流经时按需申请 1ms 高精度定时器
-        if timer_guard.is_none() {
-            timer_guard = Some(TimerResolutionGuard::acquire());
+        // 同一混音块的不同线缆会错峰到达。只等一个固定窗口，静默线缆不能无限推迟输出。
+        let gather = active_cables.len() > 1 && needs_gather(&plan, &ready, &missing);
+        if gather {
+            timer_guard.get_or_insert_with(TimerResolutionGuard::acquire);
+            let deadline = gather_until.get_or_insert_with(|| Instant::now() + PULLER_ACTIVE_SLEEP);
+            if Instant::now() < *deadline {
+                continue;
+            }
         }
+        gather_until = None;
 
         for buf in cable_pcm.values_mut() {
             buf.clear();
@@ -220,15 +256,13 @@ pub(super) fn run_puller_loop(
         let mut any_pcm = false;
         for (c_idx, dev) in &active_cables {
             let got = lock_device_read(dev, &mut read_scratch[..want_chunk]);
-            let aligned = got - (got % PCM_FRAME_BYTES);
-            if aligned == 0 {
+            if got == 0 {
                 continue;
             }
             let samples = cable_pcm
                 .entry(*c_idx)
                 .or_insert_with(|| Vec::with_capacity(MAX_PULL_BYTES / 2));
-            samples.clear();
-            for pair in read_scratch[..aligned].chunks_exact(2) {
+            for pair in read_scratch[..got].chunks_exact(2) {
                 let s = i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32_768.0;
                 samples.push(s);
             }
@@ -236,7 +270,6 @@ pub(super) fn run_puller_loop(
         }
 
         if !any_pcm {
-            std::thread::sleep(PULLER_ACTIVE_SLEEP);
             continue;
         }
 
@@ -255,11 +288,32 @@ pub(super) fn run_puller_loop(
             push_branch_samples(branch, &resampled_buf, max_samples);
         }
 
-        let more_backlog = active_cables
-            .iter()
-            .any(|(_, dev)| lock_device_buffered(dev) >= 1_920);
-        if !more_backlog {
+        // 小包沿用 2ms 聚合，避免每毫秒唤醒一次。常规包直接登记下一次写入通知。
+        const BATCH_BYTES: usize = SAMPLE_RATE as usize / 1000 * PCM_FRAME_BYTES * 4;
+        if largest < BATCH_BYTES && largest == want_chunk && !gather {
+            timer_guard.get_or_insert_with(TimerResolutionGuard::acquire);
             std::thread::sleep(PULLER_ACTIVE_SLEEP);
+        } else {
+            wait_for_event = active_cables
+                .iter()
+                .all(|(_, dev)| !lock_unpoison(dev).poll_playback_ready(&waker));
         }
     }
+}
+
+#[test]
+fn gather_only_waits_for_peers_of_ready_feeds() {
+    let feed = |cable_idx| super::dto::MatrixFeed {
+        cable_idx,
+        gain: 1.0,
+        delay_ms: 0,
+    };
+    let plan = MatrixPlan::from([
+        ("混音".into(), vec![feed(0), feed(1)]),
+        ("独立".into(), vec![feed(2)]),
+    ]);
+    let missing = [true, false, false];
+    assert!(needs_gather(&plan, &[false, true, false], &missing));
+    assert!(!needs_gather(&plan, &[false, false, true], &missing));
+    assert!(!needs_gather(&plan, &[false, true, true], &[false; 3]));
 }

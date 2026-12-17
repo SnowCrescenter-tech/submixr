@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::dsp::{mix_cable_feeds_f32, BranchResampler};
+use super::dsp::{mix_cable_feeds_f32, BranchResampler, FeedDelayLine};
 use super::dto::MatrixFeed;
 use super::runtime::evaluate_render_step;
 
@@ -56,6 +56,68 @@ fn delay_line_pads_initial_zeros_then_outputs_original_signal() {
     cable_pcm.insert(0, vec![0.0f32; 480]);
     mix_cable_feeds_f32(&cable_pcm, &feeds, &mut delays, &mut out);
     assert_eq!(out, input);
+}
+
+#[test]
+fn delay_matches_sample_queue_across_wraps_and_parameter_changes() {
+    use std::collections::VecDeque;
+
+    let mut line = FeedDelayLine::new(0);
+    let mut previous_ms = 0;
+    let mut queue = VecDeque::new();
+    let mut skip = 0;
+    let mut seq = 0;
+    for ms in [0_i32, 5, 5, 1, 150, 200, -150, -200, -2, 0, 5] {
+        line.set_delay_ms(ms);
+        let clamped = ms.clamp(-150, 150);
+        if previous_ms != clamped {
+            queue = VecDeque::from(vec![0.0_f32; clamped.max(0) as usize * 96]);
+            skip = (-clamped).max(0) as usize * 96;
+            previous_ms = clamped;
+        }
+        for len in [0, 2, 194, 95, 480, 5760, 5760, 5760, 97] {
+            let src: Vec<_> = (seq..seq + len).map(|i| (i % 127) as f32 / 128.0).collect();
+            seq += len;
+            let gain = if len == 194 { 0.0 } else { 0.625 };
+            let mut actual = vec![0.125; if len == 95 { 72 } else { len + 3 }];
+            let mut expected = actual.clone();
+            if gain > 0.0001 {
+                let n = len.min(expected.len());
+                let start = skip.min(n);
+                skip -= start;
+                for (dst, sample) in expected.iter_mut().zip(&src[start..n]) {
+                    queue.push_back(*sample);
+                    *dst += queue.pop_front().unwrap() * gain;
+                }
+            }
+            line.accumulate(&src, gain, &mut actual);
+            assert_eq!(actual, expected, "延迟 {ms} ms，块长 {len}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "发布模式下单独测量延迟线每块耗时"]
+fn bench_feed_delay() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    for (ms, len) in [(0, 192), (1, 960), (5, 192), (30, 960), (150, 5760)] {
+        let mut line = FeedDelayLine::new(ms);
+        let src: Vec<_> = (0..len).map(|i| (i % 127) as f32 / 128.0).collect();
+        let mut dst = vec![0.0; len];
+        let iterations = 20_000_000 / len;
+        let mut elapsed = [0; 5];
+        for sample in &mut elapsed {
+            let start = Instant::now();
+            for _ in 0..iterations {
+                line.accumulate(black_box(&src), black_box(0.625), black_box(&mut dst));
+            }
+            *sample = start.elapsed().as_nanos() / iterations as u128;
+        }
+        elapsed.sort_unstable();
+        println!("延迟 {ms} ms，{len} 样本，每块中位数 {} ns", elapsed[2]);
+    }
 }
 
 #[test]
@@ -116,26 +178,66 @@ fn render_step_ignores_partial_fill_and_buffered_padding_empty_reads() {
     let mut dry_streak = 0;
 
     // 1. 有数据时仅部分满足 max_samples，绝不误计 underflow
-    let d1 = evaluate_render_step(&mut primed, &mut active_preroll, &mut dry_streak, 960, 1152, 0, 1920);
+    let d1 = evaluate_render_step(
+        &mut primed,
+        &mut active_preroll,
+        &mut dry_streak,
+        960,
+        1152,
+        0,
+        1920,
+    );
     assert_eq!(d1.should_read_samples, 960);
     assert!(!d1.count_underflow);
     assert!(primed);
 
     // 2. rtrb 读空但硬件 padding_frames > 0，不计 underflow 且不重置 primed
-    let d2 = evaluate_render_step(&mut primed, &mut active_preroll, &mut dry_streak, 0, 1152, 480, 1920);
+    let d2 = evaluate_render_step(
+        &mut primed,
+        &mut active_preroll,
+        &mut dry_streak,
+        0,
+        1152,
+        480,
+        1920,
+    );
     assert_eq!(d2.should_read_samples, 0);
     assert!(!d2.count_underflow);
     assert!(!d2.reset_to_reprime);
     assert!(primed);
 
     // 3. 硬件彻底见底 (padding_frames == 0) 连续 3 次才回退 re-prime，采用温和门限 1920
-    let d3 = evaluate_render_step(&mut primed, &mut active_preroll, &mut dry_streak, 0, 1152, 0, 1920);
+    let d3 = evaluate_render_step(
+        &mut primed,
+        &mut active_preroll,
+        &mut dry_streak,
+        0,
+        1152,
+        0,
+        1920,
+    );
     assert!(d3.count_underflow);
     assert!(!d3.reset_to_reprime);
-    let d4 = evaluate_render_step(&mut primed, &mut active_preroll, &mut dry_streak, 0, 1152, 0, 1920);
+    let d4 = evaluate_render_step(
+        &mut primed,
+        &mut active_preroll,
+        &mut dry_streak,
+        0,
+        1152,
+        0,
+        1920,
+    );
     assert!(d4.count_underflow);
     assert!(!d4.reset_to_reprime);
-    let d5 = evaluate_render_step(&mut primed, &mut active_preroll, &mut dry_streak, 0, 1152, 0, 1920);
+    let d5 = evaluate_render_step(
+        &mut primed,
+        &mut active_preroll,
+        &mut dry_streak,
+        0,
+        1152,
+        0,
+        1920,
+    );
     assert!(d5.count_underflow);
     assert!(d5.reset_to_reprime);
     assert!(!primed);
@@ -152,15 +254,21 @@ fn silent_matrix_resumes_from_second_cable_and_accepts_shutdown() {
     use submixr_virt::uac1::SetupPacket;
 
     let registry = Arc::new(DeviceRegistry::new(2, 140).unwrap());
+    let first = registry.device(0).unwrap();
     let second = registry.device(1).unwrap();
-    {
-        let mut dev = second.lock().unwrap();
-        // 模拟主机配置第二条线缆并开启播放接口，第一条始终静默。
+    for cable in [&first, &second] {
+        let mut dev = cable.lock().unwrap();
         for (request, index) in [(0x09, 0), (0x0b, 1)] {
             let setup = SetupPacket::parse(&[0, request, 1, 0, index, 0, 0, 0]);
             assert_eq!(dev.handle_control(setup, &[]).1, 0);
         }
     }
+    // 第一条线缆只有一帧，第二条多出一帧。超时后必须继续输出剩余数据。
+    first.lock().unwrap().write_playback(&[0, 32, 0, 224]);
+    second
+        .lock()
+        .unwrap()
+        .write_playback(&[0, 64, 0, 192, 0, 16, 0, 240]);
     let feeds = (0..2)
         .map(|cable_idx| MatrixFeed {
             cable_idx,
@@ -168,7 +276,7 @@ fn silent_matrix_resumes_from_second_cable_and_accepts_shutdown() {
             delay_ms: 0,
         })
         .collect();
-    let (producer, mut consumer) = RingBuffer::<f32>::new(128);
+    let (producer, mut consumer) = RingBuffer::<f32>::new(1024);
     let (tx, rx) = mpsc::channel();
     let wake_tx = tx.clone();
     let (done_tx, done_rx) = mpsc::channel();
@@ -179,24 +287,43 @@ fn silent_matrix_resumes_from_second_cable_and_accepts_shutdown() {
     tx.send(PullerCmd::SyncPlan {
         registry: Some(registry),
         plan: MatrixPlan::from([("out".into(), feeds)]),
-        max_samples: 128,
+        max_samples: 1024,
     })
     .unwrap();
     tx.send(PullerCmd::AddBranch {
         endpoint_id: "out".into(),
         producer,
-        stats: Arc::new(OutStats::new(128)),
+        stats: Arc::new(OutStats::new(1024)),
     })
     .unwrap();
-    for _ in 0..2 {
-        std::thread::sleep(Duration::from_millis(60));
-        second.lock().unwrap().write_playback(&[0, 64, 0, 192]);
+    let mut expect_frame = |left: f32| {
         let deadline = Instant::now() + Duration::from_secs(2);
         while consumer.slots() < 2 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(consumer.pop().unwrap(), 0.5);
-        assert_eq!(consumer.pop().unwrap(), -0.5);
+        assert_eq!(consumer.pop().unwrap(), left);
+        assert_eq!(consumer.pop().unwrap(), -left);
+    };
+    expect_frame(0.75);
+    expect_frame(0.125);
+    first.lock().unwrap().write_playback(&[0, 32]);
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(60));
+        second.lock().unwrap().write_playback(&[0, 64, 0, 192]);
+        expect_frame(0.5);
+    }
+    // 另一条线缆的读操作不应吃掉未凑齐的半帧。
+    first.lock().unwrap().write_playback(&[0, 224]);
+    expect_frame(0.25);
+    // 常规 4ms 包会直接登记下一次写入，连续两包必须都能送达。
+    for _ in 0..2 {
+        second
+            .lock()
+            .unwrap()
+            .write_playback(&[0, 64, 0, 192].repeat(192));
+        for _ in 0..192 {
+            expect_frame(0.5);
+        }
     }
     std::thread::sleep(Duration::from_millis(60));
     tx.send(PullerCmd::Shutdown).unwrap();
