@@ -3,6 +3,7 @@
    * 安装 / 卸载共用的进度条与实时滚动日志视图。
    */
   import { tick } from "svelte";
+  import { isErrorLogLine } from "../../lib/installer-runner";
   import UiIcon from "../icons/UiIcon.svelte";
 
   interface Props {
@@ -71,7 +72,7 @@
           <div style:color="var(--text-tertiary)">正在启动安装工作线程…</div>
         {:else}
           {#each logs as line, i (i)}
-            <div class="break-all">{line}</div>
+            <div class="break-all" class:wiz-log-error={isErrorLogLine(line)}>{line}</div>
           {/each}
         {/if}
       </div>
@@ -79,11 +80,11 @@
   {:else if logs.length > 0}
     <section
       bind:this={logBoxEl}
-      class="wiz-surface min-h-0 flex-1 overflow-y-auto p-4 font-mono text-[12px]"
+      class="wiz-surface min-h-0 flex-1 overflow-y-auto p-4 font-mono text-[12px] leading-relaxed"
       style:color="var(--text-secondary)"
     >
       {#each logs as line, i (i)}
-        <div class="break-all">{line}</div>
+        <div class="break-all" class:wiz-log-error={isErrorLogLine(line)}>{line}</div>
       {/each}
     </section>
   {/if}

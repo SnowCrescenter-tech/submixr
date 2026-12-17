@@ -24,6 +24,21 @@
   border-color: var(--border-danger);
   background-color: color-mix(in srgb, var(--color-danger) 10%, var(--installer-surface));
 }
+:root[data-theme="light"] .wiz-surface.notice-warn {
+  background-color: color-mix(in srgb, var(--color-warning) 8%, var(--installer-surface));
+}
+:root[data-theme="light"] .wiz-surface.notice-danger {
+  background-color: color-mix(in srgb, var(--color-danger) 8%, var(--installer-surface));
+}
+
+/* 安装/卸载日志异常行柔和红色高亮（深色 #F87171 / 浅色 #DC2626） */
+.wiz-log-error {
+  color: #f87171;
+  font-weight: 500;
+}
+:root[data-theme="light"] .wiz-log-error {
+  color: #dc2626;
+}
 
 .wiz-soft-box {
   border-radius: var(--radius-md);
