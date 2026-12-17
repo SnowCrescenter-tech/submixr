@@ -15,15 +15,17 @@
   } from "../lib/api";
   import { subscribeTauriEvents } from "../lib/tauri-events";
   import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
+  import { subscribeBrandIcon, type BrandIconVariant } from "../lib/theme";
   import { gatedInterval, onVisibilityChange, visible } from "../lib/ticker";
   import { shortDeviceName } from "../lib/utils/format";
   import Onboarding from "./Onboarding.svelte";
   import AlertBanner from "./common/AlertBanner.svelte";
-  import StatusBadgeIcon from "./icons/StatusBadgeIcon.svelte";
+  import BrandMark from "./icons/BrandMark.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
   import PopoverBluetoothCard from "./popover/PopoverBluetoothCard.svelte";
   import PopoverDeviceGroup from "./popover/PopoverDeviceGroup.svelte";
 
+  let brandIcon = $state<BrandIconVariant>("dark");
   let showOnboarding = $state(false);
   let allOutputs = $state<PhysicalDevice[]>([]);
   let deviceGroups = $state<PopoverDeviceGroupDto[]>([]);
@@ -88,6 +90,12 @@
     });
   }
 
+  $effect(() => {
+    return subscribeBrandIcon((v) => {
+      brandIcon = v;
+    });
+  });
+
   const defaultGroup = $derived(
     deviceGroups.find((g) => g.is_default) ?? deviceGroups[0] ?? null,
   );
@@ -98,39 +106,43 @@
       "",
   );
 
+  const isBtStreaming = $derived(
+    experimentalBtSink && btStatus?.overall_state === "streaming",
+  );
+
+  const hasBtCard = $derived(
+    Boolean(experimentalBtSink && btStatus && (btStatus.active || btStatus.overall_state === "streaming")),
+  );
+
   const traySummary = $derived.by(() => {
     const defShort = shortDeviceName(systemDefaultOutName) || "未检测到输出";
     if (defaultGroup?.muted) {
-      return { label: `默认输出已静音 · ${defShort}`, tone: "muted" as const, kind: "muted" as const };
+      return { label: `默认输出已静音 · ${defShort}`, tone: "muted" as const };
     }
     if (matrixStatus?.outputs.some((o) => o.state === "failed")) {
-      return { label: `部分设备重连中 · ${defShort}`, tone: "warn" as const, kind: "heal" as const };
-    }
-    if (
-      experimentalBtSink &&
-      btStatus?.overall_state === "streaming" &&
-      btStatus.connected_device_name
-    ) {
-      return {
-        label: `蓝牙播放中 · ${btStatus.connected_device_name}`,
-        tone: "bt" as const,
-        kind: "active" as const,
-      };
+      return { label: `部分设备重连中 · ${defShort}`, tone: "warn" as const };
     }
     if (deviceGroups.length > 1) {
       return {
         label: `${deviceGroups.length} 台输出在线 · 默认 ${defShort}`,
         tone: "idle" as const,
-        kind: "active" as const,
       };
     }
-    return { label: `默认输出 · ${defShort}`, tone: "idle" as const, kind: "idle" as const };
+    return { label: `默认输出 · ${defShort}`, tone: "idle" as const };
   });
 
   const micTooltip = $derived.by(() => {
     if (!defaultInId) return "未检测到默认麦克风";
     const name = defaultInName || "默认麦克风";
     return defaultInMuted ? `取消静音：${name}` : `一键闭麦：${name}`;
+  });
+
+  const mixerTooltip = $derived.by(() => {
+    if (totalAppCount <= 0) return "打开多媒体控制";
+    if (customAppCount > 0) {
+      return `打开多媒体控制（自定义路由 ${customAppCount} 个 / 活跃应用 ${totalAppCount} 个）`;
+    }
+    return `打开多媒体控制（活跃应用 ${totalAppCount} 个）`;
   });
 
   async function flushPopoverHeight() {
@@ -158,7 +170,7 @@
       needed = Math.ceil(chromeH + contentH);
     }
     // 不在前端限制最大高度，完整上报所需高度；仅由后端按当前屏幕工作区高度防超屏
-    const target = Math.max(240, needed);
+    const target = Math.max(200, needed);
     if (Math.abs(target - lastSentHeight) < 1) return;
     lastSentHeight = target;
     void api
@@ -495,30 +507,40 @@
   {:else}
     <header
       bind:this={headerEl}
-      class="flex w-full shrink-0 items-center justify-between gap-2 px-0.5 py-0.5"
+      class="flex w-full shrink-0 items-center justify-between gap-2 px-1 py-0.5"
       data-testid="popover-status-bar"
     >
-      <div
-        class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-[length:var(--text-xs)] font-medium
-          {traySummary.tone === 'bt'
-            ? 'notice-ok notice-ok-text'
-            : traySummary.tone === 'warn'
-              ? 'notice-warn notice-warn-text'
-              : ''}"
-        style:color={traySummary.tone === "idle" || traySummary.tone === "muted"
-          ? "var(--text-secondary)"
-          : undefined}
-      >
-        <StatusBadgeIcon status={traySummary.kind} size={11} class="shrink-0" />
-        <span class="truncate">{traySummary.label}</span>
+      <div class="flex min-w-0 flex-1 items-center gap-2 text-[length:var(--text-xs)] font-medium">
+        <BrandMark variant={brandIcon} size={16} />
+        <span
+          class="truncate"
+          style:color={traySummary.tone === "warn"
+            ? "var(--color-warning-text)"
+            : traySummary.tone === "muted"
+              ? "var(--text-tertiary)"
+              : "var(--text-secondary)"}
+        >
+          {traySummary.label}
+        </span>
       </div>
+
+      {#if isBtStreaming}
+        <span
+          class="flex shrink-0 items-center gap-1 text-[length:var(--text-2xs)] font-medium"
+          style:color="var(--color-success-text)"
+          title={`蓝牙接收播放中：${btStatus?.connected_device_name || "已连接设备"}`}
+        >
+          <span class="h-1.5 w-1.5 rounded-full" style:background="var(--color-success)"></span>
+          <UiIcon name="bluetooth" size={11} />
+        </span>
+      {/if}
     </header>
 
     <!-- 全设备与应用分组主区：保持 [data-testid="main-panel"] > main 直接子节点结构 -->
     <main class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <div
         bind:this={mainScrollEl}
-        class="min-h-0 flex-1 overflow-y-auto pr-1 pb-2"
+        class="min-h-0 flex-1 overflow-y-auto pb-1.5"
         onscroll={schedulePopoverScroll}
       >
         <div bind:this={contentEl} class="flex flex-col gap-2">
@@ -550,12 +572,23 @@
                 onLayoutChanged={syncPopoverHeight}
               />
             {/each}
+
+            {#if totalAppCount === 0 && !hasBtCard}
+              <div
+                class="empty-apps-hint flex items-center justify-center gap-1.5 rounded-[var(--radius-md)] px-3 py-2.5 text-[length:var(--text-2xs)] font-medium"
+                data-testid="popover-empty-apps"
+              >
+                <UiIcon name="speaker-wave" size={12} />
+                <span>当前暂无活跃的音频应用</span>
+              </div>
+            {/if}
           {/if}
 
-          {#if experimentalBtSink && btStatus && (btStatus.active || btStatus.overall_state === "streaming")}
+          {#if hasBtCard && btStatus}
             <PopoverBluetoothCard
               {btStatus}
               {busy}
+              outputDeviceName={shortDeviceName(systemDefaultOutName)}
               onDisconnectOrStop={onBtQuickAction}
               onOpenBluetoothPage={() => void api.openWorkspace("bluetooth")}
             />
@@ -594,21 +627,16 @@
     >
       <button
         type="button"
-        class="btn btn-secondary btn-icon-md relative shrink-0"
-        class:mute-active={defaultInMuted}
+        class="btn btn-secondary btn-icon-md shrink-0"
+        class:mute-btn-solid={defaultInMuted}
+        class:mic-btn-live={Boolean(defaultInId && !defaultInMuted)}
         disabled={!defaultInId || busy}
         title={micTooltip}
         aria-label={micTooltip}
         data-testid="popover-quick-mic-mute"
         onclick={() => void handleToggleMicMute()}
       >
-        <UiIcon name={defaultInMuted ? "mic-off" : "mic-on"} size={14} />
-        {#if defaultInId && !defaultInMuted}
-          <span
-            class="pointer-events-none absolute top-1 right-1 h-1.5 w-1.5 rounded-full"
-            style:background="var(--color-success)"
-          ></span>
-        {/if}
+        <UiIcon name={defaultInMuted ? "mic-off" : "mic-on"} size={13} />
       </button>
 
       <button
@@ -623,7 +651,8 @@
 
       <button
         type="button"
-        class="btn btn-primary flex-[1.55] justify-center gap-1.5"
+        class="btn btn-mixer-entry flex-[1.55] justify-center gap-1.5"
+        title={mixerTooltip}
         data-testid="btn-open-apps"
         onclick={openAppsWorkspace}
       >
@@ -632,13 +661,42 @@
         {#if totalAppCount > 0}
           <span
             class="tnum ml-0.5 rounded-full px-1.5 py-0 text-[length:var(--text-2xs)] font-semibold"
-            style:background="var(--badge-on-accent-bg)"
-            style:color="var(--text-on-accent)"
+            style:background="var(--color-accent-soft)"
+            style:color="var(--color-accent-text)"
           >
-            {customAppCount > 0 ? `${customAppCount}/${totalAppCount}` : totalAppCount}
+            {totalAppCount}
           </span>
         {/if}
       </button>
     </footer>
   {/if}
 </div>
+
+<style>
+  /* 开麦态用柔和语义绿图标与极轻底色表达，消除紧贴边缘的“未读绿点”歧义 */
+  .mic-btn-live {
+    color: var(--color-success-text);
+  }
+  .mic-btn-live:hover:not(:disabled) {
+    color: var(--color-success-text);
+  }
+
+  /* 底部多媒体控制降权为轻量浅蓝次级入口，避免高饱和实心纯蓝块抢戏 */
+  .btn-mixer-entry {
+    background: var(--color-accent-softer);
+    border-color: var(--border-info);
+    color: var(--color-accent-text);
+    box-shadow: none;
+  }
+  .btn-mixer-entry:hover:not(:disabled) {
+    background: var(--color-accent-soft);
+    border-color: var(--selected-border);
+    color: var(--color-accent-text);
+  }
+
+  .empty-apps-hint {
+    background: var(--surface-inset);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-tertiary);
+  }
+</style>

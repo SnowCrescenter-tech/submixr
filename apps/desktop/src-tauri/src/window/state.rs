@@ -12,8 +12,8 @@ pub const POPOVER_WIDTH: f64 = 380.0;
 pub const EXPANDED_WIDTH: f64 = 720.0;
 /// 抽屉展开动画时长（180 ms）。
 pub const EXPAND_DURATION_MS: u64 = 180;
-/// 浮窗高度下限（支持紧致收缩贴合双设备卡片，杜绝底部留白）。
-pub const HEIGHT_MIN: f64 = 240.0;
+/// 浮窗高度下限（支持紧致收缩贴合单设备或双设备卡片，杜绝底部留白）。
+pub const HEIGHT_MIN: f64 = 200.0;
 /// 浮窗高度上限。
 pub const HEIGHT_MAX: f64 = 560.0;
 

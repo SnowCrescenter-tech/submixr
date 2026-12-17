@@ -11,7 +11,7 @@
   import { subscribeTauriEvents } from "../lib/tauri-events";
   import { onVisibilityChange, visible } from "../lib/ticker";
   import { subscribeBrandIcon, type BrandIconVariant } from "../lib/theme";
-  import BrandIcon from "./icons/BrandIcon.svelte";
+  import BrandMark from "./icons/BrandMark.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
   import type { UiIconName } from "./icons/UiIcon.svelte";
 
@@ -46,7 +46,7 @@
       { id: "apps", label: "多媒体控制", icon: "sliders", group: "main" },
     ];
     if (settings?.experimental_audio_devices) {
-      items.push({ id: "devices", label: "音频设备管理", icon: "speaker-wave", group: "main" });
+      items.push({ id: "devices", label: "设备管理", icon: "speaker-wave", group: "main" });
     }
     if (settings?.experimental_bt_sink) {
       items.push({
@@ -203,12 +203,12 @@
   aria-label="Submixr 托盘菜单"
   data-testid="tray-context-menu"
 >
-  <!-- 顶部扁平品牌标题栏（去除突兀嵌套凹盒，版本号弱化为轻量文本） -->
-  <div class="flex items-center justify-between gap-2 px-2 py-1.5">
+  <!-- 顶部扁平品牌标题栏（拉开与菜单项的字号层级，版本号弱化为轻量文本） -->
+  <div class="flex items-center justify-between gap-2 px-2.5 py-2">
     <div class="flex min-w-0 items-center gap-2">
-      <BrandIcon variant={brandIcon} size={17} />
+      <BrandMark variant={brandIcon} size={18} />
       <span
-        class="truncate text-[length:var(--text-xs)] font-semibold tracking-tight"
+        class="truncate text-[length:var(--text-sm)] font-semibold tracking-tight"
         style:color="var(--text-primary)"
       >
         Submixr
@@ -293,10 +293,10 @@
     align-items: center;
     gap: 8px;
     width: 100%;
-    height: 30px;
-    padding: 0 9px;
+    height: 31px;
+    padding: 0 10px;
     border: none;
-    border-radius: var(--radius-sm);
+    border-radius: 6px;
     background: transparent;
     color: var(--text-primary);
     font-family: var(--font-sans);
@@ -306,14 +306,14 @@
     transition:
       background-color var(--dur-instant) var(--ease-apple),
       color var(--dur-instant) var(--ease-apple),
-      box-shadow var(--dur-instant) var(--ease-apple),
       transform var(--dur-instant) ease-out;
   }
 
   .tray-menu-item:hover,
   .tray-menu-item-focused {
-    background: var(--surface-inset);
-    box-shadow: var(--shadow-inset-well);
+    background: var(--surface-menu-hover);
+    border: none;
+    box-shadow: none;
     color: var(--text-primary);
   }
 
@@ -348,6 +348,7 @@
   .tray-menu-item-danger:hover,
   .tray-menu-item-danger.tray-menu-item-focused {
     background: var(--color-danger-soft);
+    border: none;
     box-shadow: none;
     color: var(--color-danger-text);
   }
@@ -359,7 +360,7 @@
 
   .tray-menu-sep {
     height: 1px;
-    margin: 2px 6px;
-    background: var(--border-default);
+    margin: 3px 6px;
+    background: var(--border-subtle);
   }
 </style>

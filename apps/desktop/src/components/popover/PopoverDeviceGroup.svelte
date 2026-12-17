@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * 托盘左键浮窗中的单个输出设备分组卡片：
-   * 顶部展示设备图标、名称、设为默认与主音量滑块；
-   * 下方凹面槽采用极简紧凑单行（应用 Logo + 静音按钮 + 60fps 实时响度音量条 + 百分比），不显示冗长应用名。
+   * 顶部展示设备图标、名称、右侧默认状态/悬停切换按钮与分级主音量滑块；
+   * 下方子应用区采用紧凑双行（滑块正上方 11px 应用名 + 实时响度滑块），支持父设备静音联动。
    */
   import type { PopoverDeviceGroup } from "../../lib/api";
   import { splitDeviceName } from "../../lib/utils/format";
@@ -59,7 +59,8 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <section
-  class="card p-2.5"
+  class="device-group-card card relative overflow-hidden p-2.5"
+  class:device-group-default={group.is_default}
   data-testid="popover-device-group"
   onmouseenter={() => onFocusDevice(group.endpoint_id)}
 >
@@ -73,17 +74,12 @@
         <DeviceIcon kind={deviceKind} size={15} />
       </div>
       <div class="min-w-0 flex-1">
-        <div class="flex items-center gap-1.5">
-          <span
-            class="truncate text-[length:var(--text-xs)] font-semibold leading-snug"
-            style:color="var(--text-primary)"
-            title={fullName}
-          >
-            {nameParts.primary}
-          </span>
-          {#if group.is_default}
-            <span class="chip chip-accent shrink-0">默认</span>
-          {/if}
+        <div
+          class="truncate text-[length:var(--text-xs)] font-semibold leading-snug"
+          style:color="var(--text-primary)"
+          title={fullName}
+        >
+          {nameParts.primary}
         </div>
         {#if nameParts.detail}
           <div
@@ -98,10 +94,12 @@
     </div>
 
     <div class="flex shrink-0 items-center gap-1">
-      {#if !group.is_default && canSetDefault}
+      {#if group.is_default}
+        <span class="chip chip-accent shrink-0">默认</span>
+      {:else if canSetDefault}
         <button
           type="button"
-          class="btn btn-secondary btn-xs"
+          class="device-set-default-btn btn btn-secondary btn-xs"
           disabled={busy}
           title="将此设备设为系统默认播放设备"
           onclick={() => onSetDefault(group.endpoint_id)}
@@ -125,14 +123,17 @@
     </div>
   </div>
 
-  <div class="mt-1.5">
+  <div class="mt-2">
     <VolumeMeterRow
       source={focused ? "output" : "none"}
       value={group.volume}
       muted={group.muted}
       disabled={busy}
       tone="output"
-      compact={true}
+      tier={group.is_default ? "primary" : "secondary"}
+      wheelStep={0.05}
+      compact={false}
+      labelSecondary={!group.is_default}
       ariaLabel={`${fullName} 主音量`}
       testId={group.is_default ? "popover-default-out-meter" : undefined}
       muteTitle={group.muted ? "取消设备静音" : "静音此设备"}
@@ -148,7 +149,8 @@
 
   {#if !collapsed && group.apps.length > 0}
     <div
-      class="mt-2 flex flex-col gap-1.5 border-t pt-2"
+      class="device-apps-list mt-2 flex flex-col gap-1.5 border-t pt-2"
+      class:device-apps-parent-muted={group.muted}
       style:border-color="var(--border-subtle)"
       data-testid="popover-device-apps"
     >
@@ -158,10 +160,10 @@
           : app.route_mode === "single"
             ? `${app.display_name}（定向输出 · 点击打开多媒体控制）`
             : `${app.display_name}（点击打开多媒体控制）`}
-        <div class="flex items-center gap-2" data-testid="popover-app-row">
+        <div class="flex items-center gap-1.5" data-testid="popover-app-row">
           <button
             type="button"
-            class="relative flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-transform active:scale-95"
+            class="relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-transform active:scale-95"
             title={appTooltip}
             aria-label={appTooltip}
             onclick={onOpenAppsWorkspace}
@@ -170,41 +172,97 @@
               displayName={app.display_name}
               iconDataUrl={app.icon_data_url}
               active={app.active}
+              muted={app.session_muted}
               size="xs"
             />
           </button>
 
           <button
             type="button"
-            class="btn btn-ghost btn-icon h-6 w-6 shrink-0"
+            class="btn btn-ghost btn-icon h-7 w-7 shrink-0"
             class:mute-active={app.session_muted}
             title={app.session_muted ? `取消静音 ${app.display_name}` : `静音 ${app.display_name}`}
             aria-label={app.session_muted ? `取消静音 ${app.display_name}` : `静音 ${app.display_name}`}
             onclick={() => onToggleAppMute(app.hash, !app.session_muted)}
           >
-            <UiIcon name={app.session_muted ? "volume-off" : "volume-on"} size={12} />
+            <UiIcon name={app.session_muted ? "volume-off" : "volume-on"} size={13} />
           </button>
 
-          <div class="min-w-0 flex-1">
-            <MeterSlider
-              source={{ session: app.hash }}
-              value={app.session_volume}
-              muted={app.session_muted}
-              tone="output"
-              compact={true}
-              ariaLabel={`${app.display_name} 应用音量`}
-              onInput={(v) => onAppVolumeInput(app.hash, v)}
-            />
-          </div>
+          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span
+              class="truncate text-[length:var(--text-2xs)] font-medium leading-none"
+              style:color="var(--text-tertiary)"
+              title={appTooltip}
+            >
+              {app.display_name}
+            </span>
+            <div class="flex items-center gap-1.5">
+              <div class="min-w-0 flex-1">
+                <MeterSlider
+                  source={{ session: app.hash }}
+                  value={app.session_volume}
+                  muted={app.session_muted}
+                  tone="output"
+                  tier="app"
+                  wheelStep={0.05}
+                  compact={true}
+                  ariaLabel={`${app.display_name} 应用音量`}
+                  onInput={(v) => onAppVolumeInput(app.hash, v)}
+                />
+              </div>
 
-          <span
-            class="tnum w-10 shrink-0 text-right text-[length:var(--text-2xs)] font-medium"
-            style:color={app.session_muted ? "var(--color-danger-text)" : "var(--text-secondary)"}
-          >
-            {app.session_muted ? "静音" : `${Math.round(app.session_volume * 100)}%`}
-          </span>
+              <span
+                class="tnum w-9 shrink-0 text-right text-[length:var(--text-2xs)] font-medium"
+                style:color={app.session_muted ? "var(--text-tertiary)" : "var(--text-secondary)"}
+              >
+                {app.session_muted ? "静音" : `${Math.round(app.session_volume * 100)}%`}
+              </span>
+            </div>
+          </div>
         </div>
       {/each}
     </div>
   {/if}
 </section>
+
+<style>
+  /* 默认设备左侧 3px 品牌细竖条，不占额外宽度且清晰标识当前系统默认输出 */
+  .device-group-default::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
+    background: var(--color-accent);
+    pointer-events: none;
+  }
+
+  /* 非默认设备平时隐藏「设为默认」按钮减少噪音，卡片悬停或键盘聚焦时柔顺浮现 */
+  .device-set-default-btn {
+    opacity: 0;
+    transition:
+      opacity var(--dur-fast) var(--ease-apple),
+      background-color var(--dur-fast) var(--ease-apple),
+      color var(--dur-fast) var(--ease-apple),
+      border-color var(--dur-fast) var(--ease-apple);
+  }
+
+  .device-group-card:hover .device-set-default-btn,
+  .device-group-card:focus-within .device-set-default-btn {
+    opacity: 1;
+  }
+
+  /* 父设备静音时子应用整体降透明并去饱和，同时保留滑块交互以便预先调节音量 */
+  .device-apps-list {
+    transition:
+      opacity var(--dur-fast) var(--ease-apple),
+      filter var(--dur-fast) var(--ease-apple);
+  }
+
+  .device-apps-parent-muted {
+    opacity: 0.45;
+    filter: saturate(0.25);
+  }
+</style>
