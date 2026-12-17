@@ -237,3 +237,20 @@ fn hidden_session_refresh_only_wakes_for_pending_events() {
     assert_eq!(refresh_deadline(last, true, true), trailing);
     assert_eq!(refresh_deadline(last, false, true), Some(last + Duration::from_secs(8)));
 }
+
+#[test]
+fn last_control_handle_stops_actor_even_when_callbacks_hold_senders() {
+    use super::dto::{SessionCmd, SessionSender};
+    use std::sync::{mpsc, Arc};
+
+    let (tx, rx) = mpsc::channel();
+    let sender = Arc::new(SessionSender::new(tx.clone()));
+    let other = Arc::clone(&sender);
+    drop(sender);
+    assert!(rx.try_recv().is_err());
+    other.set_volume(1, 0.3);
+    drop(other);
+    assert!(matches!(rx.try_recv(), Ok(SessionCmd::SetVolumes(_))));
+    assert!(matches!(rx.try_recv(), Ok(SessionCmd::Shutdown)));
+    drop(tx);
+}

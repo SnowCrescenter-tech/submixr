@@ -12,6 +12,7 @@
 mod actor;
 mod diag;
 mod dto;
+mod lifecycle;
 mod manager;
 mod proc_lookup;
 mod smoother;
