@@ -81,9 +81,9 @@ pub fn parse_hotkey(raw: &str) -> Result<Option<ParsedHotkey>, String> {
     }
 
     let key = vk.ok_or_else(|| format!("快捷键「{trimmed}」缺少有效按键"))?;
-    let is_fn_key = (0x70..=0x7B).contains(&key);
-    if mod_count == 0 && !is_fn_key {
-        return Err("字母或数字快捷键必须配合 Ctrl / Alt / Shift 组合使用".into());
+    let is_standalone_allowed = (0x70..=0x87).contains(&key) || key == 0x13;
+    if mod_count == 0 && !is_standalone_allowed {
+        return Err("非功能键快捷键必须配合 Ctrl / Alt / Shift 组合使用".into());
     }
 
     Ok(Some(ParsedHotkey { modifiers, vk: key }))
@@ -96,18 +96,67 @@ fn parse_vk(up: &str) -> Result<u32, String> {
             return Ok(u32::from(b));
         }
     }
+    // F1 - F24（VK_F1 = 0x70 .. VK_F24 = 0x87）
     if let Some(num) = up.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()) {
-        if (1..=12).contains(&num) {
+        if (1..=24).contains(&num) {
             return Ok(0x70 + (num - 1));
         }
     }
-    Err(format!("不支持的按键名：{up}"))
+    // 小键盘数字键 Numpad0 - Numpad9（及 Num0 - Num9 别名）
+    if let Some(num) = up
+        .strip_prefix("NUMPAD")
+        .or_else(|| up.strip_prefix("NUM"))
+        .and_then(|n| if n.len() == 1 { n.parse::<u32>().ok() } else { None })
+    {
+        if num <= 9 {
+            return Ok(0x60 + num);
+        }
+    }
+    let vk = match up {
+        // 常用编辑与导航扩展键
+        "INSERT" | "INS" => 0x2D,
+        "DELETE" | "DEL" => 0x2E,
+        "HOME" => 0x24,
+        "END" => 0x23,
+        "PAGEUP" | "PGUP" | "PRIOR" => 0x21,
+        "PAGEDOWN" | "PGDN" | "NEXT" => 0x22,
+        "PAUSE" | "BREAK" => 0x13,
+        "SCROLLLOCK" | "SCROLL" => 0x91,
+        "PRINTSCREEN" | "PRTSC" => 0x2C,
+        "SPACE" => 0x20,
+        "UP" | "ARROWUP" => 0x26,
+        "DOWN" | "ARROWDOWN" => 0x28,
+        "LEFT" | "ARROWLEFT" => 0x25,
+        "RIGHT" | "ARROWRIGHT" => 0x27,
+        // 小键盘运算键
+        "NUMPADMULTIPLY" | "MULTIPLY" => 0x6A,
+        "NUMPADADD" | "ADD" => 0x6B,
+        "NUMPADSUBTRACT" | "SUBTRACT" => 0x6D,
+        "NUMPADDECIMAL" | "DECIMAL" => 0x6E,
+        "NUMPADDIVIDE" | "DIVIDE" => 0x6F,
+        // 常见标点与符号键（支持标准 KeyboardEvent.code 与直观符号别名）
+        "MINUS" | "-" => 0xBD,
+        "EQUAL" | "EQUALS" | "=" => 0xBB,
+        "BRACKETLEFT" | "[" => 0xDB,
+        "BRACKETRIGHT" | "]" => 0xDD,
+        "SEMICOLON" | ";" => 0xBA,
+        "QUOTE" | "'" => 0xDE,
+        "COMMA" | "," => 0xBC,
+        "PERIOD" | "." => 0xBE,
+        "SLASH" | "/" => 0xBF,
+        "BACKQUOTE" | "`" => 0xC0,
+        "BACKSLASH" | "\\" => 0xDC,
+        _ => return Err(format!("不支持的按键名：{up}")),
+    };
+    Ok(vk)
 }
 
 #[derive(Debug, Clone)]
 struct Desire {
     mic_mute: String,
     out_mute: String,
+    /// 录制快捷键期间临时挂起系统级全局注册，避免 Win32 截获正在按下的已有热键。
+    suspended: bool,
 }
 
 /// 跨线程全局快捷键管理器。
@@ -130,6 +179,7 @@ impl HotkeyManager {
             desire: Arc::new(Mutex::new(Desire {
                 mic_mute: String::new(),
                 out_mute: String::new(),
+                suspended: false,
             })),
             status: Arc::new(Mutex::new(HotkeyStatusDto::default())),
             thread_id: Arc::new(Mutex::new(None)),
@@ -214,6 +264,8 @@ impl HotkeyManager {
             let mut d = self.desire.lock().unwrap();
             d.mic_mute = mic_norm;
             d.out_mute = out_norm;
+            // 显式提交新热键时自动退出录制挂起态，防止前端异常关闭录制后热键永久失效
+            d.suspended = false;
         }
 
         if let Some(tid) = *self.thread_id.lock().unwrap() {
@@ -225,6 +277,24 @@ impl HotkeyManager {
         }
 
         Ok(self.status())
+    }
+
+    /// 在前端录制快捷键期间临时注销/恢复已注册的 Win32 全局热键（防止按下当前热键被系统截获）。
+    pub fn set_suspended(&self, suspended: bool) {
+        {
+            let mut d = self.desire.lock().unwrap();
+            if d.suspended == suspended {
+                return;
+            }
+            d.suspended = suspended;
+        }
+
+        if let Some(tid) = *self.thread_id.lock().unwrap() {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_RELOAD_HOTKEYS, Default::default(), Default::default());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
     }
 
     /// 读取当前全局快捷键注册状态。
@@ -263,6 +333,13 @@ unsafe fn register_single(id: i32, raw: &str) -> (bool, Option<String>) {
 
 unsafe fn apply_on_thread(desire: &Arc<Mutex<Desire>>, status: &Arc<Mutex<HotkeyStatusDto>>) {
     let d = desire.lock().unwrap().clone();
+    if d.suspended {
+        let _ = UnregisterHotKey(Some(HWND::default()), ID_MIC_MUTE);
+        let _ = UnregisterHotKey(Some(HWND::default()), ID_OUT_MUTE);
+        crate::debug_log::debug("hotkey", "已临时挂起全局快捷键注册（录制模式）");
+        return;
+    }
+
     let (mic_ok, mic_err) = register_single(ID_MIC_MUTE, &d.mic_mute);
     let (out_ok, out_err) = register_single(ID_OUT_MUTE, &d.out_mute);
 
@@ -334,5 +411,51 @@ mod tests {
         assert!(parse_hotkey("M").is_err());
         assert!(parse_hotkey("Ctrl+A+B").is_err());
         assert!(parse_hotkey("Ctrl+Alt").is_err());
+        assert!(parse_hotkey("Minus").is_err());
+        assert!(parse_hotkey("Numpad1").is_err());
+    }
+
+    #[test]
+    fn parse_hotkey_supports_extended_numpad_and_oem_symbol_keys() {
+        // F13 - F24 与 Pause 允许单独绑定
+        assert_eq!(parse_hotkey("F13").unwrap().unwrap().vk, 0x7C);
+        assert_eq!(parse_hotkey("F24").unwrap().unwrap().vk, 0x87);
+        assert_eq!(parse_hotkey("Pause").unwrap().unwrap().vk, 0x13);
+
+        // 导航与编辑键
+        assert_eq!(parse_hotkey("Ctrl+Insert").unwrap().unwrap().vk, 0x2D);
+        assert_eq!(parse_hotkey("Ctrl+Delete").unwrap().unwrap().vk, 0x2E);
+        assert_eq!(parse_hotkey("Alt+Home").unwrap().unwrap().vk, 0x24);
+        assert_eq!(parse_hotkey("Alt+End").unwrap().unwrap().vk, 0x23);
+        assert_eq!(parse_hotkey("Ctrl+Shift+PageUp").unwrap().unwrap().vk, 0x21);
+        assert_eq!(parse_hotkey("Ctrl+Shift+PageDown").unwrap().unwrap().vk, 0x22);
+
+        // 小键盘数字键
+        assert_eq!(parse_hotkey("Ctrl+Numpad0").unwrap().unwrap().vk, 0x60);
+        assert_eq!(parse_hotkey("Alt+Numpad9").unwrap().unwrap().vk, 0x69);
+
+        // 符号键与符号别名
+        assert_eq!(parse_hotkey("Ctrl+Minus").unwrap().unwrap().vk, 0xBD);
+        assert_eq!(parse_hotkey("Ctrl+-").unwrap().unwrap().vk, 0xBD);
+        assert_eq!(parse_hotkey("Ctrl+Equal").unwrap().unwrap().vk, 0xBB);
+        assert_eq!(parse_hotkey("Ctrl+BracketLeft").unwrap().unwrap().vk, 0xDB);
+        assert_eq!(parse_hotkey("Ctrl+[").unwrap().unwrap().vk, 0xDB);
+        assert_eq!(parse_hotkey("Ctrl+BracketRight").unwrap().unwrap().vk, 0xDD);
+        assert_eq!(parse_hotkey("Ctrl+Semicolon").unwrap().unwrap().vk, 0xBA);
+        assert_eq!(parse_hotkey("Ctrl+Quote").unwrap().unwrap().vk, 0xDE);
+        assert_eq!(parse_hotkey("Ctrl+Comma").unwrap().unwrap().vk, 0xBC);
+        assert_eq!(parse_hotkey("Ctrl+Period").unwrap().unwrap().vk, 0xBE);
+        assert_eq!(parse_hotkey("Ctrl+Slash").unwrap().unwrap().vk, 0xBF);
+        assert_eq!(parse_hotkey("Ctrl+Backquote").unwrap().unwrap().vk, 0xC0);
+        assert_eq!(parse_hotkey("Ctrl+Backslash").unwrap().unwrap().vk, 0xDC);
+    }
+
+    #[test]
+    fn hotkey_manager_suspend_toggles_flag_cleanly() {
+        let mgr = HotkeyManager::new();
+        mgr.set_suspended(true);
+        assert!(mgr.desire.lock().unwrap().suspended);
+        mgr.set_suspended(false);
+        assert!(!mgr.desire.lock().unwrap().suspended);
     }
 }

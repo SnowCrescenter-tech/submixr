@@ -133,9 +133,33 @@ pub async fn set_app_custom_route(
         }
 
         let spec_labels: Vec<String> = specs.iter().map(|s| s.label.clone()).collect();
+        // 同步解析软件友好展示名，便于场景方案明细不再裸露 .exe
+        let resolved_display_name = {
+            let key = app_routing::normalize_exe_key(&exe_name);
+            let session_path = st
+                .sessions
+                .snapshot()
+                .apps
+                .into_iter()
+                .find(|a| app_routing::normalize_exe_key(&a.exe_name) == key)
+                .and_then(|a| a.exe_path);
+            let exe_path = session_path
+                .or_else(|| pid.and_then(crate::platform::process::exe_path_for_pid))
+                .or_else(|| {
+                    crate::platform::process::find_pids_by_exe(&exe_name)
+                        .into_iter()
+                        .find_map(crate::platform::process::exe_path_for_pid)
+                });
+            exe_path
+                .as_deref()
+                .and_then(crate::platform::process::friendly_name_for_exe_path)
+        };
         let assigned_cable = {
             let mut mgr = lock_unpoison(&st.app_routes);
             let cable = mgr.set_route(&exe_name, specs)?;
+            if resolved_display_name.is_some() {
+                mgr.set_display_name(&exe_name, resolved_display_name);
+            }
             if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
                 eprintln!("[routing] 保存应用路由失败：{e}");
                 debug_log::error("route", format!("保存应用路由失败：{e}"));

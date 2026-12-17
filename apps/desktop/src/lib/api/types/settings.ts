@@ -105,6 +105,13 @@ export interface HotkeyStatus {
   out_error: string | null;
 }
 
+export interface RunningProcess {
+  exe_name: string;
+  display_name: string;
+  icon_data_url: string | null;
+  is_audio_active: boolean;
+}
+
 export interface MatrixPhysicalOut {
   endpoint_id: string;
   label: string;

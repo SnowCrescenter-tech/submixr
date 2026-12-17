@@ -100,6 +100,16 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
       const ids = (args?.endpointIds as string[]) ?? [];
       const app = mockStore.apps.find((x) => x.exe_name.toLowerCase() === exeName);
       if (!app) return null;
+      // 与生产后端一致：虚拟驱动未就绪且非拷贝镜像策略时，拦截多设备同播提交
+      if (
+        ids.length >= 2 &&
+        (app.strategy ?? "virtual_cable") === "virtual_cable" &&
+        mockStore.mockUdeMissingScenario
+      ) {
+        throw new Error(
+          "多设备同时输出暂不可用，请修复虚拟音频驱动或切换为「拷贝镜像」模式",
+        );
+      }
       if (ids.length === 0) {
         app.desired = [];
         app.assigned_cable = null;
@@ -130,6 +140,15 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
           : "virtual_cable";
       const app = mockStore.apps.find((x) => x.exe_name.toLowerCase() === exeName);
       if (!app) return null;
+      if (
+        strategy === "virtual_cable" &&
+        app.desired.length >= 2 &&
+        mockStore.mockUdeMissingScenario
+      ) {
+        throw new Error(
+          "虚拟音频组件尚未完成安装，无法切回虚拟线缆多设备模式，请先修复驱动",
+        );
+      }
       app.strategy = strategy;
       if (strategy === "loopback_mirror") {
         app.assigned_cable = null;
@@ -150,7 +169,7 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
     case "set_app_target_delay": {
       const exeName = String(args?.exeName ?? "").toLowerCase();
       const epId = String(args?.endpointId ?? "");
-      const delay = Math.max(-100, Math.min(100, Number(args?.delayMs ?? 0)));
+      const delay = Math.max(-150, Math.min(150, Number(args?.delayMs ?? 0)));
       const app = mockStore.apps.find((x) => x.exe_name.toLowerCase() === exeName);
       const t = app?.desired.find((x) => x.endpoint_id === epId);
       if (t) t.delay_ms = delay;

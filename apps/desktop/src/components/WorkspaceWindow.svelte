@@ -19,6 +19,7 @@
   import { subscribeTauriEvents } from "../lib/tauri-events";
   import { gatedInterval, onVisibilityChange, visible } from "../lib/ticker";
   import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
+  import { toast } from "../lib/toast";
   import {
     subscribeTheme,
     toggleTheme,
@@ -32,7 +33,7 @@
   import BluetoothSinkPanel from "./BluetoothSinkPanel.svelte";
   import SettingsPanel from "./SettingsPanel.svelte";
   import type { SettingsSection } from "./SettingsPanel.svelte";
-  import BrandIcon from "./icons/BrandIcon.svelte";
+  import BrandMark from "./icons/BrandMark.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
 
   type WorkspaceTab = "apps" | "devices" | "bluetooth" | "settings";
@@ -129,17 +130,37 @@
   }
 
   async function handleBlacklistApp(exeName: string) {
+    const lower = exeName.toLowerCase();
+    const targetApp = apps.find((a) => a.exe_name.toLowerCase() === lower);
+    const label = targetApp?.display_name || exeName.replace(/\.exe$/i, "");
     try {
       const next = await api.addBlacklistedApp(exeName);
       appSettings = next;
-      const lower = exeName.toLowerCase();
       if (selectedExe?.toLowerCase() === lower) {
         selectedExe = null;
       }
       apps = apps.filter((a) => a.exe_name.toLowerCase() !== lower);
       await refreshData(false, false);
+      toast.ok(`已隐藏「${label}」，可在设置中恢复`, {
+        action: {
+          label: "撤销",
+          onClick: () => {
+            void (async () => {
+              try {
+                appSettings = await api.removeBlacklistedApp(exeName);
+                await refreshData(false, false);
+                toast.info(`已恢复显示「${label}」`);
+              } catch (err) {
+                console.error("[workspace] restore blacklisted app failed:", err);
+                toast.error(`恢复「${label}」失败`);
+              }
+            })();
+          },
+        },
+      });
     } catch (e) {
       console.error("[workspace] blacklist app failed:", e);
+      toast.error(`隐藏「${label}」失败`);
     }
   }
 
@@ -357,7 +378,7 @@
     data-tauri-drag-region
   >
     <div class="flex min-w-0 items-center gap-2 justify-self-start" data-tauri-drag-region>
-      <BrandIcon variant={brandIcon} size={20} />
+      <BrandMark variant={brandIcon} size={20} />
       <span class="ws-brand-name truncate text-[length:var(--text-base)] font-semibold tracking-tight" style:color="var(--text-primary)">
         Submixr
       </span>
@@ -390,7 +411,7 @@
       {#if appSettings.experimental_bt_sink}
         <button
           type="button"
-          class="seg-btn seg-btn-nav"
+          class="seg-btn seg-btn-nav relative"
           class:seg-btn-active={activeTab === "bluetooth"}
           data-testid="ws-nav-bluetooth"
           onclick={() => handleTabSwitch("bluetooth")}
@@ -399,13 +420,15 @@
           <span>蓝牙接收</span>
           {#if btStatus?.overall_state === "streaming"}
             <span
-              class="h-1.5 w-1.5 shrink-0 rounded-full"
-              style:background={activeTab === "bluetooth" ? "#ffffff" : "var(--color-success)"}
+              class="bt-nav-dot bt-nav-dot-streaming"
+              title="蓝牙音频正在播放"
+              aria-hidden="true"
             ></span>
           {:else if btStatus?.active}
             <span
-              class="h-1.5 w-1.5 shrink-0 rounded-full"
-              style:background={activeTab === "bluetooth" ? "rgb(255 255 255 / 0.85)" : "var(--color-accent)"}
+              class="bt-nav-dot bt-nav-dot-active"
+              title="蓝牙接收已开启"
+              aria-hidden="true"
             ></span>
           {/if}
         </button>
@@ -517,3 +540,49 @@
     {/if}
   </main>
 </div>
+
+<style>
+  /* 蓝牙接收 Tab 右上角状态指示点（常驻语义绿，浅色激活白底仍保持清晰辨识） */
+  .bt-nav-dot {
+    position: absolute;
+    top: 4px;
+    right: 5px;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-pill);
+    pointer-events: none;
+  }
+
+  .bt-nav-dot-streaming {
+    background: var(--color-success);
+  }
+
+  .bt-nav-dot-active {
+    background: var(--color-accent);
+  }
+
+  @media (max-width: 720px) {
+    .bt-nav-dot {
+      top: 3px;
+      right: 3px;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .bt-nav-dot-streaming {
+      animation: bt-nav-dot-breathe 2s ease-in-out infinite;
+    }
+  }
+
+  @keyframes bt-nav-dot-breathe {
+    0%,
+    100% {
+      opacity: 1;
+      box-shadow: 0 0 0 0 rgb(52 199 89 / 0.55);
+    }
+    50% {
+      opacity: 0.72;
+      box-shadow: 0 0 0 4px rgb(52 199 89 / 0);
+    }
+  }
+</style>

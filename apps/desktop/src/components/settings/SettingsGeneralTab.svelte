@@ -1,15 +1,22 @@
 <script lang="ts">
   /**
-   * 设置中心 · 常规选项卡（启动与权限、全局快捷键、调试日志、重置与清理）。
+   * 设置中心 · 常规选项卡（启动与权限、全局快捷键、软件黑名单、实验性功能、调试日志、其他与关于）。
    */
   import { onMount } from "svelte";
   import { api } from "../../lib/api";
-  import type { AppSettings, DebugLogInfo, DebugLogLevel, HotkeyStatus, StartupStatus } from "../../lib/api";
+  import type {
+    AppSettings,
+    DebugLogInfo,
+    DebugLogLevel,
+    HotkeyStatus,
+    RunningProcess,
+    StartupStatus,
+  } from "../../lib/api";
   import { formatBytes } from "../../lib/utils/format";
-  import SelectMenu from "../SelectMenu.svelte";
-  import type { SelectOption } from "../SelectMenu.svelte";
   import type { BannerKind } from "../common/AlertBanner.svelte";
+  import AppAvatarBadge from "../common/AppAvatarBadge.svelte";
   import UiIcon from "../icons/UiIcon.svelte";
+  import HotkeyRecorder from "./HotkeyRecorder.svelte";
 
   interface Props {
     settings: AppSettings;
@@ -51,30 +58,16 @@
   let hotkeyError = $state<string | null>(null);
   let logBusy = $state(false);
   let confirmClearAll = $state(false);
-  let blacklistInput = $state("");
+  let blacklistQuery = $state("");
   let blacklistBusy = $state(false);
   let confirmClearBlacklist = $state(false);
-  let processPickerOpen = $state(false);
-  let processPickerLoading = $state(false);
-  let processFilter = $state("");
-  let runningProcessNames = $state<string[]>([]);
+  let processListLoading = $state(false);
+  let runningProcesses = $state<RunningProcess[]>([]);
   let expBusy = $state(false);
   let appVersion = $state<string>("");
 
-  const filteredRunningProcesses = $derived.by(() => {
-    const q = processFilter.trim().toLowerCase();
-    if (!q) return runningProcessNames;
-    return runningProcessNames.filter((name) => name.toLowerCase().includes(q));
-  });
-
-  onMount(() => {
-    void api
-      .getAppVersion()
-      .then((v) => {
-        appVersion = v;
-      })
-      .catch(() => {});
-  });
+  const MIC_HOTKEY_PRESETS = ["Ctrl+Shift+M", "Ctrl+Alt+M", "F9"];
+  const OUT_HOTKEY_PRESETS = ["Ctrl+Shift+O", "Ctrl+Alt+O", "F10"];
 
   const DEBUG_LEVELS: Array<{ id: DebugLogLevel; label: string }> = [
     { id: "error", label: "ERROR" },
@@ -84,27 +77,58 @@
     { id: "trace", label: "TRACE" },
   ];
 
-  const MIC_HOTKEY_OPTIONS: SelectOption[] = [
-    { value: "", label: "关闭" },
-    { value: "Ctrl+Shift+M", label: "Ctrl + Shift + M" },
-    { value: "Ctrl+Alt+M", label: "Ctrl + Alt + M" },
-    { value: "Alt+Shift+M", label: "Alt + Shift + M" },
-    { value: "F9", label: "F9" },
-  ];
-
-  const OUT_HOTKEY_OPTIONS: SelectOption[] = [
-    { value: "", label: "关闭" },
-    { value: "Ctrl+Shift+O", label: "Ctrl + Shift + O" },
-    { value: "Ctrl+Alt+O", label: "Ctrl + Alt + O" },
-    { value: "Alt+Shift+O", label: "Alt + Shift + O" },
-    { value: "F10", label: "F10" },
-  ];
-
   const DELAY_OPTIONS: Array<{ value: number; label: string }> = [
     { value: 0, label: "立即" },
     { value: 15, label: "15 秒" },
     { value: 30, label: "30 秒" },
   ];
+
+  function normalizeProcessInput(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    return (trimmed.split(/[\\/]/).pop() ?? trimmed).trim();
+  }
+
+  const blacklistedSet = $derived(
+    new Set(settings.blacklisted_apps.map((item) => item.toLowerCase())),
+  );
+
+  const filteredRunningProcesses = $derived.by(() => {
+    const q = blacklistQuery.trim().toLowerCase();
+    return runningProcesses.filter((proc) => {
+      if (blacklistedSet.has(proc.exe_name.toLowerCase())) return false;
+      if (!q) return true;
+      return (
+        proc.display_name.toLowerCase().includes(q) ||
+        proc.exe_name.toLowerCase().includes(q)
+      );
+    });
+  });
+
+  /** 当输入的进程名有效且未在当前运行列表中精确命中时，在列表首行提供一键手动屏蔽入口 */
+  const manualAddCandidate = $derived.by(() => {
+    const normalized = normalizeProcessInput(blacklistQuery);
+    if (!normalized) return null;
+    const lower = normalized.toLowerCase();
+    if (lower === "submixr.exe" || lower === "submixr-desktop.exe") return null;
+    if (blacklistedSet.has(lower)) return null;
+    const exactInRunning = runningProcesses.some((p) => p.exe_name.toLowerCase() === lower);
+    if (exactInRunning) return null;
+    if (filteredRunningProcesses.length === 0 || lower.endsWith(".exe")) {
+      return normalized;
+    }
+    return null;
+  });
+
+  onMount(() => {
+    void api
+      .getAppVersion()
+      .then((v) => {
+        appVersion = v;
+      })
+      .catch(() => {});
+    void refreshRunningProcesses();
+  });
 
   async function applyStartup(enabled: boolean, runAsAdmin: boolean, delaySecs: number) {
     if (startupBusy) return;
@@ -115,16 +139,6 @@
       const next = await api.setStartupConfig(enabled, runAsAdmin, delaySecs);
       onStartupUpdated(next);
       onSettingsUpdated({ ...settings, startup_delay_secs: next.delay_secs });
-      if (!next.autostart_enabled) {
-        onNotify("ok", "已关闭开机自启动");
-      } else if (next.run_as_admin) {
-        onNotify("ok", `已开启管理员权限开机自启（延迟 ${next.delay_secs} 秒）`);
-      } else {
-        onNotify(
-          "ok",
-          next.delay_secs > 0 ? `已开启开机自启（延迟 ${next.delay_secs} 秒）` : "已开启开机自启动",
-        );
-      }
     } catch (e) {
       startupError = String(e);
       await onReloadSystemStates();
@@ -176,7 +190,6 @@
       const info = await api.setDebugLogging(next);
       onDebugLogUpdated(info);
       onSettingsUpdated({ ...settings, debug_logging: info.enabled });
-      onNotify("ok", info.enabled ? "已开启调试日志记录" : "已关闭调试日志记录");
     } catch (e) {
       onNotify("danger", String(e));
     } finally {
@@ -191,7 +204,6 @@
       const info = await api.setDebugLogLevel(level);
       onDebugLogUpdated(info);
       onSettingsUpdated({ ...settings, debug_log_level: info.level });
-      onNotify("ok", `日志级别已切换为 ${info.level.toUpperCase()}`);
     } catch (e) {
       onNotify("danger", String(e));
     } finally {
@@ -240,43 +252,48 @@
   }
 
   async function refreshRunningProcesses() {
-    processPickerLoading = true;
+    processListLoading = true;
     try {
-      runningProcessNames = await api.listRunningProcessNames();
+      runningProcesses = await api.listRunningProcesses();
     } catch (e) {
       onNotify("danger", String(e));
     } finally {
-      processPickerLoading = false;
-    }
-  }
-
-  async function toggleProcessPicker() {
-    processPickerOpen = !processPickerOpen;
-    if (processPickerOpen) {
-      processFilter = "";
-      await refreshRunningProcesses();
+      processListLoading = false;
     }
   }
 
   async function handleAddBlacklist(targetExe: string) {
-    const trimmed = targetExe.trim();
+    const trimmed = normalizeProcessInput(targetExe);
     if (!trimmed || blacklistBusy) return;
     blacklistBusy = true;
     onClearNotice();
     try {
       const next = await api.addBlacklistedApp(trimmed);
       onSettingsUpdated(next);
-      blacklistInput = "";
+      blacklistQuery = "";
       onRefreshEngine();
       onNotify("ok", `已将 ${trimmed} 加入软件黑名单`);
-      if (processPickerOpen) {
-        const lower = trimmed.toLowerCase();
-        runningProcessNames = runningProcessNames.filter((p) => p.toLowerCase() !== lower);
-      }
+      const lower = trimmed.toLowerCase();
+      runningProcesses = runningProcesses.filter((p) => p.exe_name.toLowerCase() !== lower);
     } catch (e) {
       onNotify("danger", String(e));
     } finally {
       blacklistBusy = false;
+    }
+  }
+
+  function handleBlacklistEnter() {
+    if (manualAddCandidate) {
+      void handleAddBlacklist(manualAddCandidate);
+      return;
+    }
+    const q = normalizeProcessInput(blacklistQuery).toLowerCase();
+    if (!q) return;
+    const exact = filteredRunningProcesses.find((p) => p.exe_name.toLowerCase() === q);
+    if (exact) {
+      void handleAddBlacklist(exact.exe_name);
+    } else if (filteredRunningProcesses.length === 1) {
+      void handleAddBlacklist(filteredRunningProcesses[0].exe_name);
     }
   }
 
@@ -289,9 +306,7 @@
       onSettingsUpdated(next);
       onRefreshEngine();
       onNotify("ok", `已将 ${exeName} 移出黑名单`);
-      if (processPickerOpen) {
-        await refreshRunningProcesses();
-      }
+      await refreshRunningProcesses();
     } catch (e) {
       onNotify("danger", String(e));
     } finally {
@@ -309,9 +324,7 @@
       confirmClearBlacklist = false;
       onRefreshEngine();
       onNotify("ok", "已清空软件黑名单");
-      if (processPickerOpen) {
-        await refreshRunningProcesses();
-      }
+      await refreshRunningProcesses();
     } catch (e) {
       onNotify("danger", String(e));
     } finally {
@@ -327,12 +340,6 @@
     try {
       const updated = await api.setExperimentalBtSink(nextEnabled);
       onSettingsUpdated(updated);
-      onNotify(
-        "ok",
-        updated.experimental_bt_sink
-          ? "已开启实验性「蓝牙接收」功能，可在窗口顶部标签与托盘菜单访问"
-          : "已关闭实验性「蓝牙接收」功能并同步停用接收服务",
-      );
     } catch (e) {
       onNotify("danger", String(e));
     } finally {
@@ -348,12 +355,6 @@
     try {
       const updated = await api.setExperimentalAudioDevices(nextEnabled);
       onSettingsUpdated(updated);
-      onNotify(
-        "ok",
-        updated.experimental_audio_devices
-          ? "已开启实验性「音频设备管理」功能，可在窗口顶部标签与托盘菜单访问"
-          : "已关闭实验性「音频设备管理」功能",
-      );
     } catch (e) {
       onNotify("danger", String(e));
     } finally {
@@ -364,8 +365,8 @@
 
 <div class="flex flex-col gap-3" data-testid="settings-general-view">
   <!-- 卡片 1：开机自启与管理员权限 -->
-  <section class="card flex flex-col gap-3 p-4" data-testid="settings-startup-card">
-    <div class="flex flex-wrap items-center justify-between gap-2">
+  <section class="card px-4 pt-3.5 pb-1" data-testid="settings-startup-card">
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5">
       <div class="flex items-center gap-2">
         <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
           启动与权限
@@ -391,7 +392,10 @@
       {/if}
     </div>
 
-    <div class="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5" style:background="var(--surface-inset)">
+    <div
+      class="flex items-center justify-between gap-3 border-t py-2.5"
+      style:border-color="var(--border-subtle)"
+    >
       <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
         开机自启动
       </span>
@@ -415,7 +419,10 @@
     </div>
 
     {#if startupStatus?.autostart_enabled}
-      <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2" style:background="var(--surface-inset)">
+      <div
+        class="flex flex-wrap items-center justify-between gap-2 border-t py-2.5"
+        style:border-color="var(--border-subtle)"
+      >
         <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
           启动延迟
         </span>
@@ -435,18 +442,21 @@
       </div>
     {/if}
 
-    <div class="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5" style:background="var(--surface-inset)">
+    <div
+      class="flex items-center justify-between gap-3 border-t py-2.5"
+      style:border-color="var(--border-subtle)"
+    >
       <div class="min-w-0">
         <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
           以管理员权限开机自启
         </div>
-        <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+        <div class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
           允许直接控制以管理员身份运行的应用声音
         </div>
       </div>
       <button
         type="button"
-        class="swx swx-lg swx-glow"
+        class="swx swx-lg swx-glow shrink-0"
         role="switch"
         aria-checked={startupStatus?.run_as_admin ?? false}
         aria-label="以管理员权限开机自启"
@@ -464,57 +474,66 @@
     </div>
 
     {#if startupError}
-      <div class="rounded-lg px-3 py-2 text-[length:var(--text-xs)] notice-danger notice-danger-text">
+      <div class="mb-2.5 rounded-lg px-3 py-2 text-[length:var(--text-xs)] notice-danger notice-danger-text">
         {startupError}
       </div>
     {/if}
   </section>
 
-  <!-- 卡片 2：全局静音快捷键 -->
-  <section class="card flex flex-col gap-2.5 p-4" data-testid="settings-hotkeys-card">
-    <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-      全局快捷键
-    </h3>
+  <!-- 卡片 2：全局静音快捷键（行内点击录制） -->
+  <section class="card px-4 pt-3.5 pb-1" data-testid="settings-hotkeys-card">
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+      <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+        全局快捷键
+      </h3>
+      <span class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+        点击按键框后直接按下组合键录制
+      </span>
+    </div>
 
-    <div class="grid-12-tight">
-      <div class="g-col-6 flex flex-col gap-1.5 rounded-lg p-3" style:background="var(--surface-inset)">
-        <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-secondary)">
-          静音默认麦克风
-        </span>
-        <SelectMenu
-          options={MIC_HOTKEY_OPTIONS}
-          value={hotkeyStatus?.mic_mute ?? settings.hotkey_mic_mute}
-          disabled={hotkeyBusy}
-          ariaLabel="静音默认麦克风快捷键"
-          testId="hotkey-mic-select"
-          onSelect={(v) => applyHotkeys(v, hotkeyStatus?.out_mute ?? settings.hotkey_out_mute)}
-        />
-      </div>
+    <div
+      class="flex flex-wrap items-center justify-between gap-3 border-t py-2.5"
+      style:border-color="var(--border-subtle)"
+    >
+      <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
+        静音默认麦克风
+      </span>
+      <HotkeyRecorder
+        value={hotkeyStatus?.mic_mute ?? settings.hotkey_mic_mute}
+        disabled={hotkeyBusy}
+        ariaLabel="静音默认麦克风快捷键"
+        testId="hotkey-mic-recorder"
+        presets={MIC_HOTKEY_PRESETS}
+        onChange={(v) => applyHotkeys(v, hotkeyStatus?.out_mute ?? settings.hotkey_out_mute)}
+      />
+    </div>
 
-      <div class="g-col-6 flex flex-col gap-1.5 rounded-lg p-3" style:background="var(--surface-inset)">
-        <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-secondary)">
-          静音默认主输出
-        </span>
-        <SelectMenu
-          options={OUT_HOTKEY_OPTIONS}
-          value={hotkeyStatus?.out_mute ?? settings.hotkey_out_mute}
-          disabled={hotkeyBusy}
-          ariaLabel="静音默认主输出快捷键"
-          testId="hotkey-out-select"
-          onSelect={(v) => applyHotkeys(hotkeyStatus?.mic_mute ?? settings.hotkey_mic_mute, v)}
-        />
-      </div>
+    <div
+      class="flex flex-wrap items-center justify-between gap-3 border-t py-2.5"
+      style:border-color="var(--border-subtle)"
+    >
+      <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
+        静音默认主输出
+      </span>
+      <HotkeyRecorder
+        value={hotkeyStatus?.out_mute ?? settings.hotkey_out_mute}
+        disabled={hotkeyBusy}
+        ariaLabel="静音默认主输出快捷键"
+        testId="hotkey-out-recorder"
+        presets={OUT_HOTKEY_PRESETS}
+        onChange={(v) => applyHotkeys(hotkeyStatus?.mic_mute ?? settings.hotkey_mic_mute, v)}
+      />
     </div>
 
     {#if hotkeyError}
-      <div class="rounded-lg px-3 py-1.5 text-[length:var(--text-xs)] notice-warn notice-warn-text">
+      <div class="mb-2.5 rounded-lg px-3 py-1.5 text-[length:var(--text-xs)] notice-warn notice-warn-text">
         {hotkeyError}
       </div>
     {/if}
   </section>
 
-  <!-- 卡片 3：软件黑名单 -->
-  <section class="card flex flex-col gap-2.5 p-4" data-testid="settings-blacklist-card">
+  <!-- 卡片 3：软件黑名单（已屏蔽置顶 + 单一搜索输入框 + 可视化运行进程列表） -->
+  <section class="card flex flex-col gap-2.5 px-4 py-3.5" data-testid="settings-blacklist-card">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
         <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
@@ -567,115 +586,21 @@
       加入黑名单的可执行文件（如声卡伴侣或驱动服务）不会出现在音频控制列表中，其自定义多路路由也会自动恢复系统默认。
     </p>
 
-    <div class="flex items-center gap-2">
-      <input
-        type="text"
-        class="inpx min-w-0 flex-1 font-mono text-[length:var(--text-xs)]"
-        placeholder="输入进程名（例如 NahimicSvc64.exe）"
-        bind:value={blacklistInput}
-        disabled={blacklistBusy}
-        data-testid="input-blacklist-exe"
-        onkeydown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            void handleAddBlacklist(blacklistInput);
-          }
-        }}
-      />
-      <button
-        type="button"
-        class="btn btn-primary shrink-0"
-        disabled={blacklistBusy || blacklistInput.trim().length === 0}
-        data-testid="btn-add-blacklist"
-        onclick={() => void handleAddBlacklist(blacklistInput)}
-      >
-        添加
-      </button>
-      <button
-        type="button"
-        class="btn btn-secondary shrink-0"
-        disabled={blacklistBusy}
-        data-testid="btn-toggle-process-picker"
-        onclick={toggleProcessPicker}
-      >
-        {processPickerOpen ? "收起进程列表" : "从运行中进程选择"}
-      </button>
-    </div>
-
-    {#if processPickerOpen}
-      <div
-        class="flex flex-col gap-2 rounded-lg p-2.5"
-        style:background="var(--surface-inset)"
-        data-testid="blacklist-process-picker"
-      >
-        <div class="grid-12-tight items-center">
-          <div class="g-col-9">
-            <div class="search-field">
-              <span class="search-field-icon" aria-hidden="true">
-                <UiIcon name="search" size={12} />
-              </span>
-              <input
-                type="text"
-                class="inpx inpx-search text-[length:var(--text-xs)]"
-                placeholder="搜索当前运行中的 .exe 进程..."
-                bind:value={processFilter}
-              />
-            </div>
-          </div>
-          <div class="g-col-3 flex justify-end">
-            <button
-              type="button"
-              class="btn btn-secondary shrink-0"
-              disabled={processPickerLoading}
-              onclick={refreshRunningProcesses}
-            >
-              <UiIcon name="refresh" size={12} />
-              <span>刷新</span>
-            </button>
-          </div>
-        </div>
-
-        {#if processPickerLoading}
-          <div class="py-2 text-center text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-            正在读取运行中进程...
-          </div>
-        {:else if filteredRunningProcesses.length === 0}
-          <div class="py-2 text-center text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-            没有匹配的可选进程
-          </div>
-        {:else}
-          <div class="flex max-h-40 flex-col gap-1 overflow-y-auto pr-1">
-            {#each filteredRunningProcesses as proc (proc)}
-              <div class="flex items-center justify-between gap-2 rounded px-2 py-1 transition-colors hover:bg-[var(--surface-inset-hover)]">
-                <span class="truncate font-mono text-[length:var(--text-xs)]" style:color="var(--text-primary)">
-                  {proc}
-                </span>
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-sm shrink-0"
-                  disabled={blacklistBusy}
-                  onclick={() => void handleAddBlacklist(proc)}
-                >
-                  屏蔽
-                </button>
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </div>
-    {/if}
-
+    <!-- 已屏蔽标签永远置顶在说明文字正下方 -->
     {#if settings.blacklisted_apps.length > 0}
-      <div class="flex flex-wrap gap-1.5 pt-0.5" data-testid="blacklist-items-list">
+      <div class="flex flex-wrap gap-1.5" data-testid="blacklist-items-list">
         {#each settings.blacklisted_apps as item (item)}
           <div
-            class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[length:var(--text-xs)]"
-            style:background="var(--surface-inset)"
+            class="inline-flex items-center gap-1 rounded-full border py-0.5 pl-2.5 pr-1 text-[length:var(--text-xs)]"
+            style:background="var(--surface-chip-neutral)"
+            style:border-color="var(--border-subtle)"
           >
-            <span class="font-mono" style:color="var(--text-primary)">{item}</span>
+            <span class="font-mono text-[length:var(--text-2xs)]" style:color="var(--text-primary)">
+              {item}
+            </span>
             <button
               type="button"
-              class="btn btn-ghost btn-icon h-5 w-5"
+              class="btn btn-ghost btn-icon-sm h-5 w-5 rounded-full"
               disabled={blacklistBusy}
               data-testid="remove-blacklist-{item}"
               title="从黑名单移出 {item}"
@@ -688,11 +613,130 @@
         {/each}
       </div>
     {/if}
+
+    <!-- 单一合并搜索/手动输入栏 -->
+    <div class="flex items-center gap-2">
+      <div class="search-field min-w-0 flex-1">
+        <span class="search-field-icon" aria-hidden="true">
+          <UiIcon name="search" size={13} />
+        </span>
+        <input
+          type="text"
+          class="inpx inpx-search text-[length:var(--text-xs)]"
+          placeholder="搜索运行中的应用或输入 .exe 进程名..."
+          bind:value={blacklistQuery}
+          disabled={blacklistBusy}
+          data-testid="input-blacklist-exe"
+          onkeydown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              handleBlacklistEnter();
+            }
+          }}
+        />
+        {#if blacklistQuery.length > 0}
+          <button
+            type="button"
+            class="search-field-clear"
+            aria-label="清空搜索"
+            onclick={() => (blacklistQuery = "")}
+          >
+            <UiIcon name="close" size={12} />
+          </button>
+        {/if}
+      </div>
+
+      <button
+        type="button"
+        class="btn btn-secondary shrink-0"
+        disabled={processListLoading || blacklistBusy}
+        data-testid="btn-refresh-processes"
+        onclick={refreshRunningProcesses}
+      >
+        <UiIcon name="refresh" size={12} />
+        <span>刷新</span>
+      </button>
+    </div>
+
+    <!-- 运行中进程精简可视化列表（无多余嵌套盒，1px 分割线） -->
+    <div
+      class="flex max-h-44 flex-col overflow-y-auto border-t pt-1"
+      style:border-color="var(--border-subtle)"
+      data-testid="blacklist-process-list"
+    >
+      {#if manualAddCandidate}
+        <button
+          type="button"
+          class="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-inset-hover)]"
+          disabled={blacklistBusy}
+          data-testid="btn-manual-add-blacklist"
+          onclick={() => void handleAddBlacklist(manualAddCandidate)}
+        >
+          <span class="flex min-w-0 items-center gap-2">
+            <span
+              class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md"
+              style:background="var(--color-accent-soft)"
+              style:color="var(--color-accent-text)"
+            >
+              <UiIcon name="plus" size={12} />
+            </span>
+            <span class="truncate text-[length:var(--text-xs)] font-medium" style:color="var(--color-accent-text)">
+              + 手动屏蔽 "{manualAddCandidate}"
+            </span>
+          </span>
+          <span class="chip chip-accent shrink-0">添加</span>
+        </button>
+      {/if}
+
+      {#if processListLoading}
+        <div class="py-3 text-center text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+          正在读取运行中进程...
+        </div>
+      {:else if filteredRunningProcesses.length === 0 && !manualAddCandidate}
+        <div class="py-3 text-center text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+          {blacklistedSet.has(normalizeProcessInput(blacklistQuery).toLowerCase())
+            ? "该进程已在软件黑名单中"
+            : "没有匹配的可选进程"}
+        </div>
+      {:else}
+        {#each filteredRunningProcesses as proc (proc.exe_name)}
+          <div class="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-[var(--surface-inset-hover)]">
+            <div class="flex min-w-0 items-center gap-2.5">
+              <AppAvatarBadge
+                displayName={proc.display_name || proc.exe_name}
+                iconDataUrl={proc.icon_data_url}
+                active={proc.is_audio_active}
+                size="xs"
+              />
+              <div class="flex min-w-0 items-baseline gap-1.5">
+                <span class="truncate text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
+                  {proc.display_name || proc.exe_name}
+                </span>
+                <span
+                  class="max-w-[46%] shrink-0 truncate font-mono text-[length:var(--text-2xs)]"
+                  style:color="var(--text-tertiary)"
+                >
+                  {proc.exe_name}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs shrink-0"
+              disabled={blacklistBusy}
+              onclick={() => void handleAddBlacklist(proc.exe_name)}
+            >
+              屏蔽
+            </button>
+          </div>
+        {/each}
+      {/if}
+    </div>
   </section>
 
   <!-- 卡片 4：实验性功能 -->
-  <section class="card flex flex-col gap-2.5 p-4" data-testid="settings-experimental-card">
-    <div class="flex flex-wrap items-center justify-between gap-2">
+  <section class="card px-4 pt-3.5 pb-1" data-testid="settings-experimental-card">
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5">
       <div class="flex items-center gap-2">
         <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
           实验性功能
@@ -702,8 +746,8 @@
     </div>
 
     <div
-      class="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
-      style:background="var(--surface-inset)"
+      class="flex items-center justify-between gap-3 border-t py-2.5"
+      style:border-color="var(--border-subtle)"
     >
       <div class="min-w-0">
         <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
@@ -726,12 +770,12 @@
     </div>
 
     <div
-      class="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
-      style:background="var(--surface-inset)"
+      class="flex items-center justify-between gap-3 border-t py-2.5"
+      style:border-color="var(--border-subtle)"
     >
       <div class="min-w-0">
         <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
-          音频设备管理与无线电量监测
+          设备管理与无线电量监测
         </div>
         <div class="mt-0.5 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
           开启后在顶部导航与托盘菜单显示「设备管理」入口，轻量化管理播放/录音设备默认角色、一键启停、实时电平与蓝牙/无线外设电量（低频按需采集，未开启不占用外设通信）。
@@ -742,7 +786,7 @@
         class="swx swx-lg swx-glow shrink-0"
         role="switch"
         aria-checked={settings.experimental_audio_devices}
-        aria-label="开启实验性音频设备管理"
+        aria-label="开启实验性设备管理"
         disabled={expBusy}
         data-testid="switch-experimental-audio-devices"
         onclick={handleToggleExperimentalAudioDevices}
@@ -751,8 +795,8 @@
   </section>
 
   <!-- 卡片 5：调试日志 -->
-  <section class="card flex flex-col gap-2.5 p-4" data-testid="settings-debug-log-card">
-    <div class="flex flex-wrap items-center justify-between gap-2">
+  <section class="card px-4 pt-3.5 pb-1" data-testid="settings-debug-log-card">
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5">
       <div class="flex items-center gap-2">
         <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
           调试日志
@@ -781,14 +825,14 @@
     </div>
 
     <div
-      class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2"
-      style:background="var(--surface-inset)"
+      class="flex flex-wrap items-center justify-between gap-2 border-t py-2.5"
+      style:border-color="var(--border-subtle)"
     >
-      <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-secondary)">
+      <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
         日志级别
       </span>
       <div
-        class="seg-ctrl seg-ctrl-sub {debugLogInfo?.enabled ?? settings.debug_logging ? '' : 'opacity-75'}"
+        class="seg-ctrl {debugLogInfo?.enabled ?? settings.debug_logging ? '' : 'opacity-75'}"
         role="group"
         aria-label="调试日志记录级别"
         data-testid="debug-log-level-select"
@@ -809,8 +853,8 @@
     </div>
 
     <div
-      class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2"
-      style:background="var(--surface-inset)"
+      class="flex flex-wrap items-center justify-between gap-2 border-t py-2.5"
+      style:border-color="var(--border-subtle)"
     >
       <span
         class="min-w-0 flex-1 truncate text-[length:var(--text-2xs)]"
@@ -851,9 +895,18 @@
     </div>
   </section>
 
-  <!-- 卡片 4：重置与清理 -->
-  <section class="card px-4 py-1">
-    <div class="flex items-center justify-between gap-2 py-2.5">
+  <!-- 卡片 6：其他与关于 -->
+  <section class="card px-4 pt-3.5 pb-1" data-testid="settings-about-card">
+    <div class="flex items-center justify-between gap-2 pb-2.5">
+      <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+        其他与关于
+      </h3>
+    </div>
+
+    <div
+      class="flex items-center justify-between gap-2 border-t py-2.5"
+      style:border-color="var(--border-subtle)"
+    >
       <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
         首次使用引导
       </span>
@@ -862,7 +915,10 @@
       </button>
     </div>
 
-    <div class="flex items-center justify-between gap-2 border-t py-2.5" style:border-color="var(--border-subtle)">
+    <div
+      class="flex items-center justify-between gap-2 border-t py-2.5"
+      style:border-color="var(--border-subtle)"
+    >
       <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
         应用路由记忆
       </span>
@@ -886,7 +942,10 @@
       {/if}
     </div>
 
-    <div class="flex items-center justify-between gap-2 border-t py-2.5" style:border-color="var(--border-subtle)">
+    <div
+      class="flex items-center justify-between gap-2 border-t py-2.5"
+      style:border-color="var(--border-subtle)"
+    >
       <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
         当前版本
       </span>

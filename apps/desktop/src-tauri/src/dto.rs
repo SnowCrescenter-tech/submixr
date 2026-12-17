@@ -85,7 +85,7 @@ pub struct AppTargetStatusDto {
     pub label: String,
     /// 独立输出音量 0.0..=1.0
     pub gain: f32,
-    /// 独立延迟补偿 -100..=100 ms
+    /// 独立延迟补偿 -150..=150 ms
     pub delay_ms: i32,
     /// 当前是否在线
     pub online: bool,
@@ -150,8 +150,27 @@ pub struct AppRow {
     pub degraded: bool,
     /// 状态提示文案
     pub notice: Option<String>,
+    /// 虚拟音频驱动当前是否就绪可用（用于前端准确区分单选拦截与多路等待驱动态）
+    #[serde(default)]
+    pub driver_ready: bool,
+    /// 当前是否处于“已配置虚拟线缆多路，但等待虚拟音频驱动就绪”的状态
+    #[serde(default)]
+    pub waiting_driver: bool,
     /// 兼容字段：每个分路的增益
     pub branch_gains: Vec<BranchGain>,
+}
+
+/// 当前运行中的进程详情（供黑名单选择器展示图标、友好名与音频活跃状态）。
+#[derive(Debug, Clone, Serialize)]
+pub struct RunningProcessDto {
+    /// 可执行文件名（如 `chrome.exe`、`NahimicSvc64.exe`）
+    pub exe_name: String,
+    /// 面向用户的友好软件名（优先 Win32 PE 元数据，失败回退去 `.exe` 后缀）
+    pub display_name: String,
+    /// 提取并缓存的 32x32 PNG 图标 DataURL（无权读取系统受保护进程路径时为 `None`）
+    pub icon_data_url: Option<String>,
+    /// 当前是否正在系统音频会话中活跃发声
+    pub is_audio_active: bool,
 }
 
 /// 物理输出/输入端点条目（已排除 Submixr 自有虚拟设备）。

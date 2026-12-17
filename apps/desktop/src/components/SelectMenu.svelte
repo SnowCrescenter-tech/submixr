@@ -42,25 +42,55 @@
   let open = $state(false);
   let openUp = $state(false);
   let maxHeightPx = $state(200);
+  let menuLeftPx = $state(0);
+  let menuWidthPx = $state(180);
+  let menuTopPx = $state<number | null>(null);
+  let menuBottomPx = $state<number | null>(null);
   let focusedIdx = $state(-1);
   let wrapEl: HTMLDivElement | undefined = $state();
   let triggerEl: HTMLButtonElement | undefined = $state();
+  let menuEl: HTMLDivElement | undefined = $state();
+
+  const VIEWPORT_MARGIN = 12;
+  const TRIGGER_GAP = 5;
+  const MAX_MENU_HEIGHT = 240;
 
   const selectedOption = $derived(options.find((o) => o.value === value) ?? null);
 
-  function computeDirection() {
-    if (!triggerEl) return;
+  function computePosition(): boolean {
+    if (!triggerEl) return false;
     const rect = triggerEl.getBoundingClientRect();
-    const spaceBelow = window.innerHeight - rect.bottom - 10;
-    const spaceAbove = rect.top - 10;
-    const desired = Math.min(options.length * 36 + 12, 220);
+    // 触发器已滚出可视区域时通知外层自动关闭菜单
+    if (rect.width <= 0 || rect.bottom <= 0 || rect.top >= window.innerHeight) {
+      return false;
+    }
+
+    const availWidth = Math.max(120, window.innerWidth - VIEWPORT_MARGIN * 2);
+    const width = Math.min(rect.width, availWidth);
+    const left = Math.max(
+      VIEWPORT_MARGIN,
+      Math.min(rect.left, window.innerWidth - VIEWPORT_MARGIN - width),
+    );
+    menuWidthPx = Math.round(width);
+    menuLeftPx = Math.round(left);
+
+    const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - TRIGGER_GAP - VIEWPORT_MARGIN);
+    const spaceAbove = Math.max(0, rect.top - TRIGGER_GAP - VIEWPORT_MARGIN);
+    const desired = Math.min(Math.max(options.length, 1) * 34 + 10, MAX_MENU_HEIGHT);
+
+    // 不再使用 Math.max(96, ...) 强撑高度，严格保留 12px 视口呼吸边距防止底部裁切
     if (spaceBelow >= desired || spaceBelow >= spaceAbove) {
       openUp = false;
-      maxHeightPx = Math.max(96, Math.min(240, spaceBelow));
+      menuTopPx = Math.round(rect.bottom + TRIGGER_GAP);
+      menuBottomPx = null;
+      maxHeightPx = Math.floor(Math.min(MAX_MENU_HEIGHT, spaceBelow));
     } else {
       openUp = true;
-      maxHeightPx = Math.max(96, Math.min(240, spaceAbove));
+      menuTopPx = null;
+      menuBottomPx = Math.round(window.innerHeight - rect.top + TRIGGER_GAP);
+      maxHeightPx = Math.floor(Math.min(MAX_MENU_HEIGHT, spaceAbove));
     }
+    return true;
   }
 
   async function toggleMenu() {
@@ -69,11 +99,12 @@
       open = false;
       return;
     }
-    computeDirection();
+    if (!computePosition()) return;
     const idx = options.findIndex((o) => o.value === value && !o.disabled);
     focusedIdx = idx >= 0 ? idx : options.findIndex((o) => !o.disabled);
     open = true;
     await tick();
+    computePosition();
   }
 
   function pick(opt: SelectOption) {
@@ -121,14 +152,24 @@
     const onWindowEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") open = false;
     };
-    const onResize = () => computeDirection();
+    const onResize = () => {
+      if (!computePosition()) open = false;
+    };
+    // 捕获阶段监听所有祖先滚动容器（如 ScrollFadeArea），菜单自身内部滚动忽略
+    const onScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (menuEl && target && menuEl.contains(target)) return;
+      if (!computePosition()) open = false;
+    };
     window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onWindowEscape);
     window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onWindowEscape);
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
     };
   });
 </script>
@@ -161,7 +202,12 @@
 
   {#if open}
     <div
+      bind:this={menuEl}
       class="sel-menu {openUp ? 'sel-menu-up' : 'sel-menu-down'}"
+      style:left={`${menuLeftPx}px`}
+      style:width={`${menuWidthPx}px`}
+      style:top={menuTopPx !== null ? `${menuTopPx}px` : undefined}
+      style:bottom={menuBottomPx !== null ? `${menuBottomPx}px` : undefined}
       style:max-height={`${maxHeightPx}px`}
       role="listbox"
       aria-label={ariaLabel}

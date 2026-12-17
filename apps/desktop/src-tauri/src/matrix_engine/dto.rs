@@ -36,7 +36,7 @@ pub struct MatrixFeed {
     pub cable_idx: usize,
     /// 该应用在此设备上的独立输出增益（0.0..=1.0）。
     pub gain: f32,
-    /// 该馈送的独立延迟补偿（-100..=+100 ms）。
+    /// 该馈送的独立延迟补偿（-150..=+150 ms）。
     pub delay_ms: i32,
 }
 

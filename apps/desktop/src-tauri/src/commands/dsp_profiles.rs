@@ -118,6 +118,25 @@ pub async fn set_eq_enabled(
 }
 
 #[tauri::command]
+pub fn set_eq_preamp(
+    state: tauri::State<'_, Arc<AppState>>,
+    preamp_db: f32,
+) -> DspSettingsDto {
+    let out = {
+        let mut s = lock_unpoison(&state.dsp);
+        s.preamp_db = if preamp_db.is_finite() {
+            preamp_db.clamp(-20.0, 20.0)
+        } else {
+            0.0
+        };
+        DspSettingsDto::from(&*s)
+    };
+    schedule_dsp_apply(&state);
+    debug_log::trace("dsp", format!("调整 EQ 预放大={:.1}dB", out.preamp_db));
+    out
+}
+
+#[tauri::command]
 pub fn set_eq_band(
     state: tauri::State<'_, Arc<AppState>>,
     index: usize,
@@ -270,7 +289,37 @@ pub fn save_profile_impl(
             .map(|e| e.device.friendly_name.clone())
     });
 
-    let app_routes = lock_unpoison(&state.app_routes).all_routes();
+    let mut app_routes = lock_unpoison(&state.app_routes).all_routes();
+    // 补齐场景快照中各应用路由的友好软件名（优先会话 PE 元数据，防止明细裸露 .exe）
+    let session_snap = state.sessions.snapshot();
+    for route in &mut app_routes {
+        if route
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            continue;
+        }
+        let key = crate::app_routing::normalize_exe_key(&route.exe_name);
+        let exe_path = session_snap
+            .apps
+            .iter()
+            .find(|a| crate::app_routing::normalize_exe_key(&a.exe_name) == key)
+            .and_then(|a| a.exe_path.clone())
+            .or_else(|| {
+                crate::platform::process::find_pids_by_exe(&route.exe_name)
+                    .into_iter()
+                    .find_map(crate::platform::process::exe_path_for_pid)
+            });
+        let friendly = crate::platform::process::display_name_for_exe(
+            &route.exe_name,
+            exe_path.as_deref(),
+        );
+        if !friendly.is_empty() {
+            route.display_name = Some(friendly);
+        }
+    }
     let dsp = if include_dsp {
         let s = lock_unpoison(&state.dsp);
         Some(profiles::SceneDspSnapshot {

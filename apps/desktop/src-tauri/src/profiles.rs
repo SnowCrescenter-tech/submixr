@@ -194,7 +194,7 @@ pub fn builtin_scenes() -> Vec<SceneProfile> {
         SceneProfile {
             schema_version: SCENE_SCHEMA_VERSION,
             name: "纯音乐高保真".to_string(),
-            description: "保留当前应用路由，关闭麦克风降噪，启用轻度 10 段听感 EQ".to_string(),
+            description: "保留当前应用路由，关闭麦克风降噪与均衡器，零额外麦克风处理开销".to_string(),
             default_output_id: None,
             default_output_name: None,
             default_input_id: None,
@@ -207,9 +207,9 @@ pub fn builtin_scenes() -> Vec<SceneProfile> {
                 denoise_mix: 0,
                 vad_threshold: 0.0,
                 max_attenuation_db: 24.0,
-                eq_enabled: true,
-                preamp_db: -0.5,
-                band_gains: vec![1.5, 1.0, 0.5, 0.0, 0.0, 0.0, 0.5, 1.0, 1.5, 1.0],
+                eq_enabled: false,
+                preamp_db: 0.0,
+                band_gains: vec![0.0; 10],
             }),
             updated_at_epoch_ms: 0,
         },
@@ -255,7 +255,14 @@ fn build_detail_lines(scene: &SceneProfile) -> Vec<String> {
                 } else {
                     "定向"
                 };
-                lines.push(format!("{} [{}] -> {}", r.exe_name, mode, targets.join(" + ")));
+                let friendly_app = r
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| crate::routing_coordinator::display_name_from_exe(&r.exe_name));
+                lines.push(format!("{friendly_app} [{}] -> {}", mode, targets.join(" + ")));
             }
         }
     } else {
@@ -688,6 +695,7 @@ mod tests {
             apply_routes: true,
             app_routes: vec![AppCustomRoute {
                 exe_name: "chrome.exe".to_string(),
+                display_name: Some("Google Chrome".to_string()),
                 targets: vec![
                     AppTargetSpec::new(
                         StoredFingerprint {
@@ -735,7 +743,16 @@ mod tests {
         assert_eq!(summary.app_route_count, 1);
         assert_eq!(summary.denoise_mix, 80);
         assert!(summary.eq_enabled);
-        assert!(summary.detail_lines.iter().any(|l| l.contains("chrome.exe")));
+        assert!(
+            summary.detail_lines.iter().any(|l| l.contains("Google Chrome")),
+            "明细应优先展示友好软件名：{:?}",
+            summary.detail_lines
+        );
+        assert!(
+            summary.detail_lines.iter().all(|l| !l.contains(".exe")),
+            "明细不应裸露 .exe 后缀：{:?}",
+            summary.detail_lines
+        );
 
         rename_scene_in(&dir, "游戏双输出", "深夜开黑").expect("重命名应成功");
         assert!(find_in(&dir, "游戏双输出").is_none());

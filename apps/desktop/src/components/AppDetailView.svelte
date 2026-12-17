@@ -12,7 +12,9 @@
     VirtualAudioStatus,
   } from "../lib/api";
   import { isDuplicateVirtualDriverError } from "../lib/domain/driverHealth";
+  import { toast } from "../lib/toast";
   import { createKeyedUpdater, createLatestUpdater } from "../lib/utils/debounce";
+  import { shortDeviceName } from "../lib/utils/format";
   import MeterSlider from "./MeterSlider.svelte";
   import DetailDeviceRow, { type DisplayDeviceRow } from "./apps/DetailDeviceRow.svelte";
   import AlertBanner from "./common/AlertBanner.svelte";
@@ -20,6 +22,9 @@
   import DriverHealthBanner from "./common/DriverHealthBanner.svelte";
   import ScrollFadeArea from "./common/ScrollFadeArea.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
+
+  const DELAY_LIMIT_MS = 150;
+  const DELAY_DEBOUNCE_MS = 150;
 
   interface Props {
     app: AppRow;
@@ -51,12 +56,67 @@
   let virtBusy = $state(false);
   let confirmBlacklist = $state(false);
   let routeError = $state<string | null>(null);
-  let virtNotice = $state<string | null>(null);
   const pendingToggleQueue: string[] = [];
   let toggleDrainRunning = false;
 
   const selectedIds = $derived(new Set(app.desired_targets.map((t) => t.endpoint_id)));
   const isMirrorMode = $derived(app.multi_out_strategy === "loopback_mirror");
+  const driverReady = $derived(virtualStatus ? virtualStatus.available : app.driver_ready);
+  const waitingDriver = $derived(
+    app.waiting_driver || (!driverReady && !isMirrorMode && app.desired_targets.length >= 2),
+  );
+  const useProcessLoopback = $derived(
+    app.loopback_backend === "process_loopback" ||
+      (app.process_loopback_supported && !app.loopback_backend),
+  );
+  const mirrorTechTooltip = $derived(
+    useProcessLoopback
+      ? "技术原理：通过进程级精准环回（Process Loopback）直接抓取该应用音频流并镜像至其余已勾选副设备，不改写应用在 Windows 中的默认端点绑定。"
+      : "技术原理：当前系统版本通过主设备环回（Device Loopback）实时抓取主输出设备音频并拷贝至其余已勾选副设备，不改写应用自身的设备选择。",
+  );
+  const cableTooltip = $derived(
+    matrixStatus
+      ? `虚拟音频通道占用情况，最多支持 ${matrixStatus.total_cables} 路独立分流`
+      : "",
+  );
+
+  function formatShortGroup(labels: string[], emptyFallback: string, joinPair: boolean): string {
+    const shorts = labels.map((l) => shortDeviceName(l).trim()).filter(Boolean);
+    if (shorts.length === 0) return emptyFallback;
+    if (shorts.length === 1) return `「${shorts[0]}」`;
+    if (joinPair && shorts.length === 2) return `「${shorts[0]}」与「${shorts[1]}」`;
+    return `「${shorts[0]}」等 ${shorts.length} 台设备`;
+  }
+
+  /** 优先基于结构化离线设备信息生成去括号短文案，避免窄屏下驱动型号折断 */
+  const hotplugNoticeText = $derived.by(() => {
+    if (app.offline_labels.length > 0) {
+      const offlineSummary = formatShortGroup(app.offline_labels, "目标设备", false);
+      if (app.route_mode === "fallback") {
+        const defaultLabel =
+          app.effective_targets[0]?.label ??
+          outputs.find((o) => o.is_default)?.friendly_name ??
+          "";
+        const shortDefault = defaultLabel ? shortDeviceName(defaultLabel).trim() : "";
+        return shortDefault
+          ? `${offlineSummary}已断开，已暂切至默认输出「${shortDefault}」，重连后自动恢复`
+          : `${offlineSummary}已断开，已暂切至默认音箱，重连后自动恢复`;
+      }
+      const onlineLabels = app.effective_targets.filter((t) => t.online).map((t) => t.label);
+      const activeSummary = formatShortGroup(onlineLabels, "当前在线设备", true);
+      return `${offlineSummary}已断开，当前输出至${activeSummary}，重连后自动恢复`;
+    }
+    return app.notice;
+  });
+
+  /** 完整设备名称收纳至悬停提示，便于需要排查驱动型号时查看 */
+  const hotplugNoticeTitle = $derived.by(() => {
+    if (app.offline_labels.length > 0) {
+      return `已断开设备：${app.offline_labels.join("、")}`;
+    }
+    return app.notice ?? undefined;
+  });
+
   const mirrorPrimaryId = $derived.by(() => {
     if (!isMirrorMode) return null;
     if (
@@ -115,10 +175,40 @@
     void api.setAppTargetGain(app.exe_name, epId, gain);
   });
 
+  // 延迟微调按设备独立 150ms 尾部防抖 + 松手立即提交，防止高频重建后端 FeedDelayLine 产生爆音
+  const delayDebounceTimers = new Map<string, number>();
+  const delayPendingValues = new Map<string, number>();
+  const delayDirty = new Set<string>();
+
+  function clearDelayTimer(epId: string) {
+    const tid = delayDebounceTimers.get(epId);
+    if (tid !== undefined) {
+      window.clearTimeout(tid);
+      delayDebounceTimers.delete(epId);
+    }
+  }
+
+  function clearAllDelayTimers() {
+    for (const tid of delayDebounceTimers.values()) {
+      window.clearTimeout(tid);
+    }
+    delayDebounceTimers.clear();
+    delayPendingValues.clear();
+    delayDirty.clear();
+  }
+
+  function flushTargetDelay(epId: string, delayMs: number) {
+    clearDelayTimer(epId);
+    delayPendingValues.delete(epId);
+    delayDirty.delete(epId);
+    void api.setAppTargetDelay(app.exe_name, epId, delayMs).then(() => onChanged());
+  }
+
   $effect(() => {
     return () => {
       sessionVolUpdater.cancel();
       targetGainUpdater.cancelAll();
+      clearAllDelayTimers();
     };
   });
 
@@ -129,11 +219,14 @@
     if (virtBusy) return;
     virtBusy = true;
     routeError = null;
-    virtNotice = null;
     try {
       const next = await action();
       onVirtualUpdated?.(next);
-      virtNotice = next.available ? okMsg : next.message;
+      if (next.available) {
+        toast.ok(okMsg);
+      } else if (next.message) {
+        toast.warn(next.message, { durationMs: 3600 });
+      }
     } catch (e) {
       routeError = String(e);
     } finally {
@@ -143,6 +236,24 @@
 
   async function toggleDevice(epId: string) {
     if (app.pid === 0) return;
+
+    // 虚拟驱动未就绪且非拷贝镜像模式时，在前端提前拦截累加多选并提供平滑单选切换或引导
+    if (!isMirrorMode && !driverReady) {
+      const alreadySelected = selectedIds.has(epId);
+      if (!alreadySelected && selectedIds.size >= 2) {
+        toast.warn("虚拟音频驱动未就绪，暂无法新增多设备；请修复驱动或切换为「拷贝镜像」模式", {
+          durationMs: 3600,
+        });
+        return;
+      }
+      if (alreadySelected && selectedIds.size >= 3) {
+        toast.warn("虚拟音频驱动未就绪，暂无法维持多设备组合；可先「恢复跟随系统默认」或切换为「拷贝镜像」模式", {
+          durationMs: 3600,
+        });
+        return;
+      }
+    }
+
     pendingToggleQueue.push(epId);
     if (toggleDrainRunning) return;
 
@@ -154,14 +265,27 @@
       while (pendingToggleQueue.length > 0) {
         // 合并当前批次所有连续点击，确保任意勾选顺序均基于最新状态累加而非覆写
         const batch = pendingToggleQueue.splice(0, pendingToggleQueue.length);
+        let switchedSingleWhileNoDriver = false;
         for (const id of batch) {
-          if (currentIds.has(id)) currentIds.delete(id);
-          else currentIds.add(id);
+          if (currentIds.has(id)) {
+            currentIds.delete(id);
+          } else if (!isMirrorMode && !driverReady && currentIds.size >= 1) {
+            // 仅选 1 台且驱动未就绪时，点击另一台设备平滑切换为单设备定向，避免累加触发多路报错
+            currentIds = new Set([id]);
+            switchedSingleWhileNoDriver = true;
+          } else {
+            currentIds.add(id);
+          }
         }
         const updated = await api.setAppCustomRoute(app.exe_name, app.pid, [...currentIds]);
         onAppPatched?.(updated);
         if (updated) {
           currentIds = new Set(updated.desired_targets.map((t) => t.endpoint_id));
+        }
+        if (switchedSingleWhileNoDriver) {
+          toast.info("虚拟音频驱动未就绪，已切换为单设备定向输出；如需多设备同播请修复驱动或切为「拷贝镜像」模式", {
+            durationMs: 3800,
+          });
         }
       }
       await onChanged();
@@ -184,6 +308,7 @@
     try {
       await api.resetAppRoute(app.exe_name, app.pid);
       await onChanged();
+      toast.ok("已恢复跟随系统默认输出");
     } catch (e) {
       routeError = String(e);
     } finally {
@@ -222,6 +347,36 @@
     targetGainUpdater.commitNow(epId, v);
   }
 
+  function onTargetDelayInput(epId: string, delayMs: number) {
+    const next = Math.max(-DELAY_LIMIT_MS, Math.min(DELAY_LIMIT_MS, Math.round(delayMs)));
+    const t = app.desired_targets.find((x) => x.endpoint_id === epId);
+    if (t) t.delay_ms = next;
+    delayDirty.add(epId);
+    delayPendingValues.set(epId, next);
+    clearDelayTimer(epId);
+    const tid = window.setTimeout(() => {
+      delayDebounceTimers.delete(epId);
+      const pending = delayPendingValues.get(epId);
+      if (pending !== undefined && delayDirty.has(epId)) {
+        flushTargetDelay(epId, pending);
+      }
+    }, DELAY_DEBOUNCE_MS);
+    delayDebounceTimers.set(epId, tid);
+  }
+
+  function onTargetDelayCommit(epId: string, delayMs: number) {
+    const next = Math.max(-DELAY_LIMIT_MS, Math.min(DELAY_LIMIT_MS, Math.round(delayMs)));
+    const t = app.desired_targets.find((x) => x.endpoint_id === epId);
+    const prev = t?.delay_ms;
+    if (t) t.delay_ms = next;
+    // 仅当存在未提交改动或值发生变化时立即触发 IPC，避免与刚落盘的防抖重复提交
+    if (delayDirty.has(epId) || prev !== next) {
+      flushTargetDelay(epId, next);
+    } else {
+      clearDelayTimer(epId);
+    }
+  }
+
   async function handleBlacklistClick() {
     if (!onBlacklistApp || busy) return;
     if (app.desired_targets.length > 0 && !confirmBlacklist) {
@@ -240,13 +395,6 @@
     }
   }
 
-  function stepTargetDelay(epId: string, curDelay: number, delta: number) {
-    const next = Math.max(-100, Math.min(100, curDelay + delta));
-    const t = app.desired_targets.find((x) => x.endpoint_id === epId);
-    if (t) t.delay_ms = next;
-    void api.setAppTargetDelay(app.exe_name, epId, next).then(() => onChanged());
-  }
-
   async function handleStrategyChange(next: MultiOutStrategy) {
     if (busy || app.multi_out_strategy === next) return;
     busy = true;
@@ -255,6 +403,7 @@
       const updated = await api.setAppRouteStrategy(app.exe_name, app.pid, next);
       onAppPatched?.(updated);
       await onChanged();
+      toast.ok(next === "loopback_mirror" ? "已切换为拷贝镜像模式" : "已切换为虚拟线缆模式");
     } catch (e) {
       routeError = String(e);
     } finally {
@@ -264,38 +413,43 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="app-detail-view">
-  <header class="card flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
-    <div class="flex min-w-0 items-center gap-2.5">
+  <!-- 无外框 Page Header：返回按钮直接铺在画布上，与 App 信息保持清晰呼吸间距 -->
+  <header class="detail-page-header flex flex-wrap items-center justify-between gap-2.5">
+    <div class="flex min-w-0 items-center gap-3">
       <button
         type="button"
-        class="btn btn-secondary btn-icon-md"
+        class="btn btn-ghost btn-icon-md detail-back-btn shrink-0"
         data-testid="detail-back-btn"
         onclick={onBack}
         aria-label="返回应用列表"
         title="返回应用声音列表"
       >
-        <UiIcon name="arrow-left" size={14} />
+        <UiIcon name="arrow-left" size={15} />
       </button>
 
-      <AppAvatarBadge displayName={app.display_name} iconDataUrl={app.icon_data_url} size="md" />
+      <div class="flex min-w-0 items-center gap-2.5">
+        <AppAvatarBadge displayName={app.display_name} iconDataUrl={app.icon_data_url} size="md" />
 
-      <div class="min-w-0">
-        <div class="flex items-center gap-2">
-          <h2 class="truncate text-[length:var(--text-md)] font-semibold" style:color="var(--text-primary)">
-            {app.display_name}
-          </h2>
-          {#if app.route_mode === "multi"}
-            <span class="chip chip-accent">多设备同播</span>
-          {:else if app.route_mode === "single"}
-            <span class="chip chip-accent">单设备定向</span>
-          {:else if app.route_mode === "fallback"}
-            <span class="chip chip-warning">回退默认中</span>
-          {:else}
-            <span class="chip chip-neutral">跟随系统默认</span>
-          {/if}
-        </div>
-        <div class="tnum text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          {app.exe_name}
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <h2 class="truncate text-[length:var(--text-md)] font-semibold" style:color="var(--text-primary)">
+              {app.display_name}
+            </h2>
+            {#if waitingDriver}
+              <span class="chip chip-warning">待驱动就绪</span>
+            {:else if app.route_mode === "multi"}
+              <span class="chip chip-accent">多设备同播</span>
+            {:else if app.route_mode === "single"}
+              <span class="chip chip-accent">单设备定向</span>
+            {:else if app.route_mode === "fallback"}
+              <span class="chip chip-warning">回退默认中</span>
+            {:else}
+              <span class="chip chip-neutral">跟随系统默认</span>
+            {/if}
+          </div>
+          <div class="tnum text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+            {app.exe_name}
+          </div>
         </div>
       </div>
     </div>
@@ -368,14 +522,16 @@
       </AlertBanner>
     {/if}
 
-    {#if app.notice}
-      <AlertBanner
-        kind="warn"
-        variant="notice"
-        text={app.notice}
-        testId="detail-hotplug-notice"
-        extraClass="leading-relaxed"
-      />
+    {#if hotplugNoticeText}
+      <div title={hotplugNoticeTitle}>
+        <AlertBanner
+          kind="warn"
+          variant="notice"
+          text={hotplugNoticeText}
+          testId="detail-hotplug-notice"
+          extraClass="leading-relaxed"
+        />
+      </div>
     {/if}
 
     {#if virtualStatus && !virtualStatus.available && virtualStatus.status !== "starting" && !isMirrorMode}
@@ -387,10 +543,6 @@
         onRetry={() => runVirtAction(api.retryVirtualAudio, "虚拟音频通道已成功挂载")}
         onGoSettings={onGoEngineSettings}
       />
-    {/if}
-
-    {#if virtNotice}
-      <AlertBanner kind="ok" variant="notice" text={virtNotice} />
     {/if}
 
     {#if routeError}
@@ -418,7 +570,7 @@
       </AlertBanner>
     {/if}
 
-    <!-- 1. 应用音量（紧凑单行布局，为下方输出设备列表留足首屏空间） -->
+    <!-- 1. 应用音量（紧凑单行布局，静音按钮无红框） -->
     <section class="card px-3.5 py-2.5">
       <div class="flex items-center gap-2.5">
         <h3 class="shrink-0 text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
@@ -452,7 +604,7 @@
 
         <span
           class="tnum w-11 shrink-0 text-right text-[length:var(--text-xs)] font-semibold"
-          style:color={app.session_muted ? "var(--color-danger-text)" : "var(--text-primary)"}
+          style:color={app.session_muted ? "var(--mute-icon-active)" : "var(--text-primary)"}
         >
           {#if !app.has_session}
             待发声
@@ -498,7 +650,7 @@
               class="seg-btn"
               class:seg-btn-active={isMirrorMode}
               disabled={busy}
-              title="拷贝镜像：通过环回抓取声音并镜像至副设备，兼容锁死输出设备的应用"
+              title="拷贝镜像：无需切换软件默认输出，同步复制声音至其他设备"
               data-testid="strategy-loopback-mirror"
               onclick={() => handleStrategyChange("loopback_mirror")}
             >
@@ -508,25 +660,39 @@
         </div>
 
         {#if !isMirrorMode && virtualStatus?.available && matrixStatus}
-          <span class="tnum chip chip-neutral">
-            通道 {matrixStatus.active_cables} / {matrixStatus.total_cables}
-          </span>
+          <div class="flex items-center gap-1">
+            <span class="tnum chip chip-neutral">
+              通道 {matrixStatus.active_cables} / {matrixStatus.total_cables}
+            </span>
+            <button
+              type="button"
+              class="info-hint info-hint-right"
+              aria-label={cableTooltip}
+              title={cableTooltip}
+            >
+              <UiIcon name="info" size={12} />
+              <span class="info-tooltip">{cableTooltip}</span>
+            </button>
+          </div>
         {:else if isMirrorMode}
-          <span class="chip chip-accent">
-            {app.loopback_backend === "process_loopback" || (app.process_loopback_supported && !app.loopback_backend)
-              ? "进程级精准镜像"
-              : "主设备环回镜像"}
+          <span class="chip chip-accent" title={mirrorTechTooltip}>
+            {useProcessLoopback ? "进程级精准镜像" : "主设备环回镜像"}
           </span>
         {/if}
       </div>
 
       {#if isMirrorMode}
-        <p class="mb-2.5 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
-          {#if app.loopback_backend === "process_loopback" || (app.process_loopback_supported && !app.loopback_backend)}
-            拷贝镜像模式不会改写该应用的 Windows 端点绑定，直接通过进程级精准环回（Process Loopback）抓取其音频流并镜像到其余勾选副设备；即使软件内部锁死了输出设备也能同步出声。
-          {:else}
-            当前系统版本将通过主设备环回（Device Loopback）实时抓取主输出设备的混合音频并拷贝到其余勾选副设备，不劫持或改变该应用自身的设备选择。
-          {/if}
+        <p class="mirror-note mb-2.5 flex flex-wrap items-center gap-1 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
+          <span>兼容模式：无需切换软件默认输出，同步复制声音至其他设备（适用于锁定输出的游戏/软件）。</span>
+          <button
+            type="button"
+            class="info-hint info-hint-mirror"
+            aria-label={mirrorTechTooltip}
+            title={mirrorTechTooltip}
+          >
+            <UiIcon name="info" size={12} />
+            <span class="info-tooltip">{mirrorTechTooltip}</span>
+          </button>
         </p>
       {/if}
 
@@ -539,6 +705,8 @@
             desiredCount={app.desired_targets.length}
             {busy}
             pidZero={app.pid === 0}
+            {driverReady}
+            {waitingDriver}
             mirrorRole={isMirrorMode && dev.checked
               ? dev.endpoint_id === mirrorPrimaryId
                 ? "primary"
@@ -547,10 +715,107 @@
             onToggleDevice={toggleDevice}
             {onTargetGainInput}
             {onTargetGainCommit}
-            onStepDelay={stepTargetDelay}
+            {onTargetDelayInput}
+            {onTargetDelayCommit}
           />
         {/each}
       </div>
     </section>
   </ScrollFadeArea>
 </div>
+
+<style>
+  /* 无外框页面头部：直接平铺于画布，减少卡片套娃并保留充足纵向内容空间 */
+  .detail-page-header {
+    padding: 2px 2px 4px;
+  }
+
+  .detail-back-btn {
+    color: var(--text-secondary);
+    border-radius: var(--radius-sm);
+  }
+
+  .detail-back-btn:hover:not(:disabled) {
+    background: var(--surface-control);
+    color: var(--text-primary);
+  }
+
+  /* 轻量化技术说明悬停提示图标与气泡 */
+  .info-hint {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: help;
+    outline: none;
+    transition:
+      color var(--dur-instant) var(--ease-apple),
+      background-color var(--dur-instant) var(--ease-apple);
+  }
+
+  .info-hint:hover,
+  .info-hint:focus-visible {
+    color: var(--text-primary);
+    background: var(--surface-inset-hover);
+  }
+
+  .info-tooltip {
+    position: absolute;
+    left: 50%;
+    top: calc(100% + 6px);
+    transform: translateX(-50%);
+    z-index: 40;
+    width: max-content;
+    max-width: 260px;
+    padding: 6px 9px;
+    border: 1px solid var(--border-float);
+    border-radius: var(--radius-sm);
+    background: var(--surface-float);
+    box-shadow: var(--shadow-float);
+    color: var(--text-secondary);
+    font-size: var(--text-2xs);
+    font-weight: 400;
+    line-height: 1.45;
+    white-space: normal;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      opacity var(--dur-fast) var(--ease-apple),
+      visibility var(--dur-fast) var(--ease-apple);
+  }
+
+  .mirror-note {
+    position: relative;
+  }
+
+  .info-hint-mirror {
+    position: static;
+  }
+
+  .info-hint-mirror .info-tooltip {
+    left: 0;
+    right: auto;
+    transform: none;
+    max-width: min(320px, 100%);
+  }
+
+  .info-hint-right .info-tooltip {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+
+  .info-hint:hover .info-tooltip,
+  .info-hint:focus-visible .info-tooltip {
+    opacity: 1;
+    visibility: visible;
+  }
+</style>

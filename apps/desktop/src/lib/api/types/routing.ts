@@ -92,6 +92,10 @@ export interface AppRow {
   desired_targets: AppTargetStatus[];
   degraded: boolean;
   notice: string | null;
+  /** 虚拟音频驱动当前是否就绪可用 */
+  driver_ready: boolean;
+  /** 是否已配置虚拟线缆多路但正等待虚拟音频驱动就绪 */
+  waiting_driver: boolean;
   branch_gains: BranchGain[];
 }
 

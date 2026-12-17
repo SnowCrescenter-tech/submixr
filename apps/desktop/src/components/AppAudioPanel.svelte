@@ -4,6 +4,7 @@
    */
   import { api } from "../lib/api";
   import type { AppRow } from "../lib/api";
+  import { toast } from "../lib/toast";
   import { createKeyedUpdater } from "../lib/utils/debounce";
   import AppAudioItem from "./apps/AppAudioItem.svelte";
   import ProfilePopoverMenu from "./apps/ProfilePopoverMenu.svelte";
@@ -36,11 +37,12 @@
 
   let query = $state("");
   let activeProfile = $state<string | null>(null);
-  let profileNotice = $state<string | null>(null);
   let profileError = $state<string | null>(null);
 
+  const trimmedQuery = $derived(query.trim());
+
   const filteredApps = $derived.by(() => {
-    const q = query.trim().toLowerCase();
+    const q = trimmedQuery.toLowerCase();
     if (!q) return apps;
     return apps.filter(
       (a) =>
@@ -82,9 +84,9 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="app-audio-panel">
-  <!-- 顶部弹性工具栏：全员严格 32px 等高对齐，窄窗自动缩放搜索框防吃字 -->
-  <div class="flex min-h-[var(--ctrl-h-md)] shrink-0 items-center gap-2">
-    <div class="min-w-[136px] flex-1">
+  <!-- 顶部弹性工具栏：搜索框宽屏封顶 340px，借助弹性留白将操作组推至右侧 -->
+  <div class="apps-toolbar flex min-h-[var(--ctrl-h-md)] shrink-0 items-center gap-2">
+    <div class="apps-search-wrap min-w-[136px] flex-1">
       <div class="search-field">
         <span class="search-field-icon" aria-hidden="true">
           <UiIcon name="search" size={13} />
@@ -94,6 +96,7 @@
           type="text"
           placeholder="搜索应用或设备..."
           class="inpx inpx-search"
+          class:apps-search-has-count={!query}
           aria-label="搜索音频应用"
           data-testid="apps-search-input"
         />
@@ -106,28 +109,21 @@
           >
             <UiIcon name="close" size={11} />
           </button>
+        {:else}
+          <span class="apps-search-count tnum" aria-live="polite">
+            <span class="hidden sm:inline">共 {filteredApps.length} 个应用</span>
+            <span class="inline sm:hidden">{filteredApps.length} 项</span>
+          </span>
         {/if}
       </div>
     </div>
 
-    <span
-      class="tnum hidden shrink-0 text-[length:var(--text-xs)] sm:inline"
-      style:color="var(--text-tertiary)"
-    >
-      共 {filteredApps.length} 个应用
-    </span>
-    <span
-      class="tnum inline shrink-0 text-[length:var(--text-xs)] sm:hidden"
-      style:color="var(--text-tertiary)"
-    >
-      {filteredApps.length} 项
-    </span>
-
-    <div class="flex shrink-0 items-center gap-1.5">
+    <div class="ml-auto flex shrink-0 items-center gap-1.5">
       <ProfilePopoverMenu
         bind:activeProfile
         onApplied={(_, report) => {
-          profileNotice = report;
+          profileError = null;
+          toast.ok(report);
           onRefresh();
         }}
         onError={(err) => (profileError = err)}
@@ -162,27 +158,16 @@
 
       <button
         type="button"
-        class="btn btn-secondary btn-icon-md shrink-0"
+        class="btn btn-ghost btn-icon-md shrink-0"
         disabled={loading}
         onclick={onRefresh}
         title="刷新正在播放的应用与设备"
         aria-label="刷新应用列表"
       >
-        <UiIcon name="refresh" size={13} class={loading ? "animate-spin" : ""} />
+        <UiIcon name="refresh" size={14} class={loading ? "animate-spin" : ""} />
       </button>
     </div>
   </div>
-
-  {#if profileNotice}
-    <AlertBanner
-      kind="ok"
-      variant="notice"
-      text={profileNotice}
-      testId="profile-apply-notice"
-      dismissLabel="关闭配方结果"
-      onDismiss={() => (profileNotice = null)}
-    />
-  {/if}
 
   {#if profileError}
     <AlertBanner
@@ -196,18 +181,36 @@
   {/if}
 
   {#if filteredApps.length === 0}
-    <div class="card flex flex-1 flex-col items-center justify-center p-6 text-center" data-testid="apps-empty-state">
+    <div class="flex flex-1 flex-col items-center justify-center p-6 text-center" data-testid="apps-empty-state">
       <HarmonicGlyph size={56} class="text-[var(--text-tertiary)]" />
-      <p class="mt-3 text-[length:var(--text-base)] font-medium" style:color="var(--text-primary)">
-        {query.trim() ? "没有匹配的应用" : "暂无已检测到的音频应用"}
-      </p>
-      <p class="mt-1 text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
-        应用发声、静音待机或在后台选定输出设备后将显示在此处
-      </p>
-      <button type="button" class="btn btn-secondary mt-3" onclick={onRefresh}>
-        <UiIcon name="refresh" size={12} />
-        <span>刷新列表</span>
-      </button>
+      {#if trimmedQuery}
+        <p class="mt-3 text-[length:var(--text-base)] font-medium" style:color="var(--text-primary)">
+          未找到包含 “{trimmedQuery}” 的应用或设备
+        </p>
+        <p class="mt-1 text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
+          请尝试更换关键词，或清空搜索查看全部音频应用
+        </p>
+        <button
+          type="button"
+          class="btn btn-secondary mt-3"
+          data-testid="apps-clear-search-btn"
+          onclick={() => (query = "")}
+        >
+          <UiIcon name="close" size={12} />
+          <span>清空搜索</span>
+        </button>
+      {:else}
+        <p class="mt-3 text-[length:var(--text-base)] font-medium" style:color="var(--text-primary)">
+          暂无已检测到的音频应用
+        </p>
+        <p class="mt-1 text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
+          应用发声、静音待机或在后台选定输出设备后将显示在此处
+        </p>
+        <button type="button" class="btn btn-secondary mt-3" onclick={onRefresh}>
+          <UiIcon name="refresh" size={12} />
+          <span>刷新列表</span>
+        </button>
+      {/if}
     </div>
   {:else if viewMode === "list"}
     <ScrollFadeArea contentClass="flex flex-col gap-2" testId="apps-list-view">
@@ -225,7 +228,7 @@
     </ScrollFadeArea>
   {:else}
     <ScrollFadeArea
-      contentClass="grid grid-cols-2 gap-2.5 md:grid-cols-3 content-start"
+      contentClass="apps-grid content-start"
       testId="apps-grid-view"
     >
       {#each filteredApps as app (app.exe_name)}
@@ -242,3 +245,63 @@
     </ScrollFadeArea>
   {/if}
 </div>
+
+<style>
+  .apps-search-wrap {
+    max-width: 340px;
+  }
+
+  .apps-search-has-count {
+    padding-right: 84px;
+  }
+  @media (max-width: 639px) {
+    .apps-search-has-count {
+      padding-right: 52px;
+    }
+  }
+
+  .apps-search-count {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    pointer-events: none;
+    font-size: var(--text-2xs);
+    color: var(--text-quaternary);
+    opacity: 0.85;
+    white-space: nowrap;
+  }
+
+  /* 浅色模式工具栏控件去除浮肿投影，统一采用 1px 扁平细边框 */
+  :global(:root[data-theme="light"]) .apps-toolbar :global(.btn-secondary) {
+    box-shadow: none;
+    border-color: rgb(15 23 42 / 0.08);
+  }
+  :global(:root[data-theme="light"]) .apps-toolbar :global(.btn-secondary:hover:not(:disabled)) {
+    border-color: rgb(15 23 42 / 0.14);
+  }
+  :global(:root[data-theme="light"]) .apps-toolbar :global(.inpx-search) {
+    box-shadow: none;
+    border-color: rgb(15 23 42 / 0.08);
+  }
+  :global(:root[data-theme="light"]) .apps-toolbar :global(.seg-ctrl) {
+    border-color: rgb(15 23 42 / 0.08);
+  }
+
+  /* 网格视图响应式：默认 780px 窗口稳守 3 列，仅在宽屏 >= 1100px 切入自适应多列 */
+  :global(.apps-grid) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.625rem;
+  }
+  @media (min-width: 768px) {
+    :global(.apps-grid) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  @media (min-width: 1100px) {
+    :global(.apps-grid) {
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    }
+  }
+</style>

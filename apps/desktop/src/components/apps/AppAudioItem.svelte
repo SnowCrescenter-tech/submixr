@@ -1,6 +1,9 @@
 <script lang="ts">
   /**
    * 单个音频应用的列表胶囊 / 网格卡片通用条目。
+   *
+   * 静音状态由头像状态点熄灭与音量滑块灰化协同表达，移除冗余红标；
+   * 隐藏应用（加入黑名单）收纳至 Hover/聚焦淡入的更多菜单及右键上下文菜单，防高频调音误触。
    */
   import type { AppRow } from "../../lib/api";
   import { shortDeviceName } from "../../lib/utils/format";
@@ -27,6 +30,14 @@
     onToggleMute,
     onBlacklistApp,
   }: Props = $props();
+
+  let cardEl: HTMLDivElement | undefined = $state();
+  let menuEl: HTMLDivElement | undefined = $state();
+  let menuOpen = $state(false);
+  let menuX = $state(0);
+  let menuY = $state(0);
+
+  const canBlacklist = $derived(Boolean(app.exe_readable && onBlacklistApp));
 
   const routeInfo = $derived.by(() => {
     if (app.route_mode === "fallback") {
@@ -84,6 +95,70 @@
     routeInfo.tone === "warn" ? "chip-warning" : routeInfo.tone === "accent" ? "chip-accent" : "chip-neutral",
   );
 
+  function openMenuAt(clientX: number, clientY: number) {
+    const menuWidth = 192;
+    const itemCount = 1 + (app.has_session ? 1 : 0) + (canBlacklist ? 1 : 0);
+    const estimatedHeight = 24 + itemCount * 34 + (canBlacklist ? 10 : 0);
+    const maxX = Math.max(8, window.innerWidth - menuWidth - 8);
+    const maxY = Math.max(8, window.innerHeight - estimatedHeight - 8);
+    menuX = Math.min(Math.max(8, clientX), maxX);
+    menuY = Math.min(Math.max(8, clientY), maxY);
+    menuOpen = true;
+  }
+
+  function handleMoreBtnClick(e: MouseEvent) {
+    e.stopPropagation();
+    if (menuOpen) {
+      menuOpen = false;
+      return;
+    }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    openMenuAt(rect.right - 192, rect.bottom + 4);
+  }
+
+  function handleCardContextMenu(e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    openMenuAt(e.clientX, e.clientY);
+  }
+
+  $effect(() => {
+    if (!menuOpen) return;
+
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && menuEl?.contains(target)) return;
+      menuOpen = false;
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (target && (menuEl?.contains(target) || cardEl?.contains(target))) return;
+      menuOpen = false;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        menuOpen = false;
+      }
+    };
+    const onScrollOrResize = () => {
+      menuOpen = false;
+    };
+
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("contextmenu", onContextMenu, true);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("contextmenu", onContextMenu, true);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  });
+
   function handleContainerClick(e: MouseEvent) {
     const el = e.target as HTMLElement | null;
     if (el?.closest("[data-stop-detail]")) return;
@@ -102,34 +177,41 @@
 {#if viewMode === "list"}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
-    class="app-pill"
+    bind:this={cardEl}
+    class="app-pill app-card-host"
     role="button"
     tabindex="0"
     data-testid="app-row-{app.exe_name}"
     onclick={handleContainerClick}
     onkeydown={handleContainerKeyDown}
+    oncontextmenu={handleCardContextMenu}
   >
     <AppAvatarBadge
       displayName={app.display_name}
       iconDataUrl={app.icon_data_url}
       active={app.active}
+      muted={app.session_muted}
       size="sm"
     />
 
     <div class="min-w-0 flex-1">
-      <div class="flex items-center gap-2">
+      <div class="flex min-w-0 items-center gap-1.5">
         <span class="truncate text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
           {app.display_name}
         </span>
-        {#if app.has_session && app.session_muted}
-          <span class="chip chip-danger shrink-0">已静音</span>
-        {:else if app.session_state === "inactive"}
-          <span class="chip chip-neutral shrink-0">待机</span>
+        {#if app.session_count > 1}
+          <span
+            class="tnum shrink-0 text-[length:var(--text-2xs)] font-normal"
+            style:color="var(--text-tertiary)"
+            title="{app.session_count} 个音频会话"
+          >
+            · {app.session_count}
+          </span>
+        {/if}
+        {#if app.session_state === "inactive"}
+          <span class="app-idle-tag shrink-0" title="当前无音频输出，处于待机状态">待机</span>
         {:else if !app.has_session}
           <span class="chip chip-info shrink-0">已选设备</span>
-        {/if}
-        {#if app.session_count > 1}
-          <span class="tnum chip chip-neutral shrink-0">{app.session_count} 会话</span>
         {/if}
       </div>
       <div class="mt-1 flex min-w-0 items-center gap-1.5" title={routeInfo.fullTitle}>
@@ -143,7 +225,7 @@
       </div>
     </div>
 
-    <div class="w-40 shrink-0 sm:w-44" data-stop-detail>
+    <div class="app-list-vol shrink-0" data-stop-detail>
       <VolumeMeterRow
         source={{ session: app.hash }}
         value={app.session_volume}
@@ -165,36 +247,38 @@
       />
     </div>
 
-    {#if app.exe_readable && onBlacklistApp}
+    <div class="flex shrink-0 items-center gap-0.5">
       <button
         type="button"
-        class="btn btn-ghost btn-icon h-7 w-7 shrink-0"
+        class="app-more-trigger btn btn-ghost btn-icon h-7 w-7 shrink-0"
+        class:is-open={menuOpen}
         data-stop-detail
-        data-testid="blacklist-app-btn-{app.exe_name}"
-        title="加入软件黑名单（不再显示于此列表）"
-        aria-label="将 {app.display_name} 加入软件黑名单"
-        onclick={(e) => {
-          e.stopPropagation();
-          onBlacklistApp(app.exe_name);
-        }}
+        data-testid="app-more-btn-{app.exe_name}"
+        title="更多操作（右键卡片也可打开）"
+        aria-label="更多操作：{app.display_name}"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onclick={handleMoreBtnClick}
       >
-        <UiIcon name="eye-off" size={14} />
+        <UiIcon name="more-horizontal" size={14} />
       </button>
-    {/if}
 
-    <span class="shrink-0 pl-0.5" style:color="var(--text-secondary)" aria-hidden="true">
-      <UiIcon name="chevron-right" size={14} />
-    </span>
+      <span class="shrink-0 pl-0.5" style:color="var(--text-secondary)" aria-hidden="true">
+        <UiIcon name="chevron-right" size={14} />
+      </span>
+    </div>
   </div>
 {:else}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
-    class="app-tile"
+    bind:this={cardEl}
+    class="app-tile app-card-host"
     role="button"
     tabindex="0"
     data-testid="app-tile-{app.exe_name}"
     onclick={handleContainerClick}
     onkeydown={handleContainerKeyDown}
+    oncontextmenu={handleCardContextMenu}
   >
     <div class="flex flex-col gap-2">
       <div class="flex items-start justify-between gap-2">
@@ -203,47 +287,54 @@
             displayName={app.display_name}
             iconDataUrl={app.icon_data_url}
             active={app.active}
+            muted={app.session_muted}
             size="sm"
           />
           <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-1.5">
-              <span class="truncate text-[length:var(--text-sm)] font-semibold leading-snug" style:color="var(--text-primary)">
+            <div class="flex min-w-0 items-center gap-1.5">
+              <span
+                class="truncate text-[length:var(--text-sm)] font-semibold leading-snug"
+                style:color="var(--text-primary)"
+                title={app.display_name}
+              >
                 {app.display_name}
               </span>
-              {#if app.has_session && app.session_muted}
-                <span class="chip chip-danger shrink-0">已静音</span>
-              {:else if app.session_state === "inactive"}
-                <span class="chip chip-neutral shrink-0">待机</span>
+              {#if app.session_count > 1}
+                <span
+                  class="tnum shrink-0 text-[length:var(--text-2xs)] font-normal"
+                  style:color="var(--text-tertiary)"
+                  title="{app.session_count} 个音频会话"
+                >
+                  · {app.session_count}
+                </span>
+              {/if}
+            </div>
+            <div class="mt-1 flex flex-wrap items-center gap-1.5">
+              <span class="chip shrink-0 {chipClass}">{routeInfo.tag}</span>
+              {#if app.session_state === "inactive"}
+                <span class="app-idle-tag shrink-0" title="当前无音频输出，处于待机状态">待机</span>
               {:else if !app.has_session}
                 <span class="chip chip-info shrink-0">已选设备</span>
               {/if}
-              {#if app.session_count > 1}
-                <span class="tnum chip chip-neutral shrink-0">{app.session_count} 会话</span>
-              {/if}
-            </div>
-            <div class="mt-1 flex items-center gap-1">
-              <span class="chip shrink-0 {chipClass}">{routeInfo.tag}</span>
             </div>
           </div>
         </div>
 
         <div class="flex shrink-0 items-center gap-0.5">
-          {#if app.exe_readable && onBlacklistApp}
-            <button
-              type="button"
-              class="btn btn-ghost btn-icon h-6 w-6"
-              data-stop-detail
-              data-testid="blacklist-app-tile-btn-{app.exe_name}"
-              title="加入软件黑名单（不再显示于此列表）"
-              aria-label="将 {app.display_name} 加入软件黑名单"
-              onclick={(e) => {
-                e.stopPropagation();
-                onBlacklistApp(app.exe_name);
-              }}
-            >
-              <UiIcon name="eye-off" size={13} />
-            </button>
-          {/if}
+          <button
+            type="button"
+            class="app-more-trigger btn btn-ghost btn-icon h-6 w-6"
+            class:is-open={menuOpen}
+            data-stop-detail
+            data-testid="app-more-btn-{app.exe_name}"
+            title="更多操作（右键卡片也可打开）"
+            aria-label="更多操作：{app.display_name}"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onclick={handleMoreBtnClick}
+          >
+            <UiIcon name="more-horizontal" size={13} />
+          </button>
           <span style:color="var(--text-secondary)" aria-hidden="true">
             <UiIcon name="chevron-right" size={14} />
           </span>
@@ -283,3 +374,176 @@
     </div>
   </div>
 {/if}
+
+{#if menuOpen}
+  <div
+    bind:this={menuEl}
+    class="app-ctx-menu"
+    role="menu"
+    aria-label="{app.display_name} 更多操作"
+    data-stop-detail
+    data-testid="app-context-menu-{app.exe_name}"
+    style:left={`${menuX}px`}
+    style:top={`${menuY}px`}
+  >
+    <button
+      type="button"
+      class="app-ctx-item"
+      role="menuitem"
+      onclick={(e) => {
+        e.stopPropagation();
+        menuOpen = false;
+        onSelectApp(app.exe_name);
+      }}
+    >
+      <UiIcon name="sliders" size={12} />
+      <span>配置输出与路由</span>
+    </button>
+
+    {#if app.has_session}
+      <button
+        type="button"
+        class="app-ctx-item"
+        role="menuitem"
+        onclick={(e) => {
+          e.stopPropagation();
+          menuOpen = false;
+          onToggleMute(app, e);
+        }}
+      >
+        <UiIcon name={app.session_muted ? "volume-on" : "volume-off"} size={12} />
+        <span>{app.session_muted ? "取消静音" : "静音此应用"}</span>
+      </button>
+    {/if}
+
+    {#if canBlacklist && onBlacklistApp}
+      <div class="app-ctx-sep"></div>
+      <button
+        type="button"
+        class="app-ctx-item app-ctx-danger"
+        role="menuitem"
+        data-testid="blacklist-app-btn-{app.exe_name}"
+        onclick={(e) => {
+          e.stopPropagation();
+          menuOpen = false;
+          onBlacklistApp(app.exe_name);
+        }}
+      >
+        <UiIcon name="eye-off" size={12} />
+        <span>隐藏应用（加入黑名单）</span>
+      </button>
+    {/if}
+  </div>
+{/if}
+
+<style>
+  /* 列表视图滑块容器加宽：默认 780px 窗口净轨约 180px，宽屏约 204px，窄屏平滑收窄防截断标题 */
+  .app-list-vol {
+    width: 16.5rem;
+  }
+  @media (min-width: 960px) {
+    .app-list-vol {
+      width: 18rem;
+    }
+  }
+  @media (max-width: 639px) {
+    .app-list-vol {
+      width: 12.5rem;
+    }
+  }
+
+  /* 轻量运行态标签（无实底胶囊），与实底路由标签 [系统默认] 明确分层 */
+  .app-idle-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--text-2xs);
+    font-weight: 450;
+    line-height: 1.3;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+  }
+  .app-idle-tag::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: var(--radius-pill);
+    background: var(--text-disabled);
+    flex-shrink: 0;
+  }
+
+  /* 更多操作图标默认淡隐，仅在悬停、键盘聚焦或菜单展开时显现，消除常驻误触风险 */
+  .app-more-trigger {
+    opacity: 0;
+    transition:
+      opacity var(--dur-fast) var(--ease-apple),
+      background-color var(--dur-fast) var(--ease-apple),
+      color var(--dur-fast) var(--ease-apple);
+  }
+  .app-card-host:hover .app-more-trigger,
+  .app-card-host:focus-within .app-more-trigger,
+  .app-more-trigger.is-open {
+    opacity: 1;
+  }
+  .app-more-trigger.is-open {
+    background: var(--surface-inset-hover);
+    color: var(--text-primary);
+  }
+
+  .app-ctx-menu {
+    position: fixed;
+    z-index: 130;
+    width: 192px;
+    padding: 4px;
+    border: 1px solid var(--border-float);
+    border-radius: var(--radius-md);
+    background: var(--surface-float);
+    box-shadow: var(--shadow-float);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .app-ctx-sep {
+    height: 1px;
+    margin: 3px 6px;
+    background: var(--border-subtle);
+  }
+
+  .app-ctx-item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 8px;
+    border: none;
+    border-radius: var(--radius-xs);
+    padding: 6px 9px;
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--text-primary);
+    background: transparent;
+    cursor: pointer;
+    text-align: left;
+    transition: background-color var(--dur-instant) var(--ease-apple);
+  }
+  .app-ctx-item:hover {
+    background: var(--surface-inset-hover);
+  }
+  .app-ctx-item:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring-soft);
+  }
+  .app-ctx-danger {
+    color: var(--color-danger-text);
+  }
+  .app-ctx-danger:hover {
+    background: var(--color-danger-soft);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .app-more-trigger {
+      transition-duration: 0.01ms !important;
+    }
+  }
+</style>

@@ -332,6 +332,7 @@ impl AudioEngine {
             handle: Some(handle),
             stats,
             endpoint_id: mic.device.endpoint_id,
+            endpoint_label: endpoint_label.clone(),
         });
         *lock_unpoison(&self.mic_reason) = None;
         eprintln!(
@@ -374,6 +375,7 @@ impl AudioEngine {
                 running: true,
                 reason: None,
                 endpoint_id: rt.endpoint_id.clone(),
+                endpoint_label: rt.endpoint_label.clone(),
                 captured_frames: rt.stats.captured_frames.load(Ordering::Relaxed),
                 written_bytes: rt.stats.written_bytes.load(Ordering::Relaxed),
                 denoise_frames: rt.stats.denoise_frames.load(Ordering::Relaxed),
@@ -382,11 +384,24 @@ impl AudioEngine {
                 denoise_mix: 0,
                 last_vad: rt.stats.last_vad(),
             },
-            None => MicChainStatusDto {
-                running: false,
-                reason,
-                ..Default::default()
-            },
+            None => {
+                // 链路未启动时仍探测当前默认物理麦克风友好名，便于设置页明确标注 DSP 生效目标
+                let (endpoint_id, endpoint_label) = enumerate_capture_endpoints()
+                    .ok()
+                    .and_then(|caps| {
+                        let sys_def = crate::system_audio::get_default_capture();
+                        pick_microphone(&caps, sys_def.as_deref())
+                    })
+                    .map(|m| (m.device.endpoint_id, m.device.friendly_name))
+                    .unwrap_or_default();
+                MicChainStatusDto {
+                    running: false,
+                    reason,
+                    endpoint_id,
+                    endpoint_label,
+                    ..Default::default()
+                }
+            }
         }
     }
 
@@ -525,7 +540,7 @@ impl AudioEngine {
             .any(|t| t.endpoint_id == endpoint_id)
     }
 
-    /// 设置某分路的延迟补偿（−100..+100 ms）。返回该端点是否在当前分支里。
+    /// 设置某分路的延迟补偿（-150..+150 ms）。返回该端点是否在当前分支里。
     pub fn set_branch_delay(&self, endpoint_id: &str, ms: i32) -> bool {
         self.control_for(endpoint_id).set_delay_ms(ms);
         self.lock()

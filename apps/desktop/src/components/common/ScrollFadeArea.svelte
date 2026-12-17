@@ -29,7 +29,9 @@
   let viewportEl: HTMLDivElement | undefined = $state();
   let canScrollUp = $state(false);
   let canScrollDown = $state(false);
+  let isScrolling = $state(false);
   let rafId: number | null = null;
+  let scrollHideTimer: number | null = null;
 
   function measureEdges() {
     if (!viewportEl) {
@@ -50,6 +52,19 @@
       rafId = null;
       measureEdges();
     });
+  }
+
+  function handleScroll() {
+    // 滚动期间短暂淡入极细滚动条，停止滚动 700ms 后自动隐去
+    isScrolling = true;
+    if (scrollHideTimer !== null) {
+      window.clearTimeout(scrollHideTimer);
+    }
+    scrollHideTimer = window.setTimeout(() => {
+      scrollHideTimer = null;
+      isScrolling = false;
+    }, 700);
+    scheduleMeasure();
   }
 
   onMount(() => {
@@ -87,6 +102,10 @@
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
+      if (scrollHideTimer !== null) {
+        window.clearTimeout(scrollHideTimer);
+        scrollHideTimer = null;
+      }
     };
   });
 </script>
@@ -97,9 +116,10 @@
 >
   <div
     bind:this={viewportEl}
-    class="scroll-fade-viewport min-h-0 flex-1 overflow-y-auto pr-1 pb-3 {contentClass}"
+    class="scroll-fade-viewport min-h-0 flex-1 overflow-y-auto pb-3 {contentClass}"
+    class:is-scrolling={isScrolling}
     data-testid={testId}
-    onscroll={scheduleMeasure}
+    onscroll={handleScroll}
   >
     {@render children()}
   </div>

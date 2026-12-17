@@ -33,8 +33,16 @@ export function handleDspProfilesAndInstallerMock(
       return { ...mockStore.dsp };
     case "set_eq_enabled":
       mockStore.dsp.eq_enabled = Boolean(args?.enabled);
-      mockStore.dsp.preamp_db = Number(args?.preampDb ?? 0);
+      mockStore.dsp.preamp_db = Math.max(-20, Math.min(20, Number(args?.preampDb ?? 0)));
+      mockStore.settings.eq_enabled = mockStore.dsp.eq_enabled;
+      mockStore.settings.preamp_db = mockStore.dsp.preamp_db;
       return { ...mockStore.dsp };
+    case "set_eq_preamp": {
+      const val = Number(args?.preampDb ?? 0);
+      mockStore.dsp.preamp_db = Number.isFinite(val) ? Math.max(-20, Math.min(20, val)) : 0;
+      mockStore.settings.preamp_db = mockStore.dsp.preamp_db;
+      return { ...mockStore.dsp };
+    }
     case "set_eq_band":
       mockStore.dsp.band_gains[Number(args?.index ?? 0)] = Number(args?.gainDb ?? 0);
       return { ...mockStore.dsp };
@@ -48,6 +56,7 @@ export function handleDspProfilesAndInstallerMock(
         running: mockStore.dsp.denoise_enabled || mockStore.dsp.eq_enabled,
         reason: null,
         endpoint_id: mockStore.defaultInId,
+        endpoint_label: "USB 桌面麦克风 (Shure MV7)",
         captured_frames: 48200,
         written_bytes: 192800,
         denoise_frames: mockStore.dsp.denoise_enabled ? 48200 : 0,
@@ -187,21 +196,27 @@ export function handleDspProfilesAndInstallerMock(
           ? {
               status: "usb_boot",
               exit_code: 1,
-              summary: "检测到当前系统正从 USB 外置磁盘启动，禁止安装虚拟驱动以防系统失联。",
-              details: ["SystemDisk: BusType=USB, MediaType=External"],
+              summary:
+                "检测到当前 Windows 从 USB 介质启动：为防止触发系统启动故障，已禁用虚拟音频驱动，仅支持安装基础版。",
+              details: ["系统盘检测：USB 外置介质（已禁用虚拟驱动，仅支持基础版）"],
             }
           : mockStore.mockUsbBootState === "unknown"
             ? {
                 status: "unknown",
                 exit_code: 2,
-                summary: "无法读取启动磁盘总线类型，出于安全原则默认中止安装。",
-                details: ["Get-Disk 调用返回非预期状态"],
+                summary:
+                  "无法可靠确认当前系统盘类型：出于安全原则已禁用虚拟音频驱动，仅支持安装基础版。",
+                details: [
+                  "系统盘检测：无法确认系统盘总线类型（仅支持安装基础版）",
+                  "无法读取系统盘总线属性（WMI / Get-Disk 返回非预期状态）",
+                ],
               }
             : {
                 status: "ok",
                 exit_code: 0,
-                summary: "已确认为内置固定硬盘启动（NVMe / SATA），可安全安装虚拟音频驱动。",
-                details: ["SystemDisk: BusType=NVMe, IsSystem=True, IsBoot=True"],
+                summary:
+                  "系统磁盘检测通过（非 USB / Windows To Go 启动），可安全安装虚拟音频驱动。",
+                details: ["系统盘检测：NVMe 本地磁盘（校验通过）"],
               };
       return check;
     }

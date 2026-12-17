@@ -2,7 +2,7 @@
   /**
    * 静音按钮 + 响度融合滑块 + 百分比数值标准控制行。
    */
-  import MeterSlider from "../MeterSlider.svelte";
+  import MeterSlider, { type MeterSliderTier } from "../MeterSlider.svelte";
   import UiIcon from "../icons/UiIcon.svelte";
 
   interface Props {
@@ -11,6 +11,8 @@
     muted: boolean;
     disabled?: boolean;
     tone?: "output" | "mic";
+    tier?: MeterSliderTier;
+    wheelStep?: number;
     iconKind?: "volume" | "mic";
     compact?: boolean;
     small?: boolean;
@@ -31,6 +33,8 @@
     muted,
     disabled = false,
     tone = "output",
+    tier = "primary",
+    wheelStep = 0,
     iconKind = "volume",
     compact = false,
     small = false,
@@ -70,6 +74,8 @@
       {muted}
       {disabled}
       {tone}
+      {tier}
+      {wheelStep}
       {compact}
       {ariaLabel}
       {testId}
@@ -83,7 +89,7 @@
       ? 'text-[length:var(--text-2xs)]'
       : 'text-[length:var(--text-xs)]'}"
     style:color={muted
-      ? "var(--color-danger-text)"
+      ? "var(--text-tertiary)"
       : labelSecondary
         ? "var(--text-secondary)"
         : "var(--text-primary)"}

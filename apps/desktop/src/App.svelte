@@ -14,6 +14,7 @@
   import TrayContextMenu from "./components/TrayContextMenu.svelte";
   import TrayPopover from "./components/TrayPopover.svelte";
   import WorkspaceWindow from "./components/WorkspaceWindow.svelte";
+  import ToastHost from "./components/common/ToastHost.svelte";
 
   type ViewMode = "popover" | "workspace" | "installer" | "tray-menu";
   type WorkspaceTab = "apps" | "devices" | "bluetooth" | "settings";
@@ -130,6 +131,9 @@
     <TrayContextMenu />
   {:else}
     <TrayPopover />
+  {/if}
+  {#if view !== "tray-menu"}
+    <ToastHost />
   {/if}
 </div>
 

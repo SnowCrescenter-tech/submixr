@@ -3,6 +3,11 @@
 @import "./styles/controls.css";
 @import "./styles/installer.css";
 
+/* 覆写 Tailwind v4 默认等宽字体栈，确保日志与诊断区在 Windows 下中文不回退为宋体 */
+@theme {
+  --font-mono: "Cascadia Mono", "Consolas", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+
 /*
  * 全局基础样式与排版规则。
  *
@@ -47,10 +52,10 @@ body {
   width: 100%;
 }
 
-/* 极简现代细滚动条：透明留白包边（实际可见条芯 4px），未悬停时极轻克制，悬停滚动区时柔和浮现 */
+/* 极细悬浮滚动条：闲置时完全透明不占位干扰，仅在容器悬停或主动滚动期间淡入 */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-button {
   display: none;
@@ -64,13 +69,14 @@ body {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
+  border: 1px solid transparent;
   background-clip: content-box;
   background-color: var(--scrollbar-thumb-idle);
   border-radius: var(--radius-pill);
   transition: background-color 180ms var(--ease-apple);
 }
-*:hover::-webkit-scrollbar-thumb {
+*:hover::-webkit-scrollbar-thumb,
+.is-scrolling::-webkit-scrollbar-thumb {
   background-color: var(--scrollbar-thumb);
 }
 ::-webkit-scrollbar-thumb:hover {
@@ -86,44 +92,47 @@ input[type="range"] {
   appearance: none;
 }
 
-/* 状态兼容语义类 */
-.is-on {
-  color: var(--color-success-text);
-  background-color: var(--color-success-soft);
-}
+/* 归入 @layer components 确保 installer.css 中更高特异性的 .wiz-surface.notice-* 高遮蔽实底生效 */
+@layer components {
+  /* 状态兼容语义类 */
+  .is-on {
+    color: var(--color-success-text);
+    background-color: var(--color-success-soft);
+  }
 
-.is-done {
-  background-color: var(--color-accent);
-}
+  .is-done {
+    background-color: var(--color-accent);
+  }
 
-/* 结构化提示条配色（全部走 token 层） */
-.notice-warn {
-  border-color: var(--border-warn);
-  background-color: var(--color-warning-soft);
-}
-.notice-ok {
-  border-color: var(--border-success);
-  background-color: var(--color-success-soft);
-}
-.notice-info {
-  border-color: var(--border-info);
-  background-color: var(--color-info-soft);
-}
-.notice-danger {
-  border-color: var(--border-danger);
-  background-color: var(--color-danger-soft);
-}
-.notice-warn-text {
-  color: var(--color-warning-text);
-}
-.notice-ok-text {
-  color: var(--color-success-text);
-}
-.notice-info-text {
-  color: var(--color-info-text);
-}
-.notice-danger-text {
-  color: var(--color-danger-text);
+  /* 结构化提示条配色（全部走 token 层） */
+  .notice-warn {
+    border-color: var(--border-warn);
+    background-color: var(--color-warning-soft);
+  }
+  .notice-ok {
+    border-color: var(--border-success);
+    background-color: var(--color-success-soft);
+  }
+  .notice-info {
+    border-color: var(--border-info);
+    background-color: var(--color-info-soft);
+  }
+  .notice-danger {
+    border-color: var(--border-danger);
+    background-color: var(--color-danger-soft);
+  }
+  .notice-warn-text {
+    color: var(--color-warning-text);
+  }
+  .notice-ok-text {
+    color: var(--color-success-text);
+  }
+  .notice-info-text {
+    color: var(--color-info-text);
+  }
+  .notice-danger-text {
+    color: var(--color-danger-text);
+  }
 }
 
 /* 数值区强制等宽防抖 */
@@ -142,7 +151,7 @@ input[type="range"] {
   position: absolute;
   top: 0;
   left: 0;
-  right: 8px;
+  right: 5px;
   height: 16px;
   z-index: 15;
   opacity: 0;
@@ -163,7 +172,7 @@ input[type="range"] {
   position: absolute;
   bottom: 0;
   left: 0;
-  right: 8px;
+  right: 5px;
   height: 18px;
   z-index: 15;
   opacity: 0;
@@ -191,8 +200,6 @@ input[type="range"] {
   }
 
   .app-shell,
-  .scene-popover,
-  .scene-ctx-menu,
   .app-pill,
   .app-tile {
     transition-property: opacity, background-color, color, border-color !important;
