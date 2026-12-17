@@ -9,6 +9,7 @@ use rtrb::Producer;
 use crate::format::PcmConverter;
 
 use super::branch::{refresh_fill, write_into};
+use super::resampler::BranchClock;
 use super::source::SourceBuffer;
 use super::stats::BranchCounters;
 
@@ -46,21 +47,14 @@ pub(super) struct PullerState {
     pub(super) groups: Vec<FormatGroup>,
     pub(super) read_buf: Vec<u8>,
     pub(super) scratch: Vec<u8>,
+    pub(super) resampled: Vec<u8>,
+    pub(super) clocks: Vec<BranchClock>,
     pub(super) src_frame: usize,
     pub(super) src_rate: u32,
     pub(super) ratios: Vec<Arc<AtomicU64>>,
 }
 
 impl PullerState {
-    /// 各分支供给比例的平均值。
-    fn average_ratio(&self) -> f64 {
-        if self.ratios.is_empty() {
-            return 1.0;
-        }
-        let sum: u64 = self.ratios.iter().map(|r| r.load(Ordering::Relaxed)).sum();
-        (sum as f64 / self.ratios.len() as f64) / 1_000_000.0
-    }
-
     /// 把各分支缓冲**预灌**到目标水位（启动时调一次，在渲染线程启动之前）。
     pub(super) fn prime(&mut self, source: &mut dyn SourceBuffer, src_bytes: &AtomicU64) {
         let max_frames = self.read_buf.len() / self.src_frame.max(1);
@@ -95,7 +89,7 @@ impl PullerState {
     }
 
     /// 将 `read_buf[..got]` 转换并推送到全部输出分支。
-    fn dispatch_to_branches(&mut self, got: usize) {
+    pub(super) fn dispatch_to_branches(&mut self, got: usize) {
         let source = &self.read_buf[..got];
         for group in &self.groups {
             let pcm = if group.converter.is_identity() {
@@ -105,6 +99,8 @@ impl PullerState {
                 &self.scratch[..frames * group.converter.target().frame_bytes()]
             };
             for &idx in &group.branches {
+                let ratio = self.ratios[idx].load(Ordering::Relaxed);
+                let pcm = self.clocks[idx].process(pcm, ratio, &mut self.resampled);
                 write_into(
                     &mut self.producers[idx],
                     pcm,
@@ -113,6 +109,26 @@ impl PullerState {
                 );
             }
         }
+    }
+}
+
+/// 以十亿分之一帧为单位累计时间，只按实际读取量扣减，避免小数帧既计入
+/// 剩余时间又计入余量。上游断供、部分读取时最多保留一轮追赶额度。
+#[derive(Default)]
+struct SourceClock(u64);
+
+impl SourceClock {
+    const FRAME: u64 = 1_000_000_000;
+
+    fn advance(&mut self, elapsed: Duration, rate: u32) -> usize {
+        let limit = Duration::from_millis(PULL_CATCHUP_MS as u64);
+        let budget = (limit.as_nanos() as u64 * rate as u64).max(Self::FRAME);
+        self.0 = (self.0 + elapsed.min(limit).as_nanos() as u64 * rate as u64).min(budget);
+        (self.0 / Self::FRAME) as usize
+    }
+
+    fn consume(&mut self, frames: usize) {
+        self.0 -= frames as u64 * Self::FRAME;
     }
 }
 
@@ -128,20 +144,13 @@ pub(super) fn run_puller_loop(
 ) {
     let mut last_tick = Instant::now();
 
-    // 亚帧余量累加器：避免 2ms/3ms 轮询向下取整导致的系统性缺口
-    let mut frame_remainder: f64 = 0.0;
+    let mut clock = SourceClock::default();
 
     while !stop.load(Ordering::Acquire) {
-        let elapsed = last_tick.elapsed();
-        let elapsed_ms = elapsed.as_secs_f64() * 1000.0;
-
-        // PI 抗漂移：用平均供给比例缩放读取量
-        let avg_ratio = state.average_ratio();
-        let want_ms = (elapsed_ms * avg_ratio).min(PULL_CATCHUP_MS as f64);
-
-        let exact_frames = (want_ms / 1000.0) * state.src_rate as f64 + frame_remainder;
-        let want_frames = exact_frames as usize;
-        frame_remainder = exact_frames - want_frames as f64;
+        // 上游遵循音源时钟，物理设备的 PI 补偿仅影响各自的输出。
+        let now = Instant::now();
+        let want_frames = clock.advance(now - last_tick, state.src_rate);
+        last_tick = now;
 
         let align = state.src_frame;
         let want_bytes = (want_frames * align).min(state.read_buf.len());
@@ -160,17 +169,10 @@ pub(super) fn run_puller_loop(
                         &state.counters[idx],
                     );
                 }
-                if elapsed_ms > PULL_CATCHUP_MS as f64 {
-                    last_tick = Instant::now() - Duration::from_millis(PULL_CATCHUP_MS as u64);
-                }
             } else {
+                clock.consume(got / align);
                 src_bytes.fetch_add(got as u64, Ordering::Relaxed);
                 state.dispatch_to_branches(got);
-
-                // 按实际从上游读出的帧时长推进时间基准，防止部分读取时丢失追赶配额
-                let got_frames = got / align;
-                let got_ms = (got_frames as f64 / state.src_rate as f64) * 1000.0;
-                last_tick += Duration::from_secs_f64(got_ms.min(elapsed_ms) / 1000.0);
             }
         }
 
@@ -182,4 +184,22 @@ pub(super) fn run_puller_loop(
     if let Ok(mut slot) = handback.lock() {
         *slot = Some((state.producers, source));
     }
+}
+
+#[test]
+fn source_clock_counts_fractional_time_once_and_bounds_catchup() {
+    let mut clock = SourceClock::default();
+    let mut total = 0;
+    for _ in 0..1000 {
+        let frames = clock.advance(Duration::from_micros(2011), 48_000);
+        total += frames;
+        clock.consume(frames);
+    }
+    assert_eq!(total, 96_528);
+    assert_eq!(clock.advance(Duration::from_millis(2), 48_000), 96);
+    clock.consume(40);
+    assert_eq!(clock.advance(Duration::from_millis(2), 48_000), 152);
+    assert_eq!(clock.advance(Duration::from_secs(3), 48_000), 960);
+    clock.consume(960);
+    assert_eq!(clock.advance(Duration::ZERO, 48_000), 0);
 }

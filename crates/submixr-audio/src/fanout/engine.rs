@@ -11,6 +11,7 @@ use super::branch::{FanoutBranch, TargetSpec};
 use super::puller::{
     run_puller_loop, FormatGroup, PullerHandback, PullerState, PULL_CATCHUP_MS, PULL_INTERVAL,
 };
+use super::resampler::{BranchClock, MAX_RATIO, MIN_RATIO, UNITY};
 use super::source::{EmptySource, SourceBuffer};
 use super::stats::FanoutStats;
 
@@ -117,59 +118,7 @@ impl FanoutEngine {
             return Err(AudioError::InvalidState("引擎已在运行"));
         }
 
-        // 交出生产者前先校验全部分支，避免后续分支格式不兼容时丢失已取出的生产者。
-        let source_format = self.source.format();
-        let mut groups: Vec<FormatGroup> = Vec::new();
-        let mut scratch_frame = 0;
-        for (idx, branch) in self.branches.iter().enumerate() {
-            if branch.producer.is_none() {
-                return Err(AudioError::InvalidState("分支 producer 已移交"));
-            }
-            if let Some(group) = groups
-                .iter_mut()
-                .find(|g| g.converter.target() == branch.format)
-            {
-                group.branches.push(idx);
-            } else {
-                let converter = PcmConverter::new(source_format, branch.format)?;
-                if !converter.is_identity() {
-                    scratch_frame = scratch_frame.max(branch.format.frame_bytes());
-                }
-                groups.push(FormatGroup {
-                    converter,
-                    branches: vec![idx],
-                });
-            }
-        }
-
-        let mut producers = Vec::with_capacity(self.branches.len());
-        let mut capacities = Vec::with_capacity(self.branches.len());
-        let mut counters = Vec::with_capacity(self.branches.len());
-        let mut ratios = Vec::with_capacity(self.branches.len());
-        for b in &mut self.branches {
-            producers.push(b.producer.take().expect("已校验所有分支的生产者"));
-            capacities.push(b.capacity);
-            counters.push(b.counters.clone());
-            ratios.push(b.supply_ratio.clone());
-        }
-
-        let src_frame = source_format.frame_bytes().max(1);
-        let src_rate = source_format.sample_rate.max(1);
-        let catchup_frames = (src_rate as usize / 1000) * 200usize.max(PULL_CATCHUP_MS as usize);
-        let read_buf = vec![0u8; (catchup_frames * src_frame).max(64)];
-
-        let mut state = PullerState {
-            producers,
-            capacities,
-            counters,
-            groups,
-            read_buf,
-            scratch: vec![0u8; catchup_frames * scratch_frame],
-            src_frame,
-            src_rate,
-            ratios,
-        };
-
+        let mut state = self.prepare_puller()?;
         self.stop.store(false, Ordering::Release);
         self.running = true;
         self.started_at = Some(Instant::now());
@@ -199,6 +148,69 @@ impl FanoutEngine {
         }));
 
         Ok(())
+    }
+
+    pub(super) fn prepare_puller(&mut self) -> Result<PullerState, AudioError> {
+        // 交出生产者前先校验全部分支，避免后续分支格式不兼容时丢失已取出的生产者。
+        let source_format = self.source.format();
+        let mut groups: Vec<FormatGroup> = Vec::new();
+        let mut scratch_frame = 0;
+        for (idx, branch) in self.branches.iter().enumerate() {
+            if branch.producer.is_none() {
+                return Err(AudioError::InvalidState("分支 producer 已移交"));
+            }
+            if let Some(group) = groups
+                .iter_mut()
+                .find(|g| g.converter.target() == branch.format)
+            {
+                group.branches.push(idx);
+            } else {
+                let converter = PcmConverter::new(source_format, branch.format)?;
+                if !converter.is_identity() {
+                    scratch_frame = scratch_frame.max(branch.format.frame_bytes());
+                }
+                groups.push(FormatGroup {
+                    converter,
+                    branches: vec![idx],
+                });
+            }
+        }
+
+        let mut producers = Vec::with_capacity(self.branches.len());
+        let mut capacities = Vec::with_capacity(self.branches.len());
+        let mut counters = Vec::with_capacity(self.branches.len());
+        let mut ratios = Vec::with_capacity(self.branches.len());
+        let mut clocks = Vec::with_capacity(self.branches.len());
+        for b in &mut self.branches {
+            producers.push(b.producer.take().expect("已校验所有分支的生产者"));
+            capacities.push(b.capacity);
+            counters.push(b.counters.clone());
+            ratios.push(b.supply_ratio.clone());
+            clocks.push(BranchClock::new(b.format));
+        }
+
+        let src_frame = source_format.frame_bytes().max(1);
+        let src_rate = source_format.sample_rate.max(1);
+        let catchup_frames = source_format.frames_for_ms(200.max(PULL_CATCHUP_MS)).max(1);
+        let read_buf = vec![0u8; catchup_frames * src_frame];
+
+        Ok(PullerState {
+            producers,
+            capacities,
+            counters,
+            groups,
+            read_buf,
+            scratch: vec![0u8; catchup_frames * scratch_frame],
+            resampled: vec![
+                0u8;
+                BranchClock::output_capacity(catchup_frames)
+                    * scratch_frame.max(src_frame)
+            ],
+            clocks,
+            src_frame,
+            src_rate,
+            ratios,
+        })
     }
 
     /// 停止 puller 线程并等待退出。
@@ -269,10 +281,13 @@ impl FanoutEngine {
                 count: self.branches.len(),
             });
         }
-        let clamped = ratio.clamp(0.9, 1.1);
+        if !ratio.is_finite() {
+            return Err(AudioError::InvalidState("供给比例必须为有限值"));
+        }
+        let ppm = ((ratio * UNITY as f64).round() as u64).clamp(MIN_RATIO, MAX_RATIO);
         self.branches[branch]
             .supply_ratio
-            .store((clamped * 1_000_000.0) as u64, Ordering::Relaxed);
+            .store(ppm, Ordering::Relaxed);
         Ok(())
     }
 
@@ -280,7 +295,7 @@ impl FanoutEngine {
     pub fn branch_ratio(&self, branch: usize) -> f64 {
         self.branches
             .get(branch)
-            .map(|b| b.supply_ratio.load(Ordering::Relaxed) as f64 / 1_000_000.0)
+            .map(|b| b.supply_ratio.load(Ordering::Relaxed) as f64 / UNITY as f64)
             .unwrap_or(1.0)
     }
 }

@@ -420,6 +420,7 @@ fn branch_ratio_is_applied_to_supply() {
     assert!((engine.branch_ratio(0) - 1.0).abs() < 1e-9, "初始应为 1.0");
 
     engine.set_branch_ratio(0, 1.004).unwrap();
+    assert!(engine.set_branch_ratio(0, f64::NAN).is_err());
     assert!((engine.branch_ratio(0) - 1.004).abs() < 1e-5);
 
     engine.set_branch_ratio(0, 5.0).unwrap();
@@ -441,6 +442,61 @@ fn per_branch_ratio_is_independent() {
 
     assert!((engine.branch_ratio(0) - 1.004).abs() < 1e-5);
     assert!((engine.branch_ratio(1) - 0.996).abs() < 1e-5);
+}
+
+#[test]
+fn opposite_clocks_keep_both_rings_stable() {
+    // 固定上游每 2ms 一块，两个 48kHz 设备分别快、慢 1000ppm。
+    // 用真实分发和环形缓冲模拟 180 秒，不依赖线程调度或声卡。
+    let format = AudioFormat::float32_stereo();
+    let frame = format.frame_bytes();
+    let targets = ["快", "慢"].map(|name| TargetSpec::new(name, format));
+    let mut engine = FanoutEngine::new(FakeSource::new(fmt16()), targets.into()).unwrap();
+    let mut readers: Vec<_> = engine
+        .branches_mut()
+        .iter_mut()
+        .map(|b| b.take_consumer().unwrap())
+        .collect();
+    let mut state = engine.prepare_puller().unwrap();
+    let mut drift = crate::DriftCompensator::new(2);
+    let mut underflows = [0; 2];
+    let mut drained = [0; 2];
+    let mut min_fill = [1.0f32; 2];
+    let mut max_fill = [0.0f32; 2];
+    state.dispatch_to_branches(fmt16().bytes_for_ms(BRANCH_BUFFER_MS / 2));
+    for tick in 1..=90_000u64 {
+        state.dispatch_to_branches(fmt16().bytes_for_ms(2));
+        for (i, speed) in [1001, 999].into_iter().enumerate() {
+            let total = tick * 96 * speed / 1000;
+            let want = (total - drained[i]) as usize * frame;
+            drained[i] = total;
+            let available = readers[i].slots().min(want);
+            if available < want {
+                underflows[i] += 1;
+            }
+            readers[i].read_chunk(available).unwrap().commit_all();
+        }
+        if tick % 100 == 0 {
+            for (i, fill) in engine.fill_ratios().into_iter().enumerate() {
+                min_fill[i] = min_fill[i].min(fill);
+                max_fill[i] = max_fill[i].max(fill);
+                drift.observe(i, fill);
+                engine.set_branch_ratio(i, drift.target_ratio(i)).unwrap();
+            }
+        }
+    }
+    let stats = engine.stats();
+    let overflows = [0, 1].map(|i| stats.branches[i].overflows);
+    let error = [0, 1]
+        .map(|i| stats.branches[i].written_bytes as i64 / frame as i64 - 6000 - drained[i] as i64);
+    eprintln!(
+        "水位 {min_fill:?} 至 {max_fill:?}，下溢 {underflows:?}，上溢 {overflows:?}，供需差（帧）{error:?}"
+    );
+    assert_eq!(underflows, [0, 0]);
+    assert_eq!(overflows, [0, 0]);
+    assert!(min_fill.iter().all(|&v| v >= 0.4));
+    assert!(max_fill.iter().all(|&v| v <= 0.6));
+    assert!(error.iter().all(|v| v.abs() < 1200));
 }
 
 #[test]
