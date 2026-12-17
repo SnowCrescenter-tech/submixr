@@ -346,6 +346,34 @@ fn playback_inactive_discard() {
 }
 
 #[test]
+fn playback_wakes_on_second_cable_and_detects_already_buffered_data() {
+    use std::sync::atomic::AtomicUsize;
+    use std::task::{Wake, Waker};
+
+    struct Counter(AtomicUsize);
+    impl Wake for Counter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let counter = Arc::new(Counter(AtomicUsize::new(0)));
+    let waker = Waker::from(Arc::clone(&counter));
+    let mut first = dev();
+    let mut second = Device::new(2, DEFAULT_LATENCY_MS).unwrap();
+    activate_playback(&mut first);
+    activate_playback(&mut second);
+    assert!(!first.poll_playback_ready(&waker));
+    assert!(!second.poll_playback_ready(&waker));
+    second.write_playback(&[1; 4]);
+    second.write_playback(&[2; 4]);
+    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    assert!(second.poll_playback_ready(&waker));
+    first.write_playback(&[3; 4]);
+    assert_eq!(counter.0.load(Ordering::Relaxed), 2);
+}
+
+#[test]
 fn playback_active_writes_ring() {
     let mut d = dev();
     activate_playback(&mut d);
