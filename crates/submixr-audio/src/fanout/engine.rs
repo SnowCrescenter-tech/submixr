@@ -8,7 +8,9 @@ use crate::format::PcmConverter;
 use crate::AudioError;
 
 use super::branch::{FanoutBranch, TargetSpec};
-use super::puller::{run_puller_loop, PullerHandback, PullerState, PULL_CATCHUP_MS, PULL_INTERVAL};
+use super::puller::{
+    run_puller_loop, FormatGroup, PullerHandback, PullerState, PULL_CATCHUP_MS, PULL_INTERVAL,
+};
 use super::source::{EmptySource, SourceBuffer};
 use super::stats::FanoutStats;
 
@@ -115,42 +117,54 @@ impl FanoutEngine {
             return Err(AudioError::InvalidState("引擎已在运行"));
         }
 
+        // 交出生产者前先校验全部分支，避免后续分支格式不兼容时丢失已取出的生产者。
+        let source_format = self.source.format();
+        let mut groups: Vec<FormatGroup> = Vec::new();
+        let mut scratch_frame = 0;
+        for (idx, branch) in self.branches.iter().enumerate() {
+            if branch.producer.is_none() {
+                return Err(AudioError::InvalidState("分支 producer 已移交"));
+            }
+            if let Some(group) = groups
+                .iter_mut()
+                .find(|g| g.converter.target() == branch.format)
+            {
+                group.branches.push(idx);
+            } else {
+                let converter = PcmConverter::new(source_format, branch.format)?;
+                if !converter.is_identity() {
+                    scratch_frame = scratch_frame.max(branch.format.frame_bytes());
+                }
+                groups.push(FormatGroup {
+                    converter,
+                    branches: vec![idx],
+                });
+            }
+        }
+
         let mut producers = Vec::with_capacity(self.branches.len());
         let mut capacities = Vec::with_capacity(self.branches.len());
         let mut counters = Vec::with_capacity(self.branches.len());
+        let mut ratios = Vec::with_capacity(self.branches.len());
         for b in &mut self.branches {
-            match b.producer.take() {
-                Some(p) => producers.push(p),
-                None => {
-                    return Err(AudioError::InvalidState("分支 producer 已移交"));
-                }
-            }
+            producers.push(b.producer.take().expect("已校验所有分支的生产者"));
             capacities.push(b.capacity);
             counters.push(b.counters.clone());
-        }
-
-        let src_frame = self.source.format().frame_bytes().max(1);
-        let src_rate = self.source.format().sample_rate.max(1);
-        let catchup_frames = (src_rate as usize / 1000) * 200usize.max(PULL_CATCHUP_MS as usize);
-        let read_buf = vec![0u8; (catchup_frames * src_frame).max(64)];
-
-        let mut converters = Vec::with_capacity(self.branches.len());
-        let mut branch_frames = Vec::with_capacity(self.branches.len());
-        let mut ratios = Vec::with_capacity(self.branches.len());
-        for b in &self.branches {
-            let conv = PcmConverter::new(self.source.format(), b.format)?;
-            converters.push(conv);
-            branch_frames.push(vec![0u8; catchup_frames * b.format.frame_bytes().max(1)]);
             ratios.push(b.supply_ratio.clone());
         }
+
+        let src_frame = source_format.frame_bytes().max(1);
+        let src_rate = source_format.sample_rate.max(1);
+        let catchup_frames = (src_rate as usize / 1000) * 200usize.max(PULL_CATCHUP_MS as usize);
+        let read_buf = vec![0u8; (catchup_frames * src_frame).max(64)];
 
         let mut state = PullerState {
             producers,
             capacities,
             counters,
-            converters,
+            groups,
             read_buf,
-            branch_bufs: branch_frames,
+            scratch: vec![0u8; catchup_frames * scratch_frame],
             src_frame,
             src_rate,
             ratios,

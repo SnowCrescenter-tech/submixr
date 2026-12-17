@@ -32,14 +32,20 @@ pub(super) const PULL_INTERVAL: Duration = Duration::from_millis(PULL_INTERVAL_M
 
 pub(super) type PullerHandback = Arc<Mutex<Option<(Vec<Producer<u8>>, Box<dyn SourceBuffer>)>>>;
 
+/// 同一批源数据针对每种目标格式只转换一次，分支仍各自持有独立的环形缓冲。
+pub(super) struct FormatGroup {
+    pub(super) converter: PcmConverter,
+    pub(super) branches: Vec<usize>,
+}
+
 /// puller 线程运行所需的全部状态（一次移交，避免运行时共享可变状态）。
 pub(super) struct PullerState {
     pub(super) producers: Vec<Producer<u8>>,
     pub(super) capacities: Vec<usize>,
     pub(super) counters: Vec<Arc<BranchCounters>>,
-    pub(super) converters: Vec<PcmConverter>,
+    pub(super) groups: Vec<FormatGroup>,
     pub(super) read_buf: Vec<u8>,
-    pub(super) branch_bufs: Vec<Vec<u8>>,
+    pub(super) scratch: Vec<u8>,
     pub(super) src_frame: usize,
     pub(super) src_rate: u32,
     pub(super) ratios: Vec<Arc<AtomicU64>>,
@@ -90,17 +96,22 @@ impl PullerState {
 
     /// 将 `read_buf[..got]` 转换并推送到全部输出分支。
     fn dispatch_to_branches(&mut self, got: usize) {
-        for idx in 0..self.producers.len() {
-            let frames =
-                self.converters[idx].convert(&self.read_buf[..got], &mut self.branch_bufs[idx]);
-            let byte_len = frames * self.converters[idx].target().frame_bytes();
-            if byte_len == 0 {
-                continue;
+        let source = &self.read_buf[..got];
+        for group in &self.groups {
+            let pcm = if group.converter.is_identity() {
+                source
+            } else {
+                let frames = group.converter.convert(source, &mut self.scratch);
+                &self.scratch[..frames * group.converter.target().frame_bytes()]
+            };
+            for &idx in &group.branches {
+                write_into(
+                    &mut self.producers[idx],
+                    pcm,
+                    self.capacities[idx],
+                    &self.counters[idx],
+                );
             }
-            let cap = self.capacities[idx];
-            let ctr = &self.counters[idx];
-            let (bufs, prods) = (&self.branch_bufs, &mut self.producers);
-            write_into(&mut prods[idx], &bufs[idx][..byte_len], cap, ctr);
         }
     }
 }

@@ -213,6 +213,18 @@ impl PcmConverter {
             return frames;
         }
 
+        // 虚拟线缆到 WASAPI 的常用格式。所有 i16 值归一化后都有限且在范围内，
+        // 按连续样本转换可省去逐声道的类型判断和钳位，并便于编译器向量化。
+        if self.src.bits == SampleBits::Int16 && self.dst.bits == SampleBits::Float32 {
+            let input = src[..frames * src_frame].chunks_exact(2);
+            let output = dst[..frames * dst_frame].chunks_exact_mut(4);
+            for (sample, out) in input.zip(output) {
+                let value = i16::from_le_bytes([sample[0], sample[1]]) as f32 / 32_768.0;
+                out.copy_from_slice(&value.to_le_bytes());
+            }
+            return frames;
+        }
+
         let ch = self.src.channels as usize;
         let src_sample = self.src.bits.bytes();
         let dst_sample = self.dst.bits.bytes();
@@ -443,6 +455,25 @@ mod tests {
         let mut dst = vec![0u8; src.len()];
         assert_eq!(conv.convert(&src, &mut dst), 120, "480 字节 = 120 帧");
         assert_eq!(dst, src, "同格式必须逐字节相同");
+    }
+
+    #[test]
+    fn int16_to_float_matches_all_sample_values_and_ignores_partial_frame() {
+        let converter = PcmConverter::new(AudioFormat::cd_quality(), f32_fmt()).unwrap();
+        let mut src: Vec<_> = (i16::MIN..=i16::MAX).flat_map(i16::to_le_bytes).collect();
+        src.extend_from_slice(&[1, 2]);
+        let mut dst = vec![0xAA; src.len() * 2];
+        let frames = converter.convert(&src, &mut dst);
+        assert_eq!(frames, 32_768);
+        for (sample, actual) in src
+            .chunks_exact(2)
+            .zip(dst.chunks_exact(4))
+            .take(frames * 2)
+        {
+            let expected = read_sample(sample, SampleBits::Int16).to_f32();
+            assert_eq!(actual, expected.to_le_bytes());
+        }
+        assert_eq!(&dst[frames * 8..], &[0xAA; 4]);
     }
 
     #[test]
