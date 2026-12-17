@@ -11,6 +11,7 @@
     PhysicalDevice,
   } from "../lib/api";
   import { subscribeTauriEvents } from "../lib/tauri-events";
+  import { toast } from "../lib/toast";
   import { visible } from "../lib/ticker";
   import SelectMenu, { type SelectOption } from "./SelectMenu.svelte";
   import AlertBanner, { type BannerKind } from "./common/AlertBanner.svelte";
@@ -68,26 +69,49 @@
     name: string;
     badge?: string;
     desc: string;
+    techDetail: string;
   }> = [
-    { id: "default", name: "默认（系统自动）", desc: "保持 Windows 计算机默认蓝牙类别" },
+    {
+      id: "default",
+      name: "默认 · 系统自动",
+      desc: "保持 Windows 计算机默认蓝牙设备身份",
+      techDetail: "系统默认 CoD（不修改注册表）",
+    },
     {
       id: "headphones",
       name: "头戴式耳机",
       badge: "手机推荐",
-      desc: "Major=4, Type=6 · 声明为双声道立体声耳机",
+      desc: "让手机将电脑识别为双声道蓝牙耳机",
+      techDetail: "Major=4, Type=6 (Headphones)",
     },
     {
       id: "loudspeaker",
       name: "蓝牙音箱",
       badge: "Switch 推荐",
-      desc: "Major=4, Type=5 · 适配游戏机与音频发射器",
+      desc: "让 Switch 等主机识别为蓝牙音箱",
+      techDetail: "Major=4, Type=5 (Loudspeaker)",
     },
     {
       id: "wearable_headset",
       name: "穿戴式耳机",
-      desc: "Major=4, Type=1 · 经典耳麦兼容类别",
+      desc: "兼容仅支持传统耳麦协议的蓝牙设备",
+      techDetail: "Major=4, Type=1 (Wearable Headset)",
     },
   ];
+
+  // 将底层 CoD 寄存器与 Major/Type 参数收纳到悬停提示中，避免主视觉区技术噪音
+  const codTechTooltip = $derived.by(() => {
+    const liveHex = btStatus?.cod.live_cod_hex ?? "未读取";
+    const liveLabel = btStatus?.cod.live_cod_label ?? "未知";
+    const currentPreset = COD_PRESETS.find((item) => item.id === selectedCodPreset);
+    return [
+      `实时 CoD: ${liveHex} (${liveLabel})`,
+      currentPreset ? `当前选中: ${currentPreset.name} · ${currentPreset.techDetail}` : "",
+      "预设参数: 头戴式耳机 Major=4, Type=6 / 蓝牙音箱 Major=4, Type=5 / 穿戴式耳机 Major=4, Type=1",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  });
 
   // 仅当服务端实际配置的 CoD 预设值变化时同步，避免 120s 倒计时推送每秒覆盖用户未提交的选项
   $effect(() => {
@@ -186,15 +210,6 @@
     try {
       const updated = await api.setBtSinkActive(next);
       onBtStatusUpdated(updated);
-      notice = next
-        ? {
-            kind: "ok",
-            text:
-              updated.devices.length > 0
-                ? "蓝牙音频接收已激活，可在手机或下方列表中发起连接"
-                : "蓝牙音频接收已激活，请先在 Windows 设置完成蓝牙配对",
-          }
-        : { kind: "info", text: "已停用蓝牙音频接收" };
     } catch (e) {
       notice = { kind: "danger", text: String(e) };
     } finally {
@@ -228,6 +243,7 @@
     try {
       const updated = await api.refreshBtSinkDevices();
       onBtStatusUpdated(updated);
+      toast.ok("已刷新已配对蓝牙设备列表");
     } catch (e) {
       notice = { kind: "danger", text: String(e) };
     } finally {
@@ -258,10 +274,7 @@
     try {
       const updated = await api.recoverBtAdapter();
       onBtStatusUpdated(updated);
-      notice = {
-        kind: "ok",
-        text: "已重置蓝牙设备类别并重新拉起本机蓝牙适配器",
-      };
+      toast.ok("已重置蓝牙设备类别并重新拉起本机蓝牙适配器");
     } catch (e) {
       notice = { kind: "danger", text: String(e) };
     } finally {
@@ -276,7 +289,7 @@
     try {
       const updated = await api.connectBtSinkDevice(id);
       onBtStatusUpdated(updated);
-      notice = { kind: "ok", text: "蓝牙音频通路已建立，外部设备音频将通过电脑播放" };
+      toast.ok("蓝牙音频通路已建立，外部设备音频将通过电脑播放");
     } catch (e) {
       notice = { kind: "danger", text: String(e) };
     } finally {
@@ -309,10 +322,7 @@
     try {
       const updated = await api.reconnectBtSinkStream();
       onBtStatusUpdated(updated);
-      notice = {
-        kind: "ok",
-        text: "已重新建立蓝牙音频流并绑定当前默认播放设备",
-      };
+      toast.ok("已重载蓝牙音频流并绑定当前默认播放设备");
     } catch (e) {
       notice = { kind: "danger", text: String(e) };
     } finally {
@@ -406,23 +416,26 @@
       const updated = await api.applyBtCodPreset(preset, reloadAdapter);
       onBtStatusUpdated(updated);
       if (preset === "default") {
-        notice = {
-          kind: "ok",
-          text: reloadAdapter
+        toast.ok(
+          reloadAdapter
             ? updated.cod.pending_reload
-              ? "已还原注册表默认蓝牙类别，但当前驱动缓存了旧值，重启电脑后完全生效"
+              ? "已还原注册表默认蓝牙类别，当前驱动缓存了旧值，重启电脑后完全生效"
               : "已恢复系统默认蓝牙设备类别并完成适配器重载"
             : "已还原注册表默认蓝牙类别，重启电脑后完全生效",
-        };
+          { durationMs: 4000 },
+        );
+      } else if (reloadAdapter && !updated.cod.pending_reload) {
+        toast.ok(
+          "蓝牙耳机身份伪装已生效，请先在手机与电脑端删除旧配对记录再重新配对",
+          { durationMs: 4200 },
+        );
       } else {
-        notice = {
-          kind: reloadAdapter && !updated.cod.pending_reload ? "ok" : "info",
-          text: reloadAdapter
-            ? updated.cod.pending_reload
-              ? "配置已写入，但当前蓝牙驱动仅在重启电脑后重新读取 CoD 参数；重启后再重新配对即可生效"
-              : "蓝牙耳机身份伪装已生效，请先在手机与电脑端删除旧配对记录再重新配对以清除手机缓存"
+        toast.info(
+          reloadAdapter
+            ? "配置已写入，当前蓝牙驱动需重启电脑后读取新参数，重启后再重新配对即可生效"
             : "蓝牙耳机身份伪装已写入注册表，重启电脑后生效",
-        };
+          { durationMs: 4200 },
+        );
       }
     } catch (e) {
       notice = { kind: "danger", text: String(e) };
@@ -484,12 +497,12 @@
             </span>
             <button
               type="button"
-              class="shrink-0 cursor-pointer text-[length:var(--text-2xs)] underline underline-offset-2"
-              style:color="var(--color-accent-text)"
-              title="Windows 原生蓝牙广播名固定跟随计算机名称（并非 MAC 地址绑定），需重命名此电脑并重启系统后生效"
+              class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[length:var(--text-2xs)] text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
+              title="Windows 原生蓝牙广播名固定跟随计算机名称，重命名此电脑并重启系统后生效"
               onclick={handleOpenSystemAbout}
             >
-              重命名此电脑
+              <UiIcon name="pencil" size={11} />
+              <span>重命名</span>
             </button>
           </div>
         </div>
@@ -518,11 +531,11 @@
         >
           <UiIcon name="radio" size={12} />
           {#if btStatus && btStatus.adapter.discoverable && btStatus.adapter.discoverable_remaining_secs > 0}
-            <span>可被发现中（{btStatus.adapter.discoverable_remaining_secs}s）</span>
+            <span>可被发现中 ({btStatus.adapter.discoverable_remaining_secs}s)</span>
           {:else if btStatus?.adapter.discoverable}
             <span>关闭可见</span>
           {:else}
-            <span>开放蓝牙发现（120s）</span>
+            <span>开放蓝牙发现 (120s)</span>
           {/if}
         </button>
 
@@ -537,32 +550,19 @@
         </button>
       </div>
 
-      <div class="flex flex-wrap items-center gap-1.5">
-        {#if btStatus?.connected_device_id}
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm gap-1.5"
-            disabled={controlsLocked || reconnectingStream}
-            data-testid="bt-reconnect-stream-btn"
-            title="重建当前蓝牙音频通路并重新绑定默认播放设备，可快速解决偶发无声问题"
-            onclick={handleReconnectStream}
-          >
-            <UiIcon name="refresh" size={12} />
-            <span>{reconnectingStream ? "重连中..." : "刷新音频通路"}</span>
-          </button>
-        {/if}
-
+      {#if btStatus?.connected_device_id}
         <button
           type="button"
           class="btn btn-secondary btn-sm gap-1.5"
-          disabled={controlsLocked}
-          data-testid="bt-refresh-btn"
-          onclick={handleRefresh}
+          disabled={controlsLocked || reconnectingStream}
+          data-testid="bt-reconnect-stream-btn"
+          title="无声或卡顿时重建蓝牙音频流"
+          onclick={handleReconnectStream}
         >
           <UiIcon name="refresh" size={12} />
-          <span>刷新设备</span>
+          <span>{reconnectingStream ? "重载中..." : "重载音频"}</span>
         </button>
-      </div>
+      {/if}
     </div>
   </section>
 
@@ -577,7 +577,20 @@
           激活接收后，已配对的手机、平板或游戏机可直接连接电脑播放声音
         </p>
       </div>
-      <span class="tnum chip chip-neutral shrink-0">{btStatus?.devices.length ?? 0} 台</span>
+      <div class="flex shrink-0 items-center gap-2">
+        <span class="tnum chip chip-neutral">{btStatus?.devices.length ?? 0} 台</span>
+        <button
+          type="button"
+          class="btn btn-secondary btn-xs gap-1"
+          disabled={controlsLocked}
+          data-testid="bt-refresh-btn"
+          title="重新枚举已配对的蓝牙音频源设备"
+          onclick={handleRefresh}
+        >
+          <UiIcon name="refresh" size={11} />
+          <span>刷新设备</span>
+        </button>
+      </div>
     </div>
 
     {#if !btStatus || btStatus.devices.length === 0}
@@ -621,7 +634,7 @@
           {@const isConnecting =
             dev.state === "connecting" || (pendingOp?.id === dev.id && pendingOp.kind === "connect")}
           {@const isDisconnecting = pendingOp?.id === dev.id && pendingOp.kind === "disconnect"}
-          {@const devIcon = /switch|steam|deck|xbox|ps5|controller/i.test(dev.name) ? "gamepad" : "phone"}
+          {@const devIcon = /switch|steam|deck|xbox|ps5|controller/i.test(dev.name) ? "gamepad" : "smartphone"}
           <div
             class="flex items-center justify-between gap-3 px-3 py-2.5 {idx > 0 ? 'border-t' : ''}"
             style:background={isConnected ? "var(--selected-surface)" : "transparent"}
@@ -699,8 +712,8 @@
       </div>
     {/if}
 
-    <div class="mt-2.5 grid grid-cols-1 gap-2 border-t pt-2.5 sm:grid-cols-2" style:border-color="var(--border-subtle)">
-      <div class="flex items-center justify-between gap-3 px-1 py-0.5">
+    <div class="mt-3 flex flex-col border-t pt-1" style:border-color="var(--border-subtle)">
+      <div class="flex items-center justify-between gap-3 py-2">
         <div class="min-w-0">
           <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
             激活时自动开放配对发现
@@ -715,12 +728,16 @@
           aria-checked={settings.bt_sink_auto_discover}
           aria-label="激活时自动开放配对发现"
           class="swx swx-glow shrink-0"
+          disabled={prefBusy || codBusy}
           data-testid="bt-auto-discover-switch"
           onclick={() => handleTogglePreference("auto_discover")}
         ></button>
       </div>
 
-      <div class="flex items-center justify-between gap-3 px-1 py-0.5">
+      <div
+        class="flex items-center justify-between gap-3 border-t py-2"
+        style:border-color="var(--border-subtle)"
+      >
         <div class="min-w-0">
           <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
             激活时自动重连上次设备
@@ -735,6 +752,7 @@
           aria-checked={settings.bt_sink_auto_reconnect}
           aria-label="激活时自动重连上次设备"
           class="swx swx-glow shrink-0"
+          disabled={prefBusy || codBusy}
           data-testid="bt-auto-reconnect-switch"
           onclick={() => handleTogglePreference("auto_reconnect")}
         ></button>
@@ -826,7 +844,7 @@
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-            高级：蓝牙耳机身份伪装（Class of Device）
+            高级：蓝牙耳机身份伪装
           </h3>
           {#if btStatus?.cod.pending_reload}
             <span class="chip chip-warning">待重载适配器或重启生效</span>
@@ -835,10 +853,7 @@
           {/if}
         </div>
         <p class="mt-0.5 truncate text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          当前硬件对外广播：{btStatus?.cod.live_cod_label ?? "未读取"}
-          {#if btStatus?.cod.live_cod_hex}
-            <span class="tnum ml-1.5">({btStatus.cod.live_cod_hex})</span>
-          {/if}
+          当前对外身份：{btStatus?.cod.live_cod_label ?? "未读取"}
         </p>
       </div>
       <span class="shrink-0" style:color="var(--text-tertiary)">
@@ -852,11 +867,16 @@
           <span>
             修改本机蓝牙类别可让手机或 Switch 将电脑识别为立体声耳机/音箱（修改前自动备份）。
           </span>
-          {#if btStatus?.cod.live_cod_hex}
-            <span class="tnum shrink-0 font-medium" style:color="var(--text-tertiary)">
-              实时 CoD: {btStatus.cod.live_cod_hex}
-            </span>
-          {/if}
+          <span
+            class="inline-flex shrink-0 cursor-help items-center gap-1 rounded px-1.5 py-0.5 text-[length:var(--text-2xs)] font-medium"
+            style:background="var(--surface-inset)"
+            style:color="var(--text-tertiary)"
+            title={codTechTooltip}
+            data-testid="bt-cod-tech-tooltip"
+          >
+            <UiIcon name="info" size={11} />
+            <span>实时 CoD</span>
+          </span>
         </div>
 
         <div class="grid-12-tight">
@@ -907,7 +927,7 @@
               data-testid="bt-cod-apply-reboot"
               onclick={() => handleApplyCod(selectedCodPreset, false)}
             >
-              {codBusy ? "应用中..." : "仅写入（重启生效）"}
+              {codBusy ? "应用中..." : "仅写入，重启生效"}
             </button>
           </div>
 

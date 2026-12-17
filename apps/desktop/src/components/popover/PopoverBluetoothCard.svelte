@@ -8,16 +8,24 @@
   interface Props {
     btStatus: BluetoothSinkStatus;
     busy: boolean;
+    outputDeviceName?: string;
     onDisconnectOrStop: () => void;
     onOpenBluetoothPage: () => void;
   }
 
-  let { btStatus, busy, onDisconnectOrStop, onOpenBluetoothPage }: Props = $props();
+  let {
+    btStatus,
+    busy,
+    outputDeviceName = "",
+    onDisconnectOrStop,
+    onOpenBluetoothPage,
+  }: Props = $props();
 
   const isStreaming = $derived(btStatus.overall_state === "streaming");
   const isConnecting = $derived(btStatus.overall_state === "connecting");
   const isUnavailable = $derived(btStatus.overall_state === "unavailable");
   const isError = $derived(btStatus.overall_state === "error");
+  const targetOutputLabel = $derived(outputDeviceName.trim() || "系统默认输出");
 </script>
 
 <section class="card p-3" data-testid="popover-bluetooth-card">
@@ -54,14 +62,18 @@
             {/if}
           </span>
           {#if isStreaming}
-            <span class="chip chip-success">播放中</span>
+            <span class="chip chip-success shrink-0">播放中</span>
           {:else if btStatus.adapter.discoverable && btStatus.adapter.discoverable_remaining_secs > 0}
-            <span class="tnum chip chip-accent">{btStatus.adapter.discoverable_remaining_secs}s</span>
+            <span class="tnum chip chip-accent shrink-0">可发现 {btStatus.adapter.discoverable_remaining_secs}s</span>
           {/if}
         </div>
-        <p class="truncate text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+        <p
+          class="truncate text-[length:var(--text-2xs)]"
+          style:color="var(--text-tertiary)"
+          title={isStreaming ? `输出至：${targetOutputLabel}` : undefined}
+        >
           {#if isStreaming}
-            正通过电脑默认输出播放
+            输出至：{targetOutputLabel}
           {:else if isUnavailable || isError}
             {btStatus.adapter.adapter_error || btStatus.last_error || "请检查蓝牙开关"}
           {:else}
