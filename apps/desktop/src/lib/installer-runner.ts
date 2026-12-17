@@ -1,7 +1,11 @@
 /**
  * 安装 / 卸载向导进度归并状态与纯函数转换工具。
  */
-import type { InstallerProgressEvent, InstallerProgressSnapshot } from "./api/types";
+import type {
+  InstallerProgressEvent,
+  InstallerProgressSnapshot,
+  UsbBootCheck,
+} from "./api/types";
 
 export interface WizardProgressState {
   percent: number;
@@ -115,7 +119,9 @@ export function buildMockProgressEvents(
       kind: "running",
       percent: 45,
       step_title: "正在移除组件与快捷方式",
-      message: "清理快捷方式、自启项与卸载注册表…",
+      message: installDriver
+        ? "卸载虚拟音频驱动并清理快捷方式与卸载注册表…"
+        : "清理快捷方式、自启项与卸载注册表…",
       driver_installed: null,
       warning: null,
     },
@@ -123,9 +129,92 @@ export function buildMockProgressEvents(
       kind: "done",
       percent: 100,
       step_title: "卸载完成",
-      message: "Submixr 已从当前计算机移除。",
+      message: installDriver
+        ? "Submixr 主程序及虚拟音频驱动已从您的电脑中安全移除。"
+        : "Submixr 主程序已从您的电脑中安全移除。",
       driver_installed: false,
       warning: null,
     },
   ];
+}
+
+/**
+ * 判断一条安装/卸载日志是否为异常或错误行，用于日志区柔和红色高亮。
+ * 排除明确的“退出码 0 / 0 个错误”等正常语句，避免误报。
+ */
+export function isErrorLogLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  // 排除明确的正常退出码提示（且不含其他报错关键词）
+  const normalized = trimmed.replace(/(?:退出码|exit\s*code)\s*[:=]?\s*0\b/gi, "");
+  if (
+    /(?:异常退出码|退出码\s*[:=]?\s*-?[1-9]\d*|失败|报错|异常|错误|无法|拒绝|中止|超时|缺失|未通过)/.test(
+      normalized,
+    )
+  ) {
+    return true;
+  }
+  return /\b(?:error|failed|failure|exception|fatal|denied|abort(?:ed)?|exit\s*code\s*[:=]?\s*-?[1-9]\d*)\b/i.test(
+    normalized,
+  );
+}
+
+/**
+ * 将磁盘类型检测明细格式化为面向普通用户的清晰中文摘要。
+ * 兼容后端已输出的中文摘要与原始 PowerShell 键值输出（如 `SystemDisk: BusType=NVMe, ...`）。
+ */
+export function formatUsbBootDetails(
+  details: string[],
+  status?: UsbBootCheck["status"],
+): string[] {
+  const cleaned = details
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^[-=_*#]{3,}$/.test(line));
+  if (cleaned.length === 0) return [];
+
+  // 若后端或 Mock 已提供结构化中文摘要，直接保留并去重
+  if (cleaned.some((line) => line.startsWith("系统盘检测："))) {
+    return Array.from(new Set(cleaned));
+  }
+
+  let busType: string | null = null;
+  let model: string | null = null;
+  const extras: string[] = [];
+
+  for (const line of cleaned) {
+    const busMatch = line.match(/(?:BusType(?:\s*\([^)]*\))?|InterfaceType)\s*[:=]\s*([^,;]+)/i);
+    if (busMatch && !busType) {
+      busType = busMatch[1].trim();
+    }
+    const modelMatch = line.match(/Model\s*[:=]\s*([^,;]+)/i);
+    if (modelMatch && !model) {
+      model = modelMatch[1].trim();
+    }
+    // 跳过纯底层键值行，其余可读说明保留
+    const isRawKv =
+      /^(?:SystemDisk|BusType|InterfaceType|IsSystem|IsBoot|Model|PartitionStyle)\b/i.test(line);
+    if (!isRawKv) {
+      extras.push(line);
+    }
+  }
+
+  const out: string[] = [];
+  if (status === "ok") {
+    out.push(`系统盘检测：${busType ?? "内置"} 本地磁盘（校验通过）`);
+  } else if (status === "usb_boot") {
+    out.push(`系统盘检测：${busType ?? "USB"} 外置介质（已禁用虚拟驱动，仅支持基础版）`);
+  } else {
+    out.push(
+      busType
+        ? `系统盘检测：${busType}（无法确认系统盘类型，仅支持安装基础版）`
+        : "系统盘检测：无法确认系统盘总线类型（仅支持安装基础版）",
+    );
+  }
+  if (model) {
+    out.push(`系统盘型号：${model}`);
+  }
+  for (const item of extras) {
+    if (!out.includes(item)) out.push(item);
+  }
+  return out;
 }

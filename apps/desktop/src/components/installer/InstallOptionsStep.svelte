@@ -2,11 +2,13 @@
   /**
    * 安装向导第 2 步：安装路径、虚拟音频开关、桌面快捷方式与 USB 重连确认。
    */
-  import type { InstallerContext, RestorePointResult } from "../../lib/api";
+  import type { InstallerContext, RestorePointResult, UsbBootCheck } from "../../lib/api";
   import UiIcon from "../icons/UiIcon.svelte";
 
   interface Props {
     ctx: InstallerContext;
+    usbCheck: UsbBootCheck | null;
+    driverRestrictedByDisk: boolean;
     installDir: string;
     installDriver: boolean;
     createDesktopShortcut: boolean;
@@ -22,6 +24,8 @@
 
   let {
     ctx,
+    usbCheck,
+    driverRestrictedByDisk,
     installDir = $bindable(),
     installDriver,
     createDesktopShortcut,
@@ -34,12 +38,15 @@
     onToggleShortcut,
     onRestorePoint,
   }: Props = $props();
+
+  const restoreDone = $derived(Boolean(restoreResult?.ok));
+  const driverSwitchChecked = $derived(!driverRestrictedByDisk && installDriver);
 </script>
 
 <div class="flex flex-1 flex-col justify-center gap-3.5" data-testid="installer-step-options">
   <section class="wiz-surface px-4 py-1">
     <div class="flex items-center gap-3 py-3">
-      <span class="w-20 shrink-0 text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+      <span class="w-20 shrink-0 text-[length:var(--text-sm)] font-medium" style:color="var(--text-primary)">
         安装位置
       </span>
       <input
@@ -61,31 +68,45 @@
     </div>
 
     <div
-      class="flex items-center justify-between gap-3 border-t py-3"
+      class="flex flex-col gap-1.5 border-t py-3"
       style:border-color="var(--border-subtle)"
     >
-      <div class="flex min-w-0 items-center gap-2">
-        <span class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-          安装虚拟音频支持
-        </span>
-        {#if ctx.driver_installed}
-          <span class="chip chip-success">已检测</span>
-        {:else if !ctx.driver_payload_available}
-          <span class="chip chip-warning">缺失驱动</span>
-        {:else}
-          <span class="chip chip-accent">多设备同播与降噪必需</span>
-        {/if}
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex min-w-0 items-center gap-2">
+          <span class="text-[length:var(--text-sm)] font-medium" style:color="var(--text-primary)">
+            安装虚拟音频支持
+          </span>
+          {#if driverRestrictedByDisk}
+            <span class="chip chip-warning">
+              {usbCheck?.status === "usb_boot" ? "USB 启动不可用" : "仅限基础版"}
+            </span>
+          {:else if ctx.driver_installed}
+            <span class="chip chip-success">已检测</span>
+          {:else if !ctx.driver_payload_available}
+            <span class="chip chip-warning">缺失驱动</span>
+          {:else}
+            <span class="chip chip-accent">多设备同播与降噪必需</span>
+          {/if}
+        </div>
+        <button
+          type="button"
+          class="swx swx-glow shrink-0"
+          role="switch"
+          aria-checked={driverSwitchChecked}
+          disabled={!ctx.driver_payload_available || driverRestrictedByDisk}
+          aria-label="安装虚拟音频驱动开关"
+          data-testid="installer-driver-switch"
+          onclick={onToggleDriver}
+        ></button>
       </div>
-      <button
-        type="button"
-        class="swx swx-glow shrink-0"
-        role="switch"
-        aria-checked={installDriver}
-        disabled={!ctx.driver_payload_available}
-        aria-label="安装虚拟音频驱动开关"
-        data-testid="installer-driver-switch"
-        onclick={onToggleDriver}
-      ></button>
+      {#if driverRestrictedByDisk}
+        <p
+          class="text-[length:var(--text-xs)] leading-relaxed notice-warn-text"
+          data-testid="installer-basic-only-hint"
+        >
+          当前磁盘环境仅支持安装基础版（支持单应用音量与默认输出切换）
+        </p>
+      {/if}
     </div>
 
     <div
@@ -106,7 +127,7 @@
     </div>
   </section>
 
-  {#if installDriver}
+  {#if driverSwitchChecked}
     <section
       class="wiz-surface flex flex-col gap-2.5 p-4 notice-warn"
       data-testid="installer-risk-card"
@@ -122,18 +143,21 @@
         <button
           type="button"
           class="btn btn-secondary btn-sm shrink-0"
-          disabled={restoreBusy}
+          disabled={restoreBusy || restoreDone}
           data-testid="installer-restore-point-btn"
           onclick={onRestorePoint}
         >
-          {restoreBusy ? "创建中…" : "创建还原点"}
+          {#if restoreDone}
+            <UiIcon name="check" size={12} />
+            <span>已创建还原点</span>
+          {:else}
+            <span>{restoreBusy ? "创建中…" : "创建还原点"}</span>
+          {/if}
         </button>
       </div>
 
-      {#if restoreResult}
-        <div
-          class="text-[length:var(--text-xs)] font-medium {restoreResult.ok ? 'notice-ok-text' : 'notice-warn-text'}"
-        >
+      {#if restoreResult && !restoreResult.ok}
+        <div class="text-[length:var(--text-xs)] font-medium notice-warn-text">
           {restoreResult.message}
         </div>
       {/if}
@@ -149,7 +173,7 @@
           bind:checked={riskAcknowledged}
           data-testid="installer-risk-checkbox"
         />
-        <span class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+        <span class="text-[length:var(--text-sm)] font-normal" style:color="var(--text-primary)">
           我已了解上述 USB 短暂断开风险，确认开始安装
         </span>
       </label>
@@ -157,7 +181,7 @@
   {/if}
 
   {#if submitError}
-    <div class="rounded-xl px-4 py-2.5 text-[length:var(--text-xs)] notice-danger notice-danger-text">
+    <div class="wiz-surface px-4 py-2.5 text-[length:var(--text-xs)] notice-danger notice-danger-text">
       {submitError}
     </div>
   {/if}

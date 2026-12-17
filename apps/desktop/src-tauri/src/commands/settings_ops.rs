@@ -7,6 +7,7 @@ use tauri::Emitter;
 
 use crate::diagnostics::build_diagnostic_snapshot_text;
 use crate::dto::{RunningProcessDto, VirtualAudioStatusDto};
+use crate::installer_mode::run_usb_boot_guard_script;
 use crate::routing_coordinator::{
     display_name_from_exe, reconcile_routes_inner, restart_virtual_audio_blocking,
     to_virtual_audio_dto,
@@ -390,6 +391,22 @@ pub async fn retry_virtual_audio(
         .map_err(|e| format!("重试挂载任务调度失败：{e}"))
 }
 
+/// 定位用于驱动修复前置安全校验的 `UsbBootGuard.ps1`（依次查找驱动目录、其父目录及主程序目录）。
+fn locate_usb_boot_guard_for_repair(driver_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    candidates.push(driver_dir.join("UsbBootGuard.ps1"));
+    if let Some(parent) = driver_dir.parent() {
+        candidates.push(parent.join("UsbBootGuard.ps1"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("UsbBootGuard.ps1"));
+            candidates.push(dir.join("driver").join("UsbBootGuard.ps1"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 /// 以管理员权限运行随包 `Install-Driver.ps1` 修复驱动包与 `ROOT\USBIP_WIN2\UDE` 虚拟主机控制器节点，随后重连虚拟通道。
 #[tauri::command]
 pub async fn repair_virtual_driver(
@@ -405,6 +422,35 @@ pub async fn repair_virtual_driver(
                     .into(),
             );
         };
+
+        // 防线 2：在提权执行驱动脚本前，强制执行 UsbBootGuard 校验（fail-closed），杜绝从主程序绕过拦截
+        let Some(guard_script) = locate_usb_boot_guard_for_repair(&driver_dir) else {
+            debug_log::error(
+                "driver",
+                "未找到 UsbBootGuard.ps1 安全校验脚本，出于防变砖原则拒绝执行驱动修复",
+            );
+            return Err(
+                "安装目录缺少 USB 启动安全检查脚本（UsbBootGuard.ps1），为防止触发系统启动故障已拒绝修复驱动，请重新运行官方安装程序。"
+                    .into(),
+            );
+        };
+        let usb_check = run_usb_boot_guard_script(&guard_script);
+        if usb_check.status != "ok" {
+            debug_log::warn(
+                "driver",
+                format!(
+                    "驱动修复前置 USB 启动检测未通过（status={}, exit={}）：{}",
+                    usb_check.status, usb_check.exit_code, usb_check.summary
+                ),
+            );
+            let reason = if usb_check.status == "usb_boot" {
+                "检测到当前系统正从 USB 介质启动，安装或修复虚拟音频驱动可能导致无法开机，已阻止操作。您仍可正常使用基础版单应用控音与默认输出切换。"
+            } else {
+                "无法可靠确认当前系统盘类型，出于防变砖安全原则已拒绝修复虚拟音频驱动。请确保系统运行于内置本地磁盘后重试。"
+            };
+            return Err(reason.into());
+        }
+
         let dir_str = driver_dir.to_string_lossy().into_owned();
         let (code, output) =
             driver_repair::run_elevated_powershell_script(&script, &["-DriverDir", &dir_str])?;
@@ -437,6 +483,13 @@ pub async fn repair_virtual_driver(
                 driver_status::write_installer_flag(false);
                 Err(
                     "虚拟音频驱动已完成部署，需要重启电脑使其生效。重启后再使用多设备输出即可。"
+                        .into(),
+                )
+            }
+            6 => {
+                driver_status::write_installer_flag(false);
+                Err(
+                    "USB 启动盘安全预检未通过，已阻止驱动安装以防系统启动异常。基础版单应用控音不受影响。"
                         .into(),
                 )
             }

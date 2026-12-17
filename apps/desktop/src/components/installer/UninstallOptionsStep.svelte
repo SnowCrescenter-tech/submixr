@@ -48,7 +48,7 @@
 
   <section class="wiz-surface px-4 py-1">
     <div class="flex items-center justify-between gap-3 py-3">
-      <span class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+      <span class="text-[length:var(--text-sm)] font-medium" style:color="var(--text-primary)">
         同时卸载虚拟音频驱动
       </span>
       <button
@@ -94,7 +94,7 @@
         style:border-color="var(--border-warn)"
       >
         <input type="checkbox" class="cbx" bind:checked={uninstallRiskAck} />
-        <span class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+        <span class="text-[length:var(--text-sm)] font-normal" style:color="var(--text-primary)">
           我确认一并卸载虚拟音频驱动
         </span>
       </label>
@@ -102,7 +102,7 @@
   {/if}
 
   {#if submitError}
-    <div class="rounded-xl px-4 py-2.5 text-[length:var(--text-xs)] notice-danger notice-danger-text">
+    <div class="wiz-surface px-4 py-2.5 text-[length:var(--text-xs)] notice-danger notice-danger-text">
       {submitError}
     </div>
   {/if}

@@ -144,6 +144,7 @@ fn deploy_driver_during_install(
                     format!("虚拟音频驱动节点自检未通过（{reason}）。您仍可使用单设备音控，或重启后在设置中点击「一键修复」。")
                 }
                 5 => "虚拟音频驱动已完成部署，需要重启电脑以激活虚拟音频通道（单设备音量与切换当前可直接使用）。".to_string(),
+                6 => "USB 启动盘安全预检未通过，已自动阻止虚拟音频驱动安装（主程序基础版仍可正常使用）。".to_string(),
                 _ => {
                     let reason = summary
                         .filter(|s| !s.trim().is_empty())
@@ -229,18 +230,33 @@ pub(super) fn execute_install(
 
     let stage_driver = stage_dir.join("driver");
     let dst_driver = target_dir.join("driver");
-    if stage_driver.is_dir() {
+    // 仅在勾选安装虚拟驱动时才部署 driver\ 驱动载荷；基础版安装严格跳过拷贝，杜绝后续从主程序误触发驱动安装
+    if req.install_driver && stage_driver.is_dir() {
         copy_dir_flat(&stage_driver, &dst_driver)?;
         let install_ps1 = stage_dir.join("Install-Driver.ps1");
         if install_ps1.exists() {
             let _ = std::fs::copy(&install_ps1, dst_driver.join("Install-Driver.ps1"));
+        }
+        let guard_ps1 = stage_dir.join("UsbBootGuard.ps1");
+        if guard_ps1.exists() {
+            let _ = std::fs::copy(&guard_ps1, dst_driver.join("UsbBootGuard.ps1"));
         }
         emit_progress(
             app,
             "log",
             42,
             "正在复制应用程序文件",
-            "已同步驱动验证集至 driver\\ 子目录。",
+            "已同步驱动验证集与安全校验脚本至 driver\\ 子目录。",
+            None,
+            None,
+        );
+    } else if !req.install_driver {
+        emit_progress(
+            app,
+            "log",
+            42,
+            "正在复制应用程序文件",
+            "当前为基础版安装，已跳过拷贝虚拟音频驱动载荷目录。",
             None,
             None,
         );
