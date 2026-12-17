@@ -2,7 +2,7 @@
 
 use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::runtime_util::lock_unpoison;
@@ -15,13 +15,12 @@ pub fn spawn() -> SessionHandle {
     let (tx, rx) = channel::<SessionCmd>();
     let snap = Arc::new(Mutex::new(SessionSnapshot::default()));
     let change_seq = Arc::new(AtomicU64::new(0));
-    let watcher_wake: Arc<Mutex<Option<Arc<(Mutex<()>, Condvar)>>>> = Arc::new(Mutex::new(None));
 
     let handle = SessionHandle {
         tx: tx.clone(),
         snap: Arc::clone(&snap),
         change_seq: Arc::clone(&change_seq),
-        watcher_wake: Arc::clone(&watcher_wake),
+        watcher_wake: Arc::default(),
     };
 
     let notify_handle = handle.clone();

@@ -1,7 +1,7 @@
 //! 单个物理输出端点的常驻 WASAPI 渲染线程与 Pre-roll 起播门限管理。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -128,7 +128,7 @@ pub(super) struct PhysOutRuntime {
     stopped: bool,
     render_handle: Option<JoinHandle<()>>,
     cmd_tx: mpsc::Sender<PullerCmd>,
-    failure_wake: Option<Arc<(Mutex<()>, Condvar)>>,
+    failure_wake: Arc<crate::runtime_util::RouteWake>,
 }
 
 impl PhysOutRuntime {
@@ -139,7 +139,7 @@ impl PhysOutRuntime {
         buffer_ms: u32,
         feed_count: usize,
         cmd_tx: mpsc::Sender<PullerCmd>,
-        failure_wake: Option<Arc<(Mutex<()>, Condvar)>>,
+        failure_wake: Arc<crate::runtime_util::RouteWake>,
     ) -> Result<Self, String> {
         let clamped_ms = buffer_ms.clamp(80, 400);
         let cap_samples = cap_samples_for_ms(clamped_ms);
@@ -333,9 +333,7 @@ impl PhysOutRuntime {
                                         attempts: attempts_t.load(Ordering::Relaxed),
                                     },
                                 );
-                                if let Some(w) = failure_wake_t.as_ref() {
-                                    w.1.notify_all();
-                                }
+                                failure_wake_t.notify();
                                 return;
                             }
                             Err(e) => {
@@ -364,9 +362,7 @@ impl PhysOutRuntime {
                         attempts: attempts_t.load(Ordering::Relaxed),
                     },
                 );
-                if let Some(w) = failure_wake_t.as_ref() {
-                    w.1.notify_all();
-                }
+                failure_wake_t.notify();
             })
             .map_err(|e| format!("启动 {label} 渲染线程失败：{e}"))?;
 

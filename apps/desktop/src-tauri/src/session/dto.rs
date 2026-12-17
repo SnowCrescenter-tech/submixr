@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -162,13 +162,13 @@ pub struct SessionHandle {
     pub(super) tx: Sender<SessionCmd>,
     pub(super) snap: Arc<Mutex<SessionSnapshot>>,
     pub(super) change_seq: Arc<AtomicU64>,
-    pub(super) watcher_wake: Arc<Mutex<Option<Arc<(Mutex<()>, Condvar)>>>>,
+    pub(super) watcher_wake: Arc<crate::runtime_util::RouteWake>,
 }
 
 impl SessionHandle {
     /// 绑定应用列表/PID 集合变更时的唤醒通知器。
-    pub fn bind_watcher_wake(&self, w: Arc<(Mutex<()>, Condvar)>) {
-        *lock_unpoison(&self.watcher_wake) = Some(w);
+    pub fn bind_watcher_wake(&self, tx: std::sync::mpsc::SyncSender<()>) {
+        self.watcher_wake.bind(tx);
     }
 
     /// 聚合应用或进程 PID 集合变更版本号（单调递增）。
@@ -185,9 +185,7 @@ impl SessionHandle {
     /// 标记应用或 PID 集合发生变更并唤醒外部监视器。
     pub(super) fn notify_apps_changed(&self) {
         self.change_seq.fetch_add(1, Ordering::Release);
-        if let Some(w) = lock_unpoison(&self.watcher_wake).as_ref() {
-            w.1.notify_all();
-        }
+        self.watcher_wake.notify();
     }
     /// 获取当前快照克隆。
     pub fn snapshot(&self) -> SessionSnapshot {
