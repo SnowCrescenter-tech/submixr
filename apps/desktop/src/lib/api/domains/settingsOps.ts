@@ -9,6 +9,7 @@ import type {
   DriverHealth,
   HotkeyStatus,
   MatrixStatus,
+  RunningProcess,
   StartupStatus,
   VirtualAudioStatus,
 } from "../types";
@@ -48,9 +49,12 @@ export const settingsOpsApi = {
   getHotkeyStatus: () => invoke<HotkeyStatus>("get_hotkey_status"),
   setHotkeys: (micMute: string, outMute: string) =>
     invoke<HotkeyStatus>("set_hotkeys", { micMute, outMute }),
+  setHotkeysSuspended: (suspended: boolean) =>
+    invoke<void>("set_hotkeys_suspended", { suspended }),
   addBlacklistedApp: (exeName: string) => invoke<AppSettings>("add_blacklisted_app", { exeName }),
   removeBlacklistedApp: (exeName: string) =>
     invoke<AppSettings>("remove_blacklisted_app", { exeName }),
   clearBlacklistedApps: () => invoke<AppSettings>("clear_blacklisted_apps"),
   listRunningProcessNames: () => invoke<string[]>("list_running_process_names"),
+  listRunningProcesses: () => invoke<RunningProcess[]>("list_running_processes"),
 };

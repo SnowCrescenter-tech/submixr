@@ -6,6 +6,7 @@ export interface MicChainStatus {
   running: boolean;
   reason: string | null;
   endpoint_id: string;
+  endpoint_label: string;
   captured_frames: number;
   written_bytes: number;
   denoise_frames: number;

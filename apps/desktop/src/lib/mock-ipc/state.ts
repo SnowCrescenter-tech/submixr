@@ -207,7 +207,7 @@ export const mockStore = {
       updated_at_epoch_ms: 1796890000000,
       detail_lines: [
         "默认播放：有线头戴耳机 B",
-        "chrome.exe [多路同播] -> 有线头戴耳机 B + 桌面音箱 A (80%)",
+        "Google Chrome [多路同播] -> 有线头戴耳机 B + 桌面音箱 A (80%)",
         "AI 降噪：开启 50%",
       ],
     },
@@ -254,7 +254,7 @@ export const mockStore = {
     {
       name: "纯音乐高保真",
       is_builtin: true,
-      description: "保留当前应用路由，关闭麦克风降噪，启用轻度 10 段听感 EQ",
+      description: "保留当前应用路由，关闭麦克风降噪与均衡器，零额外麦克风处理开销",
       rule_count: 0,
       branch_count: 0,
       denoise_mix: 0,
@@ -263,18 +263,49 @@ export const mockStore = {
       default_output_label: null,
       default_input_label: null,
       include_dsp: true,
-      eq_enabled: true,
+      eq_enabled: false,
       updated_at_epoch_ms: 0,
       detail_lines: [
         "应用路由：保持当前各应用路由不变",
         "AI 降噪：关闭",
-        "10 段均衡器：开启（预放大 -0.5 dB）",
+        "10 段均衡器：关闭",
       ],
     },
   ] as ProfileSummary[],
 };
 
+/** 剥离括号驱动名（与后端 `app_routing::short_device_name` 保持一致）。 */
+function stripDriverParens(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed) return "";
+  if (trimmed.endsWith(")")) {
+    const idx = trimmed.lastIndexOf("(");
+    if (idx > 0) return trimmed.slice(0, idx).trim();
+  }
+  if (trimmed.endsWith("）")) {
+    const idx = trimmed.lastIndexOf("（");
+    if (idx > 0) return trimmed.slice(0, idx).trim();
+  }
+  return trimmed;
+}
+
+function formatShortDeviceGroup(labels: string[]): string {
+  const shorts = labels.map(stripDriverParens).filter(Boolean);
+  if (shorts.length === 0) return "目标设备";
+  if (shorts.length === 1) return `「${shorts[0]}」`;
+  return `「${shorts[0]}」等 ${shorts.length} 台设备`;
+}
+
+function formatShortActiveGroup(labels: string[]): string {
+  const shorts = labels.map(stripDriverParens).filter(Boolean);
+  if (shorts.length === 0) return "当前在线设备";
+  if (shorts.length === 1) return `「${shorts[0]}」`;
+  if (shorts.length === 2) return `「${shorts[0]}」与「${shorts[1]}」`;
+  return `「${shorts[0]}」等 ${shorts.length} 台设备`;
+}
+
 export function resolveAppRow(a: InternalApp): AppRow {
+  const driverReady = !mockStore.mockUdeMissingScenario;
   const defPhys =
     MOCK_PHYS_DEVICES.find((d) => d.endpoint_id === mockStore.defaultOutId) ?? MOCK_PHYS_DEVICES[0];
   if (a.desired.length === 0) {
@@ -315,6 +346,8 @@ export function resolveAppRow(a: InternalApp): AppRow {
       desired_targets: [],
       degraded: false,
       notice: null,
+      driver_ready: driverReady,
+      waiting_driver: false,
       branch_gains: [],
     };
   }
@@ -349,6 +382,11 @@ export function resolveAppRow(a: InternalApp): AppRow {
   }
 
   if (effective_targets.length === 0) {
+    const offlineSummary = formatShortDeviceGroup(offline_labels);
+    const shortDef = stripDriverParens(defPhys.friendly_name);
+    const fallbackNotice = shortDef
+      ? `${offlineSummary}已断开，已暂切至默认输出「${shortDef}」，重连后自动恢复`
+      : `${offlineSummary}已断开，已暂切至默认输出，重连后自动恢复`;
     return {
       hash: a.hash,
       exe_name: a.exe_name,
@@ -385,15 +423,20 @@ export function resolveAppRow(a: InternalApp): AppRow {
       ],
       desired_targets,
       degraded: true,
-      notice: `目标设备（${offline_labels.join("、")}）均已断开，已自动回退到默认设备「${defPhys.friendly_name}」；任一设备重连后自动恢复`,
+      notice: fallbackNotice,
+      driver_ready: driverReady,
+      waiting_driver: false,
       branch_gains: [],
     };
   }
 
   const degraded = offline_labels.length > 0;
   const notice = degraded
-    ? `设备「${offline_labels.join("、")}」已断开，当前输出至「${effective_targets.map((e) => e.label).join("、")}」；重连后自动恢复`
+    ? `${formatShortDeviceGroup(offline_labels)}已断开，当前输出至${formatShortActiveGroup(effective_targets.map((e) => e.label))}，重连后自动恢复`
     : null;
+  const routeMode = a.desired.length >= 2 ? "multi" : "single";
+  const strategy = a.strategy ?? "virtual_cable";
+  const waitingDriver = routeMode === "multi" && strategy === "virtual_cable" && !driverReady;
 
   return {
     hash: a.hash,
@@ -411,12 +454,12 @@ export function resolveAppRow(a: InternalApp): AppRow {
     session_volume: a.session_volume,
     session_muted: a.session_muted,
     multi_out: desired_targets.length >= 2 || effective_targets.length >= 2,
-    route_mode: a.desired.length >= 2 ? "multi" : "single",
-    multi_out_strategy: a.strategy ?? "virtual_cable",
+    route_mode: routeMode,
+    multi_out_strategy: strategy,
     assigned_cable: a.assigned_cable,
     active_render_endpoint_id: effective_targets[0]?.endpoint_id ?? defPhys.endpoint_id,
     loopback_backend:
-      (a.strategy ?? "virtual_cable") === "loopback_mirror" && a.desired.length >= 2
+      strategy === "loopback_mirror" && a.desired.length >= 2
         ? "process_loopback"
         : null,
     process_loopback_supported: true,
@@ -426,6 +469,8 @@ export function resolveAppRow(a: InternalApp): AppRow {
     desired_targets,
     degraded,
     notice,
+    driver_ready: driverReady,
+    waiting_driver: waitingDriver,
     branch_gains: effective_targets.map((t, index) => ({
       index,
       label: t.label,

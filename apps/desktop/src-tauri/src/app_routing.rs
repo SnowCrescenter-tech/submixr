@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use submixr_audio::DeviceFingerprint;
 
 use crate::app_settings::{config_dir, DEFAULT_CABLE_COUNT_SETTING, MAX_CABLE_COUNT, MIN_CABLE_COUNT};
+use crate::audio_common::DELAY_LIMIT_MS;
 use crate::device_memory::is_usable_container_id;
 use crate::router::StoredFingerprint;
 
@@ -30,7 +31,7 @@ pub struct AppTargetSpec {
     /// 该应用在此设备上的独立输出音量（0.0..=1.0）。
     #[serde(default = "default_gain")]
     pub gain: f32,
-    /// 该应用在此设备上的延迟补偿（-100..=100 ms）。
+    /// 该应用在此设备上的延迟补偿（-150..=150 ms）。
     #[serde(default)]
     pub delay_ms: i32,
 }
@@ -47,7 +48,7 @@ impl AppTargetSpec {
             fingerprint,
             label: label.into(),
             gain: gain.clamp(0.0, 1.0),
-            delay_ms: delay_ms.clamp(-100, 100),
+            delay_ms: delay_ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS),
         }
     }
 }
@@ -89,6 +90,9 @@ impl MultiOutStrategy {
 pub struct AppCustomRoute {
     /// 可执行文件名（原始大小写显示名；表内按小写键索引）。
     pub exe_name: String,
+    /// 持久化时的友好软件名（优先来自 Win32 PE 元数据，兼容旧版缺失字段）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// 用户期望输出的目标物理设备列表（含离线未连接的设备）。
     pub targets: Vec<AppTargetSpec>,
     /// 占用的内部虚拟线缆索引（`0..cable_limit`；`None` 表示单设备直连或镜像模式不占通道）。
@@ -121,7 +125,7 @@ pub struct ResolvedTarget {
     pub label: String,
     /// 独立输出音量 0.0..=1.0。
     pub gain: f32,
-    /// 独立延迟补偿 -100..=100 ms。
+    /// 独立延迟补偿 -150..=150 ms。
     pub delay_ms: i32,
     /// 是否由“目标全断自动回退默认设备”产生。
     pub is_fallback: bool,
@@ -183,6 +187,60 @@ pub fn routes_path() -> PathBuf {
 #[must_use]
 pub fn normalize_exe_key(exe_name: &str) -> String {
     exe_name.trim().to_ascii_lowercase()
+}
+
+/// 剥离 Windows 音频端点友好名末尾括号内的驱动/硬件描述（例如 `耳机 B (USB-C DAC)` -> `耳机 B`），
+/// 避免警告提示条出现括号套括号与窄屏型号折断。
+#[must_use]
+pub fn short_device_name(friendly_name: &str) -> String {
+    let trimmed = friendly_name.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(inner) = trimmed.strip_suffix(')') {
+        if let Some(pos) = inner.rfind('(') {
+            let head = inner[..pos].trim();
+            if !head.is_empty() {
+                return head.to_string();
+            }
+        }
+    }
+    if let Some(inner) = trimmed.strip_suffix('）') {
+        if let Some(pos) = inner.rfind('（') {
+            let head = inner[..pos].trim();
+            if !head.is_empty() {
+                return head.to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn format_short_device_group(labels: &[String]) -> String {
+    let shorts: Vec<String> = labels
+        .iter()
+        .map(|s| short_device_name(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    match shorts.as_slice() {
+        [] => "目标设备".to_string(),
+        [only] => format!("「{only}」"),
+        [first, ..] => format!("「{first}」等 {} 台设备", shorts.len()),
+    }
+}
+
+fn format_short_active_targets(targets: &[ResolvedTarget]) -> String {
+    let shorts: Vec<String> = targets
+        .iter()
+        .map(|t| short_device_name(&t.label))
+        .filter(|s| !s.is_empty())
+        .collect();
+    match shorts.as_slice() {
+        [] => "当前在线设备".to_string(),
+        [only] => format!("「{only}」"),
+        [a, b] => format!("「{a}」与「{b}」"),
+        [first, ..] => format!("「{first}」等 {} 台设备", shorts.len()),
+    }
 }
 
 /// 判断期望指纹是否匹配某台当前在线的物理设备。
@@ -291,7 +349,7 @@ impl AppRouteManager {
             }
             for t in &mut r.targets {
                 t.gain = t.gain.clamp(0.0, 1.0);
-                t.delay_ms = t.delay_ms.clamp(-100, 100);
+                t.delay_ms = t.delay_ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS);
             }
             if r.strategy == MultiOutStrategy::LoopbackMirror {
                 r.assigned_cable = None;
@@ -388,7 +446,7 @@ impl AppRouteManager {
                 } else {
                     1.0
                 };
-                t.delay_ms = t.delay_ms.clamp(-100, 100);
+                t.delay_ms = t.delay_ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS);
                 if seen_eps.insert(t.fingerprint.endpoint_id.clone()) {
                     deduped.push(t);
                 }
@@ -437,7 +495,7 @@ impl AppRouteManager {
         let mut seen = HashSet::new();
         for mut t in targets.drain(..) {
             t.gain = t.gain.clamp(0.0, 1.0);
-            t.delay_ms = t.delay_ms.clamp(-100, 100);
+            t.delay_ms = t.delay_ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS);
             if seen.insert(t.fingerprint.endpoint_id.clone()) {
                 deduped.push(t);
             }
@@ -449,6 +507,7 @@ impl AppRouteManager {
         }
 
         let existing_route = self.routes.get(&key);
+        let existing_display_name = existing_route.and_then(|r| r.display_name.clone());
         let strategy = existing_route
             .map(|r| r.strategy)
             .unwrap_or(MultiOutStrategy::VirtualCable);
@@ -476,12 +535,26 @@ impl AppRouteManager {
             key,
             AppCustomRoute {
                 exe_name: exe_name.trim().to_string(),
+                display_name: existing_display_name,
                 targets: deduped,
                 assigned_cable,
                 strategy,
             },
         );
         Ok(assigned_cable)
+    }
+
+    /// 更新指定应用自定义路由记录的友好软件名（用于场景方案明细友好展示）。
+    pub fn set_display_name(&mut self, exe_name: &str, display_name: Option<String>) {
+        let key = normalize_exe_key(exe_name);
+        let cleaned = display_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(route) = self.routes.get_mut(&key) {
+            if cleaned.is_some() {
+                route.display_name = cleaned;
+            }
+        }
     }
 
     /// 切换指定应用的多设备策略（虚拟线缆 <-> 拷贝镜像）。
@@ -536,6 +609,7 @@ impl AppRouteManager {
                 key,
                 AppCustomRoute {
                     exe_name: exe_name.trim().to_string(),
+                    display_name: None,
                     targets: Vec::new(),
                     assigned_cable: None,
                     strategy,
@@ -577,7 +651,7 @@ impl AppRouteManager {
         false
     }
 
-    /// 就地更新某应用在指定设备上的独立延迟补偿（-100..=100 ms）。
+    /// 就地更新某应用在指定设备上的独立延迟补偿（-150..=150 ms）。
     pub fn update_target_delay(
         &mut self,
         exe_name: &str,
@@ -589,7 +663,7 @@ impl AppRouteManager {
         let Some(route) = self.routes.get_mut(&key) else {
             return false;
         };
-        let clamped = delay_ms.clamp(-100, 100);
+        let clamped = delay_ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS);
         for t in &mut route.targets {
             if t.fingerprint.endpoint_id == endpoint_id {
                 t.delay_ms = clamped;
@@ -711,17 +785,16 @@ impl AppRouteManager {
                 ),
                 None => (Vec::new(), "无可用物理设备".to_string()),
             };
+            let offline_summary = format_short_device_group(&offline_labels);
             let notice = if default_device.is_some() {
-                Some(format!(
-                    "目标设备（{}）均已断开，已自动回退到默认设备「{}」；任一设备重连后自动恢复",
-                    offline_labels.join("、"),
-                    def_name
-                ))
+                let short_def = short_device_name(&def_name);
+                if short_def.is_empty() {
+                    format!("{offline_summary}已断开，已暂切至默认输出，重连后自动恢复")
+                } else {
+                    format!("{offline_summary}已断开，已暂切至默认输出「{short_def}」，重连后自动恢复")
+                }
             } else {
-                Some(format!(
-                    "目标设备（{}）均已断开，且当前无可用系统默认设备",
-                    offline_labels.join("、")
-                ))
+                format!("{offline_summary}已断开，且当前无可用系统默认输出")
             };
             return ResolvedAppRoute {
                 exe_name: route.exe_name.clone(),
@@ -732,17 +805,16 @@ impl AppRouteManager {
                 desired_targets: route.targets.clone(),
                 offline_labels,
                 degraded: true,
-                notice,
+                notice: Some(notice),
             };
         }
 
         let degraded = !offline_labels.is_empty();
-        let active_names: Vec<&str> = effective.iter().map(|t| t.label.as_str()).collect();
         let notice = if degraded {
+            let offline_summary = format_short_device_group(&offline_labels);
+            let active_summary = format_short_active_targets(&effective);
             Some(format!(
-                "设备「{}」已断开，当前输出至「{}」；重连后自动恢复",
-                offline_labels.join("、"),
-                active_names.join("、")
+                "{offline_summary}已断开，当前输出至{active_summary}，重连后自动恢复"
             ))
         } else {
             None
@@ -1002,5 +1074,43 @@ mod tests {
         let legacy = r#"{"schema_version":2,"routes":[{"exe_name":"a.exe","targets":[],"assigned_cable":null}]}"#;
         let parsed: PersistedRoutesFile = serde_json::from_str(legacy).unwrap();
         assert_eq!(parsed.routes[0].strategy, MultiOutStrategy::VirtualCable);
+        assert_eq!(parsed.routes[0].display_name, None);
+    }
+
+    #[test]
+    fn delay_clamps_to_150ms_and_notice_strips_driver_parentheses() {
+        let dev_a = phys("{a}", "{cid-a}", "桌面有源音箱 A (Realtek High Definition Audio)");
+        let dev_b = phys("{b}", "{cid-b}", "有线头戴耳机 B (USB-C DAC Audio)");
+        let dev_c = phys("{c}", "{cid-c}", "无线蓝牙耳机 C (WH-1000XM5 Stereo)");
+
+        assert_eq!(short_device_name(&dev_b.label), "有线头戴耳机 B");
+        assert_eq!(short_device_name("设备 B（USB 耳机）"), "设备 B");
+
+        let mut mgr = AppRouteManager::new(4);
+        mgr.set_route(
+            "music.exe",
+            vec![
+                AppTargetSpec::new(StoredFingerprint::from(&dev_b.fingerprint), &dev_b.label, 1.0, 220),
+                AppTargetSpec::new(StoredFingerprint::from(&dev_c.fingerprint), &dev_c.label, 0.9, -220),
+            ],
+        )
+        .unwrap();
+        let saved = mgr.get("music.exe").unwrap();
+        assert_eq!(saved.targets[0].delay_ms, DELAY_LIMIT_MS);
+        assert_eq!(saved.targets[1].delay_ms, -DELAY_LIMIT_MS);
+
+        // 两台全部断开 -> 剥离括号驱动名并合并计数
+        let fallback = mgr.resolve_for("music.exe", &[dev_a.clone()], Some(&dev_a));
+        let notice = fallback.notice.unwrap();
+        assert!(notice.contains("「有线头戴耳机 B」等 2 台设备已断开"), "实际：{notice}");
+        assert!(notice.contains("「桌面有源音箱 A」"), "实际：{notice}");
+        assert!(!notice.contains("USB-C DAC Audio"), "不应包含括号驱动名：{notice}");
+
+        // 单台断开 -> 剥离括号驱动名
+        let partial = mgr.resolve_for("music.exe", &[dev_a.clone(), dev_c.clone()], Some(&dev_a));
+        let p_notice = partial.notice.unwrap();
+        assert!(p_notice.contains("「有线头戴耳机 B」已断开"), "实际：{p_notice}");
+        assert!(p_notice.contains("「无线蓝牙耳机 C」"), "实际：{p_notice}");
+        assert!(!p_notice.contains("WH-1000XM5"), "不应包含括号驱动名：{p_notice}");
     }
 }

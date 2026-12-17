@@ -12,6 +12,7 @@ export const dspProfilesApi = {
     invoke<DspSettings>("set_denoise_advanced", { vadThreshold, maxAttenuationDb }),
   setEqEnabled: (enabled: boolean, preampDb: number) =>
     invoke<DspSettings>("set_eq_enabled", { enabled, preampDb }),
+  setEqPreamp: (preampDb: number) => invoke<DspSettings>("set_eq_preamp", { preampDb }),
   setEqBand: (index: number, gainDb: number) =>
     invoke<DspSettings>("set_eq_band", { index, gainDb }),
   setEqBands: (gains: number[]) => invoke<DspSettings>("set_eq_bands", { gains }),

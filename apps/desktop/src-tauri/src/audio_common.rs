@@ -8,7 +8,7 @@ use submixr_virt::branding;
 use submixr_virt::CHANNELS;
 
 /// 延迟补偿的对称上限（毫秒）。
-pub const DELAY_LIMIT_MS: i32 = 100;
+pub const DELAY_LIMIT_MS: i32 = 150;
 
 /// 判断一个 WASAPI 端点友好名是否属于 Submixr 自有的虚拟设备，防止自激振荡回环。
 #[must_use]

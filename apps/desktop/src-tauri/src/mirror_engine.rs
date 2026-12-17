@@ -17,7 +17,9 @@ use submixr_audio::rtrb::{Producer, RingBuffer};
 use submixr_audio::{DRIFT_OBSERVE_INTERVAL_MS, SAMPLE_RATE};
 
 use crate::app_routing::ResolvedTarget;
-use crate::audio_common::{explain_audio_error, format_is_supported_for_render, is_target_endpoint};
+use crate::audio_common::{
+    explain_audio_error, format_is_supported_for_render, is_target_endpoint, DELAY_LIMIT_MS,
+};
 use crate::matrix_engine::dsp::{BranchResampler, FeedDelayLine};
 use crate::matrix_engine::runtime::{copy_f32_samples_to_wasapi_bytes, evaluate_render_step};
 use crate::runtime_util::{lock_unpoison, sleep_interruptible};
@@ -273,7 +275,7 @@ impl MirrorTaskRuntime {
         Some(MirrorRenderBranch {
             endpoint_id: target.endpoint_id.clone(),
             gain: target.gain.clamp(0.0, 1.0),
-            delay_ms: target.delay_ms.clamp(-100, 100),
+            delay_ms: target.delay_ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS),
             cap_samples,
             fill_samples,
             primed,
@@ -297,7 +299,7 @@ impl MirrorTaskRuntime {
                 .find(|t| t.endpoint_id == b.endpoint_id)
             {
                 b.gain = t.gain.clamp(0.0, 1.0);
-                b.delay_ms = t.delay_ms.clamp(-100, 100);
+                b.delay_ms = t.delay_ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS);
                 b.delay_line.set_delay_ms(b.delay_ms);
             }
         }

@@ -79,6 +79,7 @@ mod mic_tests {
             running: true,
             reason: None,
             endpoint_id: "{x}".into(),
+            endpoint_label: "USB 桌面麦克风 (Shure MV7)".into(),
             captured_frames: 100,
             written_bytes: 19200,
             denoise_frames: 100,
@@ -91,6 +92,7 @@ mod mic_tests {
         for k in [
             "running",
             "endpoint_id",
+            "endpoint_label",
             "captured_frames",
             "written_bytes",
             "denoise_frames",

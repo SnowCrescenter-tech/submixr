@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 
 use submixr_audio::DeviceFingerprint;
 
+use crate::audio_common::DELAY_LIMIT_MS;
+
 /// 可序列化的设备指纹。
 ///
 /// 为什么不直接用 `submixr_audio::DeviceFingerprint` 序列化：
@@ -80,7 +82,7 @@ pub struct BranchConfig {
     pub label: String,
     /// 引擎级增益 0.0–1.0（`FanoutEngine::set_branch_ratio`）
     pub ratio: f64,
-    /// 延迟补偿 −100..+100 ms（PRD §5.5）
+    /// 延迟补偿 -150..+150 ms（与 [`DELAY_LIMIT_MS`] 一致）
     pub delay_ms: i32,
     /// 是否被用户勾选（设备勾选列表）
     pub enabled: bool,
@@ -236,11 +238,11 @@ impl Router {
         }
     }
 
-    /// 设置分路延迟补偿（−100..+100ms，PRD §5.5）。
+    /// 设置分路延迟补偿（±[`DELAY_LIMIT_MS`] ms）。
     pub fn set_branch_delay(&self, index: usize, ms: i32) -> bool {
         let mut t = self.table.lock().unwrap();
         if let Some(b) = t.branches.get_mut(index) {
-            b.delay_ms = ms.clamp(-100, 100);
+            b.delay_ms = ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS);
             true
         } else {
             false
@@ -455,13 +457,13 @@ mod tests {
     }
 
     #[test]
-    fn delay_clamped_to_pm100() {
+    fn delay_clamped_to_pm_limit() {
         let r = Router::new();
         r.upsert_branch(BranchConfig::new("耳机", &fp("A").into()));
         r.set_branch_delay(0, 500);
-        assert_eq!(r.snapshot().branches[0].delay_ms, 100);
+        assert_eq!(r.snapshot().branches[0].delay_ms, DELAY_LIMIT_MS);
         r.set_branch_delay(0, -500);
-        assert_eq!(r.snapshot().branches[0].delay_ms, -100);
+        assert_eq!(r.snapshot().branches[0].delay_ms, -DELAY_LIMIT_MS);
     }
 
     #[test]

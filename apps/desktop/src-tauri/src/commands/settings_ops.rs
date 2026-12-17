@@ -6,11 +6,13 @@ use std::time::Duration;
 use tauri::Emitter;
 
 use crate::diagnostics::build_diagnostic_snapshot_text;
-use crate::dto::VirtualAudioStatusDto;
+use crate::dto::{RunningProcessDto, VirtualAudioStatusDto};
 use crate::routing_coordinator::{
-    reconcile_routes_inner, restart_virtual_audio_blocking, to_virtual_audio_dto,
+    display_name_from_exe, reconcile_routes_inner, restart_virtual_audio_blocking,
+    to_virtual_audio_dto,
 };
 use crate::runtime_util::lock_unpoison;
+use crate::session::SessionState;
 use crate::state::AppState;
 use crate::tray::{sync_tray_icon, sync_tray_menu};
 use crate::{
@@ -336,6 +338,12 @@ pub async fn set_hotkeys(
     .map_err(|e| format!("保存快捷键配置失败：{e}"))?
 }
 
+/// 在前端快捷键录制期间临时挂起或恢复全局热键注册，防止按下已有快捷键被 Win32 截获。
+#[tauri::command]
+pub fn set_hotkeys_suspended(state: tauri::State<'_, Arc<AppState>>, suspended: bool) {
+    state.hotkey_mgr.set_suspended(suspended);
+}
+
 /// 查询虚拟音频核心（UDE + USB/IP + 动态通道池）当前状态快照。
 #[tauri::command]
 pub async fn get_virtual_audio_status(
@@ -624,4 +632,118 @@ pub async fn list_running_process_names(
     })
     .await
     .map_err(|e| format!("获取运行中进程列表失败：{e}"))
+}
+
+/// 枚举当前系统中可加入黑名单的运行中进程详情（按小写 exe 名去重，附带 PE 友好名、缓存图标与音频活跃标记）。
+///
+/// 对非提权下无权读取路径的受保护系统音频服务（如 `NahimicSvc64.exe`、`WavesSvc64.exe`）绝不丢弃，
+/// 而是回退 `icon_data_url: None` 与去 `.exe` 后缀的展示名。
+#[tauri::command]
+pub async fn list_running_processes(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Vec<RunningProcessDto>, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        struct Entry {
+            exe_name: String,
+            exe_path: Option<String>,
+            pids: Vec<u32>,
+            is_audio_active: bool,
+        }
+
+        let blacklist = lock_unpoison(&st.settings).blacklist_set();
+        let session_snap = st.sessions.snapshot();
+        let mut by_key: std::collections::HashMap<String, Entry> = std::collections::HashMap::new();
+
+        // 优先合并 WASAPI 会话快照中的路径与发声状态，减少重复 OpenProcess 开销
+        for a in session_snap.apps {
+            let norm = app_settings::normalize_blacklist_entry(&a.exe_name);
+            if norm.is_empty()
+                || !norm.ends_with(".exe")
+                || blacklist.contains(&norm)
+                || platform::process::is_current_app_process(a.pid, Some(&norm))
+            {
+                continue;
+            }
+            let active_now = a.state == SessionState::Active;
+            let entry = by_key.entry(norm).or_insert_with(|| Entry {
+                exe_name: a.exe_name.trim().to_string(),
+                exe_path: a.exe_path.clone(),
+                pids: Vec::new(),
+                is_audio_active: active_now,
+            });
+            entry.is_audio_active |= active_now;
+            if entry.exe_path.is_none() && a.exe_path.is_some() {
+                entry.exe_path = a.exe_path;
+            }
+            if a.pid > 0 && !entry.pids.contains(&a.pid) {
+                entry.pids.push(a.pid);
+            }
+        }
+
+        // 合并全系统运行中进程快照（包含无音频会话或受保护的系统服务进程）
+        for (pid, name) in platform::process::running_processes_snapshot() {
+            let norm = app_settings::normalize_blacklist_entry(&name);
+            if norm.is_empty()
+                || !norm.ends_with(".exe")
+                || blacklist.contains(&norm)
+                || platform::process::is_current_app_process(pid, Some(&norm))
+            {
+                continue;
+            }
+            let entry = by_key.entry(norm).or_insert_with(|| Entry {
+                exe_name: name.trim().to_string(),
+                exe_path: None,
+                pids: Vec::new(),
+                is_audio_active: false,
+            });
+            if pid > 0 && !entry.pids.contains(&pid) {
+                entry.pids.push(pid);
+            }
+        }
+
+        let mut list: Vec<RunningProcessDto> = Vec::with_capacity(by_key.len());
+        for (_, mut entry) in by_key {
+            if entry.exe_path.is_none() {
+                // 同名多进程仅查到首个可读路径即停，避免 Chrome/Edge 等多子进程重复查询
+                for pid in entry.pids {
+                    if let Some(path) = platform::process::exe_path_for_pid(pid) {
+                        entry.exe_path = Some(path);
+                        break;
+                    }
+                }
+            }
+            let icon_data_url = st.icon_cache.get_or_extract(entry.exe_path.as_deref());
+            let display_name = entry
+                .exe_path
+                .as_deref()
+                .and_then(platform::process::friendly_name_for_exe_path)
+                .unwrap_or_else(|| display_name_from_exe(&entry.exe_name));
+            list.push(RunningProcessDto {
+                exe_name: entry.exe_name,
+                display_name,
+                icon_data_url,
+                is_audio_active: entry.is_audio_active,
+            });
+        }
+
+        // 活跃发声应用置顶，其余按展示名与 exe 名稳定字母序排列
+        list.sort_by(|a, b| {
+            b.is_audio_active
+                .cmp(&a.is_audio_active)
+                .then_with(|| {
+                    a.display_name
+                        .to_ascii_lowercase()
+                        .cmp(&b.display_name.to_ascii_lowercase())
+                })
+                .then_with(|| {
+                    a.exe_name
+                        .to_ascii_lowercase()
+                        .cmp(&b.exe_name.to_ascii_lowercase())
+                })
+        });
+        list
+    })
+    .await
+    .map_err(|e| format!("获取运行中进程详情列表失败：{e}"))
 }

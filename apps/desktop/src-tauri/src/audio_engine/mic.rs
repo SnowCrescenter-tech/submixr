@@ -64,6 +64,7 @@ pub(super) struct MicRuntime {
     pub(super) handle: Option<std::thread::JoinHandle<()>>,
     pub(super) stats: Arc<MicChainStats>,
     pub(super) endpoint_id: String,
+    pub(super) endpoint_label: String,
 }
 
 /// 麦克风链路的可观测状态（给 UI 用）。
@@ -75,6 +76,8 @@ pub struct MicChainStatusDto {
     pub reason: Option<String>,
     /// 物理麦克风端点 ID。
     pub endpoint_id: String,
+    /// 物理麦克风友好名称（链路未运行时也返回当前默认物理麦，便于 UI 展示生效上下文）。
+    pub endpoint_label: String,
     /// 已捕获帧数。
     pub captured_frames: u64,
     /// 写入虚拟麦克风的字节数。

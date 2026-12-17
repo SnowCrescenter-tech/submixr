@@ -16,7 +16,8 @@ use crate::dto::{AppRow, AppTargetStatusDto, BranchGain, DeviceOption, VirtualAu
 use crate::matrix_engine;
 use crate::mirror_engine;
 use crate::platform::process::{
-    exe_path_for_pid, is_current_app_process, running_processes_snapshot,
+    display_name_for_exe, exe_path_for_pid, friendly_name_for_exe_path, is_current_app_process,
+    running_processes_snapshot,
 };
 use crate::policy;
 use crate::profiles;
@@ -155,6 +156,22 @@ fn collect_running_exe_pids() -> HashMap<String, (String, Vec<u32>)> {
     map
 }
 
+/// 结合可执行文件路径与历史持久化友好名解析展示名（优先 PE 友好名，次选持久化友好名，最后去 `.exe`）。
+#[must_use]
+pub fn resolve_app_display_name(
+    exe_name: &str,
+    exe_path: Option<&str>,
+    stored_display_name: Option<&str>,
+) -> String {
+    if let Some(pe_name) = exe_path.and_then(friendly_name_for_exe_path) {
+        return pe_name;
+    }
+    if let Some(stored) = stored_display_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return stored.to_string();
+    }
+    display_name_for_exe(exe_name, None)
+}
+
 /// 解析默认物理设备并组装面向前端的 `AppRow` 视图对象。
 pub fn build_app_row(
     state: &Arc<AppState>,
@@ -237,11 +254,19 @@ pub fn build_app_row(
     let mirror_st = state.mirror_engine.status_for(&exe_key);
     let process_loopback_supported =
         crate::window::windows_build_number() >= submixr_audio::loopback::MIN_PROCESS_LOOPBACK_BUILD;
+    let driver_ready = lock_unpoison(&state.virt_audio)
+        .as_ref()
+        .is_some_and(|s| s.status().is_available());
+    let waiting_driver = resolved.mode == app_routing::RouteMode::Multi
+        && resolved.strategy == app_routing::MultiOutStrategy::VirtualCable
+        && !driver_ready;
+    let stored_name = mgr.get(&a.exe_name).and_then(|r| r.display_name.as_deref());
+    let display_name = resolve_app_display_name(&a.exe_name, a.exe_path.as_deref(), stored_name);
 
     AppRow {
         hash: a.primary_hash,
         exe_name: a.exe_name.clone(),
-        display_name: display_name_from_exe(&a.exe_name),
+        display_name,
         exe_readable: a.exe_readable,
         exe_path: a.exe_path.clone(),
         icon_data_url: state.icon_cache.get_or_extract(a.exe_path.as_deref()),
@@ -266,6 +291,8 @@ pub fn build_app_row(
         desired_targets,
         degraded: resolved.degraded,
         notice: resolved.notice,
+        driver_ready,
+        waiting_driver,
         branch_gains,
     }
 }
@@ -766,12 +793,16 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
             };
 
             let icon_data_url = state.icon_cache.get_or_extract(exe_path.as_deref());
+            let display_name = resolve_app_display_name(live_name, exe_path.as_deref(), None);
             let process_loopback_supported = crate::window::windows_build_number()
                 >= submixr_audio::loopback::MIN_PROCESS_LOOPBACK_BUILD;
+            let driver_ready = lock_unpoison(&state.virt_audio)
+                .as_ref()
+                .is_some_and(|s| s.status().is_available());
             rows.push(AppRow {
                 hash: 0,
                 exe_name: live_name.clone(),
-                display_name: display_name_from_exe(live_name),
+                display_name,
                 exe_readable: true,
                 exe_path,
                 icon_data_url,
@@ -808,6 +839,8 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
                     "检测到该应用已在系统中指定输出设备，勾选下方设备可交由 Submixr 统一管理或多设备同播"
                         .to_string(),
                 ),
+                driver_ready,
+                waiting_driver: false,
                 branch_gains: Vec::new(),
             });
             seen_exe.insert(key);
