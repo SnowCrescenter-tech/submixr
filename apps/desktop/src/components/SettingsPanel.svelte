@@ -12,6 +12,7 @@
     StartupStatus,
     VirtualAudioStatus,
   } from "../lib/api";
+  import { toast } from "../lib/toast";
   import { basenameOfPath } from "../lib/utils/format";
   import DspPanel from "./DspPanel.svelte";
   import AlertBanner, { type BannerKind } from "./common/AlertBanner.svelte";
@@ -48,7 +49,6 @@
   let driverHealth = $state<DriverHealth | null>(null);
   let debugBusy = $state(false);
   let statusNotice = $state<{ kind: BannerKind; text: string } | null>(null);
-  let noticeTimer: number | undefined;
 
   const TABS: Array<{
     id: SettingsSection;
@@ -68,28 +68,24 @@
 
   $effect(() => {
     void loadSystemStates();
-    return () => {
-      if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
-    };
   });
 
   function clearNotice() {
-    if (noticeTimer !== undefined) {
-      window.clearTimeout(noticeTimer);
-      noticeTimer = undefined;
-    }
     statusNotice = null;
   }
 
   function showNotice(kind: BannerKind, text: string) {
     clearNotice();
-    statusNotice = { kind, text };
-    if (kind === "ok" || kind === "info") {
-      noticeTimer = window.setTimeout(() => {
-        statusNotice = null;
-        noticeTimer = undefined;
-      }, 4500);
+    // 瞬态成功与常规信息走全局悬浮 Toast（零布局抖动），仅告警与错误留在文档流横幅
+    if (kind === "ok") {
+      toast.ok(text);
+      return;
     }
+    if (kind === "info") {
+      toast.info(text);
+      return;
+    }
+    statusNotice = { kind, text };
   }
 
   function selectSection(next: SettingsSection) {
@@ -129,26 +125,22 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="settings-panel">
-  <!-- 设置二级导航（柔和中性次级分段，不与顶栏亮蓝主导航竞争焦点） -->
-  <div class="toolbar-grid shrink-0">
-    <div class="g-col-12 flex items-center">
-      <div class="seg-ctrl seg-ctrl-sub" role="tablist" aria-label="设置分类">
-        {#each TABS as tab (tab.id)}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === tab.id}
-            class="seg-btn"
-            class:seg-btn-active={section === tab.id}
-            data-testid="settings-tab-{tab.id}"
-            onclick={() => selectSection(tab.id)}
-          >
-            <UiIcon name={tab.icon} size={13} />
-            <span>{tab.label}</span>
-          </button>
-        {/each}
-      </div>
-    </div>
+  <!-- 设置二级导航（极简下划线标签，避免与顶栏主胶囊导航叠层竞争） -->
+  <div class="sub-tabs shrink-0" role="tablist" aria-label="设置分类">
+    {#each TABS as tab (tab.id)}
+      <button
+        type="button"
+        role="tab"
+        aria-selected={section === tab.id}
+        class="sub-tab"
+        class:sub-tab-active={section === tab.id}
+        data-testid="settings-tab-{tab.id}"
+        onclick={() => selectSection(tab.id)}
+      >
+        <UiIcon name={tab.icon} size={13} />
+        <span>{tab.label}</span>
+      </button>
+    {/each}
   </div>
 
   {#if statusNotice}
