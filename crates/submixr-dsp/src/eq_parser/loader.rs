@@ -62,19 +62,14 @@ impl LoadCtx {
                     }
 
                     // 参数越界时由 EQ 返回错误，这里统一转为告警并推进段索引
-                    match eq.set_band_kind(self.band_idx, kind, freq, gain_db, q) {
-                        Ok(()) => {
-                            if !enabled {
-                                let _ = eq.set_band_enabled(self.band_idx, false);
-                            }
-                        }
-                        Err(e) => {
-                            self.warnings.push(Warning {
-                                line: line_no,
-                                source: format!("{} Fc {freq} Hz", kind.eqapo_name()),
-                                kind: WarningKind::ParameterClamped(e.to_string()),
-                            });
-                        }
+                    if let Err(e) =
+                        eq.configure_band(self.band_idx, kind, freq, gain_db, q, enabled)
+                    {
+                        self.warnings.push(Warning {
+                            line: line_no,
+                            source: format!("{} Fc {freq} Hz", kind.eqapo_name()),
+                            kind: WarningKind::ParameterClamped(e.to_string()),
+                        });
                     }
                     self.band_idx += 1;
                 }

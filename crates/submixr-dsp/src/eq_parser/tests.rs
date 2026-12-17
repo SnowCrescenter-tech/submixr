@@ -239,6 +239,25 @@ Filter: ON PK Fc 1000 Hz Gain 12 dB Q 1.41
 }
 
 #[test]
+fn non_finite_parameters_produce_warnings() {
+    let (commands, warnings) = parse_commands(
+        "Preamp: NaN dB\nFilter: ON PK Fc 100 Hz Gain inf dB\nFilter: ON HP Fc 300 Hz Q NaN",
+    );
+    assert!(commands.is_empty());
+    assert_eq!(warnings.len(), 3);
+}
+
+#[test]
+fn loading_off_then_on_applies_each_state_once() {
+    let mut eq = DynamicEq::default();
+    load_from_config(&mut eq, "Filter: OFF PK Fc 500 Hz Gain 6 dB Q 1").unwrap();
+    assert!(eq.is_flat(), "关闭的段不应先响起再淡出");
+    load_from_config(&mut eq, "Filter: ON PK Fc 500 Hz Gain 6 dB Q 1").unwrap();
+    assert!(eq.is_band_enabled(0));
+    assert!((eq.magnitude_db(500.0) - 6.0).abs() < 0.01);
+}
+
+#[test]
 fn load_marks_off_filters_disabled() {
     let mut eq = DynamicEq::new(10);
     let config = "Filter: OFF PK Fc 500 Hz Gain 6 dB Q 1";
