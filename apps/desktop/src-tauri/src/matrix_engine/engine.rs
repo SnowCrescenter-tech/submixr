@@ -375,9 +375,10 @@ impl MatrixEngine {
             if pull_slot.is_none() || tx_slot.is_none() {
                 let (sender, receiver) = mpsc::channel();
                 let stop = Arc::clone(&self.stop);
+                let wake_tx = sender.clone();
                 *pull_slot = std::thread::Builder::new()
                     .name("submixr-matrix-puller".into())
-                    .spawn(move || run_puller_loop(receiver, stop))
+                    .spawn(move || run_puller_loop(receiver, wake_tx, stop))
                     .ok();
                 *tx_slot = Some(sender.clone());
                 Some(sender)

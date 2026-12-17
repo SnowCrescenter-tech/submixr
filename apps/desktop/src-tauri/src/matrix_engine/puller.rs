@@ -1,9 +1,9 @@
-//! N×M 矩阵直连无锁拉流混音主循环（热路径彻底无阻塞互斥锁）。
+//! N×M 矩阵直连拉流混音主循环。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::task::{Wake, Waker};
 
 use submixr_audio::registry::DeviceRegistry;
 use submixr_audio::rtrb::Producer;
@@ -54,13 +54,17 @@ fn push_branch_samples(branch: &mut PullerBranch, samples: &[f32], max_samples: 
         branch.stats.overflows.fetch_add(1, Ordering::Relaxed);
     }
     let fill = max_samples.saturating_sub(branch.producer.slots());
-    branch.stats.fill_samples.store(fill as u32, Ordering::Relaxed);
+    branch
+        .stats
+        .fill_samples
+        .store(fill as u32, Ordering::Relaxed);
 }
 
 fn apply_puller_cmd(
     cmd: PullerCmd,
     registry: &mut Option<Arc<DeviceRegistry>>,
     plan: &mut MatrixPlan,
+    active_cables: &mut Vec<(usize, SharedDevice)>,
     max_samples: &mut usize,
     branches: &mut HashMap<String, PullerBranch>,
 ) -> bool {
@@ -74,6 +78,18 @@ fn apply_puller_cmd(
                 *registry = next_reg;
             }
             *plan = next_plan;
+            // 注册表内设备固定，只需在计划变化时去重和获取句柄。
+            active_cables.clear();
+            if let Some(reg) = registry.as_ref() {
+                for feed in plan.values().flatten() {
+                    let idx = feed.cable_idx;
+                    if !active_cables.iter().any(|(id, _)| *id == idx) {
+                        if let Some(dev) = reg.device(idx) {
+                            active_cables.push((idx, dev));
+                        }
+                    }
+                }
+            }
             *max_samples = next_max.max(STEREO_CH);
             // 仅在路由拓扑更新时同步清理不再使用的延迟线，不在 2ms 音频热路径反复 retain
             for (ep_id, branch) in branches.iter_mut() {
@@ -107,20 +123,26 @@ fn apply_puller_cmd(
             branches.remove(&endpoint_id);
             true
         }
+        PullerCmd::PlaybackReady => true,
         PullerCmd::Shutdown => false,
     }
 }
 
-struct WaiterGuard<'a>(&'a AtomicUsize);
+struct PlaybackWake(mpsc::Sender<PullerCmd>);
 
-impl Drop for WaiterGuard<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+impl Wake for PlaybackWake {
+    fn wake(self: Arc<Self>) {
+        let _ = self.0.send(PullerCmd::PlaybackReady);
     }
 }
 
-/// N×M 矩阵直连无锁拉流混音主循环（热路径彻底无 `Mutex` 锁、零堆分配、空闲 0 Hz 阻塞）。
-pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBool>) {
+/// 数据和控制命令共享阻塞点，停机、切换计划和任意线缆首包均能立即唤醒。
+pub(super) fn run_puller_loop(
+    rx: mpsc::Receiver<PullerCmd>,
+    wake_tx: mpsc::Sender<PullerCmd>,
+    stop: Arc<AtomicBool>,
+) {
+    let waker = Waker::from(Arc::new(PlaybackWake(wake_tx)));
     let mut registry: Option<Arc<DeviceRegistry>> = None;
     let mut plan = MatrixPlan::new();
     let mut max_samples = cap_samples_for_ms(140);
@@ -129,89 +151,61 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
     let mut read_scratch = vec![0u8; MAX_PULL_BYTES];
     let mut accum_buf: Vec<f32> = Vec::with_capacity(MAX_PULL_BYTES / 2);
     let mut resampled_buf: Vec<f32> = Vec::with_capacity(MAX_PULL_BYTES / 2 + 64);
-    let mut active_cables: Vec<usize> = Vec::with_capacity(8);
+    let mut active_cables: Vec<(usize, SharedDevice)> = Vec::with_capacity(8);
     let mut cable_pcm: HashMap<usize, Vec<f32>> = HashMap::new();
     let mut timer_guard: Option<TimerResolutionGuard> = None;
     let mut idle_streak: u32 = 0;
 
+    let mut wait_for_event = true;
     while !stop.load(Ordering::Acquire) {
-        while let Ok(cmd) = rx.try_recv() {
-            if !apply_puller_cmd(cmd, &mut registry, &mut plan, &mut max_samples, &mut branches) {
+        let first = if wait_for_event {
+            let Ok(cmd) = rx.recv() else { return };
+            Some(cmd)
+        } else {
+            None
+        };
+        wait_for_event = false;
+        for cmd in first.into_iter().chain(rx.try_iter()) {
+            if !apply_puller_cmd(
+                cmd,
+                &mut registry,
+                &mut plan,
+                &mut active_cables,
+                &mut max_samples,
+                &mut branches,
+            ) {
                 return;
             }
         }
 
-        let active = registry.is_some() && !plan.is_empty() && !branches.is_empty();
-        if !active {
+        if active_cables.is_empty() || branches.is_empty() {
             timer_guard = None;
             idle_streak = 0;
             for branch in branches.values_mut() {
                 branch.delays.clear();
             }
-            match rx.recv() {
-                Ok(cmd) => {
-                    if !apply_puller_cmd(
-                        cmd,
-                        &mut registry,
-                        &mut plan,
-                        &mut max_samples,
-                        &mut branches,
-                    ) {
-                        return;
-                    }
-                }
-                Err(_) => return,
-            }
+            wait_for_event = true;
             continue;
-        }
-
-        let Some(reg) = registry.as_ref() else {
-            continue;
-        };
-
-        active_cables.clear();
-        for feeds in plan.values() {
-            for f in feeds {
-                if !active_cables.contains(&f.cable_idx) {
-                    active_cables.push(f.cable_idx);
-                }
-            }
         }
 
         let mut want_chunk = 0usize;
-        for &c_idx in &active_cables {
-            if let Some(dev) = reg.device(c_idx) {
-                let avail = lock_device_buffered(&dev);
-                let aligned = (avail / PCM_FRAME_BYTES) * PCM_FRAME_BYTES;
-                want_chunk = want_chunk.max(aligned.min(MAX_PULL_BYTES));
-            }
+        for (_, dev) in &active_cables {
+            let avail = lock_device_buffered(dev);
+            let aligned = (avail / PCM_FRAME_BYTES) * PCM_FRAME_BYTES;
+            want_chunk = want_chunk.max(aligned.min(MAX_PULL_BYTES));
         }
 
         if want_chunk == 0 {
             idle_streak = idle_streak.saturating_add(1);
             if idle_streak >= 10 {
-                // 静默期立即释放全局 1ms 系统时钟精度，恢复系统节能 C-states，避免影响待机功耗与游戏调度
                 timer_guard = None;
-                let wait_timeout = if active_cables.len() <= 1 {
-                    Duration::from_millis(60)
-                } else {
-                    // 多条活跃线缆静默期收敛至 25ms（40Hz），而非 4ms（250Hz）空转，同时在任何数据到达时立刻唤醒
-                    Duration::from_millis(25)
-                };
-                if let Some(wake_dev) = active_cables.first().and_then(|&idx| reg.device(idx)) {
-                    let (wake, waiters) = lock_unpoison(&wake_dev).playback_wake_handle();
-                    waiters.fetch_add(1, Ordering::Relaxed);
-                    let _wg = WaiterGuard(&waiters);
-                    let g = wake.0.lock().unwrap_or_else(|p| p.into_inner());
-                    drop(
-                        wake.1
-                            .wait_timeout(g, wait_timeout)
-                            .unwrap_or_else(|p| p.into_inner()),
-                    );
-                    continue;
-                }
+                // 登记时再次检查缓冲，覆盖首次检查后、进入等待前到达的数据。
+                wait_for_event = active_cables
+                    .iter()
+                    .all(|(_, dev)| !lock_unpoison(dev).poll_playback_ready(&waker));
+            } else {
+                std::thread::sleep(PULLER_ACTIVE_SLEEP);
             }
-            std::thread::sleep(PULLER_ACTIVE_SLEEP);
             continue;
         }
         idle_streak = 0;
@@ -224,17 +218,14 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
             buf.clear();
         }
         let mut any_pcm = false;
-        for &c_idx in &active_cables {
-            let Some(dev) = reg.device(c_idx) else {
-                continue;
-            };
-            let got = lock_device_read(&dev, &mut read_scratch[..want_chunk]);
+        for (c_idx, dev) in &active_cables {
+            let got = lock_device_read(dev, &mut read_scratch[..want_chunk]);
             let aligned = got - (got % PCM_FRAME_BYTES);
             if aligned == 0 {
                 continue;
             }
             let samples = cable_pcm
-                .entry(c_idx)
+                .entry(*c_idx)
                 .or_insert_with(|| Vec::with_capacity(MAX_PULL_BYTES / 2));
             samples.clear();
             for pair in read_scratch[..aligned].chunks_exact(2) {
@@ -258,19 +249,15 @@ pub(super) fn run_puller_loop(rx: mpsc::Receiver<PullerCmd>, stop: Arc<AtomicBoo
                 continue;
             }
             let ratio = branch.stats.ratio_ppm.load(Ordering::Relaxed) as f64 / 1_000_000.0;
-            branch.resampler.process(&accum_buf, ratio, &mut resampled_buf);
+            branch
+                .resampler
+                .process(&accum_buf, ratio, &mut resampled_buf);
             push_branch_samples(branch, &resampled_buf, max_samples);
         }
 
-        let mut more_backlog = false;
-        for &c_idx in &active_cables {
-            if let Some(dev) = reg.device(c_idx) {
-                if lock_device_buffered(&dev) >= 1_920 {
-                    more_backlog = true;
-                    break;
-                }
-            }
-        }
+        let more_backlog = active_cables
+            .iter()
+            .any(|(_, dev)| lock_device_buffered(dev) >= 1_920);
         if !more_backlog {
             std::thread::sleep(PULLER_ACTIVE_SLEEP);
         }
