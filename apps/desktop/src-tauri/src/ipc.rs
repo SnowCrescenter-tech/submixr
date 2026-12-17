@@ -34,23 +34,6 @@ use serde::Serialize;
 use crate::session::SessionHandle;
 use crate::window::WindowManager;
 
-/// 推送间隔（PRD §5.6：16.6ms ≈ 60fps）。
-///
-/// # 但峰值源是 20Hz（`session::METER_TICK_MS`）
-///
-/// 本线程按 16ms 醒一次是**廉价**的（一次加锁 + 一次 `Vec` 编码，微秒级）；
-/// 真正的成本在采样端（52µs/次 COM 标量读），所以采样固定在 20Hz。
-///
-/// 结果是：同一份采样值会被连续 publish 约 3 次（16ms × 3 ≈ 48ms）。
-/// 这是**有意的**——帧序号仍逐帧递增，前端 `poll_meter` 每 50ms 取一次，
-/// 总能取到「不比上一次旧」的帧，而不会有「取到空槽」的空窗。
-#[allow(dead_code)]
-pub const PUSH_INTERVAL_MS: u64 = 16;
-
-/// 旧版隐藏态轮询间隔常量（现已改为 `WindowManager::wait_until_visible` 纯条件变量 0 Hz 阻塞）。
-#[allow(dead_code)]
-pub const HIDDEN_POLL_MS: u64 = 500;
-
 /// 一帧电平数据（host 侧内部表示）。
 #[derive(Debug, Clone, Default)]
 pub struct MeterFrame {
@@ -184,39 +167,8 @@ pub struct TelemetryStats {
     pub frames_overwritten: u64,
 }
 
-/// 启动遥测推送线程。
-///
-/// 仅当浮窗可见时推送（PRD §5.6）。隐藏时线程仍存活但**不编码、不推送**，
-/// 只做一次状态检查（纳秒级）。
-///
-/// 数据源用 `SessionHandle` 的快照（纯数据，`Send + Sync`）——
-/// COM 指针封在会话线程里，见 `session.rs` 模块文档。
-///
-/// # 峰值从哪来（P1-A）
-///
-/// 帧里的峰值来自 `SessionSnapshot.meters`（[`crate::session::MeterSample`]），
-/// 由**会话线程**在 60Hz 周期里读**已缓存**的
-/// `IAudioMeterInformation::GetPeakValue()`。
-///
-/// 本线程**只做一次加锁读 + 一次编码**，绝不做：
-/// - ❌ 全量会话枚举（实测 6641µs，铁律 4）
-/// - ❌ `Activate` / `QueryInterface`（那是 COM 激活，同样是每帧成本）
-///
-/// # 平滑分工（为什么本线程只做"轻度去抖"）
-///
-/// `GetPeakValue()` 是瞬时值，60Hz 直推会在两帧间出现「有值/0」交替锯齿。
-/// 但**完整的 attack/decay 包络已经在 `MeterBar.svelte` 里做了**
-/// （`shown += (target - shown) * (target > shown ? 0.7 : 0.12)`，含 800ms peak-hold）。
-///
-/// Rust 侧再做一层完整包络 = **双重平滑** → 电平条迟钝到看起来仍然像坏的。
-///
-/// 所以本模块承担的是：
-/// - 会话线程里的 [`crate::session::PeakSmoother`]：瞬时 attack + 每帧 ×0.85 peak-hold，
-///   把"瞬时值掉回 0"的假空洞补上；
-/// - 本线程：**原样转发**，不再叠加第二层。
-///
-/// 这样前端拿到的是"已经不掉零、但动态仍在"的信号，
-/// 视觉上的电流感/拖尾由前端负责。
+/// 可见期按电平采样周期发送最新帧，隐藏期阻塞等待窗口显示。
+/// 会话线程已对齐应用行并完成平滑，无需复制应用路径、进程列表等元数据。
 pub fn spawn_pusher(telemetry: Arc<Telemetry>, wm: Arc<WindowManager>, sessions: SessionHandle) {
     std::thread::Builder::new()
         .name("submixr-telemetry".into())
@@ -233,39 +185,12 @@ pub fn spawn_pusher(telemetry: Arc<Telemetry>, wm: Arc<WindowManager>, sessions:
                 continue;
             }
 
-            // 一次加锁取到「会话列表 + 电平采样」的同一份快照 ——
-            // 两条链在同一 `SessionSnapshot` 里，避免两次加锁的撕裂读数。
-            let snap = sessions.snapshot();
-            // 会话峰值取**平滑后**的那一份（`meters.sessions`），
-            // 而不是 `AggregatedApp::peak` 的原始瞬时值 —— 否则 UI 行级电平
-            // 与端点级电平的平滑程度不一致，一个抖一个不抖。
-            //
-            // 行集仍以 `apps` 为准：即使这一帧还没采到值（`meters` 为空），
-            // 也要把行报给前端（峰值 0），否则前端会以为应用消失了。
-            //
-            // 兜底用 `a.peak`（聚合行内所有子会话的瞬时 max，随会话列表刷新）：
-            // 让**首帧**就带上真实值，而不是等第一次 16ms 采样完成。
-            let sessions_vec: Vec<(u32, f32)> = snap
-                .apps
-                .iter()
-                .map(|a| {
-                    let peak = snap
-                        .meters
-                        .sessions
-                        .iter()
-                        .find(|(h, _)| *h == a.primary_hash)
-                        .map(|(_, p)| *p)
-                        .unwrap_or(a.peak)
-                        .clamp(0.0, 1.0);
-                    (a.primary_hash, peak)
-                })
-                .collect();
-
+            let meters = sessions.meters();
             telemetry.publish(MeterFrame {
-                seq: 0, // publish 内部覆盖
-                output_peak: snap.meters.output_peak.clamp(0.0, 1.0),
-                mic_peak: snap.meters.mic_peak.clamp(0.0, 1.0),
-                sessions: sessions_vec,
+                seq: 0,
+                output_peak: meters.output_peak,
+                mic_peak: meters.mic_peak,
+                sessions: meters.sessions,
             });
         })
         .expect("无法启动遥测线程");
@@ -401,14 +326,6 @@ mod tests {
         assert_eq!(back.sessions.len(), 2);
     }
 
-    #[test]
-    fn hidden_poll_is_slower_than_push() {
-        // 省电逻辑的静态守卫：隐藏态轮询必须明显慢于可见态。
-        assert!(
-            HIDDEN_POLL_MS >= PUSH_INTERVAL_MS * 10,
-            "隐藏态 {HIDDEN_POLL_MS}ms 必须远慢于可见态 {PUSH_INTERVAL_MS}ms"
-        );
-    }
 }
 
 // ===========================================================================

@@ -95,17 +95,37 @@ pub struct SessionSnapshot {
     pub apps: Vec<AggregatedApp>,
     /// 上次全量刷新时刻（进程启动以来的毫秒数）。
     pub last_refresh_ms: u64,
-    /// 首次枚举是否成功。
+    /// 最近一次枚举是否成功。
     pub ok: bool,
     /// 上一次全量 WASAPI 枚举耗时（微秒）。
     pub last_refresh_us: u64,
     /// 初始化/枚举错误信息。
     pub error: Option<String>,
+    /// 端点电平接口不可用时的诊断信息。
+    #[serde(skip)]
+    pub(super) meter_error: Option<String>,
     /// 最近一帧电平采样。
     pub meters: MeterSample,
 }
 
 impl SessionSnapshot {
+    /// 只有应用行变动才重新对齐峰值，首帧沿用新会话的瞬时值。
+    pub(super) fn replace_apps(&mut self, apps: Vec<AggregatedApp>) {
+        let meters = &mut self.meters.sessions;
+        if !apps
+            .iter()
+            .map(|a| a.primary_hash)
+            .eq(meters.iter().map(|m| m.0))
+        {
+            let old: std::collections::HashMap<_, _> = meters.drain(..).collect();
+            meters.extend(apps.iter().map(|app| {
+                let peak = old.get(&app.primary_hash).copied().unwrap_or(app.peak);
+                (app.primary_hash, peak.clamp(0.0, 1.0))
+            }));
+        }
+        self.apps = apps;
+    }
+
     /// 当前正在发声的应用个数。
     pub fn active_count(&self) -> usize {
         self.apps
@@ -122,7 +142,7 @@ pub enum SessionCmd {
     Refresh,
     /// 同步全量刷新音频会话并通知调用方完成。
     RefreshSync(Sender<()>),
-    /// 防抖后的事件驱动全量刷新（合并 250ms 内的多次会话创建/销毁）。
+    /// 请求事件驱动全量刷新，由会话线程在 250ms 窗口内合并。
     DebouncedRefresh,
     /// 设置某会话音量（带斜坡）。
     SetVolume {
@@ -235,9 +255,10 @@ impl SessionHandle {
 
     /// 更新输出/麦克风电平监控目标物理设备。
     pub fn set_meter_focus(&self, output_id: Option<String>, input_id: Option<String>) {
-        let _ = self
-            .tx
-            .send(SessionCmd::SetMeterFocus { output_id, input_id });
+        let _ = self.tx.send(SessionCmd::SetMeterFocus {
+            output_id,
+            input_id,
+        });
     }
 
     /// 同步应用黑名单集合，会话聚合列表与电平采样将忽略黑名单中的应用。
