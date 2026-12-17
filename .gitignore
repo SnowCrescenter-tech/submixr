@@ -38,6 +38,11 @@ Thumbs.db
 desktop.ini
 .DS_Store
 
+# Python 界面审计工具的本地字节码缓存
+__pycache__/
+*.pyc
+*.pyo
+
 # ---- Rust ----
 *.pdb
 *.rlib
