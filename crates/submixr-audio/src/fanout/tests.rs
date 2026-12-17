@@ -385,6 +385,93 @@ fn fractional_frames_are_not_lost() {
 }
 
 #[test]
+fn restart_keeps_partial_input_and_reports_live_backlog() {
+    use std::sync::{Arc, Mutex};
+    let data = Arc::new(Mutex::new(FakeSource::new(fmt16())));
+    let source = SharedSource::new(
+        data.clone(),
+        fmt16(),
+        FakeSource::read,
+        FakeSource::buffered,
+        FakeSource::is_active,
+    );
+    let target = TargetSpec::new("输出", fmt16()).with_capacity(fmt16().bytes_for_ms(80));
+    let mut engine = FanoutEngine::new(source, vec![target]).unwrap();
+    data.lock().unwrap().feed(&[1, 2]);
+    engine.start().unwrap();
+    engine.stop();
+    assert_eq!(engine.stats().source_bytes_read, 2);
+    {
+        let mut src = data.lock().unwrap();
+        src.feed(&[3, 4]);
+        src.feed(&vec![5; fmt16().bytes_for_ms(1000)]);
+    }
+    engine.start().unwrap();
+    assert!(engine.stats().source_buffered > 0);
+    engine.stop();
+    assert_eq!(engine.source_buffered(), data.lock().unwrap().buffered());
+    let mut reader = engine.branches_mut()[0].take_consumer().unwrap();
+    for expected in 1..=4 {
+        assert_eq!(reader.pop().unwrap(), expected);
+    }
+}
+
+#[test]
+fn startup_limits_prefill_to_smallest_branch() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let f32_format = AudioFormat::float32_stereo();
+    let targets = vec![
+        TargetSpec::new("短缓冲", f32_format).with_capacity(f32_format.bytes_for_ms(80)),
+        TargetSpec::new("长缓冲", fmt16()).with_capacity(fmt16().bytes_for_ms(250)),
+    ];
+    let mut source = FakeSource::new(fmt16());
+    let mut engine = FanoutEngine::new(FakeSource::new(fmt16()), targets).unwrap();
+    let mut state = engine.prepare_puller().unwrap();
+    let bytes = AtomicU64::new(0);
+    source.feed(&vec![1; fmt16().bytes_for_ms(200)]);
+    state.prime(&mut source, &bytes);
+    let stats = engine.stats();
+    eprintln!(
+        "预灌读取 {} 字节，剩余 {} 字节，短分支上溢 {} 次",
+        bytes.load(Ordering::Relaxed),
+        source.buffered(),
+        stats.branches[0].overflows
+    );
+    assert_eq!(stats.branches[0].overflows, 0);
+    assert_eq!(
+        bytes.load(Ordering::Relaxed) as usize,
+        fmt16().bytes_for_ms(60)
+    );
+    assert_eq!(source.buffered(), fmt16().bytes_for_ms(140));
+    assert_eq!(engine.branches()[0].buffered(), f32_format.bytes_for_ms(60));
+    assert_eq!(engine.branches()[1].buffered(), fmt16().bytes_for_ms(60));
+    state.prime(&mut source, &bytes);
+    assert_eq!(source.buffered(), fmt16().bytes_for_ms(140));
+}
+
+#[test]
+fn startup_reassembles_split_stereo_frame() {
+    let mut src = FakeSource::new(fmt16());
+    let mut engine = FanoutEngine::new(
+        FakeSource::new(fmt16()),
+        vec![TargetSpec::new("分帧", fmt16())],
+    )
+    .unwrap();
+    let mut reader = engine.branches_mut()[0].take_consumer().unwrap();
+    let mut state = engine.prepare_puller().unwrap();
+    let bytes = std::sync::atomic::AtomicU64::new(0);
+    src.feed(&[1, 2, 3, 4, 5, 6]);
+    state.prime(&mut src, &bytes);
+    src.feed(&[7, 8, 9, 10, 11, 12]);
+    state.prime(&mut src, &bytes);
+    assert_eq!(reader.slots(), 12);
+    for expected in 1..=12 {
+        assert_eq!(reader.pop().unwrap(), expected);
+    }
+}
+
+#[test]
 fn prime_fills_branches_before_start() {
     let targets = vec![
         TargetSpec::new("a", fmt16()).with_capacity(19_200),

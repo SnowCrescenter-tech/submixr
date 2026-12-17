@@ -555,14 +555,11 @@ impl AudioEngine {
         let g = self.lock();
         let mut branches = Vec::with_capacity(g.desired.len());
         let mut drift_ratios = Vec::with_capacity(g.desired.len());
-        let (source_bytes_read, source_underruns, uptime_secs) = match g.live.as_ref() {
-            None => (0, 0, 0.0),
-            Some(live) => {
-                let st = live.fanout.stats();
-                (st.source_bytes_read, st.source_underruns, st.uptime_secs)
-            }
-        };
         let live_stats = g.live.as_ref().map(|l| l.fanout.stats());
+        let (source_bytes_read, source_underruns, uptime_secs) = live_stats
+            .as_ref()
+            .map(|st| (st.source_bytes_read, st.source_underruns, st.uptime_secs))
+            .unwrap_or_default();
         let live_states = g.live.as_ref().map(|l| l.states());
 
         let bytes_per_ms = AudioFormat::float32_stereo().bytes_for_ms(1).max(1);
@@ -743,11 +740,10 @@ impl AudioEngine {
         {
             let mut g = self.lock();
             if let Some(live) = g.live.as_mut() {
-                let fills = live.fanout.fill_ratios();
-                for (i, f) in fills.iter().enumerate() {
-                    live.drift.observe(i, *f);
+                for (i, branch) in live.fanout.branches().iter().enumerate() {
+                    live.drift.observe(i, branch.stats(i).fill_ratio);
                 }
-                for i in 0..fills.len() {
+                for i in 0..live.fanout.branch_count() {
                     let _ = live.fanout.set_branch_ratio(i, live.drift.target_ratio(i));
                 }
 

@@ -1,6 +1,6 @@
 //! Puller 线程运行态、启动预灌（prime）与 wall-clock 追赶分发循环。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,7 +9,7 @@ use rtrb::Producer;
 use crate::format::PcmConverter;
 
 use super::branch::{refresh_fill, write_into};
-use super::resampler::BranchClock;
+use super::resampler::{BranchClock, UNITY};
 use super::source::SourceBuffer;
 use super::stats::BranchCounters;
 
@@ -31,7 +31,13 @@ pub(super) const PULL_CATCHUP_MS: u32 = 20;
 /// puller 线程的轮询间隔。
 pub(super) const PULL_INTERVAL: Duration = Duration::from_millis(PULL_INTERVAL_MS);
 
-pub(super) type PullerHandback = Arc<Mutex<Option<(Vec<Producer<u8>>, Box<dyn SourceBuffer>)>>>;
+pub(super) struct StoppedPuller {
+    pub(super) producers: Vec<Producer<u8>>,
+    pub(super) source: Box<dyn SourceBuffer>,
+    pub(super) partial: Vec<u8>,
+}
+
+pub(super) type PullerHandback = Arc<Mutex<Option<StoppedPuller>>>;
 
 /// 同一批源数据针对每种目标格式只转换一次，分支仍各自持有独立的环形缓冲。
 pub(super) struct FormatGroup {
@@ -46,6 +52,8 @@ pub(super) struct PullerState {
     pub(super) counters: Vec<Arc<BranchCounters>>,
     pub(super) groups: Vec<FormatGroup>,
     pub(super) read_buf: Vec<u8>,
+    pub(super) source_backlog: Arc<AtomicUsize>,
+    pub(super) partial: Vec<u8>,
     pub(super) scratch: Vec<u8>,
     pub(super) resampled: Vec<u8>,
     pub(super) clocks: Vec<BranchClock>,
@@ -55,35 +63,55 @@ pub(super) struct PullerState {
 }
 
 impl PullerState {
-    /// 把各分支缓冲**预灌**到目标水位（启动时调一次，在渲染线程启动之前）。
+    /// 短读可能截在左右声道之间。只投递完整帧，保留尾部供下次拼接。
+    fn read_frames(
+        &mut self,
+        source: &mut dyn SourceBuffer,
+        want: usize,
+        bytes: &AtomicU64,
+    ) -> usize {
+        let pending = self.partial.len();
+        let got = source.read(&mut self.read_buf[pending..want]);
+        if got == 0 {
+            return 0;
+        }
+        bytes.fetch_add(got as u64, Ordering::Relaxed);
+        if pending != 0 {
+            self.read_buf[..pending].copy_from_slice(&self.partial);
+            self.partial.clear();
+        }
+        let total = pending + got;
+        let aligned = total / self.src_frame * self.src_frame;
+        self.partial
+            .extend_from_slice(&self.read_buf[aligned..total]);
+        aligned
+    }
+
+    /// 起播前没有消费者，按各分支到 75% 水位的最小余量预灌，避免读走无法投递的音频。
     pub(super) fn prime(&mut self, source: &mut dyn SourceBuffer, src_bytes: &AtomicU64) {
-        let max_frames = self.read_buf.len() / self.src_frame.max(1);
-
-        // 预灌目标 = 容量的 75%，高于 PI 的稳态目标（50%），防止渲染端首帧抽空缓冲
-        const PRIME_NUM: usize = 3;
-        const PRIME_DEN: usize = 4;
-        let target_bytes_per_branch: Vec<usize> = self
-            .capacities
-            .iter()
-            .map(|cap| cap / PRIME_DEN * PRIME_NUM)
-            .collect();
-
+        let mut budget = usize::MAX;
+        for group in &self.groups {
+            let frame = group.converter.target().frame_bytes();
+            for &idx in &group.branches {
+                let cap = self.capacities[idx];
+                let filled = cap - self.producers[idx].slots();
+                let target = (cap / frame) * 3 / 4;
+                let remaining = target.saturating_sub(filled.div_ceil(frame));
+                let ratio = self.ratios[idx].load(Ordering::Relaxed);
+                let input = remaining as u64 * UNITY / ratio;
+                budget = budget.min(input as usize);
+            }
+        }
         for _ in 0..64 {
-            let all_full = (0..self.producers.len()).all(|i| {
-                let filled = self.capacities[i].saturating_sub(self.producers[i].slots());
-                filled >= target_bytes_per_branch[i]
-            });
-            if all_full {
+            if budget == 0 {
                 break;
             }
-
-            let want_bytes = max_frames * self.src_frame;
-            let got = source.read(&mut self.read_buf[..want_bytes]);
-            let got = got - (got % self.src_frame);
+            let want = budget.min(self.read_buf.len() / self.src_frame) * self.src_frame;
+            let got = self.read_frames(source, want, src_bytes);
             if got == 0 {
                 break;
             }
-            src_bytes.fetch_add(got as u64, Ordering::Relaxed);
+            budget -= got / self.src_frame;
             self.dispatch_to_branches(got);
         }
     }
@@ -143,6 +171,8 @@ pub(super) fn run_puller_loop(
     handback: PullerHandback,
 ) {
     let mut last_tick = Instant::now();
+    let sample_interval = Duration::from_millis(crate::DRIFT_OBSERVE_INTERVAL_MS);
+    let mut next_sample = last_tick + sample_interval;
 
     let mut clock = SourceClock::default();
 
@@ -156,8 +186,7 @@ pub(super) fn run_puller_loop(
         let want_bytes = (want_frames * align).min(state.read_buf.len());
 
         if want_bytes >= align {
-            let got = source.read(&mut state.read_buf[..want_bytes]);
-            let got = got - (got % align);
+            let got = state.read_frames(&mut *source, want_bytes, &src_bytes);
 
             if got == 0 {
                 src_underruns.fetch_add(1, Ordering::Relaxed);
@@ -171,18 +200,28 @@ pub(super) fn run_puller_loop(
                 }
             } else {
                 clock.consume(got / align);
-                src_bytes.fetch_add(got as u64, Ordering::Relaxed);
                 state.dispatch_to_branches(got);
             }
         }
 
+        // 与漂移观测保持相同频率，避免每次拉流都为统计再锁一次音源。
+        if now >= next_sample {
+            state
+                .source_backlog
+                .store(source.buffered(), Ordering::Relaxed);
+            next_sample = now + sample_interval;
+        }
         iters.fetch_add(1, Ordering::Relaxed);
         std::thread::sleep(interval);
     }
 
     // 交还 producer 与音源，便于重复 start/stop
     if let Ok(mut slot) = handback.lock() {
-        *slot = Some((state.producers, source));
+        *slot = Some(StoppedPuller {
+            producers: state.producers,
+            source,
+            partial: state.partial,
+        });
     }
 }
 
