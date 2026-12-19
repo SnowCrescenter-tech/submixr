@@ -247,6 +247,9 @@ struct MixClock {
 }
 
 impl MixClock {
+    const WINDOW_MS: usize = 10;
+    const WINDOW_BYTES: usize = Self::WINDOW_MS * submixr_audio::FRAMES_PER_MS * PCM_FRAME_BYTES;
+
     fn schedule(&mut self, now: Instant, bytes: usize, missing: bool) -> Option<Instant> {
         if !missing {
             self.due = None;
@@ -256,16 +259,16 @@ impl MixClock {
         let span =
             Duration::from_nanos(frames as u64 * 1_000_000_000 / submixr_audio::SAMPLE_RATE as u64);
         // 1 ms 小包也要能等到错峰的 10 ms 大包。齐包会直接唤醒，只有缺包才等到上限。
-        const MAX_WAIT: Duration = Duration::from_millis(10);
-        let due = self.due.get_or_insert(now + MAX_WAIT);
+        let max_wait = Duration::from_millis(Self::WINDOW_MS as u64);
+        let due = self.due.get_or_insert(now + max_wait);
         if now.saturating_duration_since(*due) > Duration::from_millis(20) {
-            *due = now + MAX_WAIT;
+            *due = now + max_wait;
         }
         if now < *due {
             return Some(*due);
         }
         // 暂停恢复后，线缆中可能已积压数包。不能把整段积压时长变成下一次等待。
-        *due = (*due + span).min(now + MAX_WAIT);
+        *due = (*due + span).min(now + max_wait);
         None
     }
 }
@@ -285,6 +288,7 @@ impl MixGroup {
         branches: &HashMap<String, PullerBranch>,
         plan: &MatrixPlan,
         waker: &Waker,
+        now: Instant,
     ) -> Pull {
         let mut buffered = [0; MAX_CABLE_COUNT];
         let mut missing = [false; MAX_CABLE_COUNT];
@@ -333,7 +337,6 @@ impl MixGroup {
             }
         }
 
-        let now = Instant::now();
         let lagging = self
             .cables
             .iter()
@@ -355,7 +358,13 @@ impl MixGroup {
             } else {
                 common[*idx]
             };
-            let bytes = buffered[*idx].min(budget);
+            let mut bytes = buffered[*idx];
+            // 超时时下一包可能已入队，提前取走它会让恢复的另一路错配。
+            // 积压超过两个窗口时一次追赶旧数据，给最近的一个窗口留出配对机会。
+            if gather && bytes > MixClock::WINDOW_BYTES {
+                bytes = (bytes - MixClock::WINDOW_BYTES).max(MixClock::WINDOW_BYTES);
+            }
+            let bytes = bytes.min(budget);
             if bytes > 0 {
                 selected[*idx] = true;
                 chunk = chunk.min(bytes);
@@ -431,7 +440,7 @@ pub(super) fn run_puller_loop(
                 .puller
                 .get()
                 .expect("分支挂载前已登记唤醒器");
-            let (chunk, selected) = match group.poll(&branches, &plan, waker) {
+            let (chunk, selected) = match group.poll(&branches, &plan, waker, Instant::now()) {
                 Pull::Idle => {
                     group.schedule = Schedule::Idle;
                     continue;
@@ -506,6 +515,83 @@ pub(super) fn run_puller_loop(
             first = Some(cmd);
         }
     }
+}
+
+#[test]
+fn missing_peer_preserves_the_next_packet_but_allows_burst_catch_up() {
+    use super::dto::{cap_samples_for_ms, MatrixFeed};
+    use submixr_audio::rtrb::RingBuffer;
+    use submixr_virt::uac1::SetupPacket;
+
+    let registry = DeviceRegistry::new_split(2, 80).unwrap();
+    let feeds = (0..2)
+        .map(|cable_idx| {
+            let dev = registry.device(cable_idx).unwrap();
+            for (request, index) in [(0x09, 0), (0x0b, 1)] {
+                let setup = SetupPacket::parse(&[0, request, 1, 0, index, 0, 0, 0]);
+                assert_eq!(dev.lock().unwrap().handle_control(setup, &[]).1, 0);
+            }
+            MatrixFeed {
+                cable_idx,
+                gain: 1.0,
+                delay_ms: 0,
+            }
+        })
+        .collect();
+    let plan = MatrixPlan::from([("输出".into(), feeds)]);
+    let cap = cap_samples_for_ms(140);
+    let (producer, _consumer) = RingBuffer::new(cap);
+    let branch = PullerBranch {
+        producer,
+        stats: Arc::new(OutStats::new(cap)),
+        resampler: BranchResampler::new(),
+        delays: HashMap::new(),
+    };
+    let branches = HashMap::from([("输出".into(), branch)]);
+    let mut group = build_groups(&registry, &plan, &branches).pop().unwrap();
+    let start = Instant::now();
+    let mut poll = |ms| {
+        group.poll(
+            &branches,
+            &plan,
+            Waker::noop(),
+            start + Duration::from_millis(ms),
+        )
+    };
+    let a = registry.device(0).unwrap();
+    let b = registry.device(1).unwrap();
+    let packet = 10 * submixr_audio::FRAMES_PER_MS * PCM_FRAME_BYTES;
+    let write = |dev: &SharedDevice, value, count| {
+        let data = vec![value; packet * count];
+        assert_eq!(dev.lock().unwrap().write_playback(&data), data.len());
+    };
+    let read = |dev: &SharedDevice, chunk, value| {
+        let mut data = vec![0; chunk];
+        assert_eq!(lock_device_read(dev, &mut data), chunk);
+        assert!(data.iter().all(|&byte| byte == value));
+    };
+    // 第二包恰好先于超时处理入队，另一条线缆在半个周期后恢复。
+    write(&a, 1, 1);
+    assert!(matches!(poll(0), Pull::Wait(_)));
+    write(&a, 2, 1);
+    let Pull::Read { chunk, selected } = poll(10) else {
+        panic!("缺包等待应已到期")
+    };
+    assert_eq!(&selected[..2], &[true, false]);
+    assert_eq!(chunk, packet);
+    read(&a, chunk, 1);
+    write(&b, 3, 1);
+    let Pull::Read { chunk, selected } = poll(15) else {
+        panic!("齐包应直接混合")
+    };
+    assert_eq!(&selected[..2], &[true, true]);
+    assert_eq!(chunk, packet);
+    read(&a, chunk, 2);
+    read(&b, chunk, 3);
+
+    write(&a, 4, 4);
+    assert!(matches!(poll(20), Pull::Wait(_)));
+    assert!(matches!(poll(30), Pull::Read { chunk, .. } if chunk == 3 * packet));
 }
 
 #[test]
