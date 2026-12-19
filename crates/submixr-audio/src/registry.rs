@@ -30,7 +30,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use submixr_virt::uac1::Device;
+use submixr_virt::uac1::{AudioDirection, Device};
 use submixr_virt::usbip::SharedDevice;
 
 use crate::AudioError;
@@ -74,6 +74,8 @@ pub fn assert_single_creation() -> Result<usize, String> {
 /// 在 `main` 里创建一次，之后通过 `Arc<DeviceRegistry>` 传给各子系统。
 #[derive(Debug)]
 pub struct DeviceRegistry {
+    /// 桌面专用录音设备独立于播放线缆，避免被混音矩阵计入或分配。
+    microphone: Option<SharedDevice>,
     /// 全部虚拟线缆设备（索引 0 对应线缆 1）。
     devices: Vec<SharedDevice>,
     /// 每条线缆的元信息（编号、总线 ID、产品名）。
@@ -96,22 +98,35 @@ impl DeviceRegistry {
     ///
     /// `latency_ms` 是环形缓冲深度（毫秒），会被 `Device` 钳到 10..=2000。
     pub fn new(count: usize, latency_ms: u32) -> Result<Self, AudioError> {
+        Self::build(count, latency_ms, false)
+    }
+
+    /// 纯播放线缆与独立录音设备。只建立共享实例，挂载时机由桌面端决定。
+    pub fn new_split(count: usize, latency_ms: u32) -> Result<Self, AudioError> {
+        Self::build(count, latency_ms, true)
+    }
+
+    fn build(count: usize, latency_ms: u32, split: bool) -> Result<Self, AudioError> {
         if count == 0 {
             return Err(AudioError::InvalidState("必须至少创建 1 条虚拟线缆"));
         }
-        if count > submixr_virt::MAX_CABLE_COUNT {
+        if count > submixr_virt::MAX_CABLE_COUNT - usize::from(split) {
             return Err(AudioError::InvalidState("线缆数量超过 MAX_CABLE_COUNT"));
         }
 
         let mut devices = Vec::with_capacity(count);
         let mut entries = Vec::with_capacity(count);
 
-        for n in 1..=count {
-            let device = Device::new(n, latency_ms)
-                .map_err(|e| AudioError::InvalidState(Box::leak(
-                    format!("创建线缆 {n} 失败：{e}").into_boxed_str(),
-                )))?;
+        let create = |n, direction| {
+            let device = Device::with_direction(n, latency_ms, direction)
+                .map_err(|_| AudioError::InvalidState("创建虚拟音频设备失败"))?;
             note_creation();
+            Ok::<_, AudioError>(device)
+        };
+
+        let direction = if split { AudioDirection::Playback } else { AudioDirection::Duplex };
+        for n in 1..=count {
+            let device = create(n, direction)?;
 
             let entry = RegistryEntry {
                 number: device.number(),
@@ -122,7 +137,17 @@ impl DeviceRegistry {
             devices.push(Arc::new(Mutex::new(device)));
         }
 
-        Ok(Self { devices, entries })
+        let microphone = if split {
+            Some(Arc::new(Mutex::new(create(count + 1, AudioDirection::Capture)?)))
+        } else {
+            None
+        };
+        Ok(Self { devices, entries, microphone })
+    }
+
+    /// 独立麦克风的共享句柄，录音线程和 USB/IP 服务端使用同一个实例。
+    pub fn microphone(&self) -> Option<SharedDevice> {
+        self.microphone.clone()
     }
 
     /// 设备数量。
@@ -162,7 +187,7 @@ impl DeviceRegistry {
     ///
     /// **返回的是 `Arc` 的克隆，不是设备副本** —— 服务端与 DSP 操作的是同一批实例。
     pub fn shared_devices(&self) -> Vec<SharedDevice> {
-        self.devices.clone()
+        self.devices.iter().chain(&self.microphone).cloned().collect()
     }
 
     /// 全部设备元信息。
@@ -221,6 +246,22 @@ mod tests {
     /// 注意这把锁只用于 `registry` 模块的测试；
     /// 其他模块的测试不碰 `CREATION_COUNT`，不需要它。
     static COUNT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn split_registry_keeps_mic_out_of_playback_slots() {
+        let _guard = COUNT_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let reg = DeviceRegistry::new_split(12, 80).unwrap();
+        assert_eq!(reg.len(), 12);
+        assert!(reg.device(12).is_none());
+        let devices = reg.shared_devices();
+        assert_eq!(devices.len(), 13);
+        let mic = reg.microphone().unwrap();
+        assert!(Arc::ptr_eq(&devices[12], &mic));
+        let device = mic.lock().unwrap();
+        assert_eq!(device.bus_id(), "1-13");
+        assert!(submixr_virt::branding::is_our_endpoint_name(device.product()));
+        assert!(DeviceRegistry::new_split(submixr_virt::MAX_CABLE_COUNT, 80).is_err());
+    }
 
     /// 持锁创建注册表。
     ///

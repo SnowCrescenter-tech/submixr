@@ -15,8 +15,8 @@
 //! 录音：麦克风 -> InputTerminal(4) -> FeatureUnit(5) -> OutputTerminal(6) -> USB 等时流(EP 0x82 IN)
 //! ```
 //!
-//! 一个 AudioControl 接口（0）承载全部 6 个实体，两个 AudioStreaming 接口
-//! （1 = 播放、2 = 录音）各自有 alt 0（零带宽）与 alt 1（实际流）。
+//! 双向模式的 AudioControl 接口（0）承载 6 个实体，两个 AudioStreaming 接口分别
+//! 用于播放和录音。单向模式仅保留对应的 3 个实体和一个接口（1）。
 
 mod builder;
 mod constants;
@@ -30,12 +30,47 @@ use builder::{configuration_descriptor, device_descriptor, string_descriptor};
 
 use super::Uac1Error;
 
+/// 桌面端将播放与按需挂载的录音设备分离，通用工具保留双向模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioDirection {
+    /// 同一设备发布播放和录音两个接口。
+    Duplex,
+    /// 只发布播放接口。
+    Playback,
+    /// 只发布录音接口。
+    Capture,
+}
+
+impl AudioDirection {
+    pub(super) fn playback(self) -> bool {
+        self != Self::Capture
+    }
+
+    pub(super) fn capture(self) -> bool {
+        self != Self::Playback
+    }
+
+    pub(super) fn capture_interface(self) -> u8 {
+        if self.playback() {
+            INTERFACE_STREAMING_CAPTURE
+        } else {
+            1
+        }
+    }
+
+    pub(super) fn interface_count(self) -> u8 {
+        if self == Self::Duplex {
+            NUM_INTERFACES
+        } else {
+            2
+        }
+    }
+}
+
 /// 一组完整的 UAC1 设备描述符。
-///
-/// 一条虚拟线缆对应一个 `Descriptors` 实例，彼此只差 `idProduct`、
-/// 产品名与序列号（其余字节完全相同）。
 #[derive(Debug, Clone)]
 pub struct Descriptors {
+    pub(super) direction: AudioDirection,
     /// 线缆序号（1 起）。决定 `idProduct` 与字符串内容。
     cable_number: usize,
     /// 产品名，形如 `Virtual Cable 01`。
@@ -60,15 +95,26 @@ impl Descriptors {
     /// * 产品名 —— 由 [`crate::branding::product_name`] 生成（统一前缀，供设备过滤）
     /// * 序列号 —— 由 [`crate::branding::serial_number`] 生成
     pub fn new(cable_number: usize) -> Result<Self, Uac1Error> {
+        Self::with_direction(cable_number, AudioDirection::Duplex)
+    }
+
+    pub(super) fn with_direction(
+        cable_number: usize,
+        direction: AudioDirection,
+    ) -> Result<Self, Uac1Error> {
         if cable_number < 1 || cable_number > super::MAX_CABLE_NUMBER {
             return Err(Uac1Error::InvalidCableNumber(cable_number));
         }
 
-        let product = crate::branding::product_name(cable_number);
+        let product = if direction == AudioDirection::Capture {
+            crate::branding::MICROPHONE_NAME.to_owned()
+        } else {
+            crate::branding::product_name(cable_number)
+        };
         let serial = crate::branding::serial_number(cable_number);
 
         let device = device_descriptor(cable_number);
-        let config = configuration_descriptor();
+        let config = configuration_descriptor(direction);
 
         let strings = [
             // 索引 0 是语言 ID 数组（LANGID[0] = 0x0409 en-US）
@@ -79,6 +125,7 @@ impl Descriptors {
         ];
 
         let d = Self {
+            direction,
             cable_number,
             product,
             serial,

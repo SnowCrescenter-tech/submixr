@@ -9,10 +9,11 @@ use super::constants::{
     ENTITY_CAPTURE_FEATURE_UNIT, ENTITY_CAPTURE_INPUT_TERMINAL, ENTITY_CAPTURE_OUTPUT_TERMINAL,
     ENTITY_PLAYBACK_FEATURE_UNIT, ENTITY_PLAYBACK_INPUT_TERMINAL, ENTITY_PLAYBACK_OUTPUT_TERMINAL,
     EP0_MAX_PACKET_SIZE, EP_CAPTURE_IN, EP_PLAYBACK_OUT, INTERFACE_AUDIO_CONTROL,
-    INTERFACE_STREAMING_CAPTURE, INTERFACE_STREAMING_PLAYBACK, NUM_INTERFACES, PACKET_SIZE,
-    PRODUCT_ID_BASE, SAMPLE_RATE_48K, STRING_INDEX_MANUFACTURER, STRING_INDEX_PRODUCT,
-    STRING_INDEX_SERIAL, VENDOR_ID,
+    INTERFACE_STREAMING_CAPTURE, INTERFACE_STREAMING_PLAYBACK, PACKET_SIZE, PRODUCT_ID_BASE,
+    SAMPLE_RATE_48K, STRING_INDEX_MANUFACTURER, STRING_INDEX_PRODUCT, STRING_INDEX_SERIAL,
+    VENDOR_ID,
 };
+use super::AudioDirection;
 
 /// USB Streaming 终端类型（UAC1 终端规范 `0x0101`）。
 const TERMINAL_TYPE_USB_STREAMING: u16 = 0x0101;
@@ -80,7 +81,7 @@ pub(super) fn device_descriptor(cable_number: usize) -> Vec<u8> {
 }
 
 /// 写入标准 AudioControl 接口与类特定 AC Header 描述符。
-fn push_ac_section_header(out: &mut Vec<u8>) {
+fn push_ac_section_header(out: &mut Vec<u8>, direction: AudioDirection) {
     // 标准 AudioControl 接口描述符（接口 0，无端点）
     push_descriptor(
         out,
@@ -97,20 +98,23 @@ fn push_ac_section_header(out: &mut Vec<u8>) {
         ],
     );
 
-    // AC Header（10 字节，含 2 个 AS 接口号与后续实体总长 72 = 2 * (12 + 10 + 9) + 10）
-    push_descriptor(
-        out,
-        &[
-            10,
-            DESC_CS_INTERFACE,
-            0x01,       // bDescriptorSubtype = HEADER
-            0x00, 0x01, // bcdADC = 1.00
-            72, 0,      // wTotalLength = 0x0048
-            0x02,       // bInCollection = 2
-            INTERFACE_STREAMING_PLAYBACK,
-            INTERFACE_STREAMING_CAPTURE,
-        ],
-    );
+    // 每个 AS 接口对应一组终端和功能单元，单向时接口号仍从 1 开始。
+    let streams = direction.interface_count() - 1;
+    let len = 8 + streams;
+    let total = len + streams * (12 + 10 + 9);
+    let header = [
+        len,
+        DESC_CS_INTERFACE,
+        0x01,
+        0x00,
+        0x01,
+        total,
+        0,
+        streams,
+        INTERFACE_STREAMING_PLAYBACK,
+        INTERFACE_STREAMING_CAPTURE,
+    ];
+    push_descriptor(out, &header[..usize::from(len)]);
 }
 
 /// 写入 Input Terminal 描述符（12 字节）。
@@ -250,14 +254,11 @@ fn push_as_streaming_group(
     );
 
     // CS Endpoint（7 字节）：LockDelay 字段保持全 0 以免 Windows 请求锁延迟协商
-    push_descriptor(
-        out,
-        &[7, DESC_CS_ENDPOINT, 0x01, 0x00, 0x00, 0x00, 0x00],
-    );
+    push_descriptor(out, &[7, DESC_CS_ENDPOINT, 0x01, 0x00, 0x00, 0x00, 0x00]);
 }
 
-/// 构建完整 194 字节配置描述符集合并回填 `wTotalLength`。
-pub(super) fn configuration_descriptor() -> Vec<u8> {
+/// 按实际发布的方向构建配置描述符集合并回填总长。
+pub(super) fn configuration_descriptor(direction: AudioDirection) -> Vec<u8> {
     let mut b: Vec<u8> = Vec::with_capacity(194);
 
     // 配置描述符头（9 字节），wTotalLength 先占位 0，拼接完成后统一回填
@@ -266,66 +267,71 @@ pub(super) fn configuration_descriptor() -> Vec<u8> {
         DESC_CONFIGURATION,
         0x00,
         0x00,
-        NUM_INTERFACES,
+        direction.interface_count(),
         CONFIGURATION_VALUE,
         0x00, // iConfiguration
         0x80, // bmAttributes：总线供电
         50,   // bMaxPower：50 * 2mA = 100mA
     ]);
 
-    push_ac_section_header(&mut b);
+    push_ac_section_header(&mut b, direction);
 
-    // 播放路径实体：ID 1 -> 2 -> 3
-    push_input_terminal(
-        &mut b,
-        ENTITY_PLAYBACK_INPUT_TERMINAL,
-        TERMINAL_TYPE_USB_STREAMING,
-    );
-    push_feature_unit(
-        &mut b,
-        ENTITY_PLAYBACK_FEATURE_UNIT,
-        ENTITY_PLAYBACK_INPUT_TERMINAL,
-    );
-    push_output_terminal(
-        &mut b,
-        ENTITY_PLAYBACK_OUTPUT_TERMINAL,
-        TERMINAL_TYPE_SPEAKER,
-        ENTITY_PLAYBACK_FEATURE_UNIT,
-    );
-
-    // 录音路径实体：ID 4 -> 5 -> 6
-    push_input_terminal(
-        &mut b,
-        ENTITY_CAPTURE_INPUT_TERMINAL,
-        TERMINAL_TYPE_MICROPHONE,
-    );
-    push_feature_unit(
-        &mut b,
-        ENTITY_CAPTURE_FEATURE_UNIT,
-        ENTITY_CAPTURE_INPUT_TERMINAL,
-    );
-    push_output_terminal(
-        &mut b,
-        ENTITY_CAPTURE_OUTPUT_TERMINAL,
-        TERMINAL_TYPE_USB_STREAMING,
-        ENTITY_CAPTURE_FEATURE_UNIT,
-    );
-
-    // AS1 播放（EP 0x01 OUT）与 AS2 录音（EP 0x82 IN）
-    push_as_streaming_group(
-        &mut b,
-        INTERFACE_STREAMING_PLAYBACK,
-        ENTITY_PLAYBACK_INPUT_TERMINAL,
-        EP_PLAYBACK_OUT,
-        EP_ATTR_ISO_DATA,
-    );
-    push_as_streaming_group(
-        &mut b,
-        INTERFACE_STREAMING_CAPTURE,
-        ENTITY_CAPTURE_OUTPUT_TERMINAL,
-        EP_CAPTURE_IN,
-        EP_ATTR_ISO_ASYNC,
-    );
+    if direction.playback() {
+        // 播放路径实体：ID 1 -> 2 -> 3
+        push_input_terminal(
+            &mut b,
+            ENTITY_PLAYBACK_INPUT_TERMINAL,
+            TERMINAL_TYPE_USB_STREAMING,
+        );
+        push_feature_unit(
+            &mut b,
+            ENTITY_PLAYBACK_FEATURE_UNIT,
+            ENTITY_PLAYBACK_INPUT_TERMINAL,
+        );
+        push_output_terminal(
+            &mut b,
+            ENTITY_PLAYBACK_OUTPUT_TERMINAL,
+            TERMINAL_TYPE_SPEAKER,
+            ENTITY_PLAYBACK_FEATURE_UNIT,
+        );
+    }
+    if direction.capture() {
+        // 录音路径实体：ID 4 -> 5 -> 6
+        push_input_terminal(
+            &mut b,
+            ENTITY_CAPTURE_INPUT_TERMINAL,
+            TERMINAL_TYPE_MICROPHONE,
+        );
+        push_feature_unit(
+            &mut b,
+            ENTITY_CAPTURE_FEATURE_UNIT,
+            ENTITY_CAPTURE_INPUT_TERMINAL,
+        );
+        push_output_terminal(
+            &mut b,
+            ENTITY_CAPTURE_OUTPUT_TERMINAL,
+            TERMINAL_TYPE_USB_STREAMING,
+            ENTITY_CAPTURE_FEATURE_UNIT,
+        );
+    }
+    if direction.playback() {
+        push_as_streaming_group(
+            &mut b,
+            INTERFACE_STREAMING_PLAYBACK,
+            ENTITY_PLAYBACK_INPUT_TERMINAL,
+            EP_PLAYBACK_OUT,
+            EP_ATTR_ISO_DATA,
+        );
+    }
+    if direction.capture() {
+        push_as_streaming_group(
+            &mut b,
+            direction.capture_interface(),
+            ENTITY_CAPTURE_OUTPUT_TERMINAL,
+            EP_CAPTURE_IN,
+            EP_ATTR_ISO_ASYNC,
+        );
+    }
 
     // 回填实际配置描述符总长
     let total = u16::try_from(b.len()).expect("配置描述符超过 65535 字节，wTotalLength 溢出");

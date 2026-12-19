@@ -147,7 +147,7 @@ pub(super) fn device_info_from(device: &Device) -> DeviceInfo {
         protocol,
         configuration_value: 1,
         num_configurations,
-        num_interfaces: 3,
+        num_interfaces: device.descriptors().config()[4],
     }
 }
 

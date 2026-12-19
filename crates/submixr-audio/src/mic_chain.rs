@@ -278,8 +278,10 @@ unsafe fn capture_loop(
 
         while !stop.load(Ordering::Acquire) {
             if paused {
-                let active_now = lock_unpoison(virtual_device).capture_active();
-                if active_now {
+                // 与 SET_INTERFACE 按相同顺序取锁，避免检查后、等待前丢失首次激活通知。
+                let device_guard = lock_unpoison(virtual_device);
+                if device_guard.capture_active() {
+                    drop(device_guard);
                     if client.Start().is_err() {
                         return Err(AudioError::EndpointDisconnected);
                     }
@@ -295,15 +297,10 @@ unsafe fn capture_loop(
                     stats.skipped_dsp_frames.fetch_add(1, Ordering::Relaxed);
                     // 真正 0 Hz 零轮询阻塞：仅在主机开启虚拟麦采集或 stop_mic 唤醒时退出等待
                     let g = lock_unpoison(&capture_wake.0);
-                    drop(
-                        capture_wake
-                            .1
-                            .wait_while(g, |_| {
-                                !stop.load(Ordering::Acquire)
-                                    && !lock_unpoison(virtual_device).capture_active()
-                            })
-                            .unwrap_or_else(|p| p.into_inner()),
-                    );
+                    drop(device_guard);
+                    if !stop.load(Ordering::Acquire) {
+                        drop(capture_wake.1.wait(g).unwrap_or_else(|p| p.into_inner()));
+                    }
                     continue;
                 }
             }
