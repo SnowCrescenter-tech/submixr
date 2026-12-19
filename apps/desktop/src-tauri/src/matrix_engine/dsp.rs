@@ -128,14 +128,13 @@ impl BranchResampler {
             1.0
         };
 
-        // 零微调且相位归零时直接透传，保留 bit-exact 音质且几乎零 CPU 损耗
-        if (ratio - 1.0).abs() < 1e-6 && self.phase.abs() < 1e-6 {
+        // 比例以整数 ppm 下发。用容差判等会吞掉 +1 ppm，让亚帧偏移无法累积。
+        if ratio == 1.0 && self.phase == 0.0 {
             let len = in_frames * STEREO_CH;
             out.extend_from_slice(&input[..len]);
             self.last_l = input[len - 2];
             self.last_r = input[len - 1];
             self.has_prev = true;
-            self.phase = 0.0;
             return;
         }
 
@@ -155,9 +154,10 @@ impl BranchResampler {
                 let frac = (pos + 1.0).clamp(0.0, 1.0) as f32;
                 (self.last_l, self.last_r, input[0], input[1], frac)
             } else {
-                let idx0 = (pos.floor() as usize).min(in_frames.saturating_sub(2));
+                // 此处 0 <= pos < in_frames - 1，向零截断即向下取整，两帧均在块内。
+                let idx0 = pos as usize;
                 let idx1 = idx0 + 1;
-                let frac = (pos - idx0 as f64).clamp(0.0, 1.0) as f32;
+                let frac = (pos - idx0 as f64) as f32;
                 let b0 = idx0 * STEREO_CH;
                 let b1 = idx1 * STEREO_CH;
                 (input[b0], input[b0 + 1], input[b1], input[b1 + 1], frac)
@@ -174,6 +174,22 @@ impl BranchResampler {
         self.last_l = input[end - 2];
         self.last_r = input[end - 1];
         self.phase = pos - in_frames as f64;
+    }
+}
+
+#[test]
+fn one_ppm_adjustments_accumulate_across_packets_in_both_directions() {
+    // 50 秒共 240 万帧，±1 ppm 对应 ±2.4 帧。最后一个插值点可留到下一包。
+    let input = [0.25; 480 * STEREO_CH];
+    let mut out = Vec::new();
+    for (ppm, expected) in [(1_000_001, 2_400_002), (999_999, 2_399_997)] {
+        let mut resampler = BranchResampler::new();
+        let mut frames = 0;
+        for _ in 0..5000 {
+            resampler.process(&input, ppm as f64 / 1_000_000.0, &mut out);
+            frames += out.len() / STEREO_CH;
+        }
+        assert_eq!(frames, expected, "比例 {ppm} ppm");
     }
 }
 
