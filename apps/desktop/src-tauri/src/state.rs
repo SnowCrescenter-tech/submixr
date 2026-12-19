@@ -179,6 +179,7 @@ pub struct AppState {
     pub dsp: Mutex<DspSettings>,
     /// 虚拟音频子系统（USB/IP 服务端 + 动态挂载池）。
     pub virt_audio: Mutex<Option<virtual_audio::VirtualAudioSubsystem>>,
+    pub registrations: Arc<virtual_audio::RegistrationWatch>,
     /// 蓝牙音频接收子系统（Windows 原生 A2DP Sink + 可选 CoD 伪装）。
     pub bt_sink: Arc<bluetooth_sink::BluetoothSinkManager>,
     /// 无线外设电量监测（低频缓存 + 惰性按需采样，避免干扰高回报率外设）。

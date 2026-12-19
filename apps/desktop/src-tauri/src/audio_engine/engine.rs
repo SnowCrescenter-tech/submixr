@@ -273,15 +273,16 @@ impl AudioEngine {
     }
 
     /// 启动麦克风链路（虚拟麦克风降噪 + EQ）。
-    pub fn start_mic(
+    pub(crate) fn start_mic(
         self: &Arc<Self>,
         registry: &Arc<DeviceRegistry>,
         dsp: DspParams,
+        lease: crate::virtual_audio::MicrophoneLease,
     ) -> Result<(), String> {
         self.stop_mic();
 
-        let Some(device) = registry.device(SOURCE_CABLE_INDEX) else {
-            let reason = format!("设备注册表里没有第 {} 条虚拟线缆", SOURCE_CABLE_INDEX + 1);
+        let Some(device) = registry.microphone() else {
+            let reason = "设备注册表缺少独立麦克风".to_owned();
             self.set_mic_reason(&reason);
             return Err(reason);
         };
@@ -304,7 +305,7 @@ impl AudioEngine {
             vad_threshold: dsp.vad_threshold,
             max_attenuation_db: dsp.max_attenuation_db,
             eq_enabled: dsp.eq_enabled,
-            cable_number: SOURCE_CABLE_INDEX + 1,
+            cable_number: lock_unpoison(&device).number(),
         };
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -317,6 +318,8 @@ impl AudioEngine {
         let handle = std::thread::Builder::new()
             .name("submixr-mic-chain".into())
             .spawn(move || {
+                // 采集失败或线程正常停止都要卸载虚拟输入，避免游戏继续读取静音数据。
+                lease.publish();
                 if let Err(e) = run_mic_chain(config, device_thread, stop_thread, stats_thread, eq) {
                     eprintln!("[mic] 麦克风链路退出：{e}");
                     crate::debug_log::warn("mic", format!("麦克风链路异常退出：{e}"));
@@ -355,8 +358,12 @@ impl AudioEngine {
     pub fn stop_mic(&self) {
         let rt = lock_unpoison(&self.mic).take();
         if let Some(mut rt) = rt {
-            rt.stop.store(true, Ordering::Release);
-            rt.capture_wake.1.notify_all();
+            {
+                // 与休眠线程共用条件变量锁，避免检查停止标志后、真正入睡前丢失通知。
+                let _guard = lock_unpoison(&rt.capture_wake.0);
+                rt.stop.store(true, Ordering::Release);
+                rt.capture_wake.1.notify_all();
+            }
             if let Some(h) = rt.handle.take() {
                 let _ = h.join();
             }
@@ -987,6 +994,7 @@ fn spawn_render_branch(
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
+        self.stop_mic();
         self.monitor_stop.store(true, Ordering::Release);
         self.monitor_wake.1.notify_all();
         if let Ok(mut slot) = self.monitor.lock() {

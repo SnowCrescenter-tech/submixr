@@ -138,6 +138,7 @@ pub fn run(args: Vec<String>) {
         route_memory: Mutex::new(Vec::new()),
         dsp: Mutex::new(initial_dsp),
         virt_audio: Mutex::new(None),
+        registrations: Arc::default(),
         bt_sink: Arc::new(bluetooth_sink::BluetoothSinkManager::new()),
         wireless_battery: Arc::new(wireless_battery::WirelessBatteryManager::new()),
         audio_engine: Arc::new(audio_engine::AudioEngine::new()),
@@ -352,7 +353,8 @@ fn init_windows(app: &tauri::App, wm: &Arc<window::WindowManager>) {
 
 fn start_audio_pipeline(handle: &tauri::AppHandle, no_audio: bool) {
     let st: Arc<AppState> = Arc::clone(&handle.state::<Arc<AppState>>());
-    let subsystem = spawn_virtual_audio_subsystem(handle, &st);
+    st.audio_engine.start_device_events();
+    let subsystem = spawn_virtual_audio_subsystem(&st);
     let status = subsystem.status();
     eprintln!("[virt] 启动结果：{status:?}");
     if !status.is_available() {
@@ -362,11 +364,8 @@ fn start_audio_pipeline(handle: &tauri::AppHandle, no_audio: bool) {
         *g = Some(subsystem);
     }
 
-    reconcile_routes_inner(&st, true);
-    let engine_ev = Arc::clone(&st.audio_engine);
-    engine_ev.start_device_events();
-
     if no_audio {
+        reconcile_routes_inner(&st, true);
         eprintln!("[audio] --no-audio-data：数据面已禁用（因素分解用）");
         return;
     }
@@ -379,43 +378,24 @@ fn spawn_audio_boot(handle_boot: tauri::AppHandle, st: Arc<AppState>) {
     std::thread::Builder::new()
         .name("submixr-audio-boot".into())
         .spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            let registry = {
-                let st2 = Arc::clone(&st);
-                loop {
-                    let (status, reg) = {
-                        let guard = lock_unpoison(&st2.virt_audio);
-                        match guard.as_ref() {
-                            Some(s) => (Some(s.status()), s.registry()),
-                            None => (None, None),
-                        }
-                    };
-                    match status {
-                        Some(s) if s.is_available() => break reg,
-                        Some(s) if s.is_failure() => {
-                            let reason = s.detailed_message();
-                            eprintln!(
-                                "[audio] 虚拟音频不可用，矩阵数据面不启动（单设备路由与降级不受影响）：{reason}"
-                            );
-                            debug_log::warn(
-                                "boot",
-                                format!("虚拟音频启动降级，矩阵数据面未开启：{reason}"),
-                            );
-                            tray::sync_tray_icon(&handle_boot);
-                            return;
-                        }
-                        _ => {}
-                    }
-                    if Instant::now() >= deadline {
-                        eprintln!("[audio] 等虚拟音频就绪超时（30s），矩阵数据面不启动");
-                        debug_log::error("boot", "等待虚拟音频通道就绪超时（30s），矩阵数据面未启动");
-                        tray::sync_tray_icon(&handle_boot);
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(150));
-                }
+            let Some(signal) = lock_unpoison(&st.virt_audio).as_ref().map(|s| s.startup_signal()) else {
+                return;
             };
-
+            let status = signal.wait(Duration::from_secs(30));
+            if !status.is_available() {
+                if status.is_failure() {
+                    debug_log::warn("boot", format!("虚拟音频启动降级，矩阵未开启：{}", status.detailed_message()));
+                } else {
+                    debug_log::error("boot", "等待虚拟音频通道就绪超时（30s），矩阵未启动");
+                }
+                tray::sync_tray_icon(&handle_boot);
+                return;
+            }
+            // 等待期间可能已经重启了子系统，旧任务不能再绑定新实例。
+            let registry = lock_unpoison(&st.virt_audio)
+                .as_ref()
+                .filter(|s| Arc::ptr_eq(&s.startup_signal(), &signal))
+                .and_then(|s| s.registry());
             let Some(registry) = registry else {
                 eprintln!("[audio] 拿不到设备注册表，矩阵数据面不启动");
                 return;
@@ -424,16 +404,6 @@ fn spawn_audio_boot(handle_boot: tauri::AppHandle, st: Arc<AppState>) {
             let buffer_ms = lock_unpoison(&st.settings).buffer_ms();
             st.matrix_engine.start_with_registry(registry, buffer_ms);
             reconcile_routes_inner(&st, true);
-            for _ in 0..10 {
-                let has_virt_ep = lock_unpoison(&st.device_cache)
-                    .iter()
-                    .any(|e| audio_engine::is_our_endpoint_name(e.name()));
-                if has_virt_ep {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(300));
-                reconcile_routes_inner(&st, true);
-            }
             apply_dsp_to_engine(&st);
             let _ = handle_boot.emit("routes-updated", ());
             tray::sync_tray_icon(&handle_boot);
@@ -595,11 +565,7 @@ fn handle_run_event(app: &tauri::AppHandle, event: RunEvent) {
             st.wireless_battery.shutdown();
             st.bt_sink.shutdown();
             st.mirror_engine.stop();
-            if let Ok(g) = st.virt_audio.lock() {
-                if let Some(sub) = g.as_ref() {
-                    sub.detach_all_on_exit();
-                }
-            };
+            crate::routing_coordinator::stop_virtual_audio(&st);
         }
         _ => {}
     }

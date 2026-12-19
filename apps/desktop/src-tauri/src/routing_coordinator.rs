@@ -367,6 +367,10 @@ pub(crate) fn reconcile_app_routes(
         }
     }
 
+    if refresh_wasapi {
+        state.registrations.observe(&cable_ep_map, Instant::now());
+    }
+
     let snap = state.sessions.snapshot();
     let blacklist = lock_unpoison(&state.settings).blacklist_set();
     let buffer_ms = lock_unpoison(&state.settings).buffer_ms();
@@ -545,14 +549,6 @@ pub(crate) fn reconcile_app_routes(
                         } else {
                             // 虚拟线缆尚未在 WASAPI 注册就绪前，不抢跑打开空线缆物理输出分支，待拓扑回调一并切流
                             waiting_virtual_ep = true;
-                            debug_log::warn(
-                                "route",
-                                format!(
-                                    "应用 {} 的虚拟通道 {:02} 尚未在 WASAPI 中出现，暂保留已有进程绑定等待注册完成",
-                                    exe_name,
-                                    c + 1
-                                ),
-                            );
                             None
                         }
                     } else {
@@ -901,7 +897,6 @@ pub fn to_virtual_audio_dto(
 
 /// 按方案 B 启动动态虚拟音频子系统并注册拓扑变更回调。
 pub fn spawn_virtual_audio_subsystem(
-    app: &tauri::AppHandle,
     state: &Arc<AppState>,
 ) -> virtual_audio::VirtualAudioSubsystem {
     let initial_cables = {
@@ -910,15 +905,11 @@ pub fn spawn_virtual_audio_subsystem(
         set
     };
     let buffer_ms = lock_unpoison(&state.settings).buffer_ms();
-    let st_topo = Arc::clone(state);
-    let h_topo = app.clone();
-    let topo_cb: virtual_audio::TopologyCallback = Arc::new(move || {
-        std::thread::sleep(Duration::from_millis(1200));
-        st_topo.sessions.refresh();
-        reconcile_routes_inner(&st_topo, true);
-        let _ = h_topo.emit("routes-updated", ());
-        let _ = h_topo.emit("apps-updated", ());
-        sync_tray_icon(&h_topo);
+    let registrations = Arc::clone(&state.registrations);
+    registrations.reset();
+    let topo_cb: virtual_audio::TopologyCallback = Arc::new(move |attached| {
+        // USB 挂载成功不等于 WASAPI 端点已可用，挂载线程只负责登记超时。
+        registrations.update(attached, Instant::now());
     });
     virtual_audio::start_dynamic(
         app_settings::MAX_CABLE_COUNT,
@@ -935,42 +926,23 @@ pub fn restart_virtual_audio_blocking(
     state: &Arc<AppState>,
 ) -> VirtualAudioStatusDto {
     debug_log::info("virt", "开始重启虚拟音频子系统并重新挂载基础通道...");
-    let old_sub = lock_unpoison(&state.virt_audio).take();
-    if let Some(old) = old_sub {
-        old.detach_all_on_exit();
-        drop(old);
-    }
+    stop_virtual_audio(state);
 
-    let sub = spawn_virtual_audio_subsystem(app, state);
+    let sub = spawn_virtual_audio_subsystem(state);
+    let signal = sub.startup_signal();
     *lock_unpoison(&state.virt_audio) = Some(sub);
 
-    let deadline = Instant::now() + Duration::from_secs(12);
-    loop {
-        let (done, reg) = {
-            let g = lock_unpoison(&state.virt_audio);
-            match g.as_ref() {
-                Some(s) => {
-                    let st = s.status();
-                    (st.is_available() || st.is_failure(), s.registry())
-                }
-                None => (true, None),
-            }
-        };
-        if done || Instant::now() >= deadline {
-            if let Some(registry) = reg {
-                let is_avail = lock_unpoison(&state.virt_audio)
-                    .as_ref()
-                    .is_some_and(|s| s.status().is_available());
-                if is_avail {
-                    let buffer_ms = lock_unpoison(&state.settings).buffer_ms();
-                    state.matrix_engine.start_with_registry(registry, buffer_ms);
-                    reconcile_routes_inner(state, true);
-                    apply_dsp_to_engine(state);
-                }
-            }
-            break;
+    if signal.wait(Duration::from_secs(12)).is_available() {
+        let registry = lock_unpoison(&state.virt_audio)
+            .as_ref()
+            .filter(|s| Arc::ptr_eq(&s.startup_signal(), &signal))
+            .and_then(|s| s.registry());
+        if let Some(registry) = registry {
+            let buffer_ms = lock_unpoison(&state.settings).buffer_ms();
+            state.matrix_engine.start_with_registry(registry, buffer_ms);
+            reconcile_routes_inner(state, true);
+            apply_dsp_to_engine(state);
         }
-        std::thread::sleep(Duration::from_millis(120));
     }
 
     let _ = app.emit("routes-updated", ());
@@ -1003,31 +975,39 @@ pub fn sync_dsp_to_settings(state: &Arc<AppState>) {
     let _ = app_settings::save_settings(&cfg);
 }
 
+// 重启与退出也必须和 DSP 下发串行，防止采集线程在设备卸载后重新打开物理输入。
+static MIC_LIFECYCLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn stop_virtual_audio(state: &AppState) {
+    let old = {
+        let _guard = lock_unpoison(&MIC_LIFECYCLE);
+        let old = lock_unpoison(&state.virt_audio).take();
+        state.audio_engine.stop_mic();
+        old
+    };
+    // 释放锁后再由 Drop 卸载并回收驱动工作线程。
+    drop(old);
+}
+
 /// 将当前 DSP 设置实际下发至麦克风链路。
 pub fn apply_dsp_to_engine(state: &Arc<AppState>) {
-    let (enabled, mix, eq_on) = {
-        let s = lock_unpoison(&state.dsp);
-        (s.denoise_enabled, s.denoise_mix, s.eq_enabled)
-    };
-    let want_mic = (enabled && mix > 0) || eq_on;
-
-    if !want_mic {
+    // 防抖线程、场景切换和启动任务可能并发下发。串行读取最新参数，避免关闭后旧任务重开采集。
+    let _apply = lock_unpoison(&MIC_LIFECYCLE);
+    let params = dsp_params_from(&lock_unpoison(&state.dsp));
+    if !params.needs_microphone() {
         state.audio_engine.stop_mic();
         return;
     }
 
-    let registry = lock_unpoison(&state.virt_audio)
+    let mic = lock_unpoison(&state.virt_audio)
         .as_ref()
-        .and_then(|s| s.registry());
-    let Some(registry) = registry else {
+        .and_then(|s| s.acquire_microphone());
+    let Some((registry, lease)) = mic else {
+        state.audio_engine.stop_mic();
         return;
     };
 
-    let params = {
-        let s = lock_unpoison(&state.dsp);
-        dsp_params_from(&s)
-    };
-    if let Err(e) = state.audio_engine.start_mic(&registry, params) {
+    if let Err(e) = state.audio_engine.start_mic(&registry, params, lease) {
         debug_log::warn("mic", format!("下发 DSP 至麦克风链路失败：{e}"));
     }
 }
@@ -1204,7 +1184,7 @@ pub fn apply_profile_impl(state: &Arc<AppState>, name: &str) -> Result<String, S
     Ok(format!("{head}：{}", lines.join("；")))
 }
 
-/// 后台路由监视器线程（纯事件驱动唤醒，仅在存在失败物理输出分支时按 5s 兜底重连）。
+/// 设备和会话共用唤醒通道，只有待注册端点和失败分支需要超时复查。
 pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
     let st_watch = Arc::clone(state);
     let h_watch = app.clone();
@@ -1212,7 +1192,7 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
     std::thread::Builder::new()
         .name("submixr-route-watcher".into())
         .spawn(move || {
-            let mut last_dev_seq = engine_watch.device_event_seq().unwrap_or(0);
+            let mut last_dev_seq = 0;
             let mut last_def_render_seq = engine_watch
                 .device_event_signal()
                 .map(|s| s.default_render_seq())
@@ -1224,27 +1204,41 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                 sig.bind_extra_wake(tx.clone());
             }
             st_watch.sessions.bind_watcher_wake(tx.clone());
+            st_watch.registrations.wake.bind(tx.clone());
             st_watch.matrix_engine.bind_failure_wake(tx);
+            let mut retry_at = None;
+            // 在订阅完成后建立初始快照，启动时的策略调用也留在后台线程。
+            reconcile_routes_inner(&st_watch, true);
+            let _ = h_watch.emit("routes-updated", ());
+            sync_tray_icon(&h_watch);
 
             loop {
                 // 注册前后可能已有事件。首次失败通知只启动重试计时，避免坏设备反复立即重连。
                 let changed = engine_watch.device_event_seq().unwrap_or(last_dev_seq) != last_dev_seq
                     || st_watch.sessions.change_seq() != last_sess_seq;
-                let retry_due = if changed {
-                    false
-                } else if st_watch.matrix_engine.has_failed_outputs() {
-                    match rx.recv_timeout(Duration::from_secs(5)) {
-                        Ok(()) => false,
-                        Err(mpsc::RecvTimeoutError::Timeout) => true,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    }
+                if st_watch.matrix_engine.has_failed_outputs() {
+                    retry_at.get_or_insert_with(|| Instant::now() + Duration::from_secs(5));
                 } else {
-                    if rx.recv().is_err() {
+                    retry_at = None;
+                }
+                if !changed {
+                    let deadline = st_watch.registrations.deadline().into_iter().chain(retry_at).min();
+                    if let Some(at) = deadline {
+                        let wait = at.saturating_duration_since(Instant::now());
+                        if let Err(mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(wait) {
+                            break;
+                        }
+                    } else if rx.recv().is_err() {
                         break;
                     }
-                    false
-                };
+                }
 
+                let now = Instant::now();
+                let registration_due = st_watch.registrations.deadline().is_some_and(|at| now >= at);
+                let retry_due = retry_at.is_some_and(|at| now >= at);
+                if retry_due {
+                    retry_at = None;
+                }
                 let cur_dev_seq = engine_watch.device_event_seq().unwrap_or(last_dev_seq);
                 let dev_changed = cur_dev_seq != last_dev_seq;
                 let cur_sess_seq = st_watch.sessions.change_seq();
@@ -1255,15 +1249,18 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                     // 防抖合并同一次热插拔/切换引发的连续系统回调（如扬声器+麦克风+默认切换），
                     // 避免单次插拔拆成两次重复协调与重复刷日志。
                     let mut settled_seq = cur_dev_seq;
-                    let debounce_deadline = Instant::now() + Duration::from_millis(450);
-                    loop {
-                        std::thread::sleep(Duration::from_millis(160));
-                        let latest = engine_watch.device_event_seq().unwrap_or(settled_seq);
-                        if latest == settled_seq || Instant::now() >= debounce_deadline {
-                            settled_seq = latest;
+                    let limit = Instant::now() + Duration::from_millis(450);
+                    let mut until = Instant::now() + Duration::from_millis(160);
+                    while Instant::now() < until {
+                        let wait = until.saturating_duration_since(Instant::now());
+                        if rx.recv_timeout(wait).is_err() {
                             break;
                         }
-                        settled_seq = latest;
+                        let latest = engine_watch.device_event_seq().unwrap_or(settled_seq);
+                        if latest != settled_seq {
+                            settled_seq = latest;
+                            until = (Instant::now() + Duration::from_millis(160)).min(limit);
+                        }
                     }
 
                     last_dev_seq = settled_seq;
@@ -1282,21 +1279,15 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                             "检测到音频设备拓扑变更（seq {start_seq} -> {settled_seq}，合并 {merged_events} 条通知），重新协调多设备路由"
                         ),
                     );
-                    st_watch.sessions.refresh();
-                    last_sess_seq = st_watch.sessions.change_seq();
-                    reconcile_routes_inner(&st_watch, true);
-                    let _ = h_watch.emit("routes-updated", ());
-                    let _ = h_watch.emit("apps-updated", ());
-                    sync_tray_icon(&h_watch);
-                } else if retry_due && !sess_changed && st_watch.matrix_engine.has_failed_outputs() {
-                    reconcile_routes_inner(&st_watch, true);
-                    let _ = h_watch.emit("routes-updated", ());
-                    sync_tray_icon(&h_watch);
                 }
 
-                if sess_changed && !dev_changed {
-                    last_sess_seq = cur_sess_seq;
-                    reconcile_routes_inner(&st_watch, false);
+                let refresh = dev_changed || registration_due || retry_due;
+                if refresh || sess_changed {
+                    if dev_changed || registration_due {
+                        st_watch.sessions.refresh();
+                    }
+                    last_sess_seq = st_watch.sessions.change_seq();
+                    reconcile_routes_inner(&st_watch, refresh);
                     let _ = h_watch.emit("routes-updated", ());
                     let _ = h_watch.emit("apps-updated", ());
                     sync_tray_icon(&h_watch);

@@ -101,11 +101,7 @@ pub fn tray_menu_action(
             state.wireless_battery.shutdown();
             state.bt_sink.shutdown();
             state.mirror_engine.stop();
-            if let Ok(g) = state.virt_audio.lock() {
-                if let Some(sub) = g.as_ref() {
-                    sub.detach_all_on_exit();
-                }
-            }
+            crate::routing_coordinator::stop_virtual_audio(&state);
             app.exit(0);
         }
         _ => {}
