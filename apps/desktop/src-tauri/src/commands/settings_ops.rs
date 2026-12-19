@@ -508,96 +508,120 @@ pub async fn repair_virtual_driver(
     .map_err(|e| format!("驱动修复任务调度失败：{e}"))?
 }
 
-/// 将指定可执行文件名加入软件黑名单：立即从列表屏蔽，清除已有路由并把在途进程恢复回系统默认输出。
+#[derive(serde::Serialize)]
+pub struct HiddenAppResult {
+    settings: app_settings::AppSettings,
+    undo_id: u32,
+}
+
+/// 以后端路由为准，手工输入名称或列表过期时也要先确认。
 #[tauri::command]
 pub async fn add_blacklisted_app(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     exe_name: String,
-) -> Result<app_settings::AppSettings, String> {
+    confirmed: bool,
+) -> Result<Option<HiddenAppResult>, String> {
     let st = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || -> Result<app_settings::AppSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<Option<HiddenAppResult>, String> {
         let norm = app_settings::normalize_blacklist_entry(&exe_name);
         if norm.is_empty() {
-            return Err("请输入有效的应用可执行文件名（例如 NahimicSvc64.exe）".into());
+            return Err("请输入有效的应用可执行文件名".into());
         }
         if platform::process::is_current_app_process(0, Some(&norm)) {
             return Err("不能将 Submixr 自身加入黑名单".into());
         }
-
-        let updated_cfg = {
-            let mut cfg = lock_unpoison(&st.settings);
-            if !cfg
-                .blacklisted_apps
-                .iter()
-                .any(|x| app_settings::normalize_blacklist_entry(x) == norm)
-            {
-                cfg.blacklisted_apps.push(norm.clone());
-            }
-            cfg.sanitize();
-            app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
-            cfg.clone()
-        };
-
-        // 先抓取会话快照，确保稍后更新黑名单隐藏该应用前已完整拿到所有在途音频进程 PID
         let snap = st.sessions.snapshot();
-        st.sessions.set_blacklist(&updated_cfg.blacklisted_apps);
-
-        let had_custom_route = {
+        let (result, had_route) = {
+            let mut cfg = lock_unpoison(&st.settings);
             let mut mgr = lock_unpoison(&st.app_routes);
-            let existed = mgr.get(&norm).is_some();
-            if existed {
-                let _ = mgr.set_route(&norm, Vec::new());
-                if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
-                    debug_log::warn("route", format!("黑名单移除应用路由持久化失败：{e}"));
-                }
+            if cfg.blacklist_set().contains(&norm) {
+                return Err("该应用已在黑名单中".into());
             }
-            existed
+            let had_route = mgr.get(&norm).is_some();
+            if had_route && !confirmed {
+                return Ok(None);
+            }
+            let mut settings = cfg.clone();
+            settings.blacklisted_apps.push(norm.clone());
+            settings.sanitize();
+            if !settings.blacklist_set().contains(&norm) {
+                return Err("黑名单已满，请先移除其他应用".into());
+            }
+            let mut next = mgr.clone();
+            let undo_id = next.hide_app(&norm);
+            next.save_blacklist_change(
+                &cfg, &settings, had_route, &app_settings::settings_path(), &app_routing::routes_path(),
+            )?;
+            *mgr = next;
+            *cfg = settings.clone();
+            st.sessions.set_blacklist(&settings.blacklisted_apps);
+            (HiddenAppResult { settings, undo_id }, had_route)
         };
-
-        if had_custom_route {
+        if had_route {
             let pid = snap.apps.iter()
                 .find(|a| app_settings::normalize_blacklist_entry(&a.exe_name) == norm)
                 .map(|a| a.pid);
             crate::routing_coordinator::reconcile_app_routes(&st, false, Some((&norm, pid)));
         }
-        debug_log::info(
-            "settings",
-            format!("已将应用加入黑名单并清理路由：{norm}（清除已有路线={had_custom_route}）"),
-        );
+        debug_log::info("settings", format!("已隐藏应用：{norm}（释放路由={had_route}）"));
         let _ = app.emit("settings-updated", ());
         let _ = app.emit("routes-updated", ());
         let _ = app.emit("apps-updated", ());
         sync_tray_icon(&app);
-        Ok(updated_cfg)
+        Ok(Some(result))
     })
     .await
     .map_err(|e| format!("添加黑名单任务失败：{e}"))?
 }
 
-/// 从软件黑名单移除指定应用并重新刷新可见会话列表。
+/// 只有点击原撤销提示才恢复路由，设置页手动移除仍只恢复可见性。
 #[tauri::command]
-pub fn remove_blacklisted_app(
+pub async fn remove_blacklisted_app(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     exe_name: String,
+    undo_id: Option<u32>,
 ) -> Result<app_settings::AppSettings, String> {
-    let norm = app_settings::normalize_blacklist_entry(&exe_name);
-    let updated_cfg = {
-        let mut cfg = lock_unpoison(&state.settings);
-        cfg.blacklisted_apps
-            .retain(|x| app_settings::normalize_blacklist_entry(x) != norm);
-        cfg.sanitize();
-        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
-        cfg.clone()
-    };
-
-    state.sessions.set_blacklist(&updated_cfg.blacklisted_apps);
-    state.sessions.refresh();
-    debug_log::info("settings", format!("已将应用移出黑名单：{norm}"));
-    let _ = app.emit("settings-updated", ());
-    let _ = app.emit("apps-updated", ());
-    Ok(updated_cfg)
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<app_settings::AppSettings, String> {
+        let norm = app_settings::normalize_blacklist_entry(&exe_name);
+        let (settings, restored) = {
+            let mut cfg = lock_unpoison(&st.settings);
+            let mut mgr = lock_unpoison(&st.app_routes);
+            if !cfg.blacklist_set().contains(&norm) {
+                return Err("该应用已移出黑名单，未更改当前配置".into());
+            }
+            let mut next = mgr.clone();
+            let restored = if let Some(id) = undo_id {
+                next.undo_hide(&norm, id)?
+            } else {
+                next.forget_hidden(&norm);
+                false
+            };
+            let mut settings = cfg.clone();
+            settings.blacklisted_apps.retain(|x| app_settings::normalize_blacklist_entry(x) != norm);
+            next.save_blacklist_change(
+                &cfg, &settings, restored, &app_settings::settings_path(), &app_routing::routes_path(),
+            )?;
+            *mgr = next;
+            *cfg = settings.clone();
+            st.sessions.set_blacklist(&settings.blacklisted_apps);
+            (settings, restored)
+        };
+        st.sessions.refresh_sync();
+        if restored {
+            crate::routing_coordinator::reconcile_app_routes(&st, true, Some((&norm, None)));
+            let _ = app.emit("routes-updated", ());
+            sync_tray_icon(&app);
+        }
+        debug_log::info("settings", format!("应用已移出黑名单：{norm}（恢复路由={restored}）"));
+        let _ = app.emit("settings-updated", ());
+        let _ = app.emit("apps-updated", ());
+        Ok(settings)
+    })
+    .await
+    .map_err(|e| format!("移除黑名单任务失败：{e}"))?
 }
 
 /// 清空软件黑名单。

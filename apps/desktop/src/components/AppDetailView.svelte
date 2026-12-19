@@ -2,6 +2,7 @@
   /**
    * 单个应用的详细多设备输出配置页。
    */
+  import { untrack } from "svelte";
   import { api } from "../lib/api";
   import type {
     AppRow,
@@ -13,7 +14,7 @@
   } from "../lib/api";
   import { isDuplicateVirtualDriverError } from "../lib/domain/driverHealth";
   import { toast } from "../lib/toast";
-  import { createKeyedUpdater, createLatestUpdater } from "../lib/utils/debounce";
+  import { createVolumeUpdater } from "../lib/utils/volume";
   import { shortDeviceName } from "../lib/utils/format";
   import MeterSlider from "./MeterSlider.svelte";
   import DetailDeviceRow, { type DisplayDeviceRow } from "./apps/DetailDeviceRow.svelte";
@@ -35,7 +36,7 @@
     onGoEngineSettings: () => void;
     onVirtualUpdated?: (next: VirtualAudioStatus) => void;
     onAppPatched?: (updated: AppRow | null) => void;
-    onBlacklistApp?: (exeName: string) => Promise<void> | void;
+    onBlacklistApp?: (exeName: string) => Promise<boolean>;
     onChanged: () => Promise<void> | void;
   }
 
@@ -54,7 +55,6 @@
 
   let busy = $state(false);
   let virtBusy = $state(false);
-  let confirmBlacklist = $state(false);
   let routeError = $state<string | null>(null);
   const pendingToggleQueue: string[] = [];
   let toggleDrainRunning = false;
@@ -167,48 +167,48 @@
     return list;
   });
 
-  const sessionVolUpdater = createLatestUpdater<number>(60, (v) => {
-    void api.setSessionVolume(app.hash, v);
-  });
+  function recoverVolume(error: unknown) {
+    toast.error(`音量调整失败：${String(error)}`);
+    void onChanged();
+  }
 
-  const targetGainUpdater = createKeyedUpdater<string, number>(60, (epId, gain) => {
-    void api.setAppTargetGain(app.exe_name, epId, gain);
-  });
+  const sessionVolUpdater = createVolumeUpdater<number>(
+    (hash, volume) => api.setSessionVolume(hash, volume),
+    recoverVolume,
+  );
+
+  // 离开详情时父组件会清空所选应用，尾部写入仍属于打开本页的应用。
+  const gainOwner = untrack(() => app.exe_name);
+  const targetGainUpdater = createVolumeUpdater<string>(
+    (epId, gain) => api.setAppTargetGain(gainOwner, epId, gain),
+    recoverVolume,
+  );
 
   // 延迟微调按设备独立 150ms 尾部防抖 + 松手立即提交，防止高频重建后端 FeedDelayLine 产生爆音
-  const delayDebounceTimers = new Map<string, number>();
-  const delayPendingValues = new Map<string, number>();
-  const delayDirty = new Set<string>();
+  const pendingDelays = new Map<string, { exe: string; value: number; timer: number }>();
 
-  function clearDelayTimer(epId: string) {
-    const tid = delayDebounceTimers.get(epId);
-    if (tid !== undefined) {
-      window.clearTimeout(tid);
-      delayDebounceTimers.delete(epId);
+  async function flushTargetDelay(epId: string, exe: string, delayMs: number) {
+    window.clearTimeout(pendingDelays.get(epId)?.timer);
+    pendingDelays.delete(epId);
+    try {
+      if (!(await api.setAppTargetDelay(exe, epId, delayMs))) {
+        toast.error("延迟未保存，请检查设备是否仍在输出列表中");
+      }
+    } catch (error) {
+      toast.error(`延迟保存失败：${String(error)}`);
+    } finally {
+      if (pendingDelays.size === 0) await onChanged();
     }
-  }
-
-  function clearAllDelayTimers() {
-    for (const tid of delayDebounceTimers.values()) {
-      window.clearTimeout(tid);
-    }
-    delayDebounceTimers.clear();
-    delayPendingValues.clear();
-    delayDirty.clear();
-  }
-
-  function flushTargetDelay(epId: string, delayMs: number) {
-    clearDelayTimer(epId);
-    delayPendingValues.delete(epId);
-    delayDirty.delete(epId);
-    void api.setAppTargetDelay(app.exe_name, epId, delayMs).then(() => onChanged());
   }
 
   $effect(() => {
     return () => {
-      sessionVolUpdater.cancel();
-      targetGainUpdater.cancelAll();
-      clearAllDelayTimers();
+      sessionVolUpdater.dispose();
+      targetGainUpdater.dispose();
+      // 快速离页也要提交末次短点。此时父组件可能已清空所选应用，使用输入时的标识。
+      for (const [epId, pending] of pendingDelays) {
+        void flushTargetDelay(epId, pending.exe, pending.value);
+      }
     };
   });
 
@@ -319,13 +319,13 @@
   function onSessionVolInput(v: number) {
     if (!app.has_session || app.hash === 0) return;
     app.session_volume = v;
-    sessionVolUpdater.scheduleThrottled(v);
+    sessionVolUpdater.scheduleThrottled(app.hash, v);
   }
 
   function onSessionVolCommit(v: number) {
     if (!app.has_session || app.hash === 0) return;
     app.session_volume = v;
-    sessionVolUpdater.commitNow(v);
+    sessionVolUpdater.commitNow(app.hash, v);
   }
 
   function onToggleSessionMute() {
@@ -351,17 +351,10 @@
     const next = Math.max(-DELAY_LIMIT_MS, Math.min(DELAY_LIMIT_MS, Math.round(delayMs)));
     const t = app.desired_targets.find((x) => x.endpoint_id === epId);
     if (t) t.delay_ms = next;
-    delayDirty.add(epId);
-    delayPendingValues.set(epId, next);
-    clearDelayTimer(epId);
-    const tid = window.setTimeout(() => {
-      delayDebounceTimers.delete(epId);
-      const pending = delayPendingValues.get(epId);
-      if (pending !== undefined && delayDirty.has(epId)) {
-        flushTargetDelay(epId, pending);
-      }
-    }, DELAY_DEBOUNCE_MS);
-    delayDebounceTimers.set(epId, tid);
+    window.clearTimeout(pendingDelays.get(epId)?.timer);
+    const exe = app.exe_name;
+    const timer = window.setTimeout(() => void flushTargetDelay(epId, exe, next), DELAY_DEBOUNCE_MS);
+    pendingDelays.set(epId, { exe, value: next, timer });
   }
 
   function onTargetDelayCommit(epId: string, delayMs: number) {
@@ -370,24 +363,20 @@
     const prev = t?.delay_ms;
     if (t) t.delay_ms = next;
     // 仅当存在未提交改动或值发生变化时立即触发 IPC，避免与刚落盘的防抖重复提交
-    if (delayDirty.has(epId) || prev !== next) {
-      flushTargetDelay(epId, next);
-    } else {
-      clearDelayTimer(epId);
+    if (pendingDelays.has(epId) || prev !== next) {
+      void flushTargetDelay(epId, app.exe_name, next);
     }
   }
 
   async function handleBlacklistClick() {
     if (!onBlacklistApp || busy) return;
-    if (app.desired_targets.length > 0 && !confirmBlacklist) {
-      confirmBlacklist = true;
-      return;
-    }
     busy = true;
     routeError = null;
     try {
+      await Promise.all(Array.from(pendingDelays, ([id, pending]) =>
+        flushTargetDelay(id, pending.exe, pending.value),
+      ));
       await onBlacklistApp(app.exe_name);
-      confirmBlacklist = false;
     } catch (e) {
       routeError = String(e);
     } finally {
@@ -456,39 +445,17 @@
 
     <div class="flex flex-wrap items-center gap-2">
       {#if app.exe_readable && onBlacklistApp}
-        {#if !confirmBlacklist}
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm"
-            disabled={busy}
-            data-testid="detail-blacklist-btn"
-            title="将 {app.exe_name} 加入软件黑名单并释放自定义路由"
-            onclick={handleBlacklistClick}
-          >
-            <UiIcon name="eye-off" size={13} />
-            <span>屏蔽此应用</span>
-          </button>
-        {:else}
-          <div class="flex items-center gap-1.5">
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              disabled={busy}
-              onclick={() => (confirmBlacklist = false)}
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              class="btn btn-danger btn-sm"
-              disabled={busy}
-              data-testid="detail-confirm-blacklist-btn"
-              onclick={handleBlacklistClick}
-            >
-              确认屏蔽并释放路由
-            </button>
-          </div>
-        {/if}
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm"
+          disabled={busy}
+          data-testid="detail-blacklist-btn"
+          title="将 {app.exe_name} 加入软件黑名单并释放自定义路由"
+          onclick={handleBlacklistClick}
+        >
+          <UiIcon name="eye-off" size={13} />
+          <span>屏蔽此应用</span>
+        </button>
       {/if}
 
       <button

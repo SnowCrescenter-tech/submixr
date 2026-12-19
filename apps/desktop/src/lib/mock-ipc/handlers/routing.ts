@@ -185,6 +185,7 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
       return true;
     }
     case "clear_all_custom_routes":
+      mockStore.hidden.clear();
       for (const a of mockStore.apps) {
         a.desired = [];
         a.assigned_cable = null;

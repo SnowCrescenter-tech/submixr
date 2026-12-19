@@ -25,6 +25,7 @@
   export type SettingsSection = "general" | "denoise" | "engine" | "appearance";
 
   interface Props {
+    onBlacklistApp: (exeName: string) => Promise<boolean>;
     initialSection?: SettingsSection;
     settings: AppSettings;
     matrixStatus: MatrixStatus | null;
@@ -34,6 +35,7 @@
   }
 
   let {
+    onBlacklistApp,
     initialSection = "general",
     settings,
     matrixStatus,
@@ -153,43 +155,46 @@
     />
   {/if}
 
-  <!-- 设置主体 -->
-  <ScrollFadeArea>
-    {#if section === "general"}
-      <SettingsGeneralTab
-        {settings}
-        {startupStatus}
-        {hotkeyStatus}
-        {debugLogInfo}
-        {debugBusy}
-        {onSettingsUpdated}
-        onStartupUpdated={(next) => (startupStatus = next)}
-        onHotkeyUpdated={(next) => (hotkeyStatus = next)}
-        onDebugLogUpdated={(info) => (debugLogInfo = info)}
-        onReloadSystemStates={loadSystemStates}
-        {onRefreshEngine}
-        onExportDiagReport={handleExportDiagReport}
-        onNotify={showNotice}
-        onClearNotice={clearNotice}
-      />
-    {:else if section === "denoise"}
-      <DspPanel open={true} />
-    {:else if section === "engine"}
-      <SettingsEngineTab
-        {settings}
-        {matrixStatus}
-        {virtualStatus}
-        {driverHealth}
-        {debugBusy}
-        {onSettingsUpdated}
-        onDriverHealthUpdated={(next) => (driverHealth = next)}
-        {onRefreshEngine}
-        onExportDiagReport={handleExportDiagReport}
-        onNotify={showNotice}
-        onClearNotice={clearNotice}
-      />
-    {:else}
-      <SettingsAppearanceTab />
-    {/if}
-  </ScrollFadeArea>
+  <!-- 各分类独立挂载滚动容器，避免继承上一页的滚动位置和边缘渐隐。 -->
+  {#key section}
+    <ScrollFadeArea>
+      {#if section === "general"}
+        <SettingsGeneralTab
+        {onBlacklistApp}
+          {settings}
+          {startupStatus}
+          {hotkeyStatus}
+          {debugLogInfo}
+          {debugBusy}
+          {onSettingsUpdated}
+          onStartupUpdated={(next) => (startupStatus = next)}
+          onHotkeyUpdated={(next) => (hotkeyStatus = next)}
+          onDebugLogUpdated={(info) => (debugLogInfo = info)}
+          onReloadSystemStates={loadSystemStates}
+          {onRefreshEngine}
+          onExportDiagReport={handleExportDiagReport}
+          onNotify={showNotice}
+          onClearNotice={clearNotice}
+        />
+      {:else if section === "denoise"}
+        <DspPanel open={true} />
+      {:else if section === "engine"}
+        <SettingsEngineTab
+          {settings}
+          {matrixStatus}
+          {virtualStatus}
+          {driverHealth}
+          {debugBusy}
+          {onSettingsUpdated}
+          onDriverHealthUpdated={(next) => (driverHealth = next)}
+          {onRefreshEngine}
+          onExportDiagReport={handleExportDiagReport}
+          onNotify={showNotice}
+          onClearNotice={clearNotice}
+        />
+      {:else}
+        <SettingsAppearanceTab />
+      {/if}
+    </ScrollFadeArea>
+  {/key}
 </div>

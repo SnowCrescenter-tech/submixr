@@ -20,6 +20,7 @@
   import { subscribeTauriEvents } from "../lib/tauri-events";
   import { onVisibilityChange, visible } from "../lib/ticker";
   import { toast } from "../lib/toast";
+  import { createVolumeUpdater } from "../lib/utils/volume";
   import { splitDeviceName } from "../lib/utils/format";
   import AlertBanner from "./common/AlertBanner.svelte";
   import type { BannerKind } from "./common/AlertBanner.svelte";
@@ -57,9 +58,7 @@
   let banner = $state<{ kind: BannerKind; text: string } | null>(null);
 
   let loadSeq = 0;
-  let volTimer: ReturnType<typeof setTimeout> | null = null;
   let testToneTimer: ReturnType<typeof setTimeout> | null = null;
-  let pendingVol: { endpointId: string; volume: number } | null = null;
 
   const filteredDevices = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -152,13 +151,17 @@
 
   async function loadDevices(refreshBattery = false) {
     const seq = ++loadSeq;
+    const volumeOverride = volumeUpdater.beginRead();
     const reqFlow = flow;
     const reqInactive = includeInactive;
     loading = true;
     try {
       const resp = await api.listManagedAudioDevices(reqFlow, reqInactive, refreshBattery);
       if (seq !== loadSeq) return;
-      devices = resp.devices;
+      devices = resp.devices.map((dev) => ({
+        ...dev,
+        volume: volumeOverride(dev.endpoint_id) ?? dev.volume,
+      }));
       otherBatteries = resp.other_batteries;
       batteryUpdatedAtMs = resp.battery_updated_at_ms;
       policyConfigAvailable = resp.policy_config_available;
@@ -175,6 +178,7 @@
       }
     } finally {
       if (seq === loadSeq) {
+        volumeUpdater.endRead();
         loading = false;
       }
     }
@@ -194,42 +198,22 @@
     void loadDevices(false);
   }
 
-  function scheduleVolumeWrite(endpointId: string, volume: number) {
-    pendingVol = { endpointId, volume };
-    if (volTimer) return;
-    volTimer = setTimeout(() => {
-      volTimer = null;
-      const item = pendingVol;
-      pendingVol = null;
-      if (!item) return;
-      void api.setEndpointVolume(item.endpointId, item.volume).catch(() => {});
-    }, 32);
-  }
+  const volumeUpdater = createVolumeUpdater<string>(
+    (id, value) => api.setEndpointVolume(id, value),
+    (error) => {
+      notifyError(`设备音量调整失败：${String(error)}`);
+      void loadDevices(false);
+    },
+    (id, actual) => {
+      const dev = devices.find((item) => item.endpoint_id === id);
+      if (dev) dev.volume = actual;
+    },
+  );
 
   function handleVolumeInput(dev: ManagedAudioDevice, nextVal: number) {
     focusDeviceMeter(dev);
-    const clamped = Math.max(0, Math.min(1, nextVal));
-    devices = devices.map((d) =>
-      d.endpoint_id === dev.endpoint_id ? { ...d, volume: clamped } : d,
-    );
-    scheduleVolumeWrite(dev.endpoint_id, clamped);
-  }
-
-  async function handleVolumeCommit(dev: ManagedAudioDevice, nextVal: number) {
-    if (volTimer) {
-      clearTimeout(volTimer);
-      volTimer = null;
-    }
-    pendingVol = null;
-    const clamped = Math.max(0, Math.min(1, nextVal));
-    try {
-      const actual = await api.setEndpointVolume(dev.endpoint_id, clamped);
-      devices = devices.map((d) =>
-        d.endpoint_id === dev.endpoint_id ? { ...d, volume: actual } : d,
-      );
-    } catch (e) {
-      notifyError(String(e));
-    }
+    dev.volume = nextVal;
+    volumeUpdater.scheduleThrottled(dev.endpoint_id, nextVal);
   }
 
   async function handleToggleMute(dev: ManagedAudioDevice, e: MouseEvent) {
@@ -406,10 +390,7 @@
   });
 
   onDestroy(() => {
-    if (volTimer) {
-      clearTimeout(volTimer);
-      volTimer = null;
-    }
+    volumeUpdater.dispose();
     if (testToneTimer) {
       clearTimeout(testToneTimer);
       testToneTimer = null;
@@ -670,7 +651,7 @@
                     muted={dev.muted}
                     tone={flow === "capture" ? "mic" : "output"}
                     tier={dev.is_default ? "primary" : "secondary"}
-                    wheelStep={0.02}
+                    wheelEnabled
                     iconKind={flow === "capture" ? "mic" : "volume"}
                     compact
                     small
@@ -681,7 +662,7 @@
                       : `静音 ${dev.friendly_name}`}
                     onToggleMute={(e) => void handleToggleMute(dev, e)}
                     onInput={(v) => handleVolumeInput(dev, v)}
-                    onCommit={(v) => void handleVolumeCommit(dev, v)}
+                    onCommit={(v) => volumeUpdater.commitNow(dev.endpoint_id, v)}
                   />
                 </div>
               {/if}

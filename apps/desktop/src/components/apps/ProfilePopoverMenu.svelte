@@ -15,10 +15,17 @@
   let { activeProfile = $bindable(), onApplied, onError }: Props = $props();
 
   let drawerOpen = $state(false);
+  let triggerEl: HTMLButtonElement;
+
+  function closeDrawer() {
+    drawerOpen = false;
+    triggerEl?.focus({ preventScroll: true });
+  }
 </script>
 
 <div class="relative">
   <button
+    bind:this={triggerEl}
     type="button"
     class="btn btn-secondary gap-1.5 px-2.5"
     data-testid="profile-menu-btn"
@@ -35,7 +42,7 @@
   <SceneDrawer
     open={drawerOpen}
     bind:activeProfile
-    onClose={() => (drawerOpen = false)}
+    onClose={closeDrawer}
     {onApplied}
     {onError}
   />

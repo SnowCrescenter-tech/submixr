@@ -21,6 +21,8 @@ use crate::audio_common::DELAY_LIMIT_MS;
 use crate::device_memory::is_usable_container_id;
 use crate::router::StoredFingerprint;
 
+mod hidden;
+
 /// 每应用单个目标输出设备配置。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppTargetSpec {
@@ -293,6 +295,8 @@ pub fn match_online_device<'a>(
 /// Per-App 自定义多设备路由器与线缆池管理器。
 #[derive(Debug, Clone)]
 pub struct AppRouteManager {
+    // 仅在当前进程内保留短期撤销记录，绝不混入场景或持久化路由。
+    hidden: hidden::UndoHistory,
     /// key = `exe_name.to_ascii_lowercase()`
     routes: BTreeMap<String, AppCustomRoute>,
     /// 当前启用的虚拟线缆池上限（2..=12，默认 4）
@@ -310,6 +314,7 @@ impl AppRouteManager {
     #[must_use]
     pub fn new(cable_limit: usize) -> Self {
         Self {
+            hidden: Default::default(),
             routes: BTreeMap::new(),
             cable_limit: cable_limit.clamp(MIN_CABLE_COUNT, MAX_CABLE_COUNT),
         }
@@ -431,7 +436,7 @@ impl AppRouteManager {
 
     /// 用场景方案中的整表应用路由替换当前全部自定义路由（自动校验参数并重分配无冲突虚拟通道）。
     pub fn replace_all_routes(&mut self, incoming: Vec<AppCustomRoute>) {
-        self.routes.clear();
+        self.clear_all();
         let mut used_cables = HashSet::new();
         for mut r in incoming {
             let key = normalize_exe_key(&r.exe_name);
@@ -687,6 +692,7 @@ impl AppRouteManager {
 
     /// 清空所有应用的自定义路由记录。
     pub fn clear_all(&mut self) {
+        self.hidden.clear();
         self.routes.clear();
     }
 

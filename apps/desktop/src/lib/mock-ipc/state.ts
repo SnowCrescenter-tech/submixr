@@ -36,6 +36,11 @@ interface MockWindowHooks {
 }
 
 export const mockStore = {
+  nextHideId: 1,
+  hidden: new Map<string, {
+    id: number;
+    route?: Pick<InternalApp, "desired" | "assigned_cable" | "strategy">;
+  }>(),
   defaultOutId: PHYS_A_ID,
   defaultOutCommId: PHYS_B_ID,
   defaultInId: "{0.0.1.00000000}.{mic-usb}",

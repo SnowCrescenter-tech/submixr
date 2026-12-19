@@ -5,7 +5,6 @@
    * - 自动检测视口上下空间并在空间不足时向上翻转与钳位 max-height，避免窗口内溢出截断
    * - 支持键盘上下方向键、Enter 与 Escape 完整无障碍交互
    */
-  import { tick } from "svelte";
   import DeviceIcon from "./icons/DeviceIcon.svelte";
   import type { DeviceKind } from "./icons/deviceKind";
   import UiIcon from "./icons/UiIcon.svelte";
@@ -39,6 +38,7 @@
     onSelect,
   }: Props = $props();
 
+  const listboxId = $props.id();
   let open = $state(false);
   let openUp = $state(false);
   let maxHeightPx = $state(200);
@@ -93,7 +93,7 @@
     return true;
   }
 
-  async function toggleMenu() {
+  function toggleMenu() {
     if (disabled) return;
     if (open) {
       open = false;
@@ -103,38 +103,57 @@
     const idx = options.findIndex((o) => o.value === value && !o.disabled);
     focusedIdx = idx >= 0 ? idx : options.findIndex((o) => !o.disabled);
     open = true;
-    await tick();
-    computePosition();
   }
+
+  // 仅移动菜单内部滚动位置，防止祖先滚动将触发器移出当前视口。
+  $effect(() => {
+    if (!menuEl || !open || focusedIdx < 0 || maxHeightPx <= 0) return;
+    const item = menuEl.children[focusedIdx];
+    if (!item) return;
+    const bounds = menuEl.getBoundingClientRect();
+    const row = item.getBoundingClientRect();
+    const top = bounds.top + menuEl.clientTop;
+    const bottom = top + menuEl.clientHeight;
+    if (row.top < top) menuEl.scrollTop -= Math.ceil(top - row.top);
+    else if (row.bottom > bottom) menuEl.scrollTop += Math.ceil(row.bottom - bottom);
+  });
 
   function pick(opt: SelectOption) {
     if (opt.disabled) return;
     open = false;
+    triggerEl?.focus({ preventScroll: true });
     onSelect(opt.value);
   }
 
   function onTriggerKeyDown(e: KeyboardEvent) {
     if (disabled) return;
-    if (e.key === "Escape" && open) {
-      e.preventDefault();
+    if (e.key === "Tab") {
       open = false;
       return;
     }
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (e.key === "Escape" && open) {
+      e.preventDefault();
+      e.stopPropagation();
+      open = false;
+      return;
+    }
+    const jump = e.key === "Home" || e.key === "End";
+    if (jump || e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!open) {
-        void toggleMenu();
-        return;
+        toggleMenu();
+        if (!jump || !open) return;
       }
-      const step = e.key === "ArrowDown" ? 1 : -1;
+      const step = e.key === "ArrowDown" || e.key === "Home" ? 1 : -1;
+      const start = jump ? (step > 0 ? -1 : options.length) : focusedIdx;
       for (let i = 1; i <= options.length; i++) {
-        const cand = (focusedIdx + step * i + options.length) % options.length;
-        if (!options[cand]?.disabled) {
+        const cand = (start + step * i + options.length) % options.length;
+        if (!options[cand].disabled) {
           focusedIdx = cand;
           break;
         }
       }
-    } else if (e.key === "Enter" && open && focusedIdx >= 0) {
+    } else if ((e.key === "Enter" || e.key === " ") && open) {
       e.preventDefault();
       const target = options[focusedIdx];
       if (target) pick(target);
@@ -180,6 +199,9 @@
     type="button"
     class="sel-trigger"
     {disabled}
+    role="combobox"
+    aria-controls={open ? listboxId : undefined}
+    aria-activedescendant={open && options[focusedIdx] ? `${listboxId}-${focusedIdx}` : undefined}
     aria-label={ariaLabel}
     aria-haspopup="listbox"
     aria-expanded={open}
@@ -203,6 +225,7 @@
   {#if open}
     <div
       bind:this={menuEl}
+      id={listboxId}
       class="sel-menu {openUp ? 'sel-menu-up' : 'sel-menu-down'}"
       style:left={`${menuLeftPx}px`}
       style:width={`${menuWidthPx}px`}
@@ -222,6 +245,8 @@
           <button
             type="button"
             class="sel-item"
+            id={`${listboxId}-${i}`}
+            tabindex="-1"
             class:sel-item-active={opt.value === value}
             class:sel-item-focused={i === focusedIdx}
             disabled={opt.disabled}

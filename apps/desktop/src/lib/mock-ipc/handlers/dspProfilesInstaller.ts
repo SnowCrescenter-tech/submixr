@@ -84,6 +84,7 @@ export function handleDspProfilesAndInstallerMock(
     case "list_profiles":
       return [...mockStore.profiles];
     case "apply_profile":
+      if (mockStore.profiles.find((p) => p.name === args?.name)?.apply_routes) mockStore.hidden.clear();
       return `已切换至场景方案「${args?.name}」：全部路由与音频参数已生效`;
     case "save_profile": {
       const name = String(args?.name ?? "").trim();

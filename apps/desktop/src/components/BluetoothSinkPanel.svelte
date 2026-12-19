@@ -19,7 +19,7 @@
   import VolumeMeterRow from "./common/VolumeMeterRow.svelte";
   import { inferDeviceKind } from "./icons/deviceKind";
   import UiIcon from "./icons/UiIcon.svelte";
-  import { createLatestUpdater } from "../lib/utils/debounce";
+  import { createVolumeUpdater } from "../lib/utils/volume";
 
   interface Props {
     btStatus: BluetoothSinkStatus | null;
@@ -93,16 +93,22 @@
   let outMuted = $state(false);
   let outBusy = $state(false);
 
-  const outVolUpdater = createLatestUpdater<{ id: string; value: number }>(80, async ({ id, value }) => {
-    if (id !== defaultOutId) return;
-    const seq = ++volumeSeq;
-    try {
-      const actual = await api.setEndpointVolume(id, value);
-      if (seq === volumeSeq && id === defaultOutId) outVolume = actual;
-    } catch (e) {
-      if (seq === volumeSeq && id === defaultOutId) notice = { kind: "danger", text: String(e) };
-    }
-  });
+  const outVolUpdater = createVolumeUpdater<string>(
+    (id, value) => api.setEndpointVolume(id, value),
+    (error, id) => {
+      if (id !== defaultOutId) return;
+      notice = { kind: "danger", text: `设备音量调整失败：${String(error)}` };
+      void syncDefaultOutputState();
+    },
+    (id, actual, committed) => {
+      if (id !== defaultOutId) return;
+      ++volumeSeq;
+      outVolume = actual;
+      if (committed && !outMuted && actual > 0.005 && visible()) {
+        void api.playVolumePreviewTone(id).catch(() => {});
+      }
+    },
+  );
 
   const COD_PRESETS: Array<{
     id: CodProfilePreset;
@@ -195,7 +201,7 @@
       pendingOp = null;
       offVisibility();
       offEvents();
-      outVolUpdater.cancel();
+      outVolUpdater.dispose();
     };
   });
 
@@ -218,7 +224,7 @@
         api.getEndpointMute(id),
       ]);
       if (seq !== outputSeq || id !== defaultOutId) return;
-      if (volumeRead === volumeSeq) outVolume = v;
+      if (volumeRead === volumeSeq) outVolume = outVolUpdater.pendingValue(id) ?? v;
       outMuted = m;
       void api.setMeterFocus(id, null).catch(() => {});
     } catch (e) {
@@ -413,7 +419,7 @@
     if (!endpointId || outBusy || (endpointId === defaultOutId && !mediaMismatch)) return;
     ++outputSeq;
     ++volumeSeq;
-    outVolUpdater.cancel();
+    outVolUpdater.flushAll();
     outBusy = true;
     notice = null;
     try {
@@ -450,16 +456,13 @@
     if (!defaultOutId || outBusy) return;
     ++volumeSeq;
     outVolume = v;
-    outVolUpdater.scheduleTrailing({ id: defaultOutId, value: v });
+    outVolUpdater.scheduleThrottled(defaultOutId, v);
   }
 
   function handleOutVolCommit(v: number) {
     if (!defaultOutId || outBusy) return;
     outVolume = v;
-    outVolUpdater.commitNow({ id: defaultOutId, value: v });
-    if (!outMuted && v > 0.005) {
-      void api.playVolumePreviewTone(defaultOutId).catch(() => {});
-    }
+    outVolUpdater.commitNow(defaultOutId, v);
   }
 
   async function handleApplyCod(preset: CodProfilePreset, reloadAdapter: boolean) {

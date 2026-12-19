@@ -12,7 +12,7 @@
     disabled?: boolean;
     tone?: "output" | "mic";
     tier?: MeterSliderTier;
-    wheelStep?: number;
+    wheelEnabled?: boolean;
     iconKind?: "volume" | "mic";
     compact?: boolean;
     small?: boolean;
@@ -34,7 +34,7 @@
     disabled = false,
     tone = "output",
     tier = "primary",
-    wheelStep = 0,
+    wheelEnabled = false,
     iconKind = "volume",
     compact = false,
     small = false,
@@ -75,7 +75,7 @@
       {disabled}
       {tone}
       {tier}
-      {wheelStep}
+      {wheelEnabled}
       {compact}
       {ariaLabel}
       {testId}

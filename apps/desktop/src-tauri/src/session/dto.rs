@@ -18,6 +18,23 @@ pub const INACTIVE_GRACE: Duration = Duration::from_secs(15);
 /// 浮窗可见态电平采样周期（50 ms / 20 Hz）。
 pub const METER_TICK_MS: u64 = 50;
 
+/// 电平消费方由宿主窗口确定，前端不能替其他窗口切换采样目标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeterWindow {
+    Workspace,
+    Popover,
+}
+
+impl MeterWindow {
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "workspace" => Some(Self::Workspace),
+            "popover" => Some(Self::Popover),
+            _ => None,
+        }
+    }
+}
+
 /// 会话活跃生命周期状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum SessionState {
@@ -87,6 +104,11 @@ pub struct MeterSample {
     pub output_peak: f32,
     /// 麦克风端点峰值。
     pub mic_peak: f32,
+    /// 浮窗单独选择端点，会话峰值仍由两窗共用。
+    #[serde(skip)]
+    pub popover_output_peak: f32,
+    #[serde(skip)]
+    pub popover_mic_peak: f32,
     /// 各会话峰值：`(primary_hash, peak)`。
     pub sessions: Vec<(u32, f32)>,
 }
@@ -169,6 +191,7 @@ pub enum SessionCmd {
     MeterTick,
     /// 切换系统输出/输入电平采集的焦点物理端点。
     SetMeterFocus {
+        window: MeterWindow,
         /// 焦点输出端点 ID。
         output_id: Option<String>,
         /// 焦点输入端点 ID。
@@ -323,8 +346,14 @@ impl SessionHandle {
     }
 
     /// 更新输出/麦克风电平监控目标物理设备。
-    pub fn set_meter_focus(&self, output_id: Option<String>, input_id: Option<String>) {
+    pub fn set_meter_focus(
+        &self,
+        window: MeterWindow,
+        output_id: Option<String>,
+        input_id: Option<String>,
+    ) {
         let _ = self.tx.send(SessionCmd::SetMeterFocus {
+            window,
             output_id,
             input_id,
         });

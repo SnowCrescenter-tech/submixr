@@ -41,7 +41,7 @@ pub(super) struct RawSession {
     pub(super) raw_state: RawSessionState,
 }
 
-/// 激活指定物理端点（或回退系统默认端点）的电平测量接口。
+/// 仅未指定目标时使用默认端点，避免离线设备显示其他设备的电平。
 pub(super) fn activate_endpoint_meter(
     flow: EDataFlow,
     target_id: Option<&str>,
@@ -70,6 +70,8 @@ pub(super) fn activate_endpoint_meter(
                     return Some(m);
                 }
             }
+            errors.push(format!("{kind}：指定端点暂不可用"));
+            return None;
         }
         let device: IMMDevice = match enumerator.GetDefaultAudioEndpoint(flow, eConsole) {
             Ok(d) => d,

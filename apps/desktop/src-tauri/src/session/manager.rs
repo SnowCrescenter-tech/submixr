@@ -10,7 +10,7 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITH
 use crate::platform::process::is_current_app_process;
 
 use super::bluetooth::{BluetoothMatcher, Candidate};
-use super::dto::{AggregatedApp, MeterSample, SessionCmd, SessionState, RAMP_MS};
+use super::dto::{AggregatedApp, MeterSample, MeterWindow, SessionCmd, SessionState, RAMP_MS};
 use super::lifecycle::{transition, SessionSubscriptions};
 use super::smoother::{PeakSmoothers, PEAK_DECAY};
 use super::wasapi_enum::{activate_endpoint_meter, enumerate_sessions};
@@ -142,6 +142,34 @@ impl VolumeRamp {
     }
 }
 
+/// 两窗的端点和峰值包络独立，避免切换焦点后上个设备的峰值继续衰减。
+struct WindowMeters {
+    output_id: Option<String>,
+    input_id: Option<String>,
+    output: Option<IAudioMeterInformation>,
+    mic: Option<IAudioMeterInformation>,
+    smoothers: PeakSmoothers,
+}
+
+impl Default for WindowMeters {
+    fn default() -> Self {
+        Self {
+            output_id: None,
+            input_id: None,
+            output: None,
+            mic: None,
+            smoothers: PeakSmoothers::new(PEAK_DECAY),
+        }
+    }
+}
+
+fn endpoint_peak(meter: &Option<IAudioMeterInformation>) -> f32 {
+    // SAFETY: 采样和释放均在缓存此接口的 COM 线程执行。
+    meter
+        .as_ref()
+        .map_or(0.0, |m| unsafe { m.GetPeakValue().unwrap_or(0.0) })
+}
+
 /// 会话管理器（COM 指针全部驻留本结构内部，严禁跨线程传递）。
 pub struct SessionManager {
     bluetooth_source: Option<(String, String)>,
@@ -153,10 +181,8 @@ pub struct SessionManager {
     subscriptions: Option<SessionSubscriptions>,
     pub(super) next_session_deadline: Option<Instant>,
     pub(super) last_refresh_us: u64,
-    output_meter: Option<IAudioMeterInformation>,
-    mic_meter: Option<IAudioMeterInformation>,
-    pub(super) focus_output_id: Option<String>,
-    pub(super) focus_input_id: Option<String>,
+    workspace: WindowMeters,
+    popover: WindowMeters,
     pub(super) meter_error: Option<String>,
     pub(super) refresh_error: Option<String>,
     smoothers: PeakSmoothers,
@@ -193,10 +219,8 @@ impl SessionManager {
             subscriptions: None,
             next_session_deadline: None,
             last_refresh_us: 0,
-            output_meter: None,
-            mic_meter: None,
-            focus_output_id: None,
-            focus_input_id: None,
+            workspace: WindowMeters::default(),
+            popover: WindowMeters::default(),
             meter_error: None,
             refresh_error: None,
             smoothers: PeakSmoothers::new(PEAK_DECAY),
@@ -264,13 +288,43 @@ impl SessionManager {
         self.refresh_endpoint_meters();
     }
 
-    /// 重建物理渲染与采集端点的缓存 meter 接口。
+    pub(super) fn change_meter_focus(
+        &mut self,
+        window: MeterWindow,
+        output_id: Option<String>,
+        input_id: Option<String>,
+    ) -> bool {
+        let target = match window {
+            MeterWindow::Workspace => &mut self.workspace,
+            MeterWindow::Popover => &mut self.popover,
+        };
+        if target.output_id == output_id && target.input_id == input_id {
+            return false;
+        }
+        *target = WindowMeters {
+            output_id,
+            input_id,
+            ..WindowMeters::default()
+        };
+        true
+    }
+
+    /// 相同端点共用一次激活和读取。会话峰值同样只采样一次。
     pub(super) fn refresh_endpoint_meters(&mut self) {
         let mut errors: Vec<String> = Vec::new();
-        self.output_meter =
-            activate_endpoint_meter(eRender, self.focus_output_id.as_deref(), &mut errors);
-        self.mic_meter =
-            activate_endpoint_meter(eCapture, self.focus_input_id.as_deref(), &mut errors);
+        let (ws, pop) = (&mut self.workspace, &mut self.popover);
+        ws.output = activate_endpoint_meter(eRender, ws.output_id.as_deref(), &mut errors);
+        ws.mic = activate_endpoint_meter(eCapture, ws.input_id.as_deref(), &mut errors);
+        pop.output = if pop.output_id != ws.output_id {
+            activate_endpoint_meter(eRender, pop.output_id.as_deref(), &mut errors)
+        } else {
+            None
+        };
+        pop.mic = if pop.input_id != ws.input_id {
+            activate_endpoint_meter(eCapture, pop.input_id.as_deref(), &mut errors)
+        } else {
+            None
+        };
         self.meter_error = if errors.is_empty() {
             None
         } else {
@@ -280,16 +334,23 @@ impl SessionManager {
 
     /// 采一帧电平并经过轻量去抖平滑（纯热路径，无新分配或重枚举）。
     pub(super) fn sample_meters(&mut self, sample: &mut MeterSample) {
-        let output = self
-            .output_meter
-            .as_ref()
-            .map(|m| unsafe { m.GetPeakValue().unwrap_or(0.0) })
-            .unwrap_or(0.0);
-        let mic = self
-            .mic_meter
-            .as_ref()
-            .map(|m| unsafe { m.GetPeakValue().unwrap_or(0.0) })
-            .unwrap_or(0.0);
+        let (ws, pop) = (&mut self.workspace, &mut self.popover);
+        let output = endpoint_peak(&ws.output);
+        let mic = endpoint_peak(&ws.mic);
+        let pop_output = if pop.output_id == ws.output_id {
+            output
+        } else {
+            endpoint_peak(&pop.output)
+        };
+        let pop_mic = if pop.input_id == ws.input_id {
+            mic
+        } else {
+            endpoint_peak(&pop.mic)
+        };
+        sample.output_peak = ws.smoothers.output(output);
+        sample.mic_peak = ws.smoothers.mic(mic);
+        sample.popover_output_peak = pop.smoothers.output(pop_output);
+        sample.popover_mic_peak = pop.smoothers.mic(pop_mic);
 
         // 活跃集合只在聚合重建时变化。复用平滑器中的最新值，避免逐帧构建索引。
         for &(idx, hash) in &self.active_meters {
@@ -300,8 +361,6 @@ impl SessionManager {
             let peak = self.smoothers.group_peak(&row.child_hashes);
             (row.primary_hash, peak)
         }));
-        sample.output_peak = self.smoothers.output(output);
-        sample.mic_peak = self.smoothers.mic(mic);
     }
 
     /// 更新应用黑名单集合并立即重建聚合视图，隐藏被屏蔽应用的会话。
@@ -536,12 +595,67 @@ impl Drop for SessionManager {
         // 先显式释放全部 COM 指针，随后再销毁当前线程 COM 单元
         self.subscriptions = None;
         self.live.clear();
-        self.output_meter = None;
-        self.mic_meter = None;
+        self.workspace = WindowMeters::default();
+        self.popover = WindowMeters::default();
         if self.com_owned {
             // SAFETY: 与 `SessionManager::new` 的 `CoInitializeEx` 严格配对。
             unsafe { CoUninitialize() };
         }
+    }
+}
+
+#[cfg(test)]
+mod meter_tests {
+    use super::*;
+    use windows::core::implement;
+    use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation_Impl;
+
+    // 以不同的固定峰值模拟两台设备，不接触本机已有的会话或默认设备。
+    #[implement(IAudioMeterInformation)]
+    struct TestMeter(f32);
+
+    impl IAudioMeterInformation_Impl for TestMeter_Impl {
+        fn GetPeakValue(&self) -> windows::core::Result<f32> {
+            Ok(self.0)
+        }
+        fn GetMeteringChannelCount(&self) -> windows::core::Result<u32> {
+            Ok(1)
+        }
+        fn GetChannelsPeakValues(&self, _: u32, _: *mut f32) -> windows::core::Result<()> {
+            unreachable!()
+        }
+        fn QueryHardwareSupport(&self) -> windows::core::Result<u32> {
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn two_windows_keep_independent_endpoint_focus_and_peak_history() {
+        let mut mgr = SessionManager::empty();
+        let mut sample = MeterSample::default();
+        assert!(mgr.change_meter_focus(MeterWindow::Workspace, Some("B".into()), None));
+        mgr.workspace.output = Some(TestMeter(0.75).into());
+        mgr.workspace.mic = Some(TestMeter(0.5).into());
+        assert!(mgr.change_meter_focus(MeterWindow::Popover, Some("A".into()), None));
+        mgr.popover.output = Some(TestMeter(0.25).into());
+        mgr.sample_meters(&mut sample);
+        assert_eq!(mgr.workspace.output_id.as_deref(), Some("B"));
+        assert_eq!(mgr.popover.output_id.as_deref(), Some("A"));
+        assert_eq!(
+            (sample.output_peak, sample.popover_output_peak),
+            (0.75, 0.25)
+        );
+        assert_eq!((sample.mic_peak, sample.popover_mic_peak), (0.5, 0.5));
+
+        assert!(mgr.change_meter_focus(MeterWindow::Popover, Some("B".into()), None));
+        mgr.sample_meters(&mut sample);
+        assert_eq!(sample.popover_output_peak, 0.75);
+        assert!(mgr.change_meter_focus(MeterWindow::Popover, Some("离线".into()), None));
+        mgr.sample_meters(&mut sample);
+        assert_eq!(
+            (sample.output_peak, sample.popover_output_peak),
+            (0.75, 0.0)
+        );
     }
 }
 

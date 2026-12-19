@@ -12,6 +12,7 @@
     outputDeviceName?: string;
     session: AppRow | null;
     onVolume: (hash: number, value: number) => void;
+    onVolumeCommit: (hash: number, value: number) => void;
     onMute: (hash: number, muted: boolean) => void;
     onDisconnectOrStop: () => void;
     onOpenBluetoothPage: () => void;
@@ -23,6 +24,7 @@
     outputDeviceName = "",
     session,
     onVolume,
+    onVolumeCommit,
     onMute,
     onDisconnectOrStop,
     onOpenBluetoothPage,
@@ -119,10 +121,11 @@
         source={{ session: source.hash }}
         value={source.session_volume}
         muted={source.session_muted}
-        compact small tier="app" wheelStep={0.05}
+        compact small tier="app" wheelEnabled
         ariaLabel={`${source.display_name} 蓝牙音量`}
         muteAriaLabel={source.session_muted ? "取消蓝牙静音" : "蓝牙静音"}
         onInput={(v) => onVolume(source.hash, v)}
+        onCommit={(v) => onVolumeCommit(source.hash, v)}
         onToggleMute={() => onMute(source.hash, !source.session_muted)}
       />
     </div>

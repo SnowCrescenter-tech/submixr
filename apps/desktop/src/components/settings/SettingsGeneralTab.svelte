@@ -19,6 +19,7 @@
   import HotkeyRecorder from "./HotkeyRecorder.svelte";
 
   interface Props {
+    onBlacklistApp: (exeName: string) => Promise<boolean>;
     settings: AppSettings;
     startupStatus: StartupStatus | null;
     hotkeyStatus: HotkeyStatus | null;
@@ -36,6 +37,7 @@
   }
 
   let {
+    onBlacklistApp,
     settings,
     startupStatus,
     hotkeyStatus,
@@ -268,13 +270,8 @@
     blacklistBusy = true;
     onClearNotice();
     try {
-      const next = await api.addBlacklistedApp(trimmed);
-      onSettingsUpdated(next);
+      if (!(await onBlacklistApp(trimmed))) return;
       blacklistQuery = "";
-      onRefreshEngine();
-      onNotify("ok", `已将 ${trimmed} 加入软件黑名单`);
-      const lower = trimmed.toLowerCase();
-      runningProcesses = runningProcesses.filter((p) => p.exe_name.toLowerCase() !== lower);
     } catch (e) {
       onNotify("danger", String(e));
     } finally {

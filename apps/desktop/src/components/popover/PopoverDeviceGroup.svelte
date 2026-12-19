@@ -24,6 +24,7 @@
     onDeviceVolumeCommit: (endpointId: string, value: number) => void;
     onToggleDeviceMute: (endpointId: string) => void;
     onAppVolumeInput: (hash: number, value: number) => void;
+    onAppVolumeCommit: (hash: number, value: number) => void;
     onToggleAppMute: (hash: number, muted: boolean) => void;
     onOpenAppsWorkspace: () => void;
     onLayoutChanged?: () => void;
@@ -40,6 +41,7 @@
     onDeviceVolumeCommit,
     onToggleDeviceMute,
     onAppVolumeInput,
+    onAppVolumeCommit,
     onToggleAppMute,
     onOpenAppsWorkspace,
     onLayoutChanged,
@@ -131,7 +133,7 @@
       disabled={busy}
       tone="output"
       tier={group.is_default ? "primary" : "secondary"}
-      wheelStep={0.05}
+      wheelEnabled
       compact={false}
       labelSecondary={!group.is_default}
       ariaLabel={`${fullName} 主音量`}
@@ -210,10 +212,11 @@
                   muted={app.session_muted}
                   tone="output"
                   tier="app"
-                  wheelStep={0.05}
+                  wheelEnabled
                   compact={true}
                   ariaLabel={`${app.display_name} 应用音量`}
                   onInput={(v) => onAppVolumeInput(app.hash, v)}
+                  onCommit={(v) => onAppVolumeCommit(app.hash, v)}
                 />
               </div>
 

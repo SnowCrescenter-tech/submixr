@@ -7,6 +7,7 @@
    * - 设定音量范围：--msl-vol-bg（或 --msl-vol-mic-bg），随拖动滑块实时伸展
    * - 实时响度流：onTick 直接计算 `shown * currentScale` 写入 GPU transform，严格等比例约束在设定音量内
    */
+  import { createVolumeWheel, wheelStep } from "../lib/utils/volume";
   import { onTick, wakeAnimationLoop } from "../lib/ticker";
   import { outputPeak, micPeak, sessionPeak } from "../lib/telemetry";
 
@@ -19,7 +20,7 @@
     disabled?: boolean;
     tone?: "output" | "mic";
     tier?: MeterSliderTier;
-    wheelStep?: number;
+    wheelEnabled?: boolean;
     compact?: boolean;
     peakHoldMs?: number;
     ariaLabel: string;
@@ -35,7 +36,7 @@
     disabled = false,
     tone = "output",
     tier = "primary",
-    wheelStep = 0,
+    wheelEnabled = false,
     compact = false,
     peakHoldMs = 750,
     ariaLabel,
@@ -153,16 +154,20 @@
     onCommit?.(v);
   }
 
+  const readWheel = createVolumeWheel();
+
   function handleWheel(e: WheelEvent) {
-    if (!wheelStep || wheelStep <= 0 || disabled) return;
+    if (!wheelEnabled || disabled) return;
+    const step = wheelStep(e);
+    const delta = readWheel(e, step);
+    // 横滑与已到上下限时放行列表滚动。其余垂直输入在累积期间也要保持滑块位置。
+    if (!step || (step > 0 ? effectiveValue >= 1 : effectiveValue <= 0)) return;
     e.preventDefault();
     e.stopPropagation();
-    const dir = e.deltaY < 0 ? 1 : -1;
-    const next = Math.round(Math.max(0, Math.min(1, effectiveValue + dir * wheelStep)) * 100) / 100;
-    if (Math.abs(next - effectiveValue) >= 0.0001) {
-      onInput(next);
-      onCommit?.(next);
-    }
+    if (!delta) return;
+    const next = Math.round(Math.max(0, Math.min(1, effectiveValue + delta)) * 100) / 100;
+    onInput(next);
+    onCommit?.(next);
   }
 </script>
 
@@ -208,6 +213,7 @@
     class="msl-input"
     oninput={handleRangeInput}
     onchange={handleRangeCommit}
+    onpointercancel={handleRangeCommit}
     onclick={(e) => e.stopPropagation()}
     onpointerdown={(e) => e.stopPropagation()}
   />

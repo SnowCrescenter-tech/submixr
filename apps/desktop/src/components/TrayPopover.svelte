@@ -4,7 +4,8 @@
    * 直接平铺展示全部在线物理输出设备与下挂应用单行 Logo+音量/电平条，
    * 无需切设备下拉菜单；底部集成极简闭麦快捷按钮、设置入口与多媒体控制入口。
    */
-  import { onMount, tick } from "svelte";
+  import { createVolumeUpdater } from "../lib/utils/volume";
+  import { onDestroy, onMount, tick } from "svelte";
   import { api, BROWSER_MOCK } from "../lib/api";
   import type {
     AppRow,
@@ -61,16 +62,32 @@
   let heightSyncTimer: number | undefined;
   let lastSentHeight = 0;
 
-  // 为每台设备与每个应用会话分别做尾部防抖，避免连拖多条滑块互相覆盖
-  const deviceVolTimers = new Map<string, number>();
-  const appVolTimers = new Map<number, number>();
-
-  function clearVolumeTimers() {
-    for (const t of deviceVolTimers.values()) window.clearTimeout(t);
-    deviceVolTimers.clear();
-    for (const t of appVolTimers.values()) window.clearTimeout(t);
-    appVolTimers.clear();
+  function recoverVolume(error: unknown) {
+    actionError = `音量调整失败：${String(error)}`;
+    void refreshAll();
   }
+
+  const deviceVolume = createVolumeUpdater<string>(
+    (id, value) => api.setEndpointVolume(id, value),
+    recoverVolume,
+    (id, actual, committed) => {
+      const group = deviceGroups.find((item) => item.endpoint_id === id);
+      if (!group) return;
+      group.volume = actual;
+      if (committed && !group.muted && actual > 0.005 && visible()) {
+        void api.playVolumePreviewTone(id).catch(() => {});
+      }
+    },
+  );
+  const appVolume = createVolumeUpdater<number>(
+    (hash, value) => api.setSessionVolume(hash, value),
+    recoverVolume,
+  );
+
+  onDestroy(() => {
+    deviceVolume.dispose();
+    appVolume.dispose();
+  });
 
   function measurePopoverScroll() {
     if (!mainScrollEl) {
@@ -195,6 +212,8 @@
 
   async function refreshAll() {
     const seq = ++refreshSeq;
+    const deviceOverride = deviceVolume.beginRead();
+    const appOverride = appVolume.beginRead();
     try {
       const [snap, sup, mx, bt, cfg] = await Promise.all([
         api.getPopoverMixerSnapshot(),
@@ -205,7 +224,18 @@
       ]);
 
       if (seq !== refreshSeq) return;
+      // 后台刷新可能早于本次拖动写入，保留各自尚未确认的音量。
+      for (const group of snap.device_groups) {
+        group.volume = deviceOverride(group.endpoint_id) ?? group.volume;
+        for (const app of group.apps) {
+          app.session_volume = appOverride(app.hash) ?? app.session_volume;
+        }
+      }
       ungroupedBluetooth = snap.ungrouped_bluetooth ?? null;
+      if (ungroupedBluetooth) {
+        ungroupedBluetooth.session_volume =
+          appOverride(ungroupedBluetooth.hash) ?? ungroupedBluetooth.session_volume;
+      }
       allOutputs = snap.all_outputs;
       deviceGroups = snap.device_groups;
       systemDefaultOutId = snap.default_output_id;
@@ -231,6 +261,10 @@
     } catch (e) {
       actionError = String(e);
     } finally {
+      if (seq === refreshSeq) {
+        deviceVolume.endRead();
+        appVolume.endRead();
+      }
       syncPopoverHeight();
       schedulePopoverScroll();
     }
@@ -322,7 +356,10 @@
     ]);
 
     const offVis = onVisibilityChange((v) => {
-      if (v) {
+      if (!v) {
+        deviceVolume.flushAll();
+        appVolume.flushAll();
+      } else {
         // 每次重新弹出时重置缓存高度，确保切换显示器或分辨率后仍按新工作区重算
         lastSentHeight = 0;
         void refreshAll();
@@ -333,7 +370,6 @@
       ro.disconnect();
       window.clearTimeout(heightSyncTimer);
       if (popScrollRaf !== null) window.cancelAnimationFrame(popScrollRaf);
-      clearVolumeTimers();
       offVis();
       offEvents();
     };
@@ -371,43 +407,9 @@
   }
 
   function handleDeviceVolumeInput(endpointId: string, value: number) {
-    deviceGroups = deviceGroups.map((g) =>
-      g.endpoint_id === endpointId ? { ...g, volume: value } : g,
-    );
-    const old = deviceVolTimers.get(endpointId);
-    if (old !== undefined) window.clearTimeout(old);
-    const tid = window.setTimeout(async () => {
-      deviceVolTimers.delete(endpointId);
-      try {
-        const actual = await api.setEndpointVolume(endpointId, value);
-        deviceGroups = deviceGroups.map((g) =>
-          g.endpoint_id === endpointId ? { ...g, volume: actual } : g,
-        );
-      } catch (e) {
-        actionError = String(e);
-      }
-    }, 65);
-    deviceVolTimers.set(endpointId, tid);
-  }
-
-  async function handleDeviceVolumeCommit(endpointId: string, value: number) {
-    const old = deviceVolTimers.get(endpointId);
-    if (old !== undefined) {
-      window.clearTimeout(old);
-      deviceVolTimers.delete(endpointId);
-    }
-    const targetGroup = deviceGroups.find((g) => g.endpoint_id === endpointId);
-    try {
-      const actual = await api.setEndpointVolume(endpointId, value);
-      deviceGroups = deviceGroups.map((g) =>
-        g.endpoint_id === endpointId ? { ...g, volume: actual } : g,
-      );
-      if (targetGroup && !targetGroup.muted && actual > 0.005) {
-        void api.playVolumePreviewTone(endpointId).catch(() => {});
-      }
-    } catch (e) {
-      actionError = String(e);
-    }
+    const group = deviceGroups.find((item) => item.endpoint_id === endpointId);
+    if (group) group.volume = value;
+    deviceVolume.scheduleThrottled(endpointId, value);
   }
 
   async function handleToggleDeviceMute(endpointId: string) {
@@ -430,21 +432,11 @@
 
   function handleAppVolumeInput(hash: number, value: number) {
     if (ungroupedBluetooth?.hash === hash) ungroupedBluetooth.session_volume = value;
-    deviceGroups = deviceGroups.map((g) => ({
-      ...g,
-      apps: g.apps.map((a) => (a.hash === hash ? { ...a, session_volume: value } : a)),
-    }));
-    const old = appVolTimers.get(hash);
-    if (old !== undefined) window.clearTimeout(old);
-    const tid = window.setTimeout(async () => {
-      appVolTimers.delete(hash);
-      try {
-        await api.setSessionVolume(hash, value);
-      } catch (e) {
-        actionError = String(e);
-      }
-    }, 55);
-    appVolTimers.set(hash, tid);
+    for (const group of deviceGroups) {
+      const item = group.apps.find((app) => app.hash === hash);
+      if (item) item.session_volume = value;
+    }
+    appVolume.scheduleThrottled(hash, value);
   }
 
   async function handleToggleAppMute(hash: number, nextMuted: boolean) {
@@ -580,9 +572,10 @@
                 onFocusDevice={handleFocusDevice}
                 onSetDefault={(id) => void handleSetDefaultOutput(id)}
                 onDeviceVolumeInput={handleDeviceVolumeInput}
-                onDeviceVolumeCommit={(id, v) => void handleDeviceVolumeCommit(id, v)}
+                onDeviceVolumeCommit={deviceVolume.commitNow}
                 onToggleDeviceMute={(id) => void handleToggleDeviceMute(id)}
                 onAppVolumeInput={handleAppVolumeInput}
+                onAppVolumeCommit={appVolume.commitNow}
                 onToggleAppMute={(h, m) => void handleToggleAppMute(h, m)}
                 onOpenAppsWorkspace={openAppsWorkspace}
                 onLayoutChanged={syncPopoverHeight}
@@ -607,6 +600,7 @@
               outputDeviceName={btStatus.render_endpoint_id ? (bluetoothOutputName ?? "") : systemDefaultOutName}
               session={ungroupedBluetooth}
               onVolume={handleAppVolumeInput}
+              onVolumeCommit={appVolume.commitNow}
               onMute={handleToggleAppMute}
               onDisconnectOrStop={onBtQuickAction}
               onOpenBluetoothPage={() => void api.openWorkspace("bluetooth")}

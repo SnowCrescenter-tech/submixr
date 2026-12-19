@@ -49,6 +49,8 @@
   let renameInputEl: HTMLInputElement | undefined = $state();
   let importInputEl: HTMLTextAreaElement | undefined = $state();
   let fileInputEl: HTMLInputElement | undefined = $state();
+  let panelEl: HTMLDivElement | undefined = $state();
+  let closeBtnEl: HTMLButtonElement | undefined = $state();
 
   const isDragOver = $derived(dragDepth > 0);
 
@@ -95,6 +97,21 @@
     onClose();
   }
 
+  function trapTab(e: KeyboardEvent) {
+    if (!panelEl) return;
+    // 表单和方案操作栏会动态替换控件，只在切换焦点时取当前可见项。
+    const controls = Array.from(
+      panelEl.querySelectorAll<HTMLElement>("button, input, textarea, [tabindex]"),
+    ).filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length > 0);
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    const current = document.activeElement;
+    if (!panelEl.contains(current) || current === (e.shiftKey ? first : last)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first)?.focus();
+    }
+  }
+
   async function refreshList() {
     loadingList = true;
     try {
@@ -105,14 +122,19 @@
   }
 
   $effect(() => {
-    if (!open) return;
+    if (!open || !closeBtnEl) return;
     resetSubStates();
+    closeBtnEl.focus({ preventScroll: true });
     onError(null);
     void refreshList().catch((e) => {
       onError(String(e));
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Tab") {
+        trapTab(e);
+        return;
+      }
       if (e.key !== "Escape") return;
       e.preventDefault();
       if (renamingName) {
@@ -436,6 +458,7 @@
 
     <div
       class="scene-drawer-panel"
+      bind:this={panelEl}
       role="dialog"
       aria-modal="true"
       aria-label="全路由场景方案"
@@ -455,6 +478,7 @@
           type="button"
           class="btn btn-ghost btn-icon h-7 w-7 shrink-0"
           aria-label="关闭场景方案面板"
+          bind:this={closeBtnEl}
           title="关闭（Esc）"
           onclick={closeDrawer}
         >

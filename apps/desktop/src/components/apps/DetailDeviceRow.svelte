@@ -81,7 +81,6 @@
   let holdStartTimer: number | undefined;
   let holdRepeatTimer: number | undefined;
   let holdDidRepeat = false;
-  let lastPointerDownAt = 0;
 
   function clampDelay(ms: number): number {
     if (!Number.isFinite(ms)) return 0;
@@ -115,7 +114,6 @@
     if (controlsDisabled || e.button !== 0) return;
     if (delayEditorOpen) closeDelayEditor(true);
     e.preventDefault();
-    lastPointerDownAt = Date.now();
     clearHoldTimers();
     holdDidRepeat = false;
     applyDelayDelta(delta);
@@ -137,10 +135,9 @@
     }
   }
 
-  function onStepClick(delta: number) {
-    // 指针点击已在 pointerdown 步进一次，仅对键盘 Enter/Space 等非指针触发补发
-    if (Date.now() - lastPointerDownAt < 500) return;
-    if (controlsDisabled) return;
+  function onStepClick(event: MouseEvent, delta: number) {
+    // 指针已在按下时步进。键盘和辅助技术产生的点击次数为零，不受长按时长影响。
+    if (controlsDisabled || event.detail !== 0) return;
     if (delayEditorOpen) closeDelayEditor(true);
     applyDelayDelta(delta);
   }
@@ -350,7 +347,7 @@
 
           {#if desiredCount >= 2}
             <div class="delay-control-wrap" bind:this={delayEditorEl}>
-              <span class:opacity-60={controlsDisabled}>延迟微调</span>
+              <span>延迟微调</span>
 
               <div
                 class="delay-stepper"
@@ -367,7 +364,7 @@
                   onpointerup={onStepPointerEnd}
                   onpointerleave={onStepPointerEnd}
                   onpointercancel={onStepPointerEnd}
-                  onclick={() => onStepClick(-DELAY_STEP_MS)}
+                  onclick={(event) => onStepClick(event, -DELAY_STEP_MS)}
                 >
                   -
                 </button>
@@ -413,7 +410,7 @@
                   onpointerup={onStepPointerEnd}
                   onpointerleave={onStepPointerEnd}
                   onpointercancel={onStepPointerEnd}
-                  onclick={() => onStepClick(DELAY_STEP_MS)}
+                  onclick={(event) => onStepClick(event, DELAY_STEP_MS)}
                 >
                   +
                 </button>

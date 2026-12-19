@@ -28,6 +28,8 @@
     type BrandIconVariant,
   } from "../lib/theme";
   import AppAudioPanel from "./AppAudioPanel.svelte";
+  import HideAppDialog from "./apps/HideAppDialog.svelte";
+  import AlertBanner from "./common/AlertBanner.svelte";
   import AppDetailView from "./AppDetailView.svelte";
   import AudioDevicesPanel from "./AudioDevicesPanel.svelte";
   import BluetoothSinkPanel from "./BluetoothSinkPanel.svelte";
@@ -115,6 +117,7 @@
 
   function handleAppPatched(updated: AppRow | null) {
     refreshSeq += 1;
+    loading = false;
     if (!updated) {
       void refreshData(false, false);
       return;
@@ -129,80 +132,100 @@
     }
   }
 
-  async function handleBlacklistApp(exeName: string) {
+  let hideDialog: HideAppDialog;
+  let hiding = false;
+
+  async function handleBlacklistApp(exeName: string): Promise<boolean> {
+    if (hiding) return false;
+    hiding = true;
     const lower = exeName.toLowerCase();
-    const targetApp = apps.find((a) => a.exe_name.toLowerCase() === lower);
-    const label = targetApp?.display_name || exeName.replace(/\.exe$/i, "");
+    const target = apps.find((a) => a.exe_name.toLowerCase() === lower);
+    const label = target?.display_name || exeName.replace(/\.exe$/i, "");
     try {
-      const next = await api.addBlacklistedApp(exeName);
-      appSettings = next;
-      if (selectedExe?.toLowerCase() === lower) {
-        selectedExe = null;
+      let result = await api.addBlacklistedApp(exeName);
+      if (!result) {
+        if (!(await hideDialog.confirmHide(label))) return false;
+        result = await api.addBlacklistedApp(exeName, true);
+        if (!result) throw new Error("应用配置已变化，请重新确认");
       }
+      const { settings, undo_id } = result;
+      appSettings = settings;
+      if (selectedExe?.toLowerCase() === lower) selectedExe = null;
       apps = apps.filter((a) => a.exe_name.toLowerCase() !== lower);
-      await refreshData(false, false);
-      toast.ok(`已隐藏「${label}」，可在设置中恢复`, {
+      void refreshData(false, false);
+      toast.ok(`已隐藏「${label}」`, {
         action: {
           label: "撤销",
-          onClick: () => {
-            void (async () => {
-              try {
-                appSettings = await api.removeBlacklistedApp(exeName);
-                await refreshData(false, false);
-                toast.info(`已恢复显示「${label}」`);
-              } catch (err) {
-                console.error("[workspace] restore blacklisted app failed:", err);
-                toast.error(`恢复「${label}」失败`);
-              }
-            })();
+          onClick: async () => {
+            try {
+              appSettings = await api.removeBlacklistedApp(exeName, undo_id);
+              await refreshData(false);
+              toast.info(`已撤销对「${label}」的隐藏`);
+            } catch (error) {
+              toast.error(`撤销失败：${String(error)}`);
+            }
           },
         },
       });
-    } catch (e) {
-      console.error("[workspace] blacklist app failed:", e);
-      toast.error(`隐藏「${label}」失败`);
+      return true;
+    } catch (error) {
+      toast.error(`隐藏失败：${String(error)}`);
+      return false;
+    } finally {
+      hiding = false;
     }
   }
+
+  let appsLoaded = $state(false);
+  let failedSources = $state<string[]>([]);
+  let query = $state("");
+  let activeProfile = $state<string | null>(null);
+  const listPosition = { scrollTop: 0, exe: "" };
 
   async function refreshData(forceSessionScan = false, includeOutputs = true) {
     const seq = ++refreshSeq;
     loading = true;
+    // 局部刷新不能清掉其他来源尚未恢复的错误。
+    const failures = new Set(includeOutputs ? [] : failedSources);
+    async function read<T>(name: string, fetch: () => Promise<T>): Promise<T | undefined> {
+      try {
+        const value = await fetch();
+        failures.delete(name);
+        return value;
+      } catch (error) {
+        failures.add(name);
+        console.error(`读取${name}失败`, error);
+        return undefined;
+      }
+    }
     try {
-      if (forceSessionScan) {
-        await api.refreshSessions().catch(() => 0);
-      }
-      if (!includeOutputs) {
-        const [appList, mx] = await Promise.all([
-          api.listApps(),
-          api.getMatrixStatus().catch(() => null),
-        ]);
-        if (seq !== refreshSeq) return;
-        apps = appList;
-        matrixStatus = mx;
-        return;
-      }
-      const [appList, outList, cfg, mx, virt, bt] = await Promise.all([
-        api.listApps(),
-        api.listPhysicalOutputs(),
-        api.getAppSettings(),
-        api.getMatrixStatus().catch(() => null),
-        api.getVirtualAudioStatus().catch(() => null),
-        api.getBtSinkStatus().catch(() => null),
+      if (forceSessionScan) await read("会话扫描", api.refreshSessions);
+      const [appList, mx, outList, cfg, virt, bt] = await Promise.all([
+        read("应用列表", api.listApps),
+        read("通道状态", api.getMatrixStatus),
+        includeOutputs ? read("输出设备", api.listPhysicalOutputs) : undefined,
+        includeOutputs ? read("应用设置", api.getAppSettings) : undefined,
+        includeOutputs ? read("虚拟音频", api.getVirtualAudioStatus) : undefined,
+        includeOutputs ? read("蓝牙状态", api.getBtSinkStatus) : undefined,
       ]);
       if (seq !== refreshSeq) return;
-      apps = appList;
-      outputs = outList;
-      appSettings = cfg;
-      settingsLoaded = true;
-      matrixStatus = mx;
-      virtualStatus = virt;
-      if (bt) btStatus = bt;
-    } catch (e) {
-      console.error("工作区数据加载失败", e);
-    } finally {
-      if (seq === refreshSeq) {
-        loading = false;
+      if (appList) {
+        apps = appList;
+        appsLoaded = true;
+        if (selectedExe && !selectedApp) selectedExe = null;
       }
+      if (outList) outputs = outList;
+      if (cfg) {
+        appSettings = cfg;
+        settingsLoaded = true;
+      }
+      if (mx) matrixStatus = mx;
+      if (virt) virtualStatus = virt;
+      if (bt) btStatus = bt;
+      if (!appSettings.experimental_bt_sink) failures.delete("蓝牙状态");
+      failedSources = [...failures];
+    } finally {
+      if (seq === refreshSeq) loading = false;
     }
   }
 
@@ -478,9 +501,27 @@
   </header>
 
   <!-- 主工作区内容 -->
+  <HideAppDialog bind:this={hideDialog} />
+  {#if failedSources.length}
+    <AlertBanner
+      kind="warn"
+      role="alert"
+      testId="workspace-load-error"
+      extraClass="mx-4 mt-3 shrink-0"
+      text={`${failedSources.join("、")}读取失败，请重试`}
+    >
+      {#snippet actions()}
+        <button type="button" class="btn btn-secondary btn-sm" disabled={loading} onclick={() => void refreshData(true)}>重试</button>
+      {/snippet}
+    </AlertBanner>
+  {/if}
   <main class="min-h-0 flex-1 overflow-hidden p-4">
     {#if activeTab === "apps"}
-      {#if selectedApp}
+      {#if !appsLoaded || (apps.length === 0 && failedSources.includes("应用列表"))}
+        <div class="grid h-full place-items-center text-[length:var(--text-sm)]" role="status" data-testid="apps-load-state">
+          {loading || !failedSources.length ? "正在读取音频应用…" : "暂时无法显示音频应用"}
+        </div>
+      {:else if selectedApp}
         <AppDetailView
           app={selectedApp}
           {outputs}
@@ -502,6 +543,9 @@
       {:else}
         <AppAudioPanel
           {apps}
+          bind:query
+          bind:activeProfile
+          {listPosition}
           viewMode={appSettings.apps_view_mode}
           {loading}
           onChangeViewMode={handleChangeViewMode}
@@ -533,6 +577,7 @@
       />
     {:else if activeTab === "settings"}
       <SettingsPanel
+        onBlacklistApp={handleBlacklistApp}
         initialSection={settingsSection}
         settings={appSettings}
         {matrixStatus}

@@ -144,12 +144,11 @@ fn session_thread(
                 next_meter = Instant::now() + TICK;
             }
             SessionCmd::SetMeterFocus {
+                window,
                 output_id,
                 input_id,
             } => {
-                if mgr.focus_output_id != output_id || mgr.focus_input_id != input_id {
-                    mgr.focus_output_id = output_id;
-                    mgr.focus_input_id = input_id;
+                if mgr.change_meter_focus(window, output_id, input_id) {
                     mgr.refresh_endpoint_meters();
                     lock_unpoison(&snap).meter_error = mgr.meter_error.clone();
                     publish_meters(&snap, &mut mgr, &mut scratch);

@@ -2,10 +2,11 @@
   /**
    * 多媒体控制主面板（工作区核心页）：搜索过滤、设备配方管理、列表/网格切换与会话控音。
    */
+  import { onMount } from "svelte";
   import { api } from "../lib/api";
   import type { AppRow } from "../lib/api";
   import { toast } from "../lib/toast";
-  import { createKeyedUpdater } from "../lib/utils/debounce";
+  import { createVolumeUpdater } from "../lib/utils/volume";
   import AppAudioItem from "./apps/AppAudioItem.svelte";
   import ProfilePopoverMenu from "./apps/ProfilePopoverMenu.svelte";
   import AlertBanner from "./common/AlertBanner.svelte";
@@ -14,6 +15,9 @@
   import UiIcon from "./icons/UiIcon.svelte";
 
   interface Props {
+    query: string;
+    activeProfile: string | null;
+    listPosition: { scrollTop: number; exe: string };
     apps: AppRow[];
     viewMode: "list" | "grid";
     loading: boolean;
@@ -25,6 +29,9 @@
   }
 
   let {
+    query = $bindable(),
+    activeProfile = $bindable(),
+    listPosition,
     apps,
     viewMode,
     loading,
@@ -35,8 +42,28 @@
     onBlacklistApp,
   }: Props = $props();
 
-  let query = $state("");
-  let activeProfile = $state<string | null>(null);
+  let panel: HTMLDivElement;
+  let search: HTMLInputElement;
+  function listViewport() {
+    return panel.querySelector<HTMLElement>('[data-testid="apps-list-view"], [data-testid="apps-grid-view"]');
+  }
+
+  function openApp(exe: string, bluetooth?: boolean) {
+    listPosition.scrollTop = listViewport()?.scrollTop ?? 0;
+    listPosition.exe = exe;
+    onSelectApp(exe, bluetooth);
+  }
+
+  onMount(() => {
+    if (!listPosition.exe) return;
+    const viewport = listViewport();
+    if (viewport) viewport.scrollTop = listPosition.scrollTop;
+    const prefix = viewMode === "grid" ? "app-tile-" : "app-row-";
+    const card = viewport?.querySelector<HTMLElement>(`[data-testid="${CSS.escape(prefix + listPosition.exe)}"]`);
+    (card ?? search).focus({ preventScroll: true });
+    card?.scrollIntoView({ block: "nearest" });
+    listPosition.exe = "";
+  });
   let profileError = $state<string | null>(null);
 
   const trimmedQuery = $derived(query.trim());
@@ -52,15 +79,15 @@
     );
   });
 
-  const sessionVolUpdater = createKeyedUpdater<number, number>(60, (hash, vol) => {
-    void api.setSessionVolume(hash, vol);
-  });
+  const sessionVolUpdater = createVolumeUpdater<number>(
+    (hash, volume) => api.setSessionVolume(hash, volume),
+    (error) => {
+      toast.error(`应用音量调整失败：${String(error)}`);
+      onAppMutated();
+    },
+  );
 
-  $effect(() => {
-    return () => {
-      sessionVolUpdater.cancelAll();
-    };
-  });
+  $effect(() => () => sessionVolUpdater.dispose());
 
   function onSessionVolChange(app: AppRow, v: number) {
     if (!app.has_session || app.hash === 0) return;
@@ -83,7 +110,7 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 flex-col gap-3" data-testid="app-audio-panel">
+<div bind:this={panel} class="flex h-full min-h-0 flex-col gap-3" data-testid="app-audio-panel">
   <!-- 顶部弹性工具栏：搜索框宽屏封顶 340px，借助弹性留白将操作组推至右侧 -->
   <div class="apps-toolbar flex min-h-[var(--ctrl-h-md)] shrink-0 items-center gap-2">
     <div class="apps-search-wrap min-w-[136px] flex-1">
@@ -92,6 +119,7 @@
           <UiIcon name="search" size={13} />
         </span>
         <input
+          bind:this={search}
           bind:value={query}
           type="text"
           placeholder="搜索应用或设备..."
@@ -218,7 +246,7 @@
         <AppAudioItem
           {app}
           viewMode="list"
-          {onSelectApp}
+          onSelectApp={openApp}
           {onSessionVolChange}
           {onSessionVolCommit}
           {onToggleMute}
@@ -235,7 +263,7 @@
         <AppAudioItem
           {app}
           viewMode="grid"
-          {onSelectApp}
+          onSelectApp={openApp}
           {onSessionVolChange}
           {onSessionVolCommit}
           {onToggleMute}

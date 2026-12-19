@@ -15,17 +15,4 @@ export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<
   return tauriInvoke<T>(cmd, args);
 }
 
-// ---- 滑块滚轮微调步长（±2% 默认 / Shift ±1% 精细 / Ctrl ±5% 粗调）----
-
-export const STEP_NORMAL = 0.02;
-export const STEP_FINE = 0.01;
-export const STEP_COARSE = 0.05;
-
-/** 根据滚轮事件和修饰键计算增量步长 */
-export function wheelStep(e: WheelEvent): number {
-  const dir = e.deltaY < 0 ? 1 : -1;
-  let mag = STEP_NORMAL;
-  if (e.shiftKey) mag = STEP_FINE;
-  if (e.ctrlKey) mag = STEP_COARSE;
-  return dir * mag;
-}
+export { STEP_NORMAL, STEP_FINE, STEP_COARSE, wheelStep } from "../utils/volume";

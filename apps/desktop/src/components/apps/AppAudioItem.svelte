@@ -32,6 +32,7 @@
   }: Props = $props();
 
   let cardEl: HTMLDivElement | undefined = $state();
+  let moreBtnEl: HTMLButtonElement | undefined = $state();
   let menuEl: HTMLDivElement | undefined = $state();
   let menuOpen = $state(false);
   let menuX = $state(0);
@@ -121,7 +122,9 @@
       menuOpen = false;
       return;
     }
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const trigger = e.currentTarget as HTMLElement;
+    trigger.focus({ preventScroll: true });
+    const rect = trigger.getBoundingClientRect();
     openMenuAt(rect.right - 192, rect.bottom + 4);
   }
 
@@ -134,9 +137,10 @@
   $effect(() => {
     if (!menuOpen) return;
 
-    const onPointerDown = (e: PointerEvent) => {
+    const onOutside = (e: PointerEvent | FocusEvent) => {
       const target = e.target as Node | null;
-      if (target && menuEl?.contains(target)) return;
+      // 触发器自身由 click 切换，捕获阶段先关闭会使第二次点击重新打开。
+      if (target && (menuEl?.contains(target) || moreBtnEl?.contains(target))) return;
       menuOpen = false;
     };
     const onContextMenu = (e: MouseEvent) => {
@@ -154,13 +158,15 @@
       menuOpen = false;
     };
 
-    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointerdown", onOutside, true);
+    window.addEventListener("focusin", onOutside, true);
     window.addEventListener("contextmenu", onContextMenu, true);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("scroll", onScrollOrResize, true);
     window.addEventListener("resize", onScrollOrResize);
     return () => {
-      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerdown", onOutside, true);
+      window.removeEventListener("focusin", onOutside, true);
       window.removeEventListener("contextmenu", onContextMenu, true);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("scroll", onScrollOrResize, true);
@@ -260,6 +266,7 @@
       <button
         type="button"
         class="app-more-trigger btn btn-ghost btn-icon h-7 w-7 shrink-0"
+        bind:this={moreBtnEl}
         class:is-open={menuOpen}
         data-stop-detail
         data-testid="app-more-btn-{app.exe_name}"
@@ -333,6 +340,7 @@
           <button
             type="button"
             class="app-more-trigger btn btn-ghost btn-icon h-6 w-6"
+            bind:this={moreBtnEl}
             class:is-open={menuOpen}
             data-stop-detail
             data-testid="app-more-btn-{app.exe_name}"
