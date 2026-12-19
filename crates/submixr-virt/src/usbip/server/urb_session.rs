@@ -55,7 +55,6 @@ impl PartialOrd for ScheduledIso {
 /// 等时调度器共享队列状态。
 struct IsoQueueState {
     heap: BinaryHeap<Reverse<ScheduledIso>>,
-    active_seqs: HashSet<u32>,
     cancelled: HashSet<u32>,
     next_order: u64,
     closed: bool,
@@ -65,11 +64,41 @@ impl IsoQueueState {
     fn new() -> Self {
         Self {
             heap: BinaryHeap::new(),
-            active_seqs: HashSet::new(),
             cancelled: HashSet::new(),
             next_order: 0,
             closed: false,
         }
+    }
+
+    fn cancel(&mut self, sequence: u32, timeline: &mut IsoTimeline) -> bool {
+        // 仅在取消时扫描有界堆，避免正常收发每次都要维护额外的序号表。
+        let Some(Reverse(job)) = self
+            .heap
+            .iter()
+            .find(|item| item.0.submit.header.sequence == sequence)
+        else {
+            return false;
+        };
+        let header = job.submit.header;
+        if self.cancelled.insert(sequence)
+            && endpoint_number(header.ep) == ENDPOINT_CAPTURE
+            && header.effective_direction() == DIRECTION_IN
+        {
+            // 录音在到期时才取数，可以回收队尾。播放已写入设备，不能提前其时钟。
+            // 已排队的有效请求保留原截止时间，包括被取消请求之后的预约。
+            let last = self
+                .heap
+                .iter()
+                .filter_map(|Reverse(item)| {
+                    let h = item.submit.header;
+                    (endpoint_number(h.ep) == ENDPOINT_CAPTURE
+                        && !self.cancelled.contains(&h.sequence))
+                    .then_some(item.deadline)
+                })
+                .max();
+            timeline.trim_endpoint(ENDPOINT_CAPTURE, last);
+        }
+        true
     }
 }
 
@@ -119,10 +148,8 @@ impl IsoScheduler {
             self.gate.release();
             return;
         }
-        let seq = submit.header.sequence;
         let order = st.next_order;
         st.next_order = st.next_order.wrapping_add(1);
-        st.active_seqs.insert(seq);
         // 调度线程只等待最早的截止时刻，后续同端点排队无需打断它。
         let wake = st.heap.peek().is_none_or(|head| deadline < head.0.deadline);
         st.heap.push(Reverse(ScheduledIso {
@@ -136,11 +163,10 @@ impl IsoScheduler {
         }
     }
 
-    pub(super) fn cancel(&self, sequence: u32) -> bool {
+    pub(super) fn cancel(&self, sequence: u32, timeline: &mut IsoTimeline) -> bool {
         let (ref mtx, ref cv) = *self.shared;
         let mut st = lock(mtx);
-        if st.active_seqs.contains(&sequence) {
-            st.cancelled.insert(sequence);
+        if st.cancel(sequence, timeline) {
             cv.notify_one();
             true
         } else {
@@ -163,7 +189,7 @@ impl IsoScheduler {
     #[cfg(test)]
     pub(super) fn active_len(&self) -> (usize, usize) {
         let st = lock(&self.shared.0);
-        (st.active_seqs.len(), st.cancelled.len())
+        (st.heap.len(), st.cancelled.len())
     }
 }
 
@@ -183,7 +209,6 @@ fn run_iso_scheduler(
         let mut st = lock(mtx);
         if st.closed || shutdown.load(Ordering::SeqCst) {
             while let Some(Reverse(mut job)) = st.heap.pop() {
-                st.active_seqs.remove(&job.submit.header.sequence);
                 st.cancelled.remove(&job.submit.header.sequence);
                 drop(st);
                 let (status, actual_length, data) = cancelled(&mut job.submit);
@@ -200,7 +225,6 @@ fn run_iso_scheduler(
                 gate.release();
                 st = lock(mtx);
             }
-            st.active_seqs.clear();
             st.cancelled.clear();
             break;
         }
@@ -242,8 +266,6 @@ fn run_iso_scheduler(
             let Some(Reverse(mut job)) = st.heap.pop() else {
                 continue;
             };
-            st.active_seqs.remove(&job.submit.header.sequence);
-            st.cancelled.remove(&job.submit.header.sequence);
             drop(st);
 
             let (status, actual_length, data) = if is_cancelled || shutdown.load(Ordering::SeqCst) {
@@ -381,7 +403,7 @@ impl UrbSession {
     }
 
     fn cancel(&mut self, sequence: u32) -> bool {
-        self.scheduler.cancel(sequence)
+        self.scheduler.cancel(sequence, &mut self.timeline)
     }
 
     fn drain(self) {
@@ -549,4 +571,45 @@ fn handle_capture(device: &SharedDevice, submit: &mut SubmitRequest) -> (i32, u3
 /// 剥离方向位提取 7-bit 端点号，兼容带方向位（如 `0x82`）与裸端点号（如 `2`）。
 pub(super) fn endpoint_number(ep: u32) -> u32 {
     ep & 0x7F
+}
+
+#[test]
+fn cancel_only_trims_unused_capture_tail() {
+    let mut queue = IsoQueueState::new();
+    let mut timeline = IsoTimeline::new();
+    let now = Instant::now();
+    let mut enqueue = |sequence, ep, direction| {
+        let deadline = timeline.reserve(endpoint_number(ep), 10, now);
+        queue.heap.push(Reverse(ScheduledIso {
+            deadline,
+            order: u64::from(sequence),
+            submit: SubmitRequest {
+                header: protocol::BasicHeader {
+                    command: CMD_SUBMIT,
+                    sequence,
+                    devid: 1,
+                    direction,
+                    ep,
+                },
+                body: protocol::SubmitBody::default(),
+                out: Vec::new(),
+                packets: Vec::new(),
+            },
+            precomputed: None,
+        }));
+        deadline
+    };
+    let first = enqueue(1, 0x82, DIRECTION_IN);
+    let playback = enqueue(2, ENDPOINT_PLAYBACK, DIRECTION_OUT);
+    enqueue(3, ENDPOINT_CAPTURE, DIRECTION_IN);
+    let last = enqueue(4, 0x82, DIRECTION_IN);
+
+    assert!(queue.cancel(3, &mut timeline));
+    assert_eq!(timeline.next_deadline(ENDPOINT_CAPTURE), Some(last));
+    assert!(queue.cancel(4, &mut timeline));
+    assert_eq!(timeline.next_deadline(ENDPOINT_CAPTURE), Some(first));
+    assert!(queue.cancel(1, &mut timeline));
+    assert_eq!(timeline.next_deadline(ENDPOINT_CAPTURE), None);
+    assert!(queue.cancel(2, &mut timeline));
+    assert_eq!(timeline.next_deadline(ENDPOINT_PLAYBACK), Some(playback));
 }

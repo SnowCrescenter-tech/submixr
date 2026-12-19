@@ -804,6 +804,21 @@ fn integration_unlink() {
     assert!(cancelled_reply.packets.iter().all(|packet| packet.status == STATUS_CONN_RESET));
     assert!(cancelled_reply.packets.iter().all(|packet| packet.actual_length == 0));
 
+    // 复用同一连接恢复录音，不应继续等被取消的 200 ms 预约到期。
+    let resumed_at = Instant::now();
+    stream
+        .write_all(&iso_submit(83, 2, DIRECTION_IN, 10, 192, 0))
+        .expect("重新提交录音请求");
+    let resumed = read_reply(&mut stream, DIRECTION_IN);
+    let elapsed = resumed_at.elapsed();
+    assert_eq!(resumed.header.sequence, 83);
+    assert_eq!(resumed.status, STATUS_OK);
+    assert_eq!(resumed.actual_length, 1920);
+    assert!(
+        elapsed < Duration::from_millis(150),
+        "恢复录音耗时 {elapsed:?}"
+    );
+
     let alive = control_roundtrip(
         &mut stream,
         82,
