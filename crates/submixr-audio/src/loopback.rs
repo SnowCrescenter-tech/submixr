@@ -481,6 +481,8 @@ where
                     return Err(AudioError::EndpointDisconnected);
                 }
 
+                // 复用自有缓冲。静默尾音结束或空包时必须清空，避免重复投递上一包。
+                out_48k.clear();
                 if num_frames > 0 {
                     let is_silent = (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0;
                     if is_silent || data_ptr.is_null() {
@@ -494,9 +496,7 @@ where
                         };
                         if silent_frames_emitted < SILENT_TAIL_FLUSH_FRAMES {
                             silent_frames_emitted = silent_frames_emitted.saturating_add(out_frames);
-                            out_48k.clear();
                             out_48k.resize(out_frames * CHANNELS as usize, 0.0);
-                            on_pcm_f32(&out_48k);
                         }
                     } else {
                         silent_frames_emitted = 0;
@@ -509,15 +509,16 @@ where
                             &mut stereo_scratch,
                             &mut out_48k,
                         );
-                        if !out_48k.is_empty() {
-                            on_pcm_f32(&out_48k);
-                        }
                     }
                 }
 
                 if capture.ReleaseBuffer(num_frames).is_err() {
                     let _ = client.Stop();
                     return Err(AudioError::EndpointDisconnected);
+                }
+                // 下游可能等待分支锁并为多个设备重采样，不能在此期间占用采集包。
+                if !out_48k.is_empty() {
+                    on_pcm_f32(&out_48k);
                 }
 
                 pkt_frames = match capture.GetNextPacketSize() {
