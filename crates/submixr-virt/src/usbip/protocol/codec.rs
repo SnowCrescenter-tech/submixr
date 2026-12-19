@@ -118,6 +118,29 @@ pub fn encode_ret_submit(
     packets: &[UsbipIsoPacketDescriptor],
     error_count: u32,
 ) -> Vec<u8> {
+    let mut frame = Vec::new();
+    encode_ret_submit_into(
+        &mut frame,
+        request,
+        status,
+        actual_length,
+        data,
+        packets,
+        error_count,
+    );
+    frame
+}
+
+/// 复用调用方独占的回复缓冲，长帧切到短帧时不能带上上一帧的数据。
+pub(crate) fn encode_ret_submit_into(
+    frame: &mut Vec<u8>,
+    request: &SubmitRequest,
+    status: i32,
+    actual_length: u32,
+    data: &[u8],
+    packets: &[UsbipIsoPacketDescriptor],
+    error_count: u32,
+) {
     let (actual_length, data) = if status == STATUS_OK {
         (actual_length, data)
     } else {
@@ -136,22 +159,20 @@ pub fn encode_ret_submit(
         NO_ISO_PACKETS
     };
 
-    let mut frame = Vec::with_capacity(
-        RET_HEADER_SIZE + data.len() + reply_packets.len() * ISO_PACKET_SIZE,
-    );
+    frame.clear();
+    frame.reserve_exact(RET_HEADER_SIZE + data.len() + reply_packets.len() * ISO_PACKET_SIZE);
     frame.extend_from_slice(&BasicHeader::reply(RET_SUBMIT, request.header.sequence).encode());
-    put_i32(&mut frame, status);
-    put_u32(&mut frame, actual_length);
-    put_u32(&mut frame, start_frame);
-    put_u32(&mut frame, number_of_packets);
-    put_u32(&mut frame, error_count);
+    put_i32(frame, status);
+    put_u32(frame, actual_length);
+    put_u32(frame, start_frame);
+    put_u32(frame, number_of_packets);
+    put_u32(frame, error_count);
     frame.extend_from_slice(&0u64.to_be_bytes());
     frame.extend_from_slice(data);
     for packet in reply_packets {
         frame.extend_from_slice(&packet.encode());
     }
     debug_assert!(frame.len() >= RET_HEADER_SIZE);
-    frame
 }
 
 /// 写一个完整的 RET_SUBMIT 帧。

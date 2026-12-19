@@ -193,6 +193,34 @@ impl IsoScheduler {
     }
 }
 
+fn send_iso_reply(
+    writer: &Arc<Mutex<BufWriter<TcpStream>>>,
+    frame: &mut Vec<u8>,
+    submit: &SubmitRequest,
+    (status, actual_length, data): (i32, u32, Vec<u8>),
+) -> Result<(), UsbIpError> {
+    let error_count = if status == STATUS_OK {
+        0
+    } else {
+        submit.packets.len() as u32
+    };
+    protocol::encode_ret_submit_into(
+        frame,
+        submit,
+        status,
+        actual_length,
+        &data,
+        &submit.packets,
+        error_count,
+    );
+    let result = send_frame(writer, frame);
+    // 覆盖 250 ms 标准音频及其描述符，偶发超大回复不应让长连接长期持有大块内存。
+    if frame.capacity() > 64 * 1024 {
+        *frame = Vec::new();
+    }
+    result
+}
+
 fn run_iso_scheduler(
     shared: Arc<(Mutex<IsoQueueState>, Condvar)>,
     writer: Arc<Mutex<BufWriter<TcpStream>>>,
@@ -204,6 +232,7 @@ fn run_iso_scheduler(
     let (ref mtx, ref cv) = *shared;
     let mut timer_guard: Option<WinTimerGuard> = None;
     let mut empty_since: Option<Instant> = None;
+    let mut frame = Vec::new();
 
     loop {
         let mut st = lock(mtx);
@@ -211,17 +240,8 @@ fn run_iso_scheduler(
             while let Some(Reverse(mut job)) = st.heap.pop() {
                 st.cancelled.remove(&job.submit.header.sequence);
                 drop(st);
-                let (status, actual_length, data) = cancelled(&mut job.submit);
-                let error_count = job.submit.packets.len() as u32;
-                let frame = protocol::encode_ret_submit(
-                    &job.submit,
-                    status,
-                    actual_length,
-                    &data,
-                    &job.submit.packets,
-                    error_count,
-                );
-                let _ = send_frame(&writer, &frame);
+                let reply = cancelled(&mut job.submit);
+                let _ = send_iso_reply(&writer, &mut frame, &job.submit, reply);
                 gate.release();
                 st = lock(mtx);
             }
@@ -268,7 +288,7 @@ fn run_iso_scheduler(
             };
             drop(st);
 
-            let (status, actual_length, data) = if is_cancelled || shutdown.load(Ordering::SeqCst) {
+            let reply = if is_cancelled || shutdown.load(Ordering::SeqCst) {
                 cancelled(&mut job.submit)
             } else if let Some(pre) = job.precomputed.take() {
                 pre
@@ -277,20 +297,7 @@ fn run_iso_scheduler(
                 process_data_urb(&device, &mut job.submit)
             };
 
-            let error_count = if status == STATUS_OK {
-                0
-            } else {
-                job.submit.packets.len() as u32
-            };
-            let frame = protocol::encode_ret_submit(
-                &job.submit,
-                status,
-                actual_length,
-                &data,
-                &job.submit.packets,
-                error_count,
-            );
-            if let Err(error) = send_frame(&writer, &frame) {
+            if let Err(error) = send_iso_reply(&writer, &mut frame, &job.submit, reply) {
                 if verbose {
                     eprintln!(
                         "submixr-virt: 等时回复失败 seq={}: {error}",
