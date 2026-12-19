@@ -273,3 +273,43 @@ fn bridge_output_mixes_both_inputs_without_double_reading() {
             .all(|s| s == expected));
     }
 }
+
+#[test]
+fn idle_device_lock_does_not_block_an_independent_group() {
+    let mut matrix = Matrix::start(&[&[0], &[1]], 80);
+    // 第二组已经送达首包时，排在它之前的第一组一定已登记写入通知。
+    matrix.write(1, &[0, 32].repeat(TEN_MS));
+    wait_until(|| matrix.outputs[1].consumer.slots() == TEN_MS);
+    let idle = matrix.registry.device(0).unwrap();
+    {
+        let _guard = idle.lock().unwrap();
+        matrix.write(1, &[0, 32].repeat(TEN_MS));
+        wait_until(|| matrix.outputs[1].consumer.slots() == 2 * TEN_MS);
+    }
+    matrix.write(0, &[0, 64].repeat(TEN_MS));
+    wait_until(|| matrix.outputs[0].consumer.slots() == TEN_MS);
+    assert_eq!(matrix.outputs[0].consumer.pop().unwrap(), 0.5);
+}
+
+#[test]
+fn remapping_an_idle_group_registers_the_new_cable_waker() {
+    let matrix = Matrix::start(&[&[0], &[1]], 80);
+    matrix.write(1, &[0, 32].repeat(TEN_MS));
+    wait_until(|| matrix.outputs[1].consumer.slots() == TEN_MS);
+    let feed = |cable_idx| MatrixFeed {
+        cable_idx,
+        gain: 1.0,
+        delay_ms: 0,
+    };
+    matrix
+        .tx
+        .send(PullerCmd::SyncPlan {
+            registry: None,
+            plan: MatrixPlan::from([("0".into(), vec![feed(1)]), ("1".into(), vec![feed(0)])]),
+        })
+        .unwrap();
+    matrix.write(0, &[0, 32].repeat(TEN_MS));
+    wait_until(|| matrix.outputs[1].consumer.slots() == 2 * TEN_MS);
+    matrix.write(1, &[0, 64].repeat(TEN_MS));
+    wait_until(|| matrix.outputs[0].consumer.slots() == TEN_MS);
+}

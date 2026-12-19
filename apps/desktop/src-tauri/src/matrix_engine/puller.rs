@@ -17,7 +17,7 @@ use crate::runtime_util::lock_unpoison;
 
 use super::dsp::{mix_cable_feeds_f32, BranchResampler, FeedDelayLine};
 use super::dto::{
-    MatrixPlan, OutStats, PullerCmd, GATHER_WINDOW, MAX_PULL_BYTES, PCM_FRAME_BYTES, STEREO_CH,
+    MatrixPlan, OutStats, PullerCmd, MAX_PULL_BYTES, PCM_FRAME_BYTES, SPACE_GRACE, STEREO_CH,
 };
 
 fn lock_device_read(dev: &SharedDevice, buf: &mut [u8]) -> usize {
@@ -77,18 +77,44 @@ fn push_branch_samples(branch: &mut PullerBranch, samples: &[f32]) {
         .store(fill as u32, Ordering::Relaxed);
 }
 
+/// 调参、重复下发计划时不重建组，保留已登记的唤醒和等待截止时间。
+fn same_routes(a: &MatrixPlan, b: &MatrixPlan) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|((id, old), (next, new))| {
+            id == next
+                && old
+                    .iter()
+                    .map(|f| f.cable_idx)
+                    .eq(new.iter().map(|f| f.cable_idx))
+        })
+}
+
+enum Change {
+    Rebuild,
+    Keep,
+    Stop,
+}
+
 fn apply_puller_cmd(
     cmd: PullerCmd,
     registry: &mut Option<Arc<DeviceRegistry>>,
     plan: &mut MatrixPlan,
-    waker: &Waker,
+    wake_tx: &mpsc::Sender<PullerCmd>,
     branches: &mut HashMap<String, PullerBranch>,
-) -> bool {
+    groups: &mut [MixGroup],
+) -> Change {
     match cmd {
         PullerCmd::SyncPlan {
             registry: next_reg,
             plan: next_plan,
         } => {
+            let same_registry = next_reg
+                .as_ref()
+                .is_none_or(|next| registry.as_ref().is_some_and(|old| Arc::ptr_eq(old, next)));
+            if same_registry && same_routes(plan, &next_plan) {
+                *plan = next_plan;
+                return Change::Keep;
+            }
             if next_reg.is_some() {
                 *registry = next_reg;
             }
@@ -103,14 +129,18 @@ fn apply_puller_cmd(
                     branch.delays.clear();
                 }
             }
-            true
+            Change::Rebuild
         }
         PullerCmd::AddBranch {
             endpoint_id,
             producer,
             stats,
         } => {
-            let _ = stats.puller.set(waker.clone());
+            let waker = Waker::from(Arc::new(PlaybackWake(
+                wake_tx.clone(),
+                Arc::from(endpoint_id.as_str()),
+            )));
+            let _ = stats.puller.set(waker);
             branches.insert(
                 endpoint_id,
                 PullerBranch {
@@ -120,23 +150,44 @@ fn apply_puller_cmd(
                     delays: HashMap::new(),
                 },
             );
-            true
+            Change::Rebuild
         }
         PullerCmd::RemoveBranch { endpoint_id } => {
             branches.remove(&endpoint_id);
-            true
+            Change::Rebuild
         }
-        PullerCmd::PlaybackReady => true,
-        PullerCmd::Shutdown => false,
+        PullerCmd::PlaybackReady(id) => {
+            // 按端点定位当前组，换路前排队的旧通知最多触发一次额外检查。
+            if let Some(group) = groups
+                .iter_mut()
+                .find(|g| g.outputs.iter().any(|out| out == id.as_ref()))
+            {
+                group.schedule = Schedule::Ready;
+            }
+            Change::Keep
+        }
+        PullerCmd::Shutdown => Change::Stop,
     }
 }
 
-struct PlaybackWake(mpsc::Sender<PullerCmd>);
+struct PlaybackWake(mpsc::Sender<PullerCmd>, Arc<str>);
 
 impl Wake for PlaybackWake {
     fn wake(self: Arc<Self>) {
-        let _ = self.0.send(PullerCmd::PlaybackReady);
+        self.wake_by_ref();
     }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        let _ = self.0.send(PullerCmd::PlaybackReady(self.1.clone()));
+    }
+}
+
+#[derive(Default)]
+enum Schedule {
+    #[default]
+    Ready,
+    At(Instant),
+    Idle,
 }
 
 /// 共享任意一条线缆的输出必须在同一组读取，避免一份 PCM 被多个输出重复取走。
@@ -145,6 +196,7 @@ struct MixGroup {
     cables: Vec<(usize, SharedDevice)>,
     outputs: Vec<String>,
     clock: MixClock,
+    schedule: Schedule,
     space_deadline: Option<Instant>,
 }
 
@@ -203,16 +255,17 @@ impl MixClock {
         let frames = bytes / PCM_FRAME_BYTES;
         let span =
             Duration::from_nanos(frames as u64 * 1_000_000_000 / submixr_audio::SAMPLE_RATE as u64);
-        // 首次只等一包，最长取低延迟档起播水位的一半，避免长期沉默拖慢起播。
-        let initial = span.clamp(GATHER_WINDOW, Duration::from_millis(20));
-        let due = self.due.get_or_insert(now + initial);
+        // 1 ms 小包也要能等到错峰的 10 ms 大包。齐包会直接唤醒，只有缺包才等到上限。
+        const MAX_WAIT: Duration = Duration::from_millis(10);
+        let due = self.due.get_or_insert(now + MAX_WAIT);
         if now.saturating_duration_since(*due) > Duration::from_millis(20) {
-            *due = now + initial;
+            *due = now + MAX_WAIT;
         }
         if now < *due {
             return Some(*due);
         }
-        *due += span;
+        // 暂停恢复后，线缆中可能已积压数包。不能把整段积压时长变成下一次等待。
+        *due = (*due + span).min(now + MAX_WAIT);
         None
     }
 }
@@ -286,7 +339,7 @@ impl MixGroup {
             .iter()
             .any(|(idx, _)| buffered[*idx] > 0 && common[*idx] == 0 && available[*idx] > 0);
         if lagging {
-            let until = self.space_deadline.get_or_insert(now + GATHER_WINDOW);
+            let until = self.space_deadline.get_or_insert(now + SPACE_GRACE);
             if now < *until {
                 return Pull::Wait(*until);
             }
@@ -326,7 +379,7 @@ pub(super) fn run_puller_loop(
     stop: Arc<AtomicBool>,
 ) {
     let _mmcss = MmcssGuard::enter_pro_audio();
-    let waker = Waker::from(Arc::new(PlaybackWake(wake_tx)));
+
     let mut registry: Option<Arc<DeviceRegistry>> = None;
     let mut plan = MatrixPlan::new();
     let mut branches: HashMap<String, PullerBranch> = HashMap::new();
@@ -335,14 +388,22 @@ pub(super) fn run_puller_loop(
     let mut accum_buf: Vec<f32> = Vec::with_capacity(MAX_PULL_BYTES / 2);
     let mut resampled_buf: Vec<f32> = Vec::with_capacity(MAX_PULL_BYTES / 2 + 64);
     let mut cable_pcm: HashMap<usize, Vec<f32>> = HashMap::new();
-    let mut timer_guard: Option<TimerResolutionGuard> = None;
+    let mut timer_guard: Option<(TimerResolutionGuard, Instant)> = None;
     let mut first = None;
     while !stop.load(Ordering::Acquire) {
         let mut rebuild = false;
         for cmd in first.take().into_iter().chain(rx.try_iter()) {
-            rebuild |= !matches!(cmd, PullerCmd::PlaybackReady);
-            if !apply_puller_cmd(cmd, &mut registry, &mut plan, &waker, &mut branches) {
-                return;
+            match apply_puller_cmd(
+                cmd,
+                &mut registry,
+                &mut plan,
+                &wake_tx,
+                &mut branches,
+                &mut groups,
+            ) {
+                Change::Stop => return,
+                Change::Rebuild => rebuild = true,
+                Change::Keep => {}
             }
         }
         if rebuild {
@@ -355,14 +416,34 @@ pub(super) fn run_puller_loop(
         let mut deadline: Option<Instant> = None;
         let mut progressed = false;
         for group in &mut groups {
-            let (chunk, selected) = match group.poll(&branches, &plan, &waker) {
-                Pull::Idle => continue,
+            // 空闲组已在设备锁内登记通知，无需随其他组的每一包重复获取设备锁。
+            match group.schedule {
+                Schedule::Idle => continue,
+                Schedule::At(at) if Instant::now() < at => {
+                    deadline = Some(deadline.map_or(at, |old| old.min(at)));
+                    continue;
+                }
+                _ => {}
+            }
+            // 组内线缆共用一个成员端点的唤醒器。重建后所有组会立即重新登记。
+            let waker = branches[&group.outputs[0]]
+                .stats
+                .puller
+                .get()
+                .expect("分支挂载前已登记唤醒器");
+            let (chunk, selected) = match group.poll(&branches, &plan, waker) {
+                Pull::Idle => {
+                    group.schedule = Schedule::Idle;
+                    continue;
+                }
                 Pull::Wait(at) => {
+                    group.schedule = Schedule::At(at);
                     deadline = Some(deadline.map_or(at, |old| old.min(at)));
                     continue;
                 }
                 Pull::Read { chunk, selected } => (chunk, selected),
             };
+            group.schedule = Schedule::Ready;
             progressed = true;
             for (idx, dev) in &group.cables {
                 if !selected[*idx] {
@@ -399,20 +480,24 @@ pub(super) fn run_puller_loop(
             }
         }
 
-        // 读完后再检查全部组并登记下一次写入，无需活跃期定时轮询。
+        // 读完后只复查本组并登记下一次写入，无需活跃期定时轮询。
         if progressed {
             continue;
         }
-        if deadline.is_some() {
-            timer_guard.get_or_insert_with(TimerResolutionGuard::acquire);
+        // 普通数据通知不续期。错峰结束后即使单路仍在播放，也应释放高精度计时器。
+        let now = Instant::now();
+        if let Some(at) = deadline {
+            let release = at + Duration::from_millis(20);
+            timer_guard
+                .get_or_insert_with(|| (TimerResolutionGuard::acquire(), release))
+                .1 = release;
+        } else if timer_guard.as_ref().is_some_and(|(_, at)| *at <= now) {
+            timer_guard = None;
         }
-        if let Some(wait) = deadline
-            .map(|t| t.saturating_duration_since(Instant::now()))
-            .or_else(|| timer_guard.as_ref().map(|_| Duration::from_millis(20)))
-        {
+        if let Some(at) = deadline.or_else(|| timer_guard.as_ref().map(|(_, at)| *at)) {
+            let wait = at.saturating_duration_since(now);
             match rx.recv_timeout(wait) {
                 Ok(cmd) => first = Some(cmd),
-                Err(mpsc::RecvTimeoutError::Timeout) if deadline.is_none() => timer_guard = None,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
@@ -438,4 +523,64 @@ fn incomplete_mix_uses_frame_clock_and_resets_after_silence() {
     assert_eq!(clock.schedule(at(16), packet, true), Some(at(26)));
     assert_eq!(clock.schedule(at(26), packet, true), None);
     assert_eq!(clock.schedule(at(100), packet, true), Some(at(110)));
+}
+
+#[test]
+fn partial_packets_wait_for_peers_without_extending_backlog() {
+    let mut clock = MixClock::default();
+    let start = Instant::now();
+    let ms = submixr_audio::FRAMES_PER_MS * PCM_FRAME_BYTES;
+    let at = |n| start + Duration::from_millis(n);
+    assert_eq!(clock.schedule(start, ms, true), Some(at(10)));
+    assert_eq!(clock.schedule(at(5), 5 * ms, true), Some(at(10)));
+    assert_eq!(clock.schedule(at(5), 5 * ms, false), None);
+    // 设备恢复时有 60 ms 待处理，下一次等待仍须限制在 10 ms 内。
+    assert_eq!(clock.schedule(at(10), 60 * ms, true), Some(at(20)));
+    assert_eq!(clock.schedule(at(20), 60 * ms, true), None);
+    assert_eq!(clock.schedule(at(21), ms, true), Some(at(30)));
+}
+
+#[test]
+fn parameter_updates_keep_deadlines_but_device_changes_rebuild_groups() {
+    use super::dto::MatrixFeed;
+    let (tx, _) = mpsc::channel();
+    let mut branches = HashMap::new();
+    let mut registry = Some(Arc::new(DeviceRegistry::new_split(2, 80).unwrap()));
+    let mut plan = MatrixPlan::from([(
+        "输出".into(),
+        vec![MatrixFeed {
+            cable_idx: 0,
+            gain: 1.0,
+            delay_ms: 0,
+        }],
+    )]);
+    let mut next = plan.clone();
+    next.get_mut("输出").unwrap()[0].gain = 0.2;
+    next.get_mut("输出").unwrap()[0].delay_ms = 4;
+    let cmd = PullerCmd::SyncPlan {
+        registry: registry.clone(),
+        plan: next.clone(),
+    };
+    assert!(matches!(
+        apply_puller_cmd(cmd, &mut registry, &mut plan, &tx, &mut branches, &mut []),
+        Change::Keep
+    ));
+    assert_eq!(plan, next);
+    next.get_mut("输出").unwrap()[0].cable_idx = 1;
+    let cmd = PullerCmd::SyncPlan {
+        registry: None,
+        plan: next.clone(),
+    };
+    assert!(matches!(
+        apply_puller_cmd(cmd, &mut registry, &mut plan, &tx, &mut branches, &mut []),
+        Change::Rebuild
+    ));
+    let cmd = PullerCmd::SyncPlan {
+        registry: Some(Arc::new(DeviceRegistry::new_split(2, 80).unwrap())),
+        plan: next,
+    };
+    assert!(matches!(
+        apply_puller_cmd(cmd, &mut registry, &mut plan, &tx, &mut branches, &mut []),
+        Change::Rebuild
+    ));
 }

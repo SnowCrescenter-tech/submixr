@@ -19,8 +19,8 @@ pub(super) const PCM_FRAME_BYTES: usize = 4;
 pub(super) const STEREO_CH: usize = 2;
 /// 矩阵统一下发流格式（48kHz / 2ch / Float32），单帧 8 字节。
 pub(super) const STREAM_FORMAT: AudioFormat = AudioFormat::float32_stereo();
-/// 小包错峰混音的最短聚合窗口。
-pub(super) const GATHER_WINDOW: Duration = Duration::from_millis(2);
+/// 多个输出先后释放空间时，给较慢的设备一次追赶机会。
+pub(super) const SPACE_GRACE: Duration = Duration::from_millis(2);
 /// 监控线程（PI 漂移闭环）节奏（200ms）。
 pub(super) const MONITOR_TICK: Duration = Duration::from_millis(DRIFT_OBSERVE_INTERVAL_MS);
 pub(super) const MONITOR_SLICE: Duration = Duration::from_millis(20);
@@ -132,7 +132,7 @@ pub(super) enum PullerCmd {
         endpoint_id: String,
     },
     /// 已登记的线缆收到数据或渲染队列腾出空间，与路由指令共用等待队列。
-    PlaybackReady,
+    PlaybackReady(Arc<str>),
     Shutdown,
 }
 
