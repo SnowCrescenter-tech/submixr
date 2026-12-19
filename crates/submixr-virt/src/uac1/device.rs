@@ -22,7 +22,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use crate::ring::AudioRing;
 
 use super::descriptors::{
-    Descriptors, BIT_RESOLUTION, CHANNELS, INTERFACE_STREAMING_CAPTURE,
+    AudioDirection, Descriptors, BIT_RESOLUTION, CHANNELS,
     INTERFACE_STREAMING_PLAYBACK, PACKET_SIZE, SAMPLE_RATE_48K,
 };
 use super::Uac1Error;
@@ -77,6 +77,15 @@ impl Device {
     /// * `number`：线缆序号，合法区间 `1..=`[`super::MAX_CABLE_NUMBER`]
     /// * `latency_ms`：环形缓冲深度（毫秒），会被夹到 [`MIN_LATENCY_MS`]..=[`MAX_LATENCY_MS`]
     pub fn new(number: usize, latency_ms: u32) -> Result<Self, Uac1Error> {
+        Self::with_direction(number, latency_ms, AudioDirection::Duplex)
+    }
+
+    /// 仅向主机发布需要的方向，避免无数据的录音端点成为系统默认麦克风。
+    pub fn with_direction(
+        number: usize,
+        latency_ms: u32,
+        direction: AudioDirection,
+    ) -> Result<Self, Uac1Error> {
         if number < 1 || number > super::MAX_CABLE_NUMBER {
             return Err(Uac1Error::InvalidCableNumber(number));
         }
@@ -87,7 +96,7 @@ impl Device {
         Ok(Self {
             number,
             bus_id: format!("1-{number}"),
-            descriptors: Descriptors::new(number)?,
+            descriptors: Descriptors::with_direction(number, direction)?,
             playback_ring: AudioRing::new(capacity_bytes),
             capture_ring: AudioRing::new(capacity_bytes),
             configuration: 0,
@@ -142,7 +151,8 @@ impl Device {
 
     /// 指定接口的当前 alt setting；接口号越界返回 `None`。
     pub fn alt_setting(&self, interface: u8) -> Option<u8> {
-        self.alt_setting.get(interface as usize).copied()
+        (interface < self.descriptors.direction.interface_count())
+            .then(|| self.alt_setting[interface as usize])
     }
 
     /// 当前采样率（Hz）。
@@ -162,12 +172,17 @@ impl Device {
 
     /// 播放是否激活：已配置且接口 1 处于 alt 1。
     pub fn playback_active(&self) -> bool {
-        self.configuration == 1 && self.alt_setting[INTERFACE_STREAMING_PLAYBACK as usize] == 1
+        self.descriptors.direction.playback()
+            && self.configuration == 1
+            && self.alt_setting[INTERFACE_STREAMING_PLAYBACK as usize] == 1
     }
 
-    /// 录音是否激活：已配置且接口 2 处于 alt 1。
+    /// 独立麦克风的录音接口是 1，双向设备是 2。
     pub fn capture_active(&self) -> bool {
-        self.configuration == 1 && self.alt_setting[INTERFACE_STREAMING_CAPTURE as usize] == 1
+        let direction = self.descriptors.direction;
+        direction.capture()
+            && self.configuration == 1
+            && self.alt_setting[direction.capture_interface() as usize] == 1
     }
 
     /// 已有完整采样帧时返回 true，否则登记下一次写入通知。

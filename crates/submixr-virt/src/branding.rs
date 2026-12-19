@@ -47,6 +47,9 @@ pub const SERIAL_PREFIX: &str = "SUBMIXR";
 /// * `Audio` 更直白地区分了「这是音频设备」这个品类
 const PRODUCT_KIND: &str = "Virtual Audio";
 
+/// 独立录音设备不占用播放线缆编号，用户可在应用中按名称选择。
+pub const MICROPHONE_NAME: &str = "Submixr Virtual Microphone";
+
 /// 生成一条虚拟线缆的**产品名**（USB `iProduct`，也是 Windows 显示名）。
 ///
 /// 格式：`Submixr Virtual Audio NN`（两位数字，`01`..`30`）

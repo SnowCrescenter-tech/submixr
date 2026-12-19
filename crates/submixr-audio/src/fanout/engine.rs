@@ -1,6 +1,6 @@
 //! 同源 fanout 引擎生命周期编排与 PI 比例控制面。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ use super::branch::{FanoutBranch, TargetSpec};
 use super::puller::{
     run_puller_loop, FormatGroup, PullerHandback, PullerState, PULL_CATCHUP_MS, PULL_INTERVAL,
 };
+use super::resampler::{BranchClock, MAX_RATIO, MIN_RATIO, UNITY};
 use super::source::{EmptySource, SourceBuffer};
 use super::stats::FanoutStats;
 
@@ -18,6 +19,8 @@ use super::stats::FanoutStats;
 pub struct FanoutEngine {
     /// 音源。运行时被移交给 puller 线程，停止后由 handback 收回。
     source: Box<dyn SourceBuffer>,
+    /// 停止时保留未完成帧，再次启动时继续拼接。
+    partial: Vec<u8>,
     /// 各分支。
     branches: Vec<FanoutBranch>,
     /// puller 线程句柄。
@@ -27,6 +30,7 @@ pub struct FanoutEngine {
     /// 统计计数器。
     pull_iterations: Arc<AtomicU64>,
     source_bytes_read: Arc<AtomicU64>,
+    source_backlog: Arc<AtomicUsize>,
     source_underruns: Arc<AtomicU64>,
     /// 启动时刻。
     started_at: Option<Instant>,
@@ -68,12 +72,14 @@ impl FanoutEngine {
             .collect();
 
         Ok(Self {
+            partial: Vec::with_capacity(source.format().frame_bytes()),
             source: Box::new(source),
             branches,
             puller: None,
             stop: Arc::new(AtomicBool::new(false)),
             pull_iterations: Arc::new(AtomicU64::new(0)),
             source_bytes_read: Arc::new(AtomicU64::new(0)),
+            source_backlog: Arc::new(AtomicUsize::new(0)),
             source_underruns: Arc::new(AtomicU64::new(0)),
             started_at: None,
             running: false,
@@ -117,8 +123,49 @@ impl FanoutEngine {
             return Err(AudioError::InvalidState("引擎已在运行"));
         }
 
+        let mut state = self.prepare_puller()?;
+        self.stop.store(false, Ordering::Release);
+        self.running = true;
+        self.started_at = Some(Instant::now());
+
+        let stop = self.stop.clone();
+        let iters = self.pull_iterations.clone();
+        let src_bytes = self.source_bytes_read.clone();
+        let src_underruns = self.source_underruns.clone();
+        let interval = self.pull_interval;
+        let mut source = std::mem::replace(&mut self.source, Box::new(EmptySource));
+        let handback = self.handback.clone();
+
+        // 预灌各分支缓冲至目标水位后再起线程
+        state.prime(&mut *source, &src_bytes);
+        self.source_backlog
+            .store(source.buffered(), Ordering::Relaxed);
+
+        self.puller = Some(std::thread::spawn(move || {
+            run_puller_loop(
+                state,
+                source,
+                stop,
+                iters,
+                src_bytes,
+                src_underruns,
+                interval,
+                handback,
+            );
+        }));
+
+        Ok(())
+    }
+
+    pub(super) fn prepare_puller(&mut self) -> Result<PullerState, AudioError> {
         // 交出生产者前先校验全部分支，避免后续分支格式不兼容时丢失已取出的生产者。
         let source_format = self.source.format();
+        // 格式字段可由调用者直接填写，转换和按帧计算容量前统一校验。
+        crate::format::AudioFormat::new(
+            source_format.sample_rate,
+            source_format.channels,
+            source_format.bits,
+        )?;
         let mut groups: Vec<FormatGroup> = Vec::new();
         let mut scratch_frame = 0;
         for (idx, branch) in self.branches.iter().enumerate() {
@@ -146,59 +193,39 @@ impl FanoutEngine {
         let mut capacities = Vec::with_capacity(self.branches.len());
         let mut counters = Vec::with_capacity(self.branches.len());
         let mut ratios = Vec::with_capacity(self.branches.len());
+        let mut clocks = Vec::with_capacity(self.branches.len());
         for b in &mut self.branches {
             producers.push(b.producer.take().expect("已校验所有分支的生产者"));
             capacities.push(b.capacity);
             counters.push(b.counters.clone());
             ratios.push(b.supply_ratio.clone());
+            clocks.push(BranchClock::new(b.format));
         }
 
         let src_frame = source_format.frame_bytes().max(1);
         let src_rate = source_format.sample_rate.max(1);
-        let catchup_frames = (src_rate as usize / 1000) * 200usize.max(PULL_CATCHUP_MS as usize);
-        let read_buf = vec![0u8; (catchup_frames * src_frame).max(64)];
+        let catchup_frames = source_format.frames_for_ms(200.max(PULL_CATCHUP_MS)).max(1);
+        let read_buf = vec![0u8; catchup_frames * src_frame];
 
-        let mut state = PullerState {
+        Ok(PullerState {
             producers,
             capacities,
             counters,
             groups,
             read_buf,
+            source_backlog: self.source_backlog.clone(),
+            partial: std::mem::take(&mut self.partial),
             scratch: vec![0u8; catchup_frames * scratch_frame],
+            resampled: vec![
+                0u8;
+                BranchClock::output_capacity(catchup_frames)
+                    * scratch_frame.max(src_frame)
+            ],
+            clocks,
             src_frame,
             src_rate,
             ratios,
-        };
-
-        self.stop.store(false, Ordering::Release);
-        self.running = true;
-        self.started_at = Some(Instant::now());
-
-        let stop = self.stop.clone();
-        let iters = self.pull_iterations.clone();
-        let src_bytes = self.source_bytes_read.clone();
-        let src_underruns = self.source_underruns.clone();
-        let interval = self.pull_interval;
-        let mut source = std::mem::replace(&mut self.source, Box::new(EmptySource));
-        let handback = self.handback.clone();
-
-        // 预灌各分支缓冲至目标水位后再起线程
-        state.prime(&mut *source, &src_bytes);
-
-        self.puller = Some(std::thread::spawn(move || {
-            run_puller_loop(
-                state,
-                source,
-                stop,
-                iters,
-                src_bytes,
-                src_underruns,
-                interval,
-                handback,
-            );
-        }));
-
-        Ok(())
+        })
     }
 
     /// 停止 puller 线程并等待退出。
@@ -211,11 +238,12 @@ impl FanoutEngine {
         }
 
         if let Ok(mut slot) = self.handback.lock() {
-            if let Some((producers, source)) = slot.take() {
-                for (b, p) in self.branches.iter_mut().zip(producers) {
+            if let Some(stopped) = slot.take() {
+                for (b, p) in self.branches.iter_mut().zip(stopped.producers) {
                     b.producer = Some(p);
                 }
-                self.source = source;
+                self.source = stopped.source;
+                self.partial = stopped.partial;
             }
         }
 
@@ -243,7 +271,7 @@ impl FanoutEngine {
                 .started_at
                 .map(|t| t.elapsed().as_secs_f64())
                 .unwrap_or(0.0),
-            source_buffered: 0,
+            source_buffered: self.source_buffered(),
         }
     }
 
@@ -256,9 +284,13 @@ impl FanoutEngine {
             .collect()
     }
 
-    /// 记录音源当前积压（由调用方在观测时填入，用于统计展示）。
+    /// 分发期间返回最近一次观测的积压，停止后直接查询已归还的音源。
     pub fn source_buffered(&self) -> usize {
-        self.source.buffered()
+        if self.running {
+            self.source_backlog.load(Ordering::Relaxed)
+        } else {
+            self.source.buffered()
+        }
     }
 
     /// 把一个 PI 补偿比例应用到某分支的供给节奏上。
@@ -269,10 +301,13 @@ impl FanoutEngine {
                 count: self.branches.len(),
             });
         }
-        let clamped = ratio.clamp(0.9, 1.1);
+        if !ratio.is_finite() {
+            return Err(AudioError::InvalidState("供给比例必须为有限值"));
+        }
+        let ppm = ((ratio * UNITY as f64).round() as u64).clamp(MIN_RATIO, MAX_RATIO);
         self.branches[branch]
             .supply_ratio
-            .store((clamped * 1_000_000.0) as u64, Ordering::Relaxed);
+            .store(ppm, Ordering::Relaxed);
         Ok(())
     }
 
@@ -280,7 +315,7 @@ impl FanoutEngine {
     pub fn branch_ratio(&self, branch: usize) -> f64 {
         self.branches
             .get(branch)
-            .map(|b| b.supply_ratio.load(Ordering::Relaxed) as f64 / 1_000_000.0)
+            .map(|b| b.supply_ratio.load(Ordering::Relaxed) as f64 / UNITY as f64)
             .unwrap_or(1.0)
     }
 }

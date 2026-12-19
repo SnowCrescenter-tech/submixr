@@ -40,6 +40,11 @@ impl Default for DspParams {
 }
 
 impl DspParams {
+    /// 麦克风均衡可独立使用。降噪混度为零且没有有效均衡时无需录音。
+    pub(crate) fn needs_microphone(&self) -> bool {
+        self.denoise_mix > 0 || (self.eq_enabled && !self.band_gains.is_empty())
+    }
+
     /// 按当前参数构造 `DynamicEq`；未启用 EQ 时返回 `None`。
     pub(super) fn build_eq(&self) -> Option<submixr_dsp::eq::DynamicEq> {
         if !self.eq_enabled || self.band_gains.is_empty() {

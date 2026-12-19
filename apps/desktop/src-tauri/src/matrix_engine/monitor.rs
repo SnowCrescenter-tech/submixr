@@ -69,24 +69,6 @@ pub(super) fn run_monitor_loop(
 
         let mut g = lock_unpoison(&inner);
 
-        let mut active_cable_indices: Vec<usize> = Vec::new();
-        for feeds in g.plan.values() {
-            for f in feeds {
-                if !active_cable_indices.contains(&f.cable_idx) {
-                    active_cable_indices.push(f.cable_idx);
-                }
-            }
-        }
-        let cable_backlog: usize = if let Some(reg) = g.registry.as_ref() {
-            active_cable_indices
-                .iter()
-                .filter_map(|&idx| reg.device(idx))
-                .map(|d| lock_device_buffered(&d))
-                .sum()
-        } else {
-            0
-        };
-
         let mut diag_lines = Vec::new();
         let mut spike_alerts = Vec::new();
 
@@ -97,15 +79,20 @@ pub(super) fn run_monitor_loop(
                 set_branch_state(&rt.state, BranchState::Running);
             }
 
-            if rt.stats.drift_reset_needed.swap(false, Ordering::AcqRel) {
+            let reset = rt.stats.drift_reset_needed.swap(false, Ordering::AcqRel);
+            if reset {
                 rt.drift.reset(0);
             }
 
             let fill = rt.stats.fill_ratio();
-            if rt.stats.primed.load(Ordering::Relaxed) {
-                rt.drift.observe(0, fill);
+            let window_fill = rt.stats.take_drift_fill();
+            if !reset && rt.stats.primed.load(Ordering::Acquire) {
+                if let Some(average) = window_fill {
+                    rt.drift.observe(0, average);
+                }
                 let ratio = rt.drift.target_ratio(0);
-                let ppm = (ratio * 1_000_000.0).round().clamp(950_000.0, 1_050_000.0) as u32;
+                // 限幅与拉流预算预留的最大增帧率保持一致。
+                let ppm = (ratio * 1_000_000.0).round().clamp(995_000.0, 1_005_000.0) as u32;
                 rt.stats.ratio_ppm.store(ppm, Ordering::Relaxed);
             } else {
                 rt.stats.ratio_ppm.store(1_000_000, Ordering::Relaxed);
@@ -140,7 +127,24 @@ pub(super) fn run_monitor_loop(
                 ));
             }
         }
+        if spike_alerts.is_empty() && diag_lines.is_empty() {
+            continue;
+        }
+        // 只在实际输出诊断时读取线缆积压，避免每次 PI 采样都与 USB 写入争锁。
+        let mut cables = Vec::new();
+        if let Some(reg) = g.registry.as_ref() {
+            let mut seen = [false; submixr_virt::MAX_CABLE_COUNT];
+            for feed in g.plan.values().flatten() {
+                if let Some(dev) = reg.device(feed.cable_idx) {
+                    if !seen[feed.cable_idx] {
+                        seen[feed.cable_idx] = true;
+                        cables.push(dev);
+                    }
+                }
+            }
+        }
         drop(g);
+        let cable_backlog: usize = cables.iter().map(lock_device_buffered).sum();
 
         if !spike_alerts.is_empty() {
             crate::debug_log::warn(

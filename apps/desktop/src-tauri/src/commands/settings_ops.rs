@@ -18,7 +18,7 @@ use crate::state::AppState;
 use crate::tray::{sync_tray_icon, sync_tray_menu};
 use crate::{
     app_routing, app_settings, debug_log, driver_repair, driver_status, hotkeys, matrix_engine,
-    platform, policy, system_startup,
+    platform, system_startup,
 };
 
 /// 开关“虚拟蓝牙音频接收（实验性功能）”入口；关闭时同步停用蓝牙接收并回收连接。
@@ -555,32 +555,12 @@ pub async fn add_blacklisted_app(
             existed
         };
 
-        let mut target_pids = platform::process::find_pids_by_exe(&norm);
-        for a in &snap.apps {
-            if app_settings::normalize_blacklist_entry(&a.exe_name) == norm {
-                if a.pid > 0 && !target_pids.contains(&a.pid) {
-                    target_pids.push(a.pid);
-                }
-                for &p in &a.pids {
-                    if p > 0 && !target_pids.contains(&p) {
-                        target_pids.push(p);
-                    }
-                }
-            }
-        }
-
-        if !target_pids.is_empty() {
-            let mut bindings = lock_unpoison(&st.last_applied_bindings);
-            for pid in target_pids {
-                let _ = policy::restore_system_default(pid);
-                bindings.remove(&pid);
-            }
-        }
-
         if had_custom_route {
-            reconcile_routes_inner(&st, false);
+            let pid = snap.apps.iter()
+                .find(|a| app_settings::normalize_blacklist_entry(&a.exe_name) == norm)
+                .map(|a| a.pid);
+            crate::routing_coordinator::reconcile_app_routes(&st, false, Some((&norm, pid)));
         }
-
         debug_log::info(
             "settings",
             format!("已将应用加入黑名单并清理路由：{norm}（清除已有路线={had_custom_route}）"),

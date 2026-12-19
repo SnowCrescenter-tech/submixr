@@ -67,6 +67,16 @@ fn endpoint_normalization() {
 }
 
 #[test]
+fn devlist_uses_the_actual_interface_count_per_device() {
+    let output = Device::with_direction(1, 80, crate::uac1::AudioDirection::Playback).unwrap();
+    let duplex = Device::new(2, 80).unwrap();
+    let info = device_info_from(&output);
+    assert_eq!(info.num_interfaces, 2);
+    let frame = protocol::encode_devlist_reply(&[info, device_info_from(&duplex)]);
+    assert_eq!(frame.len(), 12 + 312 + 2 * 4 + 312 + 3 * 4);
+}
+
+#[test]
 fn device_info_defaults_before_descriptors() {
     let device = Device::new(7, 40).expect("创建设备");
     let info = device_info_from(&device);

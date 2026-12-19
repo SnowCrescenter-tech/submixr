@@ -369,7 +369,7 @@ pub fn encode_device_info(info: &DeviceInfo) -> Vec<u8> {
     buffer
 }
 
-/// 编码 DEVLIST 回包：`OpHeader` + 设备数量 + 每设备（312 + 3 * 4 字节）。
+/// 每个设备的接口记录长度必须与配置一致，否则后续设备会被错位解析。
 pub fn encode_devlist_reply(devices: &[DeviceInfo]) -> Vec<u8> {
     let mut frame =
         Vec::with_capacity(OP_HEADER_SIZE + 4 + devices.len() * DEVICE_LIST_ENTRY_SIZE);
@@ -377,13 +377,9 @@ pub fn encode_devlist_reply(devices: &[DeviceInfo]) -> Vec<u8> {
     put_u32(&mut frame, devices.len() as u32);
     for device in devices {
         frame.extend_from_slice(&encode_device_info(device));
-        for interface in INTERFACE_CLASSES {
+        for interface in INTERFACE_CLASSES.into_iter().take(usize::from(device.num_interfaces)) {
             frame.extend_from_slice(&interface);
         }
-        debug_assert_eq!(
-            frame.len() % DEVICE_LIST_ENTRY_SIZE,
-            (OP_HEADER_SIZE + 4) % DEVICE_LIST_ENTRY_SIZE
-        );
     }
     frame
 }

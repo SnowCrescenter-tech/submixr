@@ -78,7 +78,6 @@ pub fn set_persisted_endpoint(pid: u32, device_id: &str) -> Result<(), String> {
             "SetPersisted: eMultimedia=0x{:08X} eConsole=0x{:08X}",
             hr_mul.0 as u32, hr_con.0 as u32
         );
-        crate::debug_log::warn("policy", format!("pid={pid} 定向写入失败：{msg}"));
         Err(msg)
     }
 }
@@ -94,7 +93,6 @@ pub fn restore_system_default(pid: u32) -> Result<(), String> {
             "restore: eMultimedia=0x{:08X} eConsole=0x{:08X}",
             a.0 as u32, b.0 as u32
         );
-        crate::debug_log::warn("policy", format!("pid={pid} 恢复默认失败：{msg}"));
         Err(msg)
     }
 }

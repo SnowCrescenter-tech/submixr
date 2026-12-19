@@ -138,19 +138,16 @@ impl SessionSnapshot {
 /// 发往专属 COM 会话线程的消息命令。
 #[derive(Debug)]
 pub enum SessionCmd {
+    /// 最后一个外部控制句柄释放时，唤醒会话线程并退订。
+    Shutdown,
     /// 全量重新枚举音频会话。
     Refresh,
     /// 同步全量刷新音频会话并通知调用方完成。
     RefreshSync(Sender<()>),
     /// 请求事件驱动全量刷新，由会话线程在 250ms 窗口内合并。
     DebouncedRefresh,
-    /// 设置某会话音量（带斜坡）。
-    SetVolume {
-        /// 会话 hash。
-        hash: u32,
-        /// 目标音量 `0.0..=1.0`。
-        volume: f32,
-    },
+    /// 多个连续调音请求共享一个队列位置，取走后不再接受追加。
+    SetVolumes(VolumeBatch),
     /// 设置某会话静音状态（带斜坡）。
     SetMute {
         /// 会话 hash。
@@ -176,37 +173,95 @@ pub enum SessionCmd {
     SetBlacklist(std::collections::HashSet<String>),
 }
 
+type VolumeBatch = Arc<Mutex<Vec<(u32, f32)>>>;
+
+/// 各个句柄共用同一发送顺序，静音、刷新等命令都必须封住前一批音量。
+pub(super) struct SessionSender {
+    tx: Sender<SessionCmd>,
+    pending: Mutex<Option<VolumeBatch>>,
+}
+
+impl SessionSender {
+    pub(super) fn new(tx: Sender<SessionCmd>) -> Self {
+        Self {
+            tx,
+            pending: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn send(&self, cmd: SessionCmd) -> bool {
+        let mut pending = lock_unpoison(&self.pending);
+        *pending = None;
+        self.tx.send(cmd).is_ok()
+    }
+
+    pub(super) fn set_volume(&self, hash: u32, volume: f32) {
+        if !volume.is_finite() {
+            return;
+        }
+        let volume = volume.clamp(0.0, 1.0);
+        let mut pending = lock_unpoison(&self.pending);
+        if let Some(batch) = pending.as_ref() {
+            let mut targets = lock_unpoison(batch);
+            // 空批次表示已被会话线程取走。限制单批查找开销，避免无效哈希无限拉长临界区。
+            if !targets.is_empty() {
+                if let Some(i) = targets.iter().position(|&(h, _)| h == hash) {
+                    // 不同子会话可能指向同一应用，必须保留最后一次操作的相对顺序。
+                    targets.remove(i);
+                }
+                if targets.len() < 64 {
+                    targets.push((hash, volume));
+                    return;
+                }
+            }
+        }
+        let batch = Arc::new(Mutex::new(vec![(hash, volume)]));
+        if self.tx.send(SessionCmd::SetVolumes(batch.clone())).is_ok() {
+            *pending = Some(batch);
+        }
+    }
+}
+
+impl Drop for SessionSender {
+    fn drop(&mut self) {
+        // COM 回调也持有原始发送端，不能靠通道断开来结束线程。
+        let _ = self.tx.send(SessionCmd::Shutdown);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SessionChanges {
+    seq: AtomicU64,
+    wake: crate::runtime_util::RouteWake,
+}
+
+impl SessionChanges {
+    pub(super) fn notify(&self) {
+        self.seq.fetch_add(1, Ordering::Release);
+        self.wake.notify();
+    }
+}
+
 /// 提供给 UI/规则等跨线程调用方的安全句柄。
 #[derive(Clone)]
 pub struct SessionHandle {
-    pub(super) tx: Sender<SessionCmd>,
+    pub(super) tx: Arc<SessionSender>,
     pub(super) snap: Arc<Mutex<SessionSnapshot>>,
-    pub(super) change_seq: Arc<AtomicU64>,
-    pub(super) watcher_wake: Arc<crate::runtime_util::RouteWake>,
+    pub(super) changes: Arc<SessionChanges>,
 }
 
 impl SessionHandle {
     /// 绑定应用列表/PID 集合变更时的唤醒通知器。
     pub fn bind_watcher_wake(&self, tx: std::sync::mpsc::SyncSender<()>) {
-        self.watcher_wake.bind(tx);
+        self.changes.wake.bind(tx);
     }
 
     /// 聚合应用或进程 PID 集合变更版本号（单调递增）。
     #[must_use]
     pub fn change_seq(&self) -> u64 {
-        self.change_seq.load(Ordering::Acquire)
+        self.changes.seq.load(Ordering::Acquire)
     }
 
-    /// 请求在防抖窗口后刷新会话列表（仅由会话事件桥接线程触发）。
-    pub(super) fn request_debounced_refresh(&self) {
-        let _ = self.tx.send(SessionCmd::DebouncedRefresh);
-    }
-
-    /// 标记应用或 PID 集合发生变更并唤醒外部监视器。
-    pub(super) fn notify_apps_changed(&self) {
-        self.change_seq.fetch_add(1, Ordering::Release);
-        self.watcher_wake.notify();
-    }
     /// 获取当前快照克隆。
     pub fn snapshot(&self) -> SessionSnapshot {
         lock_unpoison(&self.snap).clone()
@@ -225,17 +280,14 @@ impl SessionHandle {
     /// 阻塞等待会话线程完成一次全量枚举刷新（最多等待 1.5s），避免刚切流后的旧 PID 快照竞态。
     pub fn refresh_sync(&self) {
         let (tx, rx) = std::sync::mpsc::channel();
-        if self.tx.send(SessionCmd::RefreshSync(tx)).is_ok() {
+        if self.tx.send(SessionCmd::RefreshSync(tx)) {
             let _ = rx.recv_timeout(Duration::from_millis(1500));
         }
     }
 
     /// 设置指定会话音量。
     pub fn set_volume(&self, hash: u32, volume: f32) {
-        let _ = self.tx.send(SessionCmd::SetVolume {
-            hash,
-            volume: volume.clamp(0.0, 1.0),
-        });
+        self.tx.set_volume(hash, volume);
     }
 
     /// 设置指定会话静音状态。

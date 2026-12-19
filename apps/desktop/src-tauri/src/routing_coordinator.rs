@@ -297,8 +297,24 @@ pub fn build_app_row(
     }
 }
 
-/// 根据缓存或最新枚举计算全局路由矩阵并应用到 Windows AudioPolicy 与矩阵引擎。
+/// 避免并发协调刚刚写回的缓存覆盖系统清理结果。
+pub(crate) fn clear_all_bindings(state: &Arc<AppState>) -> Result<(), String> {
+    let _guard = lock_unpoison(&state.reconcile_lock);
+    policy::clear_all_persisted()?;
+    *lock_unpoison(&state.last_applied_bindings) = policy::BindingCache::default();
+    Ok(())
+}
+
+/// 自动协调仅使用 WASAPI 已确认的会话。手动操作允许额外指定一个待机应用。
 pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
+    reconcile_app_routes(state, refresh_wasapi, None);
+}
+
+pub(crate) fn reconcile_app_routes(
+    state: &Arc<AppState>,
+    refresh_wasapi: bool,
+    requested: Option<(&str, Option<u32>)>,
+) {
     let _reconcile_guard = lock_unpoison(&state.reconcile_lock);
 
     let required_cables = {
@@ -351,6 +367,10 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
         }
     }
 
+    if refresh_wasapi {
+        state.registrations.observe(&cable_ep_map, Instant::now());
+    }
+
     let snap = state.sessions.snapshot();
     let blacklist = lock_unpoison(&state.settings).blacklist_set();
     let buffer_ms = lock_unpoison(&state.settings).buffer_ms();
@@ -359,93 +379,90 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
 
     let mut plan = matrix_engine::MatrixPlan::new();
     let mut mirror_plan = mirror_engine::MirrorPlan::new();
-    let mut desired_policy: Vec<(u32, Option<String>, bool, bool)> = Vec::new();
-    let applied_snap = lock_unpoison(&state.last_applied_bindings).clone();
+    let mut desired_policy = Vec::new();
+    let mut bindings = lock_unpoison(&state.last_applied_bindings).clone();
     let mut active_render_map: HashMap<String, Option<String>> = HashMap::new();
-    for a in &snap.apps {
-        let key = app_routing::normalize_exe_key(&a.exe_name);
-        if !key.is_empty() {
-            active_render_map.insert(key, a.render_endpoint_id.clone());
+    let mut route_subjects = HashMap::new();
+    for app in &snap.apps {
+        if is_current_app_process(app.pid, Some(&app.exe_name)) {
+            continue;
         }
+        let key = app_routing::normalize_exe_key(&app.exe_name);
+        if key.is_empty() {
+            continue;
+        }
+        active_render_map.insert(key.clone(), app.render_endpoint_id.clone());
+        route_subjects.insert(key, session_pids(app.pid, &app.pids));
     }
 
+    // 仅在会话消失或用户操作待机应用时核对进程身份，不将同名辅助进程加入策略写入。
+    let mut running = None;
+    let mut is_live = |pid: u32, key: &str| {
+        running
+            .get_or_insert_with(running_processes_snapshot)
+            .get(&pid)
+            .is_some_and(|name| name.eq_ignore_ascii_case(key))
+    };
+    bindings.retain_live(|pid, key| {
+        route_subjects.get(key).is_some_and(|pids| pids.contains(&pid)) || is_live(pid, key)
+    });
+    let requested_key = requested.map(|(exe, _)| app_routing::normalize_exe_key(exe));
+    if let Some(key) = &requested_key {
+        let pids = route_subjects.entry(key.clone()).or_default();
+        if pids.is_empty() {
+            // 待机列表显示的 PID 可能是浏览器辅助进程，优先沿用本次运行中成功绑定的宿主。
+            pids.extend(bindings.managed().filter_map(|(pid, exe)| {
+                (exe == key && bindings.endpoint(pid, key).is_some()).then_some(pid)
+            }));
+            if let Some((_, Some(pid))) = requested {
+                if pids.is_empty()
+                    && pid != 0
+                    && !is_current_app_process(pid, Some(key))
+                    && is_live(pid, key)
+                {
+                    pids.push(pid);
+                }
+            }
+        }
+    }
     {
         let mgr = lock_unpoison(&state.app_routes);
-        let all_routes = mgr.all_routes();
-        let running_map = if all_routes.is_empty() {
-            HashMap::new()
-        } else {
-            collect_running_exe_pids()
-        };
-
-        let mut route_subjects: Vec<(String, Vec<u32>)> = Vec::new();
-        let mut seen_keys: HashSet<String> = HashSet::new();
-
-        for app in &snap.apps {
-            if is_current_app_process(app.pid, Some(&app.exe_name)) {
-                continue;
-            }
-            let key = app_routing::normalize_exe_key(&app.exe_name);
-            let mut pids: Vec<u32> = if !app.pids.is_empty() {
-                app.pids.iter().copied().filter(|&p| p > 0).collect()
-            } else if app.pid > 0 {
-                vec![app.pid]
-            } else {
-                Vec::new()
-            };
-            // 黑名单应用不参与路由矩阵：若历史上残留自定义端点绑定，同步释放回系统默认
-            if !key.is_empty() && blacklist.contains(&key) {
-                for p in pids {
-                    if applied_snap.get(&p).and_then(|v| v.as_ref()).is_some() {
-                        desired_policy.push((p, None, false, false));
-                    }
-                }
-                continue;
-            }
-            // 若该应用配置了自定义路由，合并全系统在途同名进程全部 PID（防止切流后派生的新音频子进程漏绑定）
-            if !key.is_empty() {
-                seen_keys.insert(key.clone());
-                if mgr.get(&key).is_some() {
-                    if let Some((_, live_pids)) = running_map.get(&key) {
-                        for &lp in live_pids {
-                            if lp > 0 && !pids.contains(&lp) {
-                                pids.push(lp);
-                            }
-                        }
-                    }
-                }
-            }
-            route_subjects.push((app.exe_name.clone(), pids));
-        }
-
-        if !all_routes.is_empty() {
-            for route in all_routes {
-                let key = app_routing::normalize_exe_key(&route.exe_name);
-                if key.is_empty()
-                    || blacklist.contains(&key)
-                    || is_current_app_process(0, Some(&route.exe_name))
-                    || !seen_keys.insert(key.clone())
-                {
-                    continue;
-                }
-                if let Some((_, pids)) = running_map.get(&key) {
-                    route_subjects.push((route.exe_name, pids.clone()));
+        // 即使音频会话已销毁，仍应在取消路由或加入黑名单时释放此前管理的进程。
+        for (pid, key) in bindings.managed() {
+            if blacklist.contains(key) || mgr.get(key).is_none() {
+                let pids = route_subjects.entry(key.to_owned()).or_default();
+                if !pids.contains(&pid) {
+                    pids.push(pid);
                 }
             }
         }
-
         for (exe_name, pids) in route_subjects {
+            if pids.is_empty() {
+                continue;
+            }
+            let explicit = requested_key.as_ref() == Some(&exe_name);
+            if blacklist.contains(&exe_name) {
+                for pid in pids {
+                    desired_policy.push(policy::PolicyRequest {
+                        exe: exe_name.clone(),
+                        pid,
+                        target: None,
+                        restore_unknown: explicit,
+                        virtual_target: false,
+                    });
+                }
+                continue;
+            }
             let resolved = mgr.resolve_for(&exe_name, &online_phys, default_phys.as_ref());
             let is_custom = mgr.get(&exe_name).is_some();
             let first_pid = pids.first().copied().unwrap_or(0);
-
             let mut waiting_virtual_ep = false;
             let mut is_virtual_target = false;
             let target_win_ep: Option<String> = match resolved.mode {
                 app_routing::RouteMode::Default => None,
                 app_routing::RouteMode::Fallback => {
-                    if let (Some(c), Some(Some(prev_ep))) =
-                        (resolved.assigned_cable, applied_snap.get(&first_pid))
+                    if let (Some(c), Some(prev_ep)) =
+                        (resolved.assigned_cable, bindings.endpoint(first_pid, &exe_name))
                     {
                         if cable_ep_map.get(&c) == Some(prev_ep) {
                             if let Some(def) = &default_phys {
@@ -532,14 +549,6 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
                         } else {
                             // 虚拟线缆尚未在 WASAPI 注册就绪前，不抢跑打开空线缆物理输出分支，待拓扑回调一并切流
                             waiting_virtual_ep = true;
-                            debug_log::warn(
-                                "route",
-                                format!(
-                                    "应用 {} 的虚拟通道 {:02} 尚未在 WASAPI 中出现，暂保留已有进程绑定等待注册完成",
-                                    exe_name,
-                                    c + 1
-                                ),
-                            );
                             None
                         }
                     } else {
@@ -549,101 +558,82 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
             };
 
             if !waiting_virtual_ep {
-                for p in pids {
-                    if p > 0 {
-                        desired_policy.push((p, target_win_ep.clone(), is_custom, is_virtual_target));
-                    }
+                for pid in pids {
+                    desired_policy.push(policy::PolicyRequest {
+                        exe: exe_name.clone(),
+                        pid,
+                        target: target_win_ep.clone(),
+                        restore_unknown: is_custom || explicit,
+                        virtual_target: is_virtual_target,
+                    });
                 }
             }
         }
     }
 
-    let mut updates: Vec<(u32, Option<String>)> = Vec::new();
-    let mut update_descs: Vec<String> = Vec::new();
-    let apply_one_policy = |pid: u32,
-                            want_ep: Option<&String>,
-                            is_custom: bool,
-                            updates: &mut Vec<(u32, Option<String>)>,
-                            update_descs: &mut Vec<String>| {
-        let prev = applied_snap.get(&pid).cloned().flatten();
-        match (want_ep, is_custom) {
-            (Some(target_ep), _) => {
-                if prev.as_ref() != Some(target_ep) {
-                    if let Err(e) = policy::set_persisted_endpoint(pid, target_ep) {
-                        eprintln!("[routing] pid={pid} 定向失败：{e}");
-                        debug_log::warn("route", format!("pid={pid} 定向至 {target_ep} 失败：{e}"));
-                    } else {
-                        let label = ep_name_map
-                            .get(target_ep)
-                            .map(String::as_str)
-                            .unwrap_or(target_ep);
-                        update_descs.push(format!("pid={pid}->{label}"));
-                        updates.push((pid, Some(target_ep.clone())));
-                    }
-                }
-            }
-            (None, true) => {
-                if !applied_snap.contains_key(&pid) || prev.is_some() {
-                    if let Err(e) = policy::restore_system_default(pid) {
-                        debug_log::warn("route", format!("pid={pid} 回退清理默认端点失败：{e}"));
-                    }
-                    update_descs.push(format!("pid={pid}->系统默认"));
-                    updates.push((pid, None));
-                }
-            }
-            (None, false) => {
-                if prev.is_some() {
-                    if let Err(e) = policy::restore_system_default(pid) {
-                        debug_log::warn("route", format!("pid={pid} 释放端点重定向失败：{e}"));
-                    }
-                    update_descs.push(format!("pid={pid}->释放"));
-                    updates.push((pid, None));
-                }
+    let mut update_descs = Vec::new();
+    let mut apply_one_policy = |req: &policy::PolicyRequest| {
+        let pid = req.pid;
+        let target = req.target.as_deref();
+        let result = bindings.apply(req, Instant::now(), || match target {
+            Some(ep) => policy::set_persisted_endpoint(pid, ep),
+            None => policy::restore_system_default(pid),
+        });
+        let label = target
+            .map(|ep| ep_name_map.get(ep).map(String::as_str).unwrap_or(ep))
+            .unwrap_or("系统默认");
+        match result {
+            Ok(true) => update_descs.push(format!("pid={pid}->{label}")),
+            Ok(false) => {}
+            Err(e) => {
+                debug_log::warn("route", format!("{} pid={pid} 定向至 {label} 失败：{e}", req.exe));
             }
         }
     };
 
-    // 先将切入多设备的应用迁至虚拟线缆释放原物理设备（避免独占应用在矩阵打开瞬间触发 DEVICE_IN_USE）
-    let mut migrated_to_virtual = false;
-    for &(pid, ref want_ep, is_custom, is_virtual_target) in &desired_policy {
-        if is_virtual_target {
-            let before_len = updates.len();
-            apply_one_policy(pid, want_ep.as_ref(), is_custom, &mut updates, &mut update_descs);
-            if updates.len() > before_len {
-                migrated_to_virtual = true;
-            }
-        }
-    }
-    if migrated_to_virtual {
-        // 给予 Windows AudioSrv 与目标应用短暂迁移窗口以释放原物理输出设备，消除勾选顺序敏感竞态
-        std::thread::sleep(Duration::from_millis(120));
+    // 先切入虚拟通道，避免矩阵打开物理设备时目标应用仍占有独占流。
+    for req in desired_policy.iter().filter(|req| req.virtual_target) {
+        apply_one_policy(req);
     }
 
+    // 不在协调锁内等待固定迁移窗口，避免 80ms 缓冲在拉流开始前就被填满。
     state.matrix_engine.apply_plan(plan, &all_render_eps);
     state
         .mirror_engine
         .apply_plan(mirror_plan, &all_render_eps, buffer_ms);
 
-    for (pid, want_ep, is_custom, is_virtual_target) in desired_policy {
-        if !is_virtual_target {
-            apply_one_policy(pid, want_ep.as_ref(), is_custom, &mut updates, &mut update_descs);
-        }
+    for req in desired_policy.iter().filter(|req| !req.virtual_target) {
+        apply_one_policy(req);
     }
-
-    if !updates.is_empty() {
+    *lock_unpoison(&state.last_applied_bindings) = bindings;
+    if !update_descs.is_empty() {
         debug_log::info(
             "route",
             format!(
-                "坐标协同下发了 {} 项进程端点重定向：[{}]",
-                updates.len(),
+                "成功更新 {} 项进程端点绑定：[{}]",
+                update_descs.len(),
                 update_descs.join(", ")
             ),
         );
-        let mut map = lock_unpoison(&state.last_applied_bindings);
-        for (pid, ep) in updates {
-            map.insert(pid, ep);
+    }
+}
+
+/// 主会话优先用于镜像采集，暂停但未过期的会话也保留，避免恢复播放时错过切换。
+fn session_pids(primary: u32, sessions: &[u32]) -> Vec<u32> {
+    let mut pids = Vec::with_capacity(sessions.len().max(1));
+    for pid in std::iter::once(primary).chain(sessions.iter().copied()) {
+        if pid != 0 && !pids.contains(&pid) {
+            pids.push(pid);
         }
     }
+    pids
+}
+
+#[test]
+fn route_only_audio_hosts_and_prefer_primary_session() {
+    assert_eq!(session_pids(23720, &[6720, 0, 23720, 6720]), [23720, 6720]);
+    assert_eq!(session_pids(23720, &[]), [23720]);
+    assert!(session_pids(0, &[]).is_empty());
 }
 
 /// 获取在线物理设备与默认物理设备快照并生成全部应用行视图（合并 WASAPI 会话与后台已选输出设备待机应用）。
@@ -687,7 +677,7 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
         if !key.is_empty() {
             seen_exe.insert(key);
         }
-        let bound = applied.get(&a.pid).cloned().flatten();
+        let bound = applied.endpoint(a.pid, &a.exe_name).cloned();
         rows.push(build_app_row(
             state,
             a,
@@ -740,7 +730,7 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
                 peak: 0.0,
                 render_endpoint_id: None,
             };
-            let bound = applied.get(&pid).cloned().flatten();
+            let bound = applied.endpoint(pid, &key).cloned();
             let mut row = build_app_row(
                 state,
                 &synthetic,
@@ -907,7 +897,6 @@ pub fn to_virtual_audio_dto(
 
 /// 按方案 B 启动动态虚拟音频子系统并注册拓扑变更回调。
 pub fn spawn_virtual_audio_subsystem(
-    app: &tauri::AppHandle,
     state: &Arc<AppState>,
 ) -> virtual_audio::VirtualAudioSubsystem {
     let initial_cables = {
@@ -916,15 +905,11 @@ pub fn spawn_virtual_audio_subsystem(
         set
     };
     let buffer_ms = lock_unpoison(&state.settings).buffer_ms();
-    let st_topo = Arc::clone(state);
-    let h_topo = app.clone();
-    let topo_cb: virtual_audio::TopologyCallback = Arc::new(move || {
-        std::thread::sleep(Duration::from_millis(1200));
-        st_topo.sessions.refresh();
-        reconcile_routes_inner(&st_topo, true);
-        let _ = h_topo.emit("routes-updated", ());
-        let _ = h_topo.emit("apps-updated", ());
-        sync_tray_icon(&h_topo);
+    let registrations = Arc::clone(&state.registrations);
+    registrations.reset();
+    let topo_cb: virtual_audio::TopologyCallback = Arc::new(move |attached| {
+        // USB 挂载成功不等于 WASAPI 端点已可用，挂载线程只负责登记超时。
+        registrations.update(attached, Instant::now());
     });
     virtual_audio::start_dynamic(
         app_settings::MAX_CABLE_COUNT,
@@ -941,42 +926,23 @@ pub fn restart_virtual_audio_blocking(
     state: &Arc<AppState>,
 ) -> VirtualAudioStatusDto {
     debug_log::info("virt", "开始重启虚拟音频子系统并重新挂载基础通道...");
-    let old_sub = lock_unpoison(&state.virt_audio).take();
-    if let Some(old) = old_sub {
-        old.detach_all_on_exit();
-        drop(old);
-    }
+    stop_virtual_audio(state);
 
-    let sub = spawn_virtual_audio_subsystem(app, state);
+    let sub = spawn_virtual_audio_subsystem(state);
+    let signal = sub.startup_signal();
     *lock_unpoison(&state.virt_audio) = Some(sub);
 
-    let deadline = Instant::now() + Duration::from_secs(12);
-    loop {
-        let (done, reg) = {
-            let g = lock_unpoison(&state.virt_audio);
-            match g.as_ref() {
-                Some(s) => {
-                    let st = s.status();
-                    (st.is_available() || st.is_failure(), s.registry())
-                }
-                None => (true, None),
-            }
-        };
-        if done || Instant::now() >= deadline {
-            if let Some(registry) = reg {
-                let is_avail = lock_unpoison(&state.virt_audio)
-                    .as_ref()
-                    .is_some_and(|s| s.status().is_available());
-                if is_avail {
-                    let buffer_ms = lock_unpoison(&state.settings).buffer_ms();
-                    state.matrix_engine.start_with_registry(registry, buffer_ms);
-                    reconcile_routes_inner(state, true);
-                    apply_dsp_to_engine(state);
-                }
-            }
-            break;
+    if signal.wait(Duration::from_secs(12)).is_available() {
+        let registry = lock_unpoison(&state.virt_audio)
+            .as_ref()
+            .filter(|s| Arc::ptr_eq(&s.startup_signal(), &signal))
+            .and_then(|s| s.registry());
+        if let Some(registry) = registry {
+            let buffer_ms = lock_unpoison(&state.settings).buffer_ms();
+            state.matrix_engine.start_with_registry(registry, buffer_ms);
+            reconcile_routes_inner(state, true);
+            apply_dsp_to_engine(state);
         }
-        std::thread::sleep(Duration::from_millis(120));
     }
 
     let _ = app.emit("routes-updated", ());
@@ -1009,31 +975,39 @@ pub fn sync_dsp_to_settings(state: &Arc<AppState>) {
     let _ = app_settings::save_settings(&cfg);
 }
 
+// 重启与退出也必须和 DSP 下发串行，防止采集线程在设备卸载后重新打开物理输入。
+static MIC_LIFECYCLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn stop_virtual_audio(state: &AppState) {
+    let old = {
+        let _guard = lock_unpoison(&MIC_LIFECYCLE);
+        let old = lock_unpoison(&state.virt_audio).take();
+        state.audio_engine.stop_mic();
+        old
+    };
+    // 释放锁后再由 Drop 卸载并回收驱动工作线程。
+    drop(old);
+}
+
 /// 将当前 DSP 设置实际下发至麦克风链路。
 pub fn apply_dsp_to_engine(state: &Arc<AppState>) {
-    let (enabled, mix, eq_on) = {
-        let s = lock_unpoison(&state.dsp);
-        (s.denoise_enabled, s.denoise_mix, s.eq_enabled)
-    };
-    let want_mic = (enabled && mix > 0) || eq_on;
-
-    if !want_mic {
+    // 防抖线程、场景切换和启动任务可能并发下发。串行读取最新参数，避免关闭后旧任务重开采集。
+    let _apply = lock_unpoison(&MIC_LIFECYCLE);
+    let params = dsp_params_from(&lock_unpoison(&state.dsp));
+    if !params.needs_microphone() {
         state.audio_engine.stop_mic();
         return;
     }
 
-    let registry = lock_unpoison(&state.virt_audio)
+    let mic = lock_unpoison(&state.virt_audio)
         .as_ref()
-        .and_then(|s| s.registry());
-    let Some(registry) = registry else {
+        .and_then(|s| s.acquire_microphone());
+    let Some((registry, lease)) = mic else {
+        state.audio_engine.stop_mic();
         return;
     };
 
-    let params = {
-        let s = lock_unpoison(&state.dsp);
-        dsp_params_from(&s)
-    };
-    if let Err(e) = state.audio_engine.start_mic(&registry, params) {
+    if let Err(e) = state.audio_engine.start_mic(&registry, params, lease) {
         debug_log::warn("mic", format!("下发 DSP 至麦克风链路失败：{e}"));
     }
 }
@@ -1153,8 +1127,10 @@ pub fn apply_profile_impl(state: &Arc<AppState>, name: &str) -> Result<String, S
                 lines.push(format!("应用路由落盘失败：{e}"));
             }
         }
-        let _ = policy::clear_all_persisted();
-        lock_unpoison(&state.last_applied_bindings).clear();
+        if let Err(e) = clear_all_bindings(state) {
+            warnings += 1;
+            lines.push(format!("清理系统端点偏好失败：{e}"));
+        }
         state.sessions.refresh_sync();
         reconcile_routes_inner(state, true);
         if route_count == 0 {
@@ -1208,7 +1184,7 @@ pub fn apply_profile_impl(state: &Arc<AppState>, name: &str) -> Result<String, S
     Ok(format!("{head}：{}", lines.join("；")))
 }
 
-/// 后台路由监视器线程（纯事件驱动唤醒，仅在存在失败物理输出分支时按 5s 兜底重连）。
+/// 设备和会话共用唤醒通道，只有待注册端点和失败分支需要超时复查。
 pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
     let st_watch = Arc::clone(state);
     let h_watch = app.clone();
@@ -1216,7 +1192,7 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
     std::thread::Builder::new()
         .name("submixr-route-watcher".into())
         .spawn(move || {
-            let mut last_dev_seq = engine_watch.device_event_seq().unwrap_or(0);
+            let mut last_dev_seq = 0;
             let mut last_def_render_seq = engine_watch
                 .device_event_signal()
                 .map(|s| s.default_render_seq())
@@ -1228,27 +1204,41 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                 sig.bind_extra_wake(tx.clone());
             }
             st_watch.sessions.bind_watcher_wake(tx.clone());
+            st_watch.registrations.wake.bind(tx.clone());
             st_watch.matrix_engine.bind_failure_wake(tx);
+            let mut retry_at = None;
+            // 在订阅完成后建立初始快照，启动时的策略调用也留在后台线程。
+            reconcile_routes_inner(&st_watch, true);
+            let _ = h_watch.emit("routes-updated", ());
+            sync_tray_icon(&h_watch);
 
             loop {
                 // 注册前后可能已有事件。首次失败通知只启动重试计时，避免坏设备反复立即重连。
                 let changed = engine_watch.device_event_seq().unwrap_or(last_dev_seq) != last_dev_seq
                     || st_watch.sessions.change_seq() != last_sess_seq;
-                let retry_due = if changed {
-                    false
-                } else if st_watch.matrix_engine.has_failed_outputs() {
-                    match rx.recv_timeout(Duration::from_secs(5)) {
-                        Ok(()) => false,
-                        Err(mpsc::RecvTimeoutError::Timeout) => true,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    }
+                if st_watch.matrix_engine.has_failed_outputs() {
+                    retry_at.get_or_insert_with(|| Instant::now() + Duration::from_secs(5));
                 } else {
-                    if rx.recv().is_err() {
+                    retry_at = None;
+                }
+                if !changed {
+                    let deadline = st_watch.registrations.deadline().into_iter().chain(retry_at).min();
+                    if let Some(at) = deadline {
+                        let wait = at.saturating_duration_since(Instant::now());
+                        if let Err(mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(wait) {
+                            break;
+                        }
+                    } else if rx.recv().is_err() {
                         break;
                     }
-                    false
-                };
+                }
 
+                let now = Instant::now();
+                let registration_due = st_watch.registrations.deadline().is_some_and(|at| now >= at);
+                let retry_due = retry_at.is_some_and(|at| now >= at);
+                if retry_due {
+                    retry_at = None;
+                }
                 let cur_dev_seq = engine_watch.device_event_seq().unwrap_or(last_dev_seq);
                 let dev_changed = cur_dev_seq != last_dev_seq;
                 let cur_sess_seq = st_watch.sessions.change_seq();
@@ -1259,15 +1249,18 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                     // 防抖合并同一次热插拔/切换引发的连续系统回调（如扬声器+麦克风+默认切换），
                     // 避免单次插拔拆成两次重复协调与重复刷日志。
                     let mut settled_seq = cur_dev_seq;
-                    let debounce_deadline = Instant::now() + Duration::from_millis(450);
-                    loop {
-                        std::thread::sleep(Duration::from_millis(160));
-                        let latest = engine_watch.device_event_seq().unwrap_or(settled_seq);
-                        if latest == settled_seq || Instant::now() >= debounce_deadline {
-                            settled_seq = latest;
+                    let limit = Instant::now() + Duration::from_millis(450);
+                    let mut until = Instant::now() + Duration::from_millis(160);
+                    while Instant::now() < until {
+                        let wait = until.saturating_duration_since(Instant::now());
+                        if rx.recv_timeout(wait).is_err() {
                             break;
                         }
-                        settled_seq = latest;
+                        let latest = engine_watch.device_event_seq().unwrap_or(settled_seq);
+                        if latest != settled_seq {
+                            settled_seq = latest;
+                            until = (Instant::now() + Duration::from_millis(160)).min(limit);
+                        }
                     }
 
                     last_dev_seq = settled_seq;
@@ -1286,21 +1279,15 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                             "检测到音频设备拓扑变更（seq {start_seq} -> {settled_seq}，合并 {merged_events} 条通知），重新协调多设备路由"
                         ),
                     );
-                    st_watch.sessions.refresh();
-                    last_sess_seq = st_watch.sessions.change_seq();
-                    reconcile_routes_inner(&st_watch, true);
-                    let _ = h_watch.emit("routes-updated", ());
-                    let _ = h_watch.emit("apps-updated", ());
-                    sync_tray_icon(&h_watch);
-                } else if retry_due && !sess_changed && st_watch.matrix_engine.has_failed_outputs() {
-                    reconcile_routes_inner(&st_watch, true);
-                    let _ = h_watch.emit("routes-updated", ());
-                    sync_tray_icon(&h_watch);
                 }
 
-                if sess_changed && !dev_changed {
-                    last_sess_seq = cur_sess_seq;
-                    reconcile_routes_inner(&st_watch, false);
+                let refresh = dev_changed || registration_due || retry_due;
+                if refresh || sess_changed {
+                    if dev_changed || registration_due {
+                        st_watch.sessions.refresh();
+                    }
+                    last_sess_seq = st_watch.sessions.change_seq();
+                    reconcile_routes_inner(&st_watch, refresh);
                     let _ = h_watch.emit("routes-updated", ());
                     let _ = h_watch.emit("apps-updated", ());
                     sync_tray_icon(&h_watch);

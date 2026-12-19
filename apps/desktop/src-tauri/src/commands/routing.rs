@@ -12,10 +12,10 @@ use crate::dto::{
     AppRow, DeviceOption, OutputDevice, PhysicalDeviceDto, PopoverDeviceGroupDto,
     PopoverMixerSnapshotDto,
 };
-use crate::policy;
 use crate::routing_coordinator::{
-    build_active_session_app_rows, build_current_app_rows, cached_device_options,
-    online_physical_from_eps, reconcile_routes_inner, refresh_device_cache, schedule_routes_save,
+    build_active_session_app_rows, build_current_app_rows, cached_device_options, clear_all_bindings,
+    online_physical_from_eps, reconcile_app_routes, reconcile_routes_inner, refresh_device_cache,
+    schedule_routes_save,
 };
 use crate::runtime_util::lock_unpoison;
 use crate::state::AppState;
@@ -174,42 +174,6 @@ pub async fn set_app_custom_route(
             ),
         );
 
-        if endpoint_ids.is_empty() {
-            let key = app_routing::normalize_exe_key(&exe_name);
-            let mut release_pids: Vec<u32> = pid.into_iter().filter(|&p| p > 0).collect();
-            if !key.is_empty() {
-                for (p, name) in crate::platform::process::running_processes_snapshot() {
-                    if p > 0
-                        && !crate::platform::process::is_current_app_process(p, Some(&name))
-                        && app_routing::normalize_exe_key(&name) == key
-                        && !release_pids.contains(&p)
-                    {
-                        release_pids.push(p);
-                    }
-                }
-            }
-            let mut bindings = lock_unpoison(&st.last_applied_bindings);
-            for p in release_pids {
-                let _ = policy::restore_system_default(p);
-                bindings.insert(p, None);
-            }
-        } else {
-            // 清除目标应用同名全部运行中进程在内存中的端点缓存，强制重新校准 Windows 端点绑定，避免状态滞后
-            let key = app_routing::normalize_exe_key(&exe_name);
-            let mut clear_pids: Vec<u32> = pid.into_iter().filter(|&p| p > 0).collect();
-            if !key.is_empty() {
-                for (p, name) in crate::platform::process::running_processes_snapshot() {
-                    if p > 0 && app_routing::normalize_exe_key(&name) == key && !clear_pids.contains(&p) {
-                        clear_pids.push(p);
-                    }
-                }
-            }
-            let mut bindings = lock_unpoison(&st.last_applied_bindings);
-            for p in clear_pids {
-                bindings.remove(&p);
-            }
-        }
-
         // 先同步刷新最新音频会话，确保多进程或刚迁流产生的新子进程 PID 进入本次协调视野
         st.sessions.refresh_sync();
 
@@ -223,7 +187,7 @@ pub async fn set_app_custom_route(
         } else {
             false
         };
-        reconcile_routes_inner(&st, force_virtual_refresh);
+        reconcile_app_routes(&st, force_virtual_refresh, Some((&exe_name, pid)));
         let _ = app.emit("routes-updated", ());
         sync_tray_icon(&app);
 
@@ -288,29 +252,8 @@ pub async fn set_app_route_strategy(
             ),
         );
 
-        let key = app_routing::normalize_exe_key(&exe_name);
-        let mut clear_pids: Vec<u32> = pid.into_iter().filter(|&p| p > 0).collect();
-        if !key.is_empty() {
-            for (p, name) in crate::platform::process::running_processes_snapshot() {
-                if p > 0 && app_routing::normalize_exe_key(&name) == key && !clear_pids.contains(&p) {
-                    clear_pids.push(p);
-                }
-            }
-        }
-        {
-            let mut bindings = lock_unpoison(&st.last_applied_bindings);
-            for p in clear_pids {
-                if parsed == app_routing::MultiOutStrategy::LoopbackMirror {
-                    let _ = policy::restore_system_default(p);
-                    bindings.insert(p, None);
-                } else {
-                    bindings.remove(&p);
-                }
-            }
-        }
-
         st.sessions.refresh_sync();
-        reconcile_routes_inner(&st, true);
+        reconcile_app_routes(&st, true, Some((&exe_name, pid)));
         let _ = app.emit("routes-updated", ());
         sync_tray_icon(&app);
 
@@ -401,36 +344,17 @@ pub async fn reset_app_route(
     tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
         let removed = {
             let mut mgr = lock_unpoison(&st.app_routes);
-            let c = mgr.clear_route(&exe_name);
+            let existed = mgr.get(&exe_name).is_some();
+            mgr.clear_route(&exe_name);
             mgr.save_to(&app_routing::routes_path())?;
-            c.is_some()
+            existed
         };
-        let key = app_routing::normalize_exe_key(&exe_name);
-        let mut release_pids: Vec<u32> = pid.into_iter().filter(|&p| p > 0).collect();
-        if !key.is_empty() {
-            for (p, name) in crate::platform::process::running_processes_snapshot() {
-                if p > 0
-                    && !crate::platform::process::is_current_app_process(p, Some(&name))
-                    && app_routing::normalize_exe_key(&name) == key
-                    && !release_pids.contains(&p)
-                {
-                    release_pids.push(p);
-                }
-            }
-        }
-        {
-            let mut bindings = lock_unpoison(&st.last_applied_bindings);
-            for p in release_pids {
-                let _ = policy::restore_system_default(p);
-                bindings.insert(p, None);
-            }
-        }
         st.sessions.refresh_sync();
         debug_log::info(
             "route",
             format!("重置应用路由为跟随默认：exe={exe_name} removed={removed}"),
         );
-        reconcile_routes_inner(&st, false);
+        reconcile_app_routes(&st, false, Some((&exe_name, pid)));
         let _ = app.emit("routes-updated", ());
         sync_tray_icon(&app);
         Ok(removed)
@@ -451,10 +375,10 @@ pub async fn clear_all_custom_routes(
             mgr.clear_all();
             mgr.save_to(&app_routing::routes_path())?;
         }
-        let _ = policy::clear_all_persisted();
-        lock_unpoison(&st.last_applied_bindings).clear();
-        debug_log::info("route", "已清空全部应用自定义输出路由并恢复默认");
+        let cleared = clear_all_bindings(&st);
         reconcile_routes_inner(&st, false);
+        cleared?;
+        debug_log::info("route", "已清空全部应用自定义输出路由并恢复默认");
         let _ = app.emit("routes-updated", ());
         sync_tray_icon(&app);
         Ok(true)

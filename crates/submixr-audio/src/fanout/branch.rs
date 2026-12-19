@@ -161,8 +161,11 @@ impl FanoutBranch {
 
     /// 当前水位（字节）。
     pub fn buffered(&self) -> usize {
-        let slots = self.producer.as_ref().map(|p| p.slots()).unwrap_or(0);
-        self.capacity.saturating_sub(slots)
+        // 生产者移交后使用分发线程最近采集的水位，缺少本地句柄不代表缓冲已满。
+        match &self.producer {
+            Some(producer) => self.capacity.saturating_sub(producer.slots()),
+            None => self.counters.fill.load(Ordering::Relaxed) as usize,
+        }
     }
 
     /// 统计快照。

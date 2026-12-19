@@ -47,7 +47,7 @@
 pub mod descriptors;
 pub mod device;
 
-pub use descriptors::{Descriptors, PACKET_SIZE, SAMPLE_RATE_48K};
+pub use descriptors::{AudioDirection, Descriptors, PACKET_SIZE, SAMPLE_RATE_48K};
 pub use device::{CaptureWriteResult, Device, SetupPacket};
 
 /// 支持的最大线缆数量。

@@ -9,9 +9,10 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITH
 
 use crate::platform::process::is_current_app_process;
 
-use super::dto::{AggregatedApp, MeterSample, SessionState, INACTIVE_GRACE, RAMP_MS};
+use super::dto::{AggregatedApp, MeterSample, SessionCmd, SessionState, RAMP_MS};
+use super::lifecycle::{transition, SessionSubscriptions};
 use super::smoother::{PeakSmoothers, PEAK_DECAY};
-use super::wasapi_enum::{activate_endpoint_meter, enumerate_sessions, RawSessionState};
+use super::wasapi_enum::{activate_endpoint_meter, enumerate_sessions};
 
 /// 活动会话实体（仅存在于专属 COM 线程）。
 pub(super) struct LiveSession {
@@ -23,13 +24,18 @@ pub(super) struct LiveSession {
     volume: ISimpleAudioVolume,
     meter: Option<IAudioMeterInformation>,
     state: SessionState,
-    last_active: Option<Instant>,
+    grace_deadline: Option<Instant>,
 }
 
 impl LiveSession {
-    fn current_volume(&self) -> f32 {
+    fn read_volume(&self) -> Option<f32> {
         // SAFETY: 在 COM 所属线程内只读标量查询。
-        unsafe { self.volume.GetMasterVolume().unwrap_or(1.0) }
+        unsafe { self.volume.GetMasterVolume().ok() }.filter(|v| (0.0..=1.0).contains(v))
+    }
+
+    fn current_volume(&self) -> f32 {
+        // 展示用默认值不得作为调音斜坡的起点或恢复值写回。
+        self.read_volume().unwrap_or(1.0)
     }
 
     fn current_peak(&self) -> f32 {
@@ -45,64 +51,18 @@ impl LiveSession {
         unsafe { self.volume.GetMute().map(|b| b.as_bool()).unwrap_or(false) }
     }
 
-    /// 带 15ms 线性斜坡设置音量，微小微调直写以免拖动队列阻塞。
-    fn set_volume_ramped(&self, target: f32) {
-        let target = target.clamp(0.0, 1.0);
-        let start = self.current_volume();
-        let diff = (target - start).abs();
-        if diff < 0.001 {
-            return;
-        }
-        if diff < 0.08 {
-            // SAFETY: 单次标量写入。
-            unsafe {
-                let _ = self.volume.SetMasterVolume(target, std::ptr::null());
-            }
-            return;
-        }
-        let steps = (RAMP_MS / 3).max(1);
-        let delta = (target - start) / steps as f32;
-        let mut cur = start;
-        for _ in 0..steps {
-            cur += delta;
-            // SAFETY: 分步渐变标量写入。
-            unsafe {
-                let _ = self
-                    .volume
-                    .SetMasterVolume(cur.clamp(0.0, 1.0), std::ptr::null());
-            }
-            std::thread::sleep(Duration::from_millis(3));
-        }
-        // SAFETY: 收尾精确对齐目标浮点值。
+    fn write(&self, action: VolumeWrite) -> bool {
+        // SAFETY: 所有分步写入始终留在创建接口的会话线程。
         unsafe {
-            let _ = self.volume.SetMasterVolume(target, std::ptr::null());
-        }
-    }
-
-    fn set_mute_ramped(&self, mute: bool) {
-        if mute {
-            let restore_vol = self.current_volume();
-            if restore_vol > 0.001 {
-                self.set_volume_ramped(0.0);
+            let result = match action {
+                VolumeWrite::Level(v) => self.volume.SetMasterVolume(v, std::ptr::null()),
+                VolumeWrite::Mute(mute) => self.volume.SetMute(mute, std::ptr::null()),
+            };
+            if let Err(err) = result {
+                crate::debug_log::warn("session", format!("写入会话音量或静音状态失败：{err}"));
+                return false;
             }
-            // SAFETY: 渐降静音后写入静音状态标志，并写回原音量以便取消静音时恢复真实响度。
-            unsafe {
-                let _ = self.volume.SetMute(true, std::ptr::null());
-                if restore_vol > 0.001 {
-                    let _ = self
-                        .volume
-                        .SetMasterVolume(restore_vol.clamp(0.0, 1.0), std::ptr::null());
-                }
-            }
-        } else {
-            let current = self.current_volume();
-            let target_vol = if current <= 0.001 { 1.0 } else { current };
-            // SAFETY: 先归零并解除静音标记，随后斜坡恢复原音量。
-            unsafe {
-                let _ = self.volume.SetMasterVolume(0.0, std::ptr::null());
-                let _ = self.volume.SetMute(false, std::ptr::null());
-            }
-            self.set_volume_ramped(target_vol);
+            true
         }
     }
 
@@ -117,12 +77,77 @@ impl LiveSession {
     }
 }
 
+pub(super) const RAMP_INTERVAL: Duration = Duration::from_millis(3);
+const LAST_STEP: u64 = RAMP_MS / RAMP_INTERVAL.as_millis() as u64;
+
+#[derive(Debug, PartialEq)]
+enum VolumeWrite {
+    Level(f32),
+    Mute(bool),
+}
+
+/// 同一批的各会话共用步号。只在批次结束后才允许刷新，期间索引始终有效。
+pub(super) struct VolumeRamp {
+    index: usize,
+    from: f32,
+    to: f32,
+    mute: Option<bool>,
+}
+
+impl VolumeRamp {
+    fn for_mute(index: usize, current: f32, mute: bool) -> Self {
+        Self {
+            index,
+            from: if mute { current } else { 0.0 },
+            to: if mute { 0.0 } else { current },
+            mute: Some(mute),
+        }
+    }
+
+    fn apply(&self, step: u64, mut write: impl FnMut(VolumeWrite) -> bool) -> bool {
+        use VolumeWrite::{Level, Mute};
+        if step == 0 && self.mute == Some(false) {
+            // 先归零再取消静音，静音期间设定的零音量也必须原样保留。
+            if self.to != 0.0 && !write(Level(0.0)) {
+                return true;
+            }
+            if !write(Mute(false)) {
+                write(Level(self.to));
+                return true;
+            }
+        }
+        let (value, done) = self.sample(step);
+        if value != self.from || step != 0 {
+            write(Level(value));
+        }
+        if done && self.mute == Some(true) {
+            // 只有确认已静音，才能在无声状态下写回原始电平。
+            let muted = write(Mute(true));
+            if muted && self.from != 0.0 {
+                write(Level(self.from));
+            }
+        }
+        done
+    }
+
+    fn sample(&self, step: u64) -> (f32, bool) {
+        if step >= LAST_STEP || (self.to - self.from).abs() < 0.08 {
+            // 最后一步直接取目标，避免累加误差，也保留微调的精度。
+            return (self.to, true);
+        }
+        let ratio = (step + 1) as f32 / (LAST_STEP + 1) as f32;
+        (self.from + (self.to - self.from) * ratio, false)
+    }
+}
+
 /// 会话管理器（COM 指针全部驻留本结构内部，严禁跨线程传递）。
 pub struct SessionManager {
     pub(super) live: Vec<LiveSession>,
     aggregated: Vec<AggregatedApp>,
     pid_cache: HashMap<u32, (String, Option<String>)>,
     com_owned: bool,
+    subscriptions: Option<SessionSubscriptions>,
+    pub(super) next_session_deadline: Option<Instant>,
     pub(super) last_refresh_us: u64,
     output_meter: Option<IAudioMeterInformation>,
     mic_meter: Option<IAudioMeterInformation>,
@@ -138,6 +163,10 @@ pub struct SessionManager {
 impl SessionManager {
     /// 初始化 COM 单元并执行首次会话与端点枚举。
     pub(super) fn new() -> Self {
+        Self::new_with_notifications(None)
+    }
+
+    pub(super) fn new_with_notifications(tx: Option<std::sync::mpsc::Sender<SessionCmd>>) -> Self {
         // SAFETY: 专属线程内以 MTA 初始化 COM；返回 S_FALSE 同样配对释放。
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let com_owned = hr.is_ok();
@@ -147,6 +176,8 @@ impl SessionManager {
             aggregated: Vec::new(),
             pid_cache: HashMap::new(),
             com_owned,
+            subscriptions: tx.filter(|_| com_owned).map(SessionSubscriptions::new),
+            next_session_deadline: None,
             last_refresh_us: 0,
             output_meter: None,
             mic_meter: None,
@@ -166,7 +197,15 @@ impl SessionManager {
     pub(super) fn refresh(&mut self) {
         let t0 = Instant::now();
         // 启动时音频服务或默认设备可能尚未就绪。保留管理器和用户设置，后续刷新可自行恢复。
-        let raw = match enumerate_sessions(&mut self.pid_cache) {
+        if let Some(subs) = &mut self.subscriptions {
+            subs.begin();
+        }
+        let result = enumerate_sessions(&mut self.pid_cache, self.subscriptions.as_mut());
+        self.next_session_deadline = self
+            .subscriptions
+            .as_mut()
+            .and_then(|subs| subs.finish(result.is_ok()));
+        let raw = match result {
             Ok(raw) => raw,
             Err(err) => {
                 if self.refresh_error.as_ref() != Some(&err) {
@@ -183,21 +222,16 @@ impl SessionManager {
         let previous: HashMap<_, _> = self
             .live
             .iter()
-            .filter_map(|s| s.last_active.map(|t| (s.session_id.as_str(), t)))
+            .map(|s| (s.session_id.as_str(), (s.state, s.grace_deadline)))
             .collect();
         let mut live: Vec<LiveSession> = Vec::with_capacity(raw.len());
         for r in raw {
-            let prev_active = previous.get(r.session_id.as_str()).copied();
-
-            let (state, last_active) = match r.raw_state {
-                RawSessionState::Active => (SessionState::Active, Some(now)),
-                RawSessionState::Inactive => match prev_active {
-                    Some(t) if now.duration_since(t) <= INACTIVE_GRACE => {
-                        (SessionState::GracePeriod, Some(t))
-                    }
-                    _ => (SessionState::Inactive, prev_active),
-                },
-            };
+            let prior = previous.get(r.session_id.as_str()).copied();
+            let (state, grace_deadline) = transition(r.raw_state, prior, now);
+            if let Some(end) = grace_deadline {
+                self.next_session_deadline =
+                    Some(self.next_session_deadline.map_or(end, |t| t.min(end)));
+            }
 
             live.push(LiveSession {
                 session_id: r.session_id,
@@ -208,7 +242,7 @@ impl SessionManager {
                 volume: r.volume,
                 meter: r.meter,
                 state,
-                last_active,
+                grace_deadline,
             });
         }
 
@@ -220,16 +254,10 @@ impl SessionManager {
     /// 重建物理渲染与采集端点的缓存 meter 接口。
     pub(super) fn refresh_endpoint_meters(&mut self) {
         let mut errors: Vec<String> = Vec::new();
-        self.output_meter = activate_endpoint_meter(
-            eRender,
-            self.focus_output_id.as_deref(),
-            &mut errors,
-        );
-        self.mic_meter = activate_endpoint_meter(
-            eCapture,
-            self.focus_input_id.as_deref(),
-            &mut errors,
-        );
+        self.output_meter =
+            activate_endpoint_meter(eRender, self.focus_output_id.as_deref(), &mut errors);
+        self.mic_meter =
+            activate_endpoint_meter(eCapture, self.focus_input_id.as_deref(), &mut errors);
         self.meter_error = if errors.is_empty() {
             None
         } else {
@@ -301,7 +329,8 @@ impl SessionManager {
             map.entry(key).or_default().push(s);
         }
 
-        self.smoothers.prune(self.active_meters.iter().map(|&(_, hash)| hash));
+        self.smoothers
+            .prune(self.active_meters.iter().map(|&(_, hash)| hash));
 
         let mut rows: Vec<AggregatedApp> = map
             .into_iter()
@@ -345,7 +374,10 @@ impl SessionManager {
                     state,
                     child_hashes: group.iter().map(|s| s.hash_id()).collect(),
                     child_volumes: group.iter().map(|s| s.current_volume()).collect(),
-                    peak: group.iter().map(|s| s.current_peak()).fold(0.0f32, f32::max),
+                    peak: group
+                        .iter()
+                        .map(|s| s.current_peak())
+                        .fold(0.0f32, f32::max),
                     render_endpoint_id,
                 }
             })
@@ -376,6 +408,8 @@ impl SessionManager {
         };
         for app in &self.aggregated {
             mix(&mut h, app.exe_name.as_bytes());
+            // 同一个进程暂停或恢复后仍需唤醒列表消费者。
+            mix(&mut h, &[app.state.sort_rank()]);
             mix(&mut h, &[0xff]);
             for &p in &app.pids {
                 mix(&mut h, &p.to_le_bytes());
@@ -388,57 +422,248 @@ impl SessionManager {
         h
     }
 
-    fn collect_target_hashes(&self, hash: u32) -> Vec<u32> {
-        if let Some(row) = self
-            .aggregated
+    fn target_hashes(&self, hash: u32) -> &[u32] {
+        self.aggregated
             .iter()
-            .find(|a| a.primary_hash == hash || a.child_hashes.contains(&hash))
-        {
-            if !row.child_hashes.is_empty() {
-                return row.child_hashes.clone();
-            }
-        }
-        vec![hash]
+            .find(|row| row.primary_hash == hash || row.child_hashes.contains(&hash))
+            .map_or(&[], |row| row.child_hashes.as_slice())
     }
 
-    pub(super) fn set_volume(&mut self, hash: u32, target: f32) {
-        let hashes = self.collect_target_hashes(hash);
-        let mut touched = false;
-        for s in &self.live {
-            if hashes.contains(&s.hash_id()) {
-                s.set_volume_ramped(target);
-                touched = true;
+    pub(super) fn prepare_volumes(&self, targets: &[(u32, f32)], ramps: &mut Vec<VolumeRamp>) {
+        let mut volumes = HashMap::with_capacity(targets.len());
+        for &(hash, target) in targets {
+            volumes.insert(hash, target);
+            // 同一应用内多个子会话的命令按最后一次写入合并。
+            for &child in self.target_hashes(hash) {
+                volumes.insert(child, target);
             }
         }
-        if touched {
-            self.rebuild_aggregate();
+        for (index, session) in self.live.iter().enumerate() {
+            if let Some(&to) = volumes.get(&session.hash_id()) {
+                let Some(from) = session.read_volume() else {
+                    crate::debug_log::warn("session", "读取会话音量失败，跳过本次调音");
+                    continue;
+                };
+                ramps.push(VolumeRamp {
+                    index,
+                    from,
+                    to,
+                    mute: None,
+                });
+            }
         }
     }
 
-    pub(super) fn set_mute(&mut self, hash: u32, mute: bool) {
-        let hashes = self.collect_target_hashes(hash);
-        let mut touched = false;
-        for s in &self.live {
-            if hashes.contains(&s.hash_id()) {
-                s.set_mute_ramped(mute);
-                touched = true;
+    pub(super) fn prepare_mute(&self, hash: u32, mute: bool, ramps: &mut Vec<VolumeRamp>) {
+        let hashes = self.target_hashes(hash);
+        for (index, session) in self.live.iter().enumerate() {
+            let id = session.hash_id();
+            if id != hash && !hashes.contains(&id) {
+                continue;
             }
+            let current = match session.read_volume() {
+                Some(v) => v,
+                // 读取失败时仍可只写静音标志，禁止凭空设定恢复音量。
+                None if mute => 0.0,
+                None => {
+                    crate::debug_log::warn("session", "读取会话音量失败，跳过取消静音");
+                    continue;
+                }
+            };
+            ramps.push(VolumeRamp::for_mute(index, current, mute));
         }
-        if touched {
+    }
+
+    /// 每轮对所有子会话各写一步，整批完成后仅读回和发布一次。
+    pub(super) fn advance_ramps(&mut self, ramps: &mut Vec<VolumeRamp>, step: u64) -> bool {
+        ramps.retain(|ramp| !ramp.apply(step, |action| self.live[ramp.index].write(action)));
+        if ramps.is_empty() {
             self.rebuild_aggregate();
+            return true;
         }
+        false
     }
 }
 
 impl Drop for SessionManager {
     fn drop(&mut self) {
         // 先显式释放全部 COM 指针，随后再销毁当前线程 COM 单元
+        self.subscriptions = None;
         self.live.clear();
         self.output_meter = None;
         self.mic_meter = None;
         if self.com_owned {
             // SAFETY: 与 `SessionManager::new` 的 `CoInitializeEx` 严格配对。
             unsafe { CoUninitialize() };
+        }
+    }
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::*;
+    use crate::runtime_util::lock_unpoison;
+    use crate::session::dto::SessionSender;
+    use std::sync::mpsc::{channel, Receiver};
+
+    fn receive_batch(rx: &Receiver<SessionCmd>) -> Vec<(u32, f32)> {
+        let SessionCmd::SetVolumes(batch) = rx.try_recv().unwrap() else {
+            panic!("预期收到音量批次");
+        };
+        let targets = std::mem::take(&mut *lock_unpoison(&batch));
+        targets
+    }
+
+    #[test]
+    fn volume_batch_preserves_last_write_order_and_barriers() {
+        let (tx, rx) = channel();
+        let sender = SessionSender::new(tx);
+        for _ in 0..10_000 {
+            sender.set_volume(1, 0.2);
+            sender.set_volume(2, 0.3);
+        }
+        sender.set_volume(1, 1.5);
+        sender.set_volume(2, f32::NAN);
+        sender.send(SessionCmd::SetMute {
+            hash: 1,
+            mute: true,
+        });
+        sender.set_volume(1, -0.5);
+        sender.send(SessionCmd::Refresh);
+        sender.set_volume(1, 0.7);
+        assert_eq!(receive_batch(&rx), [(2, 0.3), (1, 1.0)]);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(SessionCmd::SetMute {
+                hash: 1,
+                mute: true
+            })
+        ));
+        assert_eq!(receive_batch(&rx), [(1, 0.0)]);
+        assert!(matches!(rx.try_recv(), Ok(SessionCmd::Refresh)));
+        assert_eq!(receive_batch(&rx), [(1, 0.7)]);
+        sender.set_volume(1, 0.8);
+        assert_eq!(receive_batch(&rx), [(1, 0.8)]);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn full_batch_keeps_all_distinct_targets() {
+        let (tx, rx) = channel();
+        let sender = SessionSender::new(tx);
+        for hash in 0..65 {
+            sender.set_volume(hash, 0.4);
+        }
+        assert_eq!(receive_batch(&rx).len(), 64);
+        assert_eq!(receive_batch(&rx), [(64, 0.4)]);
+    }
+
+    #[test]
+    fn mute_and_unmute_preserve_zero_and_write_in_order() {
+        use VolumeWrite::{Level, Mute};
+        let actions = |volume, muted| {
+            let ramp = VolumeRamp::for_mute(0, volume, muted);
+            let mut out = Vec::new();
+            for step in 0..=LAST_STEP {
+                if ramp.apply(step, |action| {
+                    out.push(action);
+                    true
+                }) {
+                    break;
+                }
+            }
+            out
+        };
+        assert_eq!(actions(0.0, true), [Mute(true)]);
+        assert_eq!(actions(0.0, false), [Mute(false)]);
+        for volume in [0.0001, 0.7] {
+            let down = actions(volume, true);
+            assert!(down.ends_with(&[Level(0.0), Mute(true), Level(volume)]));
+            let up = actions(volume, false);
+            assert!(up.starts_with(&[Level(0.0), Mute(false)]));
+            assert_eq!(up.last(), Some(&Level(volume)));
+        }
+        let ramp = VolumeRamp::for_mute(0, 0.9, false);
+        let mut writes = Vec::new();
+        assert!(ramp.apply(0, |action| {
+            writes.push(action);
+            false
+        }));
+        assert_eq!(writes, [Level(0.0)], "归零失败时禁止解除静音");
+    }
+
+    #[test]
+    fn ramp_is_monotonic_and_lands_on_exact_target() {
+        for (from, to) in [(0.0, 1.0), (0.83, 0.0), (0.5, 0.5001)] {
+            let ramp = VolumeRamp {
+                index: 0,
+                from,
+                to,
+                mute: None,
+            };
+            let mut last = from;
+            for step in 0..=LAST_STEP {
+                let (value, done) = ramp.sample(step);
+                assert!((last.min(to)..=last.max(to)).contains(&value));
+                if done {
+                    assert_eq!(value, to);
+                    assert_eq!(step, if to == 0.5001 { 0 } else { LAST_STEP });
+                    break;
+                }
+                last = value;
+            }
+        }
+    }
+
+    /// 虚拟时钟只计算斜坡等待，忽略 COM 和系统调度开销。被覆盖的请求计至所在批次完成。
+    #[test]
+    fn volume_burst_virtual_latency() {
+        for apps in [1u64, 4] {
+            let (tx, rx) = channel();
+            let sender = SessionSender::new(tx);
+            let mut current = vec![0.5; apps as usize];
+            let mut queued = Vec::new();
+            let mut completed = Vec::new();
+            let (mut sent, mut now, mut batches) = (0, 0, 0);
+            while sent < 240 {
+                now = now.max(sent * 2);
+                let first = sent;
+                while sent < 240 && sent * 2 <= now {
+                    let target = if (sent / apps) % 2 == 0 { 0.9 } else { 0.1 };
+                    sender.set_volume((sent % apps) as u32, target);
+                    sent += 1;
+                }
+                let mut duration = 0;
+                for (hash, to) in receive_batch(&rx) {
+                    let index = hash as usize;
+                    let ramp = VolumeRamp {
+                        index,
+                        from: current[index],
+                        to,
+                        mute: None,
+                    };
+                    let step = (0..=LAST_STEP).find(|&i| ramp.sample(i).1).unwrap();
+                    duration = duration.max(step * RAMP_INTERVAL.as_millis() as u64);
+                    current[index] = ramp.sample(step).0;
+                }
+                for n in first..sent {
+                    queued.push(now - n * 2);
+                    completed.push(now + duration - n * 2);
+                }
+                now += duration;
+                batches += 1;
+            }
+            assert!(current.iter().all(|&v| v == 0.1));
+            queued.sort_unstable();
+            completed.sort_unstable();
+            // 旧逻辑中每应用 3 个子会话分别等待 15ms，每 2ms 来一条大幅变化命令。
+            let old_queue = 227 * (3 * RAMP_MS - 2);
+            println!(
+                "{apps} 个应用，{batches} 批，排队 P95 {old_queue} -> {} ms，响应 P95 {} -> {} ms，排空 {now} ms",
+                queued[227], old_queue + 3 * RAMP_MS, completed[227]
+            );
+            assert!(queued[227] <= RAMP_MS);
+            assert!(completed[227] <= 2 * RAMP_MS);
         }
     }
 }

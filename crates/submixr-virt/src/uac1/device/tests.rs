@@ -6,6 +6,28 @@ fn dev() -> Device {
     Device::new(1, DEFAULT_LATENCY_MS).expect("设备创建应当成功")
 }
 
+#[test]
+fn single_direction_exposes_only_the_requested_stream() {
+    for (direction, ep, link) in [(AudioDirection::Playback, 0x01, 1), (AudioDirection::Capture, 0x82, 6)] {
+        let mut device = Device::with_direction(1, 80, direction).unwrap();
+        let cfg = device.descriptors().config();
+        assert_eq!(cfg.len(), 110);
+        assert_eq!(cfg[4], 2);
+        assert_eq!(&cfg[18..27], &[9, 0x24, 1, 0, 1, 40, 0, 1, 1]);
+        assert_eq!(&cfg[58..63], &[9, 4, 1, 0, 0]);
+        assert_eq!(&cfg[67..72], &[9, 4, 1, 1, 1]);
+        assert_eq!(cfg[79], link);
+        assert_eq!(&cfg[94..97], &[9, 5, ep]);
+        let mut set = |request, index| device.handle_control(std_req(false, request, 1, index, 0), &[]).1;
+        assert_eq!(set(REQUEST_SET_CONFIGURATION, 0), 0);
+        assert_eq!(set(REQUEST_SET_INTERFACE, 2), Uac1Error::STALL);
+        assert_eq!(set(REQUEST_SET_INTERFACE, 1), 0);
+        assert_eq!(device.playback_active(), direction == AudioDirection::Playback);
+        assert_eq!(device.capture_active(), direction == AudioDirection::Capture);
+        assert_eq!(device.alt_setting(2), None);
+    }
+}
+
 fn std_req(direction_in: bool, request: u8, value: u16, index: u16, length: u16) -> SetupPacket {
     SetupPacket {
         request_type: if direction_in { 0x80 } else { 0x00 },
