@@ -13,6 +13,12 @@
 
 # ---- 本地工具与私有隔离目录 ----
 /.agents/
+/private/
+/plans/
+/snapshots/
+/feasibility/
+/20??????UI改/
+/docs/后端性能计划.md
 /build/
 /_vbaudio_uninstall_snapshot/
 
@@ -51,3 +57,5 @@ __pycache__/
 # ---- 本地环境 ----
 .env
 .env.local
+.env.*
+!.env.example
