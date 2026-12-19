@@ -18,6 +18,72 @@ fn drift_sampling_averages_callback_midpoints_and_skips_silence() {
 }
 
 #[test]
+#[ignore = "发布模式下加速模拟四个独立设备各六小时的时钟漂移及周期性断流"]
+fn long_running_outputs_track_independent_clocks_after_interruptions() {
+    use super::dto::{cap_samples_for_ms, OutStats, MONITOR_TICK, STEREO_CH};
+    use submixr_audio::{DriftCompensator, FRAMES_PER_MS};
+
+    const BLOCK_MS: usize = 10;
+    const FRAMES: usize = BLOCK_MS * FRAMES_PER_MS;
+    const HOUR: usize = 3_600_000 / BLOCK_MS;
+    let interval = MONITOR_TICK.as_millis() as usize / BLOCK_MS;
+    let cap = cap_samples_for_ms(140);
+    let input = [0.25; FRAMES * STEREO_CH];
+
+    for ppm in [-1_000_i64, -80, 80, 1_000] {
+        let stats = OutStats::new(cap);
+        let mut controller = DriftCompensator::new(1);
+        let mut resampler = BranchResampler::new();
+        let mut output = Vec::new();
+        let mut ratio = 1.0;
+        let mut queued = 0;
+        let mut phase = 0_i64;
+        let mut preroll = 70 * FRAMES_PER_MS * STEREO_CH;
+        let mut primed = false;
+        let mut observations = 0;
+        for tick in 0..6 * HOUR {
+            // 各分支按自己的晶振消费，以整数余数跨包累计，独立于重采样器的浮点相位。
+            phase += FRAMES as i64 * (1_000_000 + ppm);
+            let taken = (phase / 1_000_000) as usize * STEREO_CH;
+            phase %= 1_000_000;
+            let since_pause = tick % HOUR;
+            if tick >= HOUR && since_pause < 300 / BLOCK_MS {
+                if since_pause == 0 {
+                    queued = 0;
+                    primed = false;
+                    preroll = 40 * FRAMES_PER_MS * STEREO_CH;
+                    controller.reset(0);
+                    resampler = BranchResampler::new();
+                    stats.take_drift_fill();
+                    ratio = 1.0;
+                }
+                continue;
+            }
+            resampler.process(&input, ratio, &mut output);
+            queued += output.len();
+            assert!(queued <= cap, "{ppm} ppm 第 {tick} 块上溢");
+            if !primed && queued < preroll {
+                continue;
+            }
+            primed = true;
+            assert!(queued >= taken, "{ppm} ppm 第 {tick} 块欠供");
+            stats.on_consumed(queued, taken);
+            queued -= taken;
+            if (tick + 1) % interval == 0 {
+                let fill = stats.take_drift_fill().unwrap();
+                controller.observe(0, fill);
+                ratio = (controller.target_ratio(0) * 1e6).round() / 1e6;
+                if since_pause >= 140_000 / BLOCK_MS {
+                    assert!((0.4..=0.6).contains(&fill), "{ppm} ppm 稳态水位 {fill}");
+                    observations += 1;
+                }
+            }
+        }
+        assert!(observations > 100_000, "{ppm} ppm 稳态观测不足");
+    }
+}
+
+#[test]
 fn startup_burst_waits_for_render_space_and_keeps_every_frame_in_order() {
     use super::dto::{cap_samples_for_ms, MatrixPlan, OutStats, PullerCmd};
     use super::puller::run_puller_loop;
