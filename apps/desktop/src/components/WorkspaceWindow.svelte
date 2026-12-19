@@ -421,7 +421,7 @@
           {#if btStatus?.overall_state === "streaming"}
             <span
               class="bt-nav-dot bt-nav-dot-streaming"
-              title="蓝牙音频正在播放"
+              title="蓝牙音频已连接"
               aria-hidden="true"
             ></span>
           {:else if btStatus?.active}

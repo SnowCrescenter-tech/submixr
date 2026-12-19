@@ -59,9 +59,9 @@ use windows::Win32::Media::Audio::{
 };
 // `#[implement]` 生成的 `Xxx_Impl` trait 需要显式带入作用域才能写 impl 块
 use windows::Win32::Media::Audio::IMMNotificationClient_Impl;
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+
+use crate::platform::com::ComGuard;
 
 /// 设备事件的种类（业务语义，不是 COM 枚举的照搬）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,7 +122,7 @@ pub struct DeviceEventSignal {
     state_changed: AtomicU64,
     removed: AtomicU64,
     default_changed: AtomicU64,
-    /// 渲染（播放）方向默认设备变更序号（供蓝牙 A2DP Sink 触发平滑重绑）。
+    /// 渲染方向默认设备变更序号，供蓝牙接收器复核音频连接。
     default_render_changed: AtomicU64,
     /// 最近一次记录的默认播放端点 ID（用于去重冗余回调，避免未真正切换设备时误拆蓝牙流）。
     last_default_render_id: Mutex<String>,
@@ -229,7 +229,7 @@ impl IMMNotificationClient_Impl for DeviceEventSink_Impl {
         pwstrdefaultdeviceid: &PCWSTR,
     ) -> windows::core::Result<()> {
         // 仅在渲染方向的主媒体/控制台角色（eConsole / eMultimedia）且端点 ID 实际变化时
-        // 通知蓝牙接收器重绑；通信角色（eCommunications）变更或重复回调绝不误拆活跃蓝牙流。
+        // 通知蓝牙接收器复核状态，过滤通信角色和重复回调。
         let _ = flow == eRender || flow == eCapture;
         if flow == eRender && (role == eConsole || role == eMultimedia) && !pwstrdefaultdeviceid.is_null() {
             if let Ok(id) = unsafe { pwstrdefaultdeviceid.to_string() } {
@@ -337,33 +337,14 @@ fn run_listener(
     // SAFETY: 本线程独占自己的 COM 单元；所有 COM 接口都只在此线程内使用，
     // 不跨线程传递（`DeviceEventSink` 不是 Send，也不离开这个函数）。
     unsafe {
-        // 注意：windows 0.62 的 `CoInitializeEx` 返回 `HRESULT`（不是 `Result`），
-        // 要用 `.ok()` 才能拿到 Result。``S_FALSE``（已初始化过）也是成功。
-        match CoInitializeEx(None, COINIT_MULTITHREADED).ok() {
-            Ok(()) => {}
-            Err(e) => {
-                // RPC_E_CHANGED_MODE（0x8001_0106）= 本线程已是别的单元模型。
-                // 这不是失败：说明宿主已经初始化过 COM，我们照常注册即可。
-                const RPC_E_CHANGED_MODE: i32 = 0x8001_0106u32 as i32;
-                if e.code().0 != RPC_E_CHANGED_MODE {
-                    let msg = format!("CoInitializeEx 失败：{e}");
-                    crate::debug_log::error("events", &msg);
-                    let _ = ready.send(Err(msg));
-                    return;
-                }
-                eprintln!(
-                    "[events] 本线程已是其他 COM 单元模型（RPC_E_CHANGED_MODE），继续注册"
-                );
-                crate::debug_log::debug("events", "设备事件监听线程已处于其他 COM 单元模型，继续注册");
-            }
-        }
+        // 先创建守卫，确保正常退出和注册失败时都先释放回调与枚举器，再反初始化 COM。
+        let _com = ComGuard::new_mta();
 
         let enumerator: IMMDeviceEnumerator =
             match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
                 Ok(e) => e,
                 Err(e) => {
                     let _ = ready.send(Err(format!("创建 MMDeviceEnumerator 失败：{e}")));
-                    CoUninitialize();
                     return;
                 }
             };
@@ -374,7 +355,6 @@ fn run_listener(
 
         if let Err(e) = enumerator.RegisterEndpointNotificationCallback(&sink) {
             let _ = ready.send(Err(format!("注册设备通知回调失败：{e}")));
-            CoUninitialize();
             return;
         }
 
@@ -391,7 +371,6 @@ fn run_listener(
         );
 
         let _ = enumerator.UnregisterEndpointNotificationCallback(&sink);
-        CoUninitialize();
     }
 }
 

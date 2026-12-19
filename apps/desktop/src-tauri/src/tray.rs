@@ -130,7 +130,7 @@ pub fn sync_tray_icon(app: &tauri::AppHandle) {
                     .connected_device_name
                     .as_deref()
                     .unwrap_or("蓝牙设备");
-                format!("Submixr - 蓝牙播放中（{dev}）")
+                format!("Submixr - 蓝牙音频已连接（{dev}）")
             } else if bt_enabled && bt_snap.active {
                 "Submixr - 蓝牙接收待命".to_string()
             } else {

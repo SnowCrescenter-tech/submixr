@@ -4,12 +4,12 @@
 //! 实例均在本 MTA 线程内部创建、监听与释放，不向主线程或其他非 MTA 线程暴露 COM 对象。
 //!
 //! 关键可靠性与轻量化设计：
-//! 1. **统一单线程定时器调度**：所有冷却重装、延迟重连、连接超时、默认输出防抖重绑与故障自愈均由
+//! 1. **统一单线程定时器调度**：所有冷却重装、延迟重连、连接超时、连接状态复核与故障自愈均由
 //!    Actor 事件循环的 `rx.recv_timeout(next_deadline)` 统一调度，彻底零短命 `thread::spawn + sleep`；
 //! 2. **非阻塞异步 `OpenAsync` + 原生取消**：通过 `SetCompleted` 回调接管结果，配合 12s 超时守卫与
 //!    `IAsyncOperation::Cancel()`，超时/手动断开/停用立即释放句柄，永不卡死按钮或进程退出；
 //! 3. **严密防击穿状态机**：冷却期内（`rearm_not_before`）拦截 `DeviceWatcher.Updated` 与重复枚举抢建句柄；
-//!    对任何持有有效 `conn_gen` 的 `Closed` 终态均彻底清理并冷却重建，杜绝僵尸对象与假连接死锁；
+//!    按句柄和请求分别隔离回调，区分尚未打开、暂时断开和句柄失效；
 //! 4. **无线电与监听器自愈**：订阅 `Radio::StateChanged` 与 `DeviceWatcher::Stopped`，蓝牙开关切换、
 //!    适配器重启或系统休眠唤醒后自动清理失效句柄并恢复监听；
 //! 5. **轻量快照缓存**：120s 可发现倒计时每秒仅用微秒级 Win32 校验真实可见性，不再每秒重跑 WinRT 探测。
@@ -47,9 +47,12 @@ use super::radio::{
     probe_radio_snapshot, query_radio_visibility_flags, set_radio_visibility, MIN_A2DP_SINK_BUILD,
 };
 
+#[cfg(test)]
+mod tests;
+
 /// 默认限时蓝牙可发现窗口时长（秒）。
 pub const DEFAULT_DISCOVERABLE_SECS: u32 = 120;
-/// `Closed` 终态后重建健康监听句柄前的冷却时长（毫秒），避免 AVDTP 信道尚未释放。
+/// 释放句柄后重建监听前的冷却时长（毫秒），避免 AVDTP 信道尚未释放。
 const REARM_COOLDOWN_MS: u64 = 350;
 /// 强重建连接（热重连/切设备）前释放旧链路的冷却时长（毫秒）。
 const RECREATE_CONNECT_COOLDOWN_MS: u64 = 350;
@@ -59,8 +62,11 @@ const RETRY_CONNECT_BACKOFF_MS: u64 = 500;
 const OPEN_CONNECT_TIMEOUT_MS: u64 = 12_000;
 /// 允许自动退避重试的快速失败耗时阈值（超过此值视为慢失败/超时，不重复卡住用户）。
 const FAST_FAILURE_RETRY_THRESHOLD_MS: u64 = 3_500;
-/// 系统默认输出设备切换触发热重连的防抖时长（毫秒）。
-const DEFAULT_OUTPUT_REBIND_DEBOUNCE_MS: u64 = 750;
+/// Windows 可先完成 OpenAsync，再发布 Opened。等待期间仍响应取消和设备移除。
+const OPEN_SETTLE_LIMIT: Duration = Duration::from_secs(4);
+const OPEN_PROBE_INTERVAL: Duration = Duration::from_millis(200);
+/// 短暂的 Closed 通知可能与重新打开交错，复核后再报告断开。
+const CLOSE_GRACE: Duration = Duration::from_millis(700);
 /// 适配器恢复为 On 后等待蓝牙协议栈稳定的缓冲时长（毫秒）。
 const RADIO_RECOVER_DELAY_MS: u64 = 700;
 /// `DeviceWatcher` 意外停止后自动拉起的延迟时长（毫秒）。
@@ -111,7 +117,7 @@ pub enum BtCmd {
     ReconnectActiveStream {
         reply: mpsc::Sender<Result<BluetoothSinkStatusDto, String>>,
     },
-    /// 系统默认播放设备发生真实切换，防抖后对活跃蓝牙流执行平滑重绑。
+    /// 系统默认播放设备变化时仅核验状态，避免因端点通知主动断开手机。
     DefaultOutputChanged,
     RadioStateChanged,
     WatcherAdded {
@@ -129,7 +135,6 @@ pub enum BtCmd {
     ConnectionStateChanged {
         device_id: String,
         conn_gen: u64,
-        opened: bool,
     },
     ConnectFinished {
         device_id: String,
@@ -159,14 +164,30 @@ enum BtTimerTask {
         device_id: String,
         connect_gen: u64,
     },
-    DefaultOutputRebind {
-        rebind_gen: u64,
+    VerifyOpen {
+        device_id: String,
+        connect_gen: u64,
+        deadline: Instant,
+    },
+    VerifyClosed {
+        device_id: String,
+        conn_gen: u64,
+        deadline: Instant,
     },
     RadioRecover,
     WatcherRestart,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinkState {
+    Opened,
+    Closed,
+    Unreadable,
+}
+
 struct ManagedDevice {
+    #[cfg(test)]
+    simulated_state: Option<LinkState>,
     id: String,
     name: String,
     is_enabled: bool,
@@ -180,10 +201,38 @@ struct ManagedDevice {
     pending_reply: Option<mpsc::Sender<Result<BluetoothSinkStatusDto, String>>>,
     /// 冷却截止时刻：在此之前禁止 `WatcherUpdated` / 刷新抢先调用 `prepare_device_connection`。
     rearm_not_before: Option<Instant>,
+    /// 防止重复状态事件无限推迟断开复核，也用于丢弃已恢复连接的旧定时器。
+    close_deadline: Option<Instant>,
+    /// 将刚建立就断开的通道与正常结束播放区分开，便于定位兼容性问题。
+    opened_at: Option<Instant>,
     /// 每次创建或销毁底层 `AudioPlaybackConnection` 时递增，用于过滤旧句柄延迟到达的 `StateChanged`。
     conn_gen: u64,
     /// 每次发起新连接/断开/取消/停用时递增，用于过滤已过期的异步 `OpenAsync` 结果。
     connect_gen: u64,
+}
+
+impl ManagedDevice {
+    fn live_state(&self) -> LinkState {
+        #[cfg(test)]
+        if let Some(state) = self.simulated_state {
+            return state;
+        }
+        let Some(conn) = &self.conn else {
+            return LinkState::Unreadable;
+        };
+        match conn.State() {
+            Ok(AudioPlaybackConnectionState::Opened) => LinkState::Opened,
+            Ok(AudioPlaybackConnectionState::Closed) => LinkState::Closed,
+            Ok(_) => LinkState::Unreadable,
+            Err(e) => {
+                debug_log::warn(
+                    "bt",
+                    format!("读取音频连接状态失败（句柄 {}）：{e}", self.conn_gen),
+                );
+                LinkState::Unreadable
+            }
+        }
+    }
 }
 
 struct MtaGuard {
@@ -213,6 +262,8 @@ impl Drop for MtaGuard {
 }
 
 struct ActorRuntime {
+    #[cfg(test)]
+    offline: bool,
     tx: mpsc::Sender<BtCmd>,
     snapshot: Arc<Mutex<BluetoothSinkStatusDto>>,
     listener: Arc<Mutex<Option<BtChangeListener>>>,
@@ -231,8 +282,8 @@ struct ActorRuntime {
     watcher_stopped_token: Option<i64>,
     radio_obj: Option<Radio>,
     radio_state_token: Option<i64>,
-    rebind_gen: u64,
-    rebind_pending: bool,
+    /// 设备移除后以同一 ID 重新出现时，也不能复用上一个实例的回调编号。
+    generation: u64,
     cached_adapter: Option<BluetoothAdapterInfoDto>,
     cached_cod: Option<BluetoothCodStatusDto>,
     last_adapter_probe: Option<Instant>,
@@ -250,6 +301,8 @@ impl ActorRuntime {
             tx,
             snapshot,
             listener,
+            #[cfg(test)]
+            offline: false,
             bridge: Arc::new(SystemDefaultBridge),
             os_build: windows_build_number(),
             active: false,
@@ -265,14 +318,18 @@ impl ActorRuntime {
             watcher_stopped_token: None,
             radio_obj: None,
             radio_state_token: None,
-            rebind_gen: 0,
-            rebind_pending: false,
+            generation: 0,
             cached_adapter: None,
             cached_cod: None,
             last_adapter_probe: None,
             timers: Vec::new(),
             devices: HashMap::new(),
         }
+    }
+
+    fn next_generation(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
     }
 
     fn schedule_timer(&mut self, delay: Duration, task: BtTimerTask) {
@@ -324,9 +381,16 @@ impl ActorRuntime {
                     device_id,
                     connect_gen,
                 } => self.on_connect_timeout(device_id, connect_gen),
-                BtTimerTask::DefaultOutputRebind { rebind_gen } => {
-                    self.on_execute_default_output_rebind(rebind_gen)
-                }
+                BtTimerTask::VerifyOpen {
+                    device_id,
+                    connect_gen,
+                    deadline,
+                } => self.verify_open(device_id, connect_gen, deadline),
+                BtTimerTask::VerifyClosed {
+                    device_id,
+                    conn_gen,
+                    deadline,
+                } => self.verify_closed(&device_id, conn_gen, deadline),
                 BtTimerTask::RadioRecover => self.on_radio_recover(),
                 BtTimerTask::WatcherRestart => self.on_watcher_restart(),
             }
@@ -341,7 +405,17 @@ impl ActorRuntime {
     }
 
     /// 刷新适配器与 CoD 缓存；若 `force == false` 且缓存仍在 TTL 内，仅用微秒级 Win32 更新可见性标志。
-    fn refresh_adapter_and_cod(&mut self, force: bool) -> (BluetoothAdapterInfoDto, BluetoothCodStatusDto) {
+    fn refresh_adapter_and_cod(
+        &mut self,
+        force: bool,
+    ) -> (BluetoothAdapterInfoDto, BluetoothCodStatusDto) {
+        #[cfg(test)]
+        if self.offline {
+            return (
+                self.cached_adapter.clone().unwrap_or_default(),
+                BluetoothCodStatusDto::default(),
+            );
+        }
         let remaining = self.discoverable_remaining_secs();
         let cache_fresh = !force
             && self
@@ -505,10 +579,7 @@ impl ActorRuntime {
         }
     }
 
-    fn fail_pending_reply(
-        dev: &mut ManagedDevice,
-        reason: &str,
-    ) {
+    fn fail_pending_reply(dev: &mut ManagedDevice, reason: &str) {
         if let Some(r) = dev.pending_reply.take() {
             let _ = r.send(Err(reason.to_string()));
         }
@@ -529,11 +600,17 @@ impl ActorRuntime {
         invalidate_connect: bool,
         cancel_reason: Option<&str>,
     ) -> Option<u64> {
+        let gen_after = self.next_generation();
         let dev = self.devices.get_mut(id)?;
-        dev.conn_gen = dev.conn_gen.wrapping_add(1);
-        let gen_after = dev.conn_gen;
+        dev.conn_gen = gen_after;
+        dev.close_deadline = None;
+        dev.opened_at = None;
+        #[cfg(test)]
+        {
+            dev.simulated_state = None;
+        }
         if invalidate_connect {
-            dev.connect_gen = dev.connect_gen.wrapping_add(1);
+            dev.connect_gen = gen_after;
             Self::cancel_pending_open(dev);
             if let Some(reason) = cancel_reason {
                 Self::fail_pending_reply(dev, reason);
@@ -658,11 +735,16 @@ impl ActorRuntime {
                 changed = true;
             }
             let in_progress = dev.state == "connecting" || Self::is_in_cooldown(dev);
-            (in_progress || dev.conn.is_some(), !is_enabled && dev.conn.is_some())
+            (
+                in_progress || dev.conn.is_some(),
+                !is_enabled && dev.conn.is_some(),
+            )
         } else {
             self.devices.insert(
                 id.clone(),
                 ManagedDevice {
+                    #[cfg(test)]
+                    simulated_state: None,
                     id: id.clone(),
                     name,
                     is_enabled,
@@ -673,6 +755,8 @@ impl ActorRuntime {
                     pending_open: None,
                     pending_reply: None,
                     rearm_not_before: None,
+                    close_deadline: None,
+                    opened_at: None,
                     conn_gen: 0,
                     connect_gen: 0,
                 },
@@ -703,7 +787,7 @@ impl ActorRuntime {
             if !existing.is_enabled || existing.conn.is_some() {
                 return;
             }
-            existing.conn_gen.wrapping_add(1)
+            self.next_generation()
         };
 
         let h_id = HSTRING::from(id);
@@ -721,29 +805,30 @@ impl ActorRuntime {
         // 必须在 StartAsync 之前注册 StateChanged，否则可能漏接设备瞬间建立的 Opened 状态事件
         let tx_ev = self.tx.clone();
         let dev_id = id.to_string();
-        let token = conn
-            .StateChanged(&TypedEventHandler::<AudioPlaybackConnection, IInspectable>::new(
-                move |sender, _| {
-                    if let Some(c) = sender.as_ref() {
-                        let opened = c
-                            .State()
-                            .map(|st| st == AudioPlaybackConnectionState::Opened)
-                            .unwrap_or(false);
-                        let _ = tx_ev.send(BtCmd::ConnectionStateChanged {
-                            device_id: dev_id.clone(),
-                            conn_gen: next_gen,
-                            opened,
-                        });
-                    }
-                    Ok(())
-                },
-            ))
-            .ok();
+        // 只传递唤醒信号。排队期间状态可能反转，统一由后台线程读取最新值。
+        let token = match conn.StateChanged(&TypedEventHandler::<
+            AudioPlaybackConnection,
+            IInspectable,
+        >::new(move |_, _| {
+            let _ = tx_ev.send(BtCmd::ConnectionStateChanged {
+                device_id: dev_id.clone(),
+                conn_gen: next_gen,
+            });
+            Ok(())
+        })) {
+            Ok(token) => token,
+            Err(e) => {
+                let _ = conn.Close();
+                if let Some(dev) = self.devices.get_mut(id) {
+                    dev.state = "error".to_string();
+                    dev.last_error = Some(format!("订阅蓝牙连接状态失败：{e}"));
+                }
+                return;
+            }
+        };
 
         if let Err(e) = conn.StartAsync().and_then(|op| op.get()) {
-            if let Some(tok) = token {
-                let _ = conn.RemoveStateChanged(tok);
-            }
+            let _ = conn.RemoveStateChanged(token);
             let _ = conn.Close();
             if let Some(dev) = self.devices.get_mut(id) {
                 dev.state = "error".to_string();
@@ -752,29 +837,18 @@ impl ActorRuntime {
             return;
         }
 
-        let opened_now = conn
-            .State()
-            .map(|st| st == AudioPlaybackConnectionState::Opened)
-            .unwrap_or(false);
-
         if let Some(dev) = self.devices.get_mut(id) {
             dev.conn_gen = next_gen;
             dev.conn = Some(conn);
-            dev.state_token = token;
+            dev.state_token = Some(token);
             dev.rearm_not_before = None;
-            dev.last_error = None;
-            dev.state = if opened_now {
-                self.last_device_id = dev.id.clone();
-                self.bridge.on_stream_opened(&dev.id, &dev.name);
-                "connected".to_string()
-            } else {
-                "ready".to_string()
-            };
+            // 重建监听后仍需让稍后打开面板的用户看到自动连接失败的原因。
+            if dev.last_error != self.last_error {
+                dev.last_error = None;
+            }
+            dev.state = "ready".to_string();
         }
-
-        if opened_now {
-            self.enforce_single_connected_device(id);
-        }
+        self.sync_connection(id);
     }
 
     /// 单音源互斥保障：当某设备进入 `connected` 后，关闭其他误处于 `connected`/`connecting` 的设备并冷却重装。
@@ -843,37 +917,33 @@ impl ActorRuntime {
         }
 
         let tx_upd = self.tx.clone();
-        if let Ok(tok) =
-            watcher.Updated(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(
-                move |_, upd| {
-                    if let Some(u) = upd.as_ref() {
-                        if let Ok(id) = u.Id() {
-                            let id_str = id.to_string();
-                            if !id_str.is_empty() {
-                                let _ = tx_upd.send(BtCmd::WatcherUpdated { id: id_str });
-                            }
+        if let Ok(tok) = watcher.Updated(
+            &TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, upd| {
+                if let Some(u) = upd.as_ref() {
+                    if let Ok(id) = u.Id() {
+                        let id_str = id.to_string();
+                        if !id_str.is_empty() {
+                            let _ = tx_upd.send(BtCmd::WatcherUpdated { id: id_str });
                         }
                     }
-                    Ok(())
-                },
-            ))
-        {
+                }
+                Ok(())
+            }),
+        ) {
             self.watcher_updated_token = Some(tok);
         }
 
         let tx_rem = self.tx.clone();
-        if let Ok(tok) =
-            watcher.Removed(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(
-                move |_, upd| {
-                    if let Some(u) = upd.as_ref() {
-                        if let Ok(id) = u.Id() {
-                            let _ = tx_rem.send(BtCmd::WatcherRemoved { id: id.to_string() });
-                        }
+        if let Ok(tok) = watcher.Removed(
+            &TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, upd| {
+                if let Some(u) = upd.as_ref() {
+                    if let Ok(id) = u.Id() {
+                        let _ = tx_rem.send(BtCmd::WatcherRemoved { id: id.to_string() });
                     }
-                    Ok(())
-                },
-            ))
-        {
+                }
+                Ok(())
+            }),
+        ) {
             self.watcher_removed_token = Some(tok);
         }
 
@@ -908,75 +978,11 @@ impl ActorRuntime {
             .unwrap_or_else(|| "未知蓝牙设备".to_string());
         let is_enabled = info.IsEnabled().unwrap_or(true);
 
-        let mut changed = false;
-        let mut need_close = false;
-        let mut need_rearm_after_close = false;
-        let mut need_prepare = false;
-        let mut became_connected = false;
-        let mut missing = false;
-
-        if let Some(dev) = self.devices.get_mut(&id) {
-            if dev.name != name {
-                dev.name = name.clone();
-                changed = true;
-            }
-            if dev.is_enabled != is_enabled {
-                dev.is_enabled = is_enabled;
-                changed = true;
-            }
-            if !is_enabled && dev.conn.is_some() {
-                need_close = true;
-            } else if self.active && is_enabled {
-                if let Some(conn) = dev.conn.as_ref() {
-                    match conn.State() {
-                        Ok(AudioPlaybackConnectionState::Opened) => {
-                            if dev.state != "connected" {
-                                dev.state = "connected".to_string();
-                                dev.last_error = None;
-                                self.last_device_id = id.clone();
-                                self.bridge.on_stream_opened(&dev.id, &dev.name);
-                                became_connected = true;
-                                changed = true;
-                            }
-                        }
-                        Ok(AudioPlaybackConnectionState::Closed) => {
-                            // 反向校验：若状态仍显示 connected 但底层句柄已 Closed，主动回收并冷却重装
-                            if dev.state == "connected" {
-                                need_close = true;
-                                need_rearm_after_close = true;
-                            }
-                        }
-                        _ => {}
-                    }
-                } else if dev.state != "connecting" && !Self::is_in_cooldown(dev) {
-                    need_prepare = true;
-                }
-            }
-        } else {
-            missing = true;
-        }
-
-        if became_connected {
-            self.enforce_single_connected_device(&id);
-        }
-
-        if need_close {
-            if let Some(gen_after) = self.close_device_conn(&id, true, Some("蓝牙设备已断开或禁用")) {
-                if need_rearm_after_close && self.active {
-                    self.schedule_rearm(id.clone(), gen_after);
-                }
-            }
-            changed = true;
-        } else if need_prepare {
-            self.prepare_device_connection(&id);
-            changed = true;
-        } else if missing {
-            changed |= self.upsert_device(id, name, is_enabled);
-        }
-
+        let changed = self.upsert_device(id.clone(), name, is_enabled);
         if changed {
             self.publish_snapshot(false);
         }
+        self.sync_connection(&id);
     }
 
     fn handle_radio_state_changed(&mut self) {
@@ -986,7 +992,9 @@ impl ActorRuntime {
             if self.watcher.is_some() || self.devices.values().any(|d| d.conn.is_some()) {
                 debug_log::warn(
                     "bt",
-                    format!("检测到本机蓝牙无线电离线（state={state}），清理失效连接句柄并暂停监听"),
+                    format!(
+                        "检测到本机蓝牙无线电离线（state={state}），清理失效连接句柄并暂停监听"
+                    ),
                 );
                 self.stop_watcher();
                 self.clear_all_connections("本机蓝牙已关闭或不可用");
@@ -1044,32 +1052,7 @@ impl ActorRuntime {
         self.ensure_radio_watcher();
 
         if self.active {
-            // 校验已有句柄健康度，清理掉任何因休眠/外部变更导致的僵尸句柄
-            let stale_ids: Vec<String> = self
-                .devices
-                .iter()
-                .filter_map(|(id, dev)| {
-                    if let Some(conn) = dev.conn.as_ref() {
-                        match conn.State() {
-                            Ok(AudioPlaybackConnectionState::Opened) => None,
-                            Ok(AudioPlaybackConnectionState::Closed) => {
-                                if dev.state == "connected" || dev.state == "error" {
-                                    Some(id.clone())
-                                } else {
-                                    None
-                                }
-                            }
-                            Err(_) => Some(id.clone()),
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for id in stale_ids {
-                self.close_device_conn(&id, true, Some("检测到蓝牙连接句柄失效，正在刷新重建"));
-            }
+            self.sync_connections();
         }
 
         if let Err(e) = self.enumerate_existing_a2dp_sources() {
@@ -1095,7 +1078,6 @@ impl ActorRuntime {
             self.last_device_id = last_device_id;
         }
         self.last_error = None;
-        self.rebind_pending = false;
 
         self.stop_radio_watcher();
         self.ensure_radio_watcher();
@@ -1162,10 +1144,11 @@ impl ActorRuntime {
         // 先发起自动重连再返回最新快照，避免返回旧快照把刚进入 connecting 的状态覆盖回 listening
         if self.auto_reconnect && !self.last_device_id.is_empty() {
             let target_id = self.last_device_id.clone();
-            let can_auto_connect = self
-                .devices
-                .get(&target_id)
-                .is_some_and(|d| d.is_enabled && d.state != "connected");
+            let can_auto_connect = self.devices.get(&target_id).is_some_and(|d| d.is_enabled)
+                && !self
+                    .devices
+                    .values()
+                    .any(|d| matches!(d.state.as_str(), "connected" | "connecting"));
             if can_auto_connect {
                 debug_log::info("bt", format!("尝试自动重连上次设备：{target_id}"));
                 self.start_async_connect(target_id, false, 1, None);
@@ -1183,8 +1166,6 @@ impl ActorRuntime {
     fn handle_deactivate(&mut self) -> BluetoothSinkStatusDto {
         self.active = false;
         self.last_error = None;
-        self.rebind_gen = self.rebind_gen.wrapping_add(1);
-        self.rebind_pending = false;
         self.timers.clear();
         self.stop_watcher();
         self.clear_all_connections("蓝牙接收器已停用");
@@ -1223,6 +1204,25 @@ impl ActorRuntime {
             _ => {}
         }
 
+        if !force_recreate {
+            self.sync_connection(&device_id);
+            match self.devices.get(&device_id).map(|d| d.state.as_str()) {
+                Some("connected") => {
+                    if let Some(r) = reply {
+                        let _ = r.send(Ok(self.snapshot()));
+                    }
+                    return;
+                }
+                Some("connecting") => {
+                    if let Some(r) = reply {
+                        let _ = r.send(Err("该设备正在连接，请稍候".to_string()));
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         // 先断开其他已经打开或正在连接的设备，避免双音源互相抢占
         let other_opened: Vec<String> = self
             .devices
@@ -1241,7 +1241,9 @@ impl ActorRuntime {
             }
         }
 
-        let (connect_gen, reusable_conn) = {
+        self.last_error = None;
+        let connect_gen = self.next_generation();
+        let reusable_conn = {
             let Some(dev) = self.devices.get_mut(&device_id) else {
                 if let Some(r) = reply {
                     let _ = r.send(Err("目标设备已离线".to_string()));
@@ -1250,16 +1252,18 @@ impl ActorRuntime {
             };
             Self::cancel_pending_open(dev);
             Self::fail_pending_reply(dev, "连接请求已被新的连接操作取代");
-            dev.connect_gen = dev.connect_gen.wrapping_add(1);
+            dev.connect_gen = connect_gen;
             dev.pending_reply = reply;
-            let gen = dev.connect_gen;
             let can_reuse = !force_recreate
                 && !closed_others
                 && dev.state == "ready"
                 && !Self::is_in_cooldown(dev)
                 && dev.conn.as_ref().is_some_and(|c| c.State().is_ok());
-            let conn_opt = if can_reuse { dev.conn.clone() } else { None };
-            (gen, conn_opt)
+            if can_reuse {
+                dev.conn.clone()
+            } else {
+                None
+            }
         };
 
         if let Some(conn) = reusable_conn {
@@ -1298,11 +1302,7 @@ impl ActorRuntime {
             }
             return;
         }
-        let valid = self
-            .devices
-            .get(&device_id)
-            .is_some_and(|d| d.connect_gen == connect_gen);
-        if !valid {
+        if !self.is_connecting(&device_id, connect_gen) {
             return;
         }
 
@@ -1327,16 +1327,8 @@ impl ActorRuntime {
         };
 
         match conn_or_done {
-            Ok(None) => {
-                self.last_error = None;
-                let dto = self.publish_snapshot(false);
-                if let Some(dev) = self.devices.get_mut(&device_id) {
-                    if let Some(r) = dev.pending_reply.take() {
-                        let _ = r.send(Ok(dto));
-                    }
-                }
-                self.maybe_flush_pending_rebind();
-            }
+            // 初始化期间已收到手机主动连接，统一状态处理已经完成回复。
+            Ok(None) => {}
             Ok(Some(conn)) => {
                 self.publish_snapshot(false);
                 self.begin_open_async(device_id, connect_gen, retry_budget, conn);
@@ -1364,6 +1356,14 @@ impl ActorRuntime {
         conn: AudioPlaybackConnection,
     ) {
         let started_at = Instant::now();
+        let cod = self
+            .cached_cod
+            .as_ref()
+            .map_or("", |c| c.live_cod_hex.as_str());
+        debug_log::info(
+            "bt",
+            format!("发起音频连接（请求 {connect_gen}，设备类别 {cod}）"),
+        );
         let op = match conn.OpenAsync() {
             Ok(o) => o,
             Err(e) => {
@@ -1420,7 +1420,12 @@ impl ActorRuntime {
                         }
                         None => (Err("读取蓝牙连接结果失败".to_string()), true),
                     },
-                    _ => (Err("蓝牙连接异步调用异常中断".to_string()), true),
+                    _ => {
+                        let code = async_op.as_ref().and_then(|op| op.ErrorCode().ok())
+                            .map(|hr| format!("0x{:08X}", hr.0))
+                            .unwrap_or_else(|| "未知".to_string());
+                        (Err(format!("蓝牙连接异步调用中断（系统错误 {code}）")), true)
+                    }
                 };
                 let _ = tx_done.send(BtCmd::ConnectFinished {
                     device_id: dev_id_cb.clone(),
@@ -1460,28 +1465,22 @@ impl ActorRuntime {
     }
 
     fn on_connect_timeout(&mut self, device_id: String, connect_gen: u64) {
-        let is_current = self
-            .devices
-            .get(&device_id)
-            .is_some_and(|d| d.connect_gen == connect_gen && d.state == "connecting");
-        if !is_current {
+        if !self.is_connecting(&device_id, connect_gen) {
             return;
         }
-        debug_log::warn(
-            "bt",
-            format!("蓝牙连接超过 {}ms 未完成，主动取消并回收句柄：{device_id}", OPEN_CONNECT_TIMEOUT_MS),
-        );
-        let msg = "连接超时：请确认目标设备蓝牙已开启、已解锁屏幕并靠近电脑".to_string();
-        if let Some(gen_after) = self.close_device_conn(&device_id, true, Some(&msg)) {
-            if let Some(dev) = self.devices.get_mut(&device_id) {
-                dev.last_error = Some(msg.clone());
-            }
-            if self.active {
-                self.schedule_rearm(device_id, gen_after);
-            }
+        // 定时器可能先于排队的状态事件执行，超时前再读一次真实状态。
+        let dev = &self.devices[&device_id];
+        let state = dev.live_state();
+        if state == LinkState::Opened {
+            self.observe_state(&device_id, state);
+        } else if dev.pending_open.is_none() {
+            self.confirm_open(device_id, connect_gen, Instant::now(), state);
+        } else {
+            self.fail_connection(
+                device_id,
+                "连接超时，请确认目标设备蓝牙已开启且靠近电脑".to_string(),
+            );
         }
-        self.last_error = Some(msg);
-        self.publish_snapshot(false);
     }
 
     fn handle_cancel_connect(&mut self, device_id: &str) {
@@ -1524,101 +1523,199 @@ impl ActorRuntime {
         }
     }
 
-    fn schedule_default_output_rebind(&mut self) {
-        self.rebind_gen = self.rebind_gen.wrapping_add(1);
-        let gen = self.rebind_gen;
-        self.schedule_timer(
-            Duration::from_millis(DEFAULT_OUTPUT_REBIND_DEBOUNCE_MS),
-            BtTimerTask::DefaultOutputRebind { rebind_gen: gen },
-        );
-    }
-
-    fn maybe_flush_pending_rebind(&mut self) {
-        if self.rebind_pending && self.active {
-            self.rebind_pending = false;
-            if self.devices.values().any(|d| d.state == "connected") {
-                self.schedule_default_output_rebind();
-            }
+    /// 状态事件、设备更新、刷新和输出切换都从同一入口核验，避免重复回复或抢先拆链。
+    fn sync_connections(&mut self) {
+        let ids: Vec<_> = self.devices.keys().cloned().collect();
+        for id in ids {
+            self.sync_connection(&id);
         }
     }
 
-    fn on_execute_default_output_rebind(&mut self, rebind_gen: u64) {
-        if !self.active || self.rebind_gen != rebind_gen {
+    fn sync_connection(&mut self, id: &str) {
+        let Some(dev) = self.devices.get(id) else {
+            return;
+        };
+        if !matches!(dev.state.as_str(), "ready" | "connecting" | "connected") {
             return;
         }
-        if let Some(id) = self
-            .devices
-            .values()
-            .find(|d| d.state == "connected")
-            .map(|d| d.id.clone())
-        {
-            debug_log::info(
-                "bt",
-                format!("检测到系统默认播放设备切换，平滑热重连蓝牙音频流：{id}"),
-            );
-            self.start_async_connect(id, true, 1, None);
-        }
+        self.observe_state(id, dev.live_state());
     }
 
-    fn handle_connection_state_changed(&mut self, device_id: String, conn_gen: u64, opened: bool) {
-        let matches_gen = self
-            .devices
-            .get(&device_id)
-            .is_some_and(|d| d.conn_gen == conn_gen);
-        if !matches_gen {
+    fn observe_state(&mut self, id: &str, state: LinkState) {
+        let Some(dev) = self.devices.get_mut(id) else {
             return;
-        }
-        if opened {
-            let mut changed = false;
-            let mut reply_to_complete = None;
-            if let Some(dev) = self.devices.get_mut(&device_id) {
-                if dev.state != "connected" {
-                    Self::cancel_pending_open(dev);
-                    dev.state = "connected".to_string();
-                    dev.last_error = None;
-                    reply_to_complete = dev.pending_reply.take();
-                    self.last_device_id = device_id.clone();
-                    self.bridge.on_stream_opened(&dev.id, &dev.name);
-                    changed = true;
-                }
-            }
-            self.enforce_single_connected_device(&device_id);
-            if changed {
-                self.last_error = None;
-                let dto = self.publish_snapshot(false);
-                if let Some(r) = reply_to_complete {
-                    let _ = r.send(Ok(dto));
-                }
-                self.maybe_flush_pending_rebind();
-            }
-        } else {
-            // 任意持有该有效 conn_gen 的状态（包括 ready 与 connected）进入 Closed 终态后均不可复用，
-            // 必须立即销毁句柄并冷却重建，防止僵尸句柄残留。
-            let cur_state = self
-                .devices
-                .get(&device_id)
-                .map(|d| d.state.clone())
-                .unwrap_or_default();
-            if cur_state == "connecting" {
-                // 正在主动连接中由 ConnectFinished / 超时收尾，避免竞态重复清理
+        };
+        if state == LinkState::Opened {
+            dev.close_deadline = None;
+            if dev.state == "connected" {
                 return;
             }
-            if cur_state == "connected" || cur_state == "ready" {
-                debug_log::info(
-                    "bt",
-                    format!(
-                        "蓝牙音频连接从 {cur_state} 进入 Closed 终态，销毁旧句柄并冷却重建监听：{device_id}"
-                    ),
-                );
-                if let Some(gen_after) = self.close_device_conn(&device_id, true, Some("蓝牙音频连接已断开"))
-                {
-                    if self.active {
-                        self.schedule_rearm(device_id, gen_after);
+            // Opened 可能早于 OpenAsync 完成。保留在途操作直到完成，绝不能在此调用 Cancel。
+            dev.state = "connected".to_string();
+            dev.opened_at = Some(Instant::now());
+            dev.last_error = None;
+            let reply = dev.pending_reply.take();
+            self.last_device_id = id.to_string();
+            self.last_error = None;
+            debug_log::info(
+                "bt",
+                format!(
+                    "已确认媒体音频连接（句柄 {}，请求 {}）",
+                    dev.conn_gen, dev.connect_gen
+                ),
+            );
+            self.bridge.on_stream_opened(id, &dev.name);
+            self.enforce_single_connected_device(id);
+            let dto = self.publish_snapshot(false);
+            if let Some(r) = reply {
+                let _ = r.send(Ok(dto));
+            }
+            return;
+        }
+
+        // 监听阶段的 Closed 只是尚无音源。主动建链由完成回调和限时复核负责。
+        if dev.state == "connecting" || dev.close_deadline.is_some() {
+            return;
+        }
+        if dev.state == "connected" || state == LinkState::Unreadable {
+            let deadline = Instant::now() + CLOSE_GRACE;
+            dev.close_deadline = Some(deadline);
+            let conn_gen = dev.conn_gen;
+            debug_log::info(
+                "bt",
+                format!("音频句柄 {conn_gen} 状态变为 {state:?}，等待复核"),
+            );
+            self.schedule_timer(
+                CLOSE_GRACE,
+                BtTimerTask::VerifyClosed {
+                    device_id: id.to_string(),
+                    conn_gen,
+                    deadline,
+                },
+            );
+        }
+    }
+
+    fn verify_closed(&mut self, id: &str, conn_gen: u64, deadline: Instant) {
+        let Some(dev) = self.devices.get_mut(id) else {
+            return;
+        };
+        if dev.conn_gen != conn_gen || dev.close_deadline != Some(deadline) {
+            return;
+        }
+        dev.close_deadline = None;
+        if dev.state == "connecting" {
+            return;
+        }
+        match dev.live_state() {
+            LinkState::Opened => self.observe_state(id, LinkState::Opened),
+            LinkState::Closed => {
+                // 远端断开不等于停用监听。继续持有 StartAsync 的对象，允许手机再次主动连入。
+                if dev.state == "connected" {
+                    self.bridge.on_stream_closed(id);
+                    dev.state = "ready".to_string();
+                    dev.pending_open = None;
+                    if let Some(start) = dev.opened_at.take() {
+                        let elapsed = deadline
+                            .saturating_duration_since(start)
+                            .saturating_sub(CLOSE_GRACE);
+                        debug_log::info(
+                            "bt",
+                            format!(
+                                "音频句柄 {conn_gen} 在 {}ms 后断开，保留传入监听",
+                                elapsed.as_millis()
+                            ),
+                        );
+                        if elapsed < OPEN_SETTLE_LIMIT {
+                            let msg = "媒体音频连接很快断开，电脑仍在监听。请检查手机是否开启「媒体音频」，或已切换到其他播放设备。";
+                            dev.last_error = Some(msg.into());
+                            self.last_error = Some(msg.into());
+                        }
                     }
+                    self.publish_snapshot(false);
                 }
-                self.publish_snapshot(false);
+            }
+            LinkState::Unreadable => {
+                if let Some(g) = self.close_device_conn(id, true, Some("蓝牙监听句柄已失效"))
+                {
+                    self.schedule_rearm(id.to_string(), g);
+                    self.publish_snapshot(false);
+                }
             }
         }
+    }
+
+    fn is_connecting(&self, id: &str, connect_gen: u64) -> bool {
+        self.devices
+            .get(id)
+            .is_some_and(|dev| dev.connect_gen == connect_gen && dev.state == "connecting")
+    }
+
+    fn verify_open(&mut self, device_id: String, connect_gen: u64, deadline: Instant) {
+        if !self.is_connecting(&device_id, connect_gen) {
+            return;
+        }
+        let state = self.devices[&device_id].live_state();
+        self.confirm_open(device_id, connect_gen, deadline, state);
+    }
+
+    fn confirm_open(
+        &mut self,
+        device_id: String,
+        connect_gen: u64,
+        deadline: Instant,
+        state: LinkState,
+    ) {
+        if state == LinkState::Opened {
+            self.observe_state(&device_id, state);
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if !remaining.is_zero() {
+            self.schedule_timer(
+                OPEN_PROBE_INTERVAL.min(remaining),
+                BtTimerTask::VerifyOpen {
+                    device_id,
+                    connect_gen,
+                    deadline,
+                },
+            );
+            return;
+        }
+        let msg = "Windows 已接受连接，但媒体音频通道未打开。请在手机蓝牙设置中开启此电脑的「媒体音频」，再选择电脑播放。";
+        if state == LinkState::Closed {
+            // 保留可用的监听对象，手机稍后选中媒体输出时仍可连入。
+            if let Some(dev) = self.devices.get_mut(&device_id) {
+                dev.state = "ready".to_string();
+                dev.last_error = Some(msg.to_string());
+                Self::fail_pending_reply(dev, msg);
+            }
+            self.last_error = Some(msg.to_string());
+            debug_log::warn(
+                "bt",
+                format!("请求 {connect_gen} 未确认打开，继续监听媒体音频"),
+            );
+            self.publish_snapshot(false);
+        } else {
+            self.fail_connection(
+                device_id,
+                "无法读取蓝牙音频状态，正在重新初始化监听".to_string(),
+            );
+        }
+    }
+
+    fn fail_connection(&mut self, device_id: String, msg: String) {
+        debug_log::warn("bt", &msg);
+        if let Some(g) = self.close_device_conn(&device_id, true, Some(&msg)) {
+            if let Some(dev) = self.devices.get_mut(&device_id) {
+                dev.last_error = Some(msg.clone());
+            }
+            if self.active {
+                self.schedule_rearm(device_id, g);
+            }
+        }
+        self.last_error = Some(msg);
+        self.publish_snapshot(false);
     }
 
     fn handle_connect_finished(
@@ -1630,120 +1727,63 @@ impl ActorRuntime {
         elapsed_ms: u64,
         result: Result<(), String>,
     ) {
-        let valid = self
-            .devices
-            .get(&device_id)
-            .is_some_and(|d| d.connect_gen == connect_gen);
-        if !valid {
+        let Some(dev) = self.devices.get_mut(&device_id) else {
+            return;
+        };
+        if dev.connect_gen != connect_gen {
             return;
         }
-        if let Some(dev) = self.devices.get_mut(&device_id) {
-            dev.pending_open = None;
+        dev.pending_open = None;
+        let state = dev.live_state();
+        debug_log::info("bt", format!(
+            "打开音频通道完成（请求 {connect_gen}，耗时 {elapsed_ms}ms，状态 {state:?}，结果 {result:?}）"
+        ));
+        if dev.state != "connecting" || state == LinkState::Opened {
+            // 手机也能主动打开连接。迟到的完成结果不能覆盖已经确认的实时状态。
+            self.observe_state(&device_id, state);
+            return;
         }
 
-        // 双重核验底层真实句柄状态：防止 Closed 先到达摧毁了 conn 后伪造假 connected，
-        // 也防止手机端已抢先连上时被迟到的 Err 误杀。
-        let live_opened = self
-            .devices
-            .get(&device_id)
-            .and_then(|d| d.conn.as_ref())
-            .and_then(|c| c.State().ok())
-            .is_some_and(|st| st == AudioPlaybackConnectionState::Opened);
-
         match result {
-            Ok(()) if live_opened => {
-                let mut reply = None;
-                if let Some(dev) = self.devices.get_mut(&device_id) {
-                    if dev.state != "connected" {
-                        dev.state = "connected".to_string();
-                        self.bridge.on_stream_opened(&dev.id, &dev.name);
-                    }
-                    dev.last_error = None;
-                    reply = dev.pending_reply.take();
-                    self.last_device_id = device_id.clone();
-                }
-                self.enforce_single_connected_device(&device_id);
-                self.last_error = None;
-                let dto = self.publish_snapshot(false);
-                if let Some(r) = reply {
-                    let _ = r.send(Ok(dto));
-                }
-                self.maybe_flush_pending_rebind();
-            }
             Ok(()) => {
-                // OpenAsync 报成功但句柄已销毁或未处于 Opened（瞬断竞态），绝不伪造 connected
-                let msg = "蓝牙音频连接建立后立即中断，请重新尝试连接".to_string();
-                let gen_after = self.close_device_conn(&device_id, true, Some(&msg));
-                if let Some(dev) = self.devices.get_mut(&device_id) {
-                    dev.last_error = Some(msg.clone());
-                }
-                if let Some(g) = gen_after {
-                    if self.active {
-                        self.schedule_rearm(device_id, g);
-                    }
-                }
-                self.last_error = Some(msg);
-                self.publish_snapshot(false);
+                self.confirm_open(
+                    device_id,
+                    connect_gen,
+                    Instant::now() + OPEN_SETTLE_LIMIT,
+                    state,
+                );
             }
-            Err(_) if live_opened => {
-                // 手机端已主动建链成功，保留健康连接而非误杀
-                let mut reply = None;
-                if let Some(dev) = self.devices.get_mut(&device_id) {
-                    dev.state = "connected".to_string();
-                    dev.last_error = None;
-                    reply = dev.pending_reply.take();
-                    self.last_device_id = device_id.clone();
-                }
-                self.last_error = None;
-                let dto = self.publish_snapshot(false);
-                if let Some(r) = reply {
-                    let _ = r.send(Ok(dto));
-                }
-                self.maybe_flush_pending_rebind();
-            }
-            Err(e) => {
-                let allow_fast_retry = retryable
+            Err(e)
+                if retryable
                     && retry_budget > 0
                     && self.active
-                    && elapsed_ms <= FAST_FAILURE_RETRY_THRESHOLD_MS;
-                if allow_fast_retry {
-                    debug_log::warn(
-                        "bt",
-                        format!(
-                            "首次建立蓝牙音频流快速失败（{e}，耗时 {elapsed_ms}ms），{}ms 后重建句柄自动重试",
-                            RETRY_CONNECT_BACKOFF_MS
-                        ),
-                    );
-                    self.close_device_conn(&device_id, false, None);
-                    let backoff = Duration::from_millis(RETRY_CONNECT_BACKOFF_MS);
-                    if let Some(dev) = self.devices.get_mut(&device_id) {
-                        dev.state = "connecting".to_string();
-                        dev.rearm_not_before = Some(Instant::now() + backoff);
-                    }
-                    self.schedule_timer(
-                        backoff,
-                        BtTimerTask::DelayedConnect {
-                            device_id,
-                            connect_gen,
-                            retry_budget: retry_budget - 1,
-                        },
-                    );
-                    return;
-                }
-
-                // 彻底失败时销毁失效连接句柄并冷却重建，防止僵尸态
-                let gen_after = self.close_device_conn(&device_id, true, Some(&e));
+                    && elapsed_ms <= FAST_FAILURE_RETRY_THRESHOLD_MS =>
+            {
+                debug_log::warn(
+                    "bt",
+                    format!(
+                        "建立蓝牙音频流快速失败（{e}），{RETRY_CONNECT_BACKOFF_MS}ms 后自动重试"
+                    ),
+                );
+                self.close_device_conn(&device_id, false, None);
+                let backoff = Duration::from_millis(RETRY_CONNECT_BACKOFF_MS);
+                // 重试独立计时，避免上一轮超时任务取消新操作。
+                let connect_gen = self.next_generation();
                 if let Some(dev) = self.devices.get_mut(&device_id) {
-                    dev.last_error = Some(e.clone());
+                    dev.connect_gen = connect_gen;
+                    dev.state = "connecting".to_string();
+                    dev.rearm_not_before = Some(Instant::now() + backoff);
                 }
-                if let Some(g) = gen_after {
-                    if self.active {
-                        self.schedule_rearm(device_id, g);
-                    }
-                }
-                self.last_error = Some(e);
-                self.publish_snapshot(false);
+                self.schedule_timer(
+                    backoff,
+                    BtTimerTask::DelayedConnect {
+                        device_id,
+                        connect_gen,
+                        retry_budget: retry_budget - 1,
+                    },
+                );
             }
+            Err(e) => self.fail_connection(device_id, e),
         }
     }
 }
@@ -1806,8 +1846,7 @@ pub fn spawn_actor(
                         last_device_id,
                         reply,
                     } => {
-                        let res =
-                            rt.handle_activate(auto_discover, auto_reconnect, last_device_id);
+                        let res = rt.handle_activate(auto_discover, auto_reconnect, last_device_id);
                         let _ = reply.send(res);
                     }
                     BtCmd::Deactivate { reply } => {
@@ -1881,7 +1920,10 @@ pub fn spawn_actor(
                                     rt.schedule_rearm(device_id.clone(), gen_after);
                                 }
                             }
-                            debug_log::info("bt", format!("已手动断开/取消蓝牙设备连接：{device_id}"));
+                            debug_log::info(
+                                "bt",
+                                format!("已手动断开/取消蓝牙设备连接：{device_id}"),
+                            );
                             let _ = reply.send(Ok(rt.publish_snapshot(false)));
                         }
                     }
@@ -1893,10 +1935,7 @@ pub fn spawn_actor(
                             .map(|d| d.id.clone());
                         match connected_id {
                             Some(id) => {
-                                debug_log::info(
-                                    "bt",
-                                    format!("手动触发蓝牙音频通路热重连：{id}"),
-                                );
+                                debug_log::info("bt", format!("手动触发蓝牙音频通路热重连：{id}"));
                                 rt.start_async_connect(id, true, 1, Some(reply));
                             }
                             None => {
@@ -1905,16 +1944,8 @@ pub fn spawn_actor(
                         }
                     }
                     BtCmd::DefaultOutputChanged => {
-                        if !rt.active {
-                            continue;
-                        }
-                        let has_connected = rt.devices.values().any(|d| d.state == "connected");
-                        let has_connecting = rt.devices.values().any(|d| d.state == "connecting");
-                        if has_connected {
-                            rt.schedule_default_output_rebind();
-                        } else if has_connecting {
-                            // 正在建链过程中默认输出再次变化，记录待重绑标志避免丢事件
-                            rt.rebind_pending = true;
+                        if rt.active {
+                            rt.sync_connections();
                         }
                     }
                     BtCmd::RadioStateChanged => {
@@ -1948,9 +1979,14 @@ pub fn spawn_actor(
                     BtCmd::ConnectionStateChanged {
                         device_id,
                         conn_gen,
-                        opened,
                     } => {
-                        rt.handle_connection_state_changed(device_id, conn_gen, opened);
+                        if rt
+                            .devices
+                            .get(&device_id)
+                            .is_some_and(|d| d.conn_gen == conn_gen)
+                        {
+                            rt.sync_connection(&device_id);
+                        }
                     }
                     BtCmd::ConnectFinished {
                         device_id,

@@ -62,7 +62,7 @@
             {/if}
           </span>
           {#if isStreaming}
-            <span class="chip chip-success shrink-0">播放中</span>
+            <span class="chip chip-success shrink-0">已连接</span>
           {:else if btStatus.adapter.discoverable && btStatus.adapter.discoverable_remaining_secs > 0}
             <span class="tnum chip chip-accent shrink-0">可发现 {btStatus.adapter.discoverable_remaining_secs}s</span>
           {/if}
@@ -70,11 +70,11 @@
         <p
           class="truncate text-[length:var(--text-2xs)]"
           style:color="var(--text-tertiary)"
-          title={isStreaming ? `输出至：${targetOutputLabel}` : undefined}
+          title={isStreaming ? `系统默认输出：${targetOutputLabel}` : btStatus.adapter.adapter_error || btStatus.last_error || undefined}
         >
           {#if isStreaming}
-            输出至：{targetOutputLabel}
-          {:else if isUnavailable || isError}
+            系统默认输出：{targetOutputLabel}
+          {:else if isUnavailable || isError || (!isConnecting && btStatus.last_error)}
             {btStatus.adapter.adapter_error || btStatus.last_error || "请检查蓝牙开关"}
           {:else}
             本机：{btStatus.adapter.local_name || "等待设备连入"}
