@@ -1,4 +1,4 @@
-//! 蓝牙接收子系统脱机单元测试（CoD 位域解析、重放/重载判定、备份读写与 CLI 解析）。
+//! 蓝牙接收子系统测试，硬件探测需单独指定运行。
 
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,6 +12,27 @@ use super::radio::{
     decode_cod_fields, decode_cod_service_flags, describe_cod, format_bt_address, format_cod_hex,
 };
 use crate::storage::read_json_opt;
+
+#[test]
+#[ignore = "需要已开启的经典蓝牙适配器，仅读取设备状态"]
+fn probe_local_a2dp_receiver() {
+    let manager = super::BluetoothSinkManager::new();
+    let snapshot = manager.refresh();
+    let adapter = &snapshot.adapter;
+    println!(
+        "系统版本 {}，蓝牙状态 {}，允许传入 {}，设备类别 {} {}，可用音频源 {} 台",
+        adapter.os_build,
+        adapter.radio_state,
+        adapter.connectable,
+        snapshot.cod.live_cod_hex,
+        snapshot.cod.live_cod_label,
+        snapshot.devices.iter().filter(|d| d.is_enabled).count()
+    );
+    assert!(snapshot.last_error.is_none(), "{:?}", snapshot.last_error);
+    assert!(adapter.os_supported && adapter.has_adapter && adapter.classic_supported);
+    assert_eq!(adapter.radio_state, "on", "{:?}", adapter.adapter_error);
+    assert!(!snapshot.active);
+}
 
 #[test]
 fn cod_bitfield_decode_matches_bluetooth_sig() {
@@ -32,6 +53,7 @@ fn cod_bitfield_decode_matches_bluetooth_sig() {
 
     // Car Audio & HiFi Audio
     assert!(describe_cod(4, 8).contains("车载音响"));
+    assert!(!describe_cod(4, 2).contains("车载"));
     assert!(describe_cod(4, 10).contains("高保真"));
 
     // Hex 与服务类位解析

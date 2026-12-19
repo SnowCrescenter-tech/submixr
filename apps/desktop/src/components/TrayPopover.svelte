@@ -528,7 +528,7 @@
         <span
           class="flex shrink-0 items-center gap-1 text-[length:var(--text-2xs)] font-medium"
           style:color="var(--color-success-text)"
-          title={`蓝牙接收播放中：${btStatus?.connected_device_name || "已连接设备"}`}
+          title={`蓝牙音频已连接：${btStatus?.connected_device_name || "已连接设备"}`}
         >
           <span class="h-1.5 w-1.5 rounded-full" style:background="var(--color-success)"></span>
           <UiIcon name="bluetooth" size={11} />

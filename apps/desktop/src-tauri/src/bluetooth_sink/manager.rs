@@ -266,7 +266,7 @@ impl BluetoothSinkManager {
         }
     }
 
-    /// 通知蓝牙接收子系统：Windows 默认播放设备发生切换，若当前有活跃音频流则平滑防抖重绑。
+    /// 默认播放设备切换时检查音频连接，保留现有蓝牙会话。
     pub fn on_default_output_changed(&self) {
         if !self.maintenance_busy.load(Ordering::Acquire) {
             if let Some(tx) = self.tx_if_started() {

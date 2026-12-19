@@ -69,7 +69,7 @@ pub fn describe_cod(major: u8, minor: u8) -> String {
         2 => format!("手机设备（minor={minor}）"),
         4 => match minor {
             1 => "穿戴式蓝牙耳机（Audio/Video · Wearable Headset）".to_string(),
-            2 => "车载免提设备（Audio/Video · Hands-free）".to_string(),
+            2 => "免提设备（Audio/Video · Hands-free）".to_string(),
             4 => "蓝牙麦克风（Audio/Video · Microphone）".to_string(),
             5 => "蓝牙音箱（Audio/Video · Loudspeaker）".to_string(),
             6 => "头戴式耳机（Audio/Video · Headphones）".to_string(),

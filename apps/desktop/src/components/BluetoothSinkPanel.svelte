@@ -41,13 +41,30 @@
 
   let busy = $state(false);
   let prefBusy = $state(false);
-  let pendingOp = $state<{ id: string; kind: "connect" | "disconnect" } | null>(null);
-  let reconnectingStream = $state(false);
+  type ConnectionAction = "connect" | "disconnect" | "reload";
+  // 保留请求对象的引用，取消后即使又连接同一台设备，也能识别旧请求的迟到回复。
+  let pendingOp = $state.raw<{ id: string; kind: ConnectionAction } | null>(null);
+  const reconnectingStream = $derived(pendingOp?.kind === "reload");
   let codExpanded = $state(false);
   let selectedCodPreset = $state<CodProfilePreset>("default");
   let lastServerCodPreset = $state<CodProfilePreset | null>(null);
   let codBusy = $state(false);
-  let notice = $state<{ kind: BannerKind; text: string } | null>(null);
+  let notice = $state<{ kind: BannerKind; text: string; connectId?: string } | null>(null);
+  let dismissedError = $state<string | null>(null);
+  // 启动时自动连接没有对应的按钮回调。监听恢复就绪后，仍需保留上次失败原因。
+  const sinkError = $derived(
+    btStatus?.active && ["listening", "error"].includes(btStatus.overall_state)
+      ? btStatus.last_error
+      : null,
+  );
+  const banner = $derived(
+    notice ?? (sinkError && sinkError !== dismissedError ? { kind: "danger" as const, text: sinkError } : null),
+  );
+
+  $effect(() => {
+    if (!sinkError) dismissedError = null;
+    if (notice?.connectId && btStatus?.connected_device_id === notice.connectId) notice = null;
+  });
 
   let defaultOutId = $state<string | null>(null);
   let defaultOutIsNonPhysical = $state(false);
@@ -74,27 +91,26 @@
     {
       id: "default",
       name: "默认 · 系统自动",
+      badge: "手机首选",
       desc: "保持 Windows 计算机默认蓝牙设备身份",
-      techDetail: "系统默认 CoD（不修改注册表）",
+      techDetail: "恢复系统默认 CoD",
     },
     {
       id: "headphones",
       name: "头戴式耳机",
-      badge: "手机推荐",
-      desc: "让手机将电脑识别为双声道蓝牙耳机",
+      desc: "向其他设备声明为头戴式耳机",
       techDetail: "Major=4, Type=6 (Headphones)",
     },
     {
       id: "loudspeaker",
       name: "蓝牙音箱",
-      badge: "Switch 推荐",
-      desc: "让 Switch 等主机识别为蓝牙音箱",
+      desc: "向其他设备声明为音箱",
       techDetail: "Major=4, Type=5 (Loudspeaker)",
     },
     {
       id: "wearable_headset",
       name: "穿戴式耳机",
-      desc: "兼容仅支持传统耳麦协议的蓝牙设备",
+      desc: "仅更改设备类别，不增加通话功能",
       techDetail: "Major=4, Type=1 (Wearable Headset)",
     },
   ];
@@ -144,6 +160,7 @@
       ],
     ]);
     return () => {
+      pendingOp = null;
       offEvents();
       outVolUpdater.cancel();
     };
@@ -181,7 +198,7 @@
 
   const stateBadge = $derived.by(() => {
     const st = btStatus?.overall_state ?? "inactive";
-    if (st === "streaming") return { cls: "chip-success", text: "蓝牙播放中" };
+    if (st === "streaming") return { cls: "chip-success", text: "音频已连接" };
     if (st === "connecting") return { cls: "chip-accent", text: "正在连接" };
     if (st === "listening") return { cls: "chip-accent", text: "已激活 · 等待连接" };
     if (st === "unavailable") return { cls: "chip-warning", text: "适配器不可用" };
@@ -205,6 +222,7 @@
   async function handleToggleActive() {
     if (controlsLocked) return;
     const next = !(btStatus?.active ?? false);
+    if (!next) pendingOp = null;
     busy = true;
     notice = null;
     try {
@@ -282,51 +300,30 @@
     }
   }
 
-  async function handleConnectDevice(id: string) {
-    if (controlsLocked || pendingOp) return;
-    pendingOp = { id, kind: "connect" };
+  async function handleConnection(id: string, kind: ConnectionAction) {
+    if (controlsLocked || !id) return;
+    if (pendingOp && (kind !== "disconnect" || pendingOp.kind === "disconnect")) return;
+    const request = { id, kind };
+    pendingOp = request;
     notice = null;
+    dismissedError = sinkError;
     try {
-      const updated = await api.connectBtSinkDevice(id);
+      const updated = await (kind === "connect"
+        ? api.connectBtSinkDevice(id)
+        : kind === "reload"
+          ? api.reconnectBtSinkStream()
+          : api.disconnectBtSinkDevice(id));
+      if (pendingOp !== request) return;
       onBtStatusUpdated(updated);
-      toast.ok("蓝牙音频通路已建立，外部设备音频将通过电脑播放");
-    } catch (e) {
-      notice = { kind: "danger", text: String(e) };
-    } finally {
-      if (pendingOp?.id === id && pendingOp.kind === "connect") {
-        pendingOp = null;
+      if (kind !== "disconnect" && updated.connected_device_id === id) {
+        toast.ok(kind === "reload" ? "已重新连接蓝牙音频" : "蓝牙音频已连接，请在音源设备上播放媒体");
       }
-    }
-  }
-
-  async function handleDisconnectDevice(id: string) {
-    if (controlsLocked || (pendingOp && pendingOp.kind === "disconnect")) return;
-    pendingOp = { id, kind: "disconnect" };
-    notice = null;
-    try {
-      const updated = await api.disconnectBtSinkDevice(id);
-      onBtStatusUpdated(updated);
     } catch (e) {
-      notice = { kind: "danger", text: String(e) };
-    } finally {
-      if (pendingOp?.id === id && pendingOp.kind === "disconnect") {
-        pendingOp = null;
+      if (pendingOp === request) {
+        notice = { kind: "danger", text: String(e), connectId: kind === "connect" ? id : undefined };
       }
-    }
-  }
-
-  async function handleReconnectStream() {
-    if (controlsLocked || reconnectingStream || !btStatus?.connected_device_id) return;
-    reconnectingStream = true;
-    notice = null;
-    try {
-      const updated = await api.reconnectBtSinkStream();
-      onBtStatusUpdated(updated);
-      toast.ok("已重载蓝牙音频流并绑定当前默认播放设备");
-    } catch (e) {
-      notice = { kind: "danger", text: String(e) };
     } finally {
-      reconnectingStream = false;
+      if (pendingOp === request) pendingOp = null;
     }
   }
 
@@ -426,7 +423,7 @@
         );
       } else if (reloadAdapter && !updated.cod.pending_reload) {
         toast.ok(
-          "蓝牙耳机身份伪装已生效，请先在手机与电脑端删除旧配对记录再重新配对",
+          "蓝牙设备类别已更新。若手机仍显示旧身份，可在两端删除旧配对记录后重新配对。",
           { durationMs: 4200 },
         );
       } else {
@@ -446,17 +443,20 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-2.5" data-testid="bt-sink-panel">
-  {#if notice}
+  {#if banner}
     <AlertBanner
-      kind={notice.kind}
-      text={notice.text}
+      kind={banner.kind}
+      text={banner.text}
       extraClass="shrink-0"
       testId="bt-sink-notice"
-      onDismiss={() => (notice = null)}
+      onDismiss={() => {
+        if (banner?.text === sinkError) dismissedError = sinkError;
+        notice = null;
+      }}
     />
   {/if}
 
-  {#if btStatus?.adapter.adapter_error}
+  {#if btStatus?.adapter.adapter_error && btStatus.adapter.adapter_error !== banner?.text}
     <AlertBanner
       kind="warn"
       variant="notice"
@@ -554,10 +554,10 @@
         <button
           type="button"
           class="btn btn-secondary btn-sm gap-1.5"
-          disabled={controlsLocked || reconnectingStream}
+          disabled={controlsLocked || Boolean(pendingOp)}
           data-testid="bt-reconnect-stream-btn"
-          title="无声或卡顿时重建蓝牙音频流"
-          onclick={handleReconnectStream}
+          title="断开并重新连接当前音源，期间声音会短暂中断"
+          onclick={() => handleConnection(btStatus?.connected_device_id ?? "", "reload")}
         >
           <UiIcon name="refresh" size={12} />
           <span>{reconnectingStream ? "重载中..." : "重载音频"}</span>
@@ -574,7 +574,7 @@
           已配对音频源设备
         </h3>
         <p class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          激活接收后，已配对的手机、平板或游戏机可直接连接电脑播放声音
+          每次接收一台设备的声音。请在手机蓝牙设置中开启「媒体音频」，再选择电脑播放。
         </p>
       </div>
       <div class="flex shrink-0 items-center gap-2">
@@ -623,7 +623,7 @@
               style:background="var(--color-accent-soft)"
               style:color="var(--color-accent-text)"
             >3</span>
-            <span>若使用 Nintendo Switch 等仅识别耳机/音箱的主机，请展开下方「蓝牙耳机身份伪装」。</span>
+            <span>手机建议保留默认设备类别。若误触发驾驶模式，请查看下方高级设置。</span>
           </li>
         </ol>
       </div>
@@ -655,7 +655,7 @@
                     {dev.name}
                   </span>
                   {#if isConnected}
-                    <span class="chip chip-success">已连接 · 播放中</span>
+                    <span class="chip chip-success">已连接</span>
                   {:else if isDisconnecting}
                     <span class="chip chip-neutral">断开中...</span>
                   {:else if isConnecting}
@@ -671,7 +671,7 @@
                     <span class="chip chip-neutral">上次连接</span>
                   {/if}
                 </div>
-                {#if dev.last_error}
+                {#if dev.last_error && dev.last_error !== banner?.text && dev.last_error !== dismissedError && dev.last_error !== btStatus.adapter.adapter_error}
                   <p class="mt-1 text-[length:var(--text-2xs)]" style:color="var(--color-danger-text)">
                     {dev.last_error}
                   </p>
@@ -684,7 +684,7 @@
                 type="button"
                 class="btn btn-secondary btn-sm min-w-[68px] shrink-0"
                 disabled={controlsLocked || isDisconnecting}
-                onclick={() => handleDisconnectDevice(dev.id)}
+                onclick={() => handleConnection(dev.id, "disconnect")}
               >
                 {isDisconnecting ? "断开中..." : "断开"}
               </button>
@@ -693,7 +693,7 @@
                 type="button"
                 class="btn btn-secondary btn-sm min-w-[68px] shrink-0"
                 disabled={controlsLocked || isDisconnecting}
-                onclick={() => handleDisconnectDevice(dev.id)}
+                onclick={() => handleConnection(dev.id, "disconnect")}
               >
                 取消
               </button>
@@ -702,7 +702,7 @@
                 type="button"
                 class="btn btn-primary btn-sm min-w-[68px] shrink-0"
                 disabled={controlsLocked || Boolean(pendingOp) || !btStatus.active || !dev.is_enabled}
-                onclick={() => handleConnectDevice(dev.id)}
+                onclick={() => handleConnection(dev.id, "connect")}
               >
                 连接
               </button>
@@ -743,7 +743,7 @@
             激活时自动重连上次设备
           </div>
           <div class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-            自动回连最近一次播放的蓝牙音源
+            自动回连最近一次连接的蓝牙音源
           </div>
         </div>
         <button
@@ -768,7 +768,7 @@
           电脑播放目标输出
         </h3>
         <p class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          通过蓝牙连入电脑的声音将零额外延迟直通播放至下方选定的电脑耳机或音箱
+          选择设备会更改 Windows 系统默认输出。切换后若仍无声，请点击「重载音频」重新连接。
         </p>
       </div>
       <span class="chip chip-neutral shrink-0">直通模式 · 系统默认</span>
@@ -807,7 +807,7 @@
           style:color="var(--color-warning-text)"
           data-testid="bt-output-virtual-alert"
         >
-          <span>当前系统默认输出落在虚拟音频通道上，蓝牙声音将无声；请在上方选择一台物理耳机或音箱</span>
+          <span>系统默认输出不在物理设备列表中。若听不到声音，请检查路由或选择耳机、音箱。</span>
         </div>
       {/if}
 
@@ -844,7 +844,7 @@
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-            高级：蓝牙耳机身份伪装
+            高级：蓝牙设备类别与驾驶模式排查
           </h3>
           {#if btStatus?.cod.pending_reload}
             <span class="chip chip-warning">待重载适配器或重启生效</span>
@@ -865,7 +865,7 @@
       <div class="mt-2.5 flex flex-col gap-2.5 border-t pt-2.5" style:border-color="var(--border-subtle)">
         <div class="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-2xs)]" style:color="var(--text-secondary)">
           <span>
-            修改本机蓝牙类别可让手机或 Switch 将电脑识别为立体声耳机/音箱（修改前自动备份）。
+            手机误入驾驶模式时，请检查电脑是否被列为车载设备。OPPO 可在「智慧车载 → 驾驶模式 → 管理车载蓝牙」中查看。电脑端建议先用默认类别。
           </span>
           <span
             class="inline-flex shrink-0 cursor-help items-center gap-1 rounded px-1.5 py-0.5 text-[length:var(--text-2xs)] font-medium"
@@ -906,7 +906,7 @@
         <AlertBanner
           kind="info"
           variant="notice"
-          text="生效步骤：写入并重载后，请同时在手机与 Windows 蓝牙中删除旧配对记录并重新配对以清除缓存；原生 A2DP Sink 仅支持 SBC 媒体播放。"
+          text="重载适配器会中断本机所有蓝牙连接。更改类别后若手机仍显示旧身份，可在两端删除旧配对记录后重新配对。"
         />
 
         <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
