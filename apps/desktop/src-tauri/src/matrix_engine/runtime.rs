@@ -1,9 +1,9 @@
 //! 单个物理输出端点的常驻 WASAPI 渲染线程与 Pre-roll 起播门限管理。
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use submixr_audio::drift::DriftCompensator;
 use submixr_audio::endpoint::{run_render_thread_with_context, PhysicalEndpoint};
@@ -15,8 +15,7 @@ use crate::audio_common::{explain_audio_error, BranchState};
 use crate::runtime_util::{lock_unpoison, sleep_interruptible};
 
 use super::dto::{
-    cap_samples_for_ms, OutStats, PullerCmd, MONITOR_SLICE, RENDER_RETRY_DELAYS_MS, STEREO_CH,
-    STREAM_FORMAT,
+    cap_samples_for_ms, OutStats, PullerCmd, MONITOR_SLICE, STEREO_CH, STREAM_FORMAT,
 };
 
 /// 将无锁 `Consumer<f32>` 中的立体声样本批量拷出到 `WASAPI` `f32` 渲染字节切片。
@@ -114,6 +113,50 @@ pub(crate) fn evaluate_render_step(
     }
 }
 
+/// 连续失败才退避。长时间稳定工作后的独立断开不应沿用上一次故障的重试次数。
+#[derive(Default)]
+struct RenderRetries {
+    attempts: u32,
+    disconnects: usize,
+    open_errors: usize,
+}
+
+impl RenderRetries {
+    fn next_delay(&mut self, disconnected: bool, active: Duration) -> Option<u64> {
+        if active >= Duration::from_secs(5) {
+            *self = Self::default();
+        }
+        self.attempts += 1;
+        let (count, delays) = if disconnected {
+            (&mut self.disconnects, [150, 500, 1_500])
+        } else {
+            (&mut self.open_errors, [120, 1_000, 2_000])
+        };
+        let delay = delays.get(*count).copied()?;
+        *count += 1;
+        Some(delay)
+    }
+}
+
+#[test]
+fn stable_streams_recover_their_retry_budget_but_flapping_is_bounded() {
+    let mut retries = RenderRetries::default();
+    for _ in 0..10 {
+        assert_eq!(retries.next_delay(true, Duration::from_secs(5)), Some(150));
+        assert_eq!(retries.next_delay(false, Duration::ZERO), Some(120));
+    }
+    for expected in [Some(500), Some(1_500), None] {
+        assert_eq!(
+            retries.next_delay(true, Duration::from_millis(50)),
+            expected
+        );
+    }
+    let mut retries = RenderRetries::default();
+    for expected in [Some(120), Some(1_000), Some(2_000), None] {
+        assert_eq!(retries.next_delay(false, Duration::ZERO), expected);
+    }
+}
+
 /// 单个物理输出端点的常驻渲染句柄。
 pub(super) struct PhysOutRuntime {
     pub(super) endpoint_id: String,
@@ -155,12 +198,11 @@ impl PhysOutRuntime {
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(BranchState::Starting));
         let first_fill = Arc::new(AtomicBool::new(false));
-        let attempts = Arc::new(AtomicU32::new(0));
+        let render_tx = cmd_tx.clone();
 
         let stop_t = Arc::clone(&stop);
         let state_t = Arc::clone(&state);
         let first_fill_t = Arc::clone(&first_fill);
-        let attempts_t = Arc::clone(&attempts);
         let stats_t = Arc::clone(&stats);
         let ep_id_t = endpoint_id.clone();
         let label_t = label.clone();
@@ -183,182 +225,147 @@ impl PhysOutRuntime {
                 label.chars().take(12).collect::<String>()
             ))
             .spawn(move || {
-                const RUNTIME_RECONNECT_DELAYS_MS: &[u64] = &[150, 500, 1_500];
-                let mut primed = false;
+                let mut retries = RenderRetries::default();
+                let mut resume = None;
                 let mut active_preroll = preroll_samples;
-                let mut dry_streak = 0u32;
-                let mut last_reason = String::new();
-                let mut runtime_reconnects = 0usize;
+                while !stop_t.load(Ordering::Acquire) {
+                    let mut primed = false;
+                    let mut dry_streak = 0u32;
+                    let mut opened = None;
+                    let disconnected = Arc::new(AtomicBool::new(false));
+                    let ff = Arc::clone(&first_fill_t);
+                    let st_ref = Arc::clone(&stats_t);
+                    let label_diag = label_t.clone();
 
-                'retry: for (attempt, delay) in RENDER_RETRY_DELAYS_MS.iter().enumerate() {
-                    sleep_interruptible(&stop_t, Duration::from_millis(*delay), MONITOR_SLICE);
-                    if stop_t.load(Ordering::Acquire) {
-                        set_branch_state(&state_t, BranchState::Stopped);
-                        return;
-                    }
-                    attempts_t.store(attempt as u32 + 1, Ordering::Release);
-
-                    loop {
-                        let disconnected = Arc::new(AtomicBool::new(false));
-                        let ff = Arc::clone(&first_fill_t);
-                        let st_ref = Arc::clone(&stats_t);
-                        let label_diag = label_t.clone();
-
-                        let res = run_render_thread_with_context(
-                            &ep_id_t,
-                            STREAM_FORMAT,
-                            Arc::clone(&stop_t),
-                            disconnected,
-                            move |info| {
-                                crate::debug_log::info(
-                                    "matrix",
-                                    format!(
-                                        "物理混音输出「{label_diag}」已就绪：原生={}，流格式={}，系统重采样={}，事件驱动={}，驱动缓冲={} 帧 ({:.1}ms)",
-                                        info.native_format,
-                                        info.stream_format,
-                                        info.autoconvert,
-                                        info.event_driven,
+                    let res = run_render_thread_with_context(
+                        &ep_id_t,
+                        STREAM_FORMAT,
+                        Arc::clone(&stop_t),
+                        disconnected,
+                        |info| {
+                            opened = Some(Instant::now());
+                            if let Some(producer) = resume.take() {
+                                let _ = render_tx.send(PullerCmd::ResumeBranch {
+                                    producer,
+                                    stats: Arc::clone(&stats_t),
+                                });
+                            }
+                            crate::debug_log::info(
+                                "matrix",
+                                format!(
+                                    "物理混音输出「{label_diag}」已就绪：原生={}，流格式={}，系统重采样={}，事件驱动={}，驱动缓冲={} 帧 ({:.1}ms)",
+                                    info.native_format,
+                                    info.stream_format,
+                                    info.autoconvert,
+                                    info.event_driven,
+                                    info.buffer_frames,
+                                    PhysicalEndpoint::buffer_latency_ms_at(
                                         info.buffer_frames,
-                                        PhysicalEndpoint::buffer_latency_ms_at(
-                                            info.buffer_frames,
-                                            info.stream_format.sample_rate
-                                        ),
+                                        info.stream_format.sample_rate
                                     ),
-                                );
-                            },
-                            |out: &mut [u8], ctx| {
-                                let max_frames = out.len() / 8;
-                                if max_frames == 0 {
-                                    return 0;
-                                }
-                                let avail_samples = (consumer.slots() / STEREO_CH) * STEREO_CH;
-                                let max_samples = max_frames * STEREO_CH;
-                                let was_primed = primed;
+                                ),
+                            );
+                        },
+                        |out: &mut [u8], ctx| {
+                            let max_frames = out.len() / 8;
+                            if max_frames == 0 {
+                                return 0;
+                            }
+                            let avail_samples = (consumer.slots() / STEREO_CH) * STEREO_CH;
+                            let max_samples = max_frames * STEREO_CH;
+                            let was_primed = primed;
 
-                                let step = evaluate_render_step(
-                                    &mut primed,
-                                    &mut active_preroll,
-                                    &mut dry_streak,
-                                    avail_samples,
-                                    max_samples,
-                                    ctx.padding_frames,
-                                    reprime_samples,
-                                );
+                            let step = evaluate_render_step(
+                                &mut primed,
+                                &mut active_preroll,
+                                &mut dry_streak,
+                                avail_samples,
+                                max_samples,
+                                ctx.padding_frames,
+                                reprime_samples,
+                            );
 
-                                if !was_primed && primed {
-                                    st_ref.primed.store(true, Ordering::Release);
-                                    ff.store(true, Ordering::Release);
-                                }
+                            if !was_primed && primed {
+                                st_ref.primed.store(true, Ordering::Release);
+                                ff.store(true, Ordering::Release);
+                            }
 
-                                if step.should_read_samples == 0 {
-                                    st_ref
-                                        .fill_samples
-                                        .store(avail_samples as u32, Ordering::Relaxed);
-                                    if step.count_underflow {
-                                        st_ref.underflows.fetch_add(1, Ordering::Relaxed);
-                                    }
-                                    if step.reset_to_reprime {
-                                        st_ref.primed.store(false, Ordering::Release);
-                                        st_ref.drift_reset_needed.store(true, Ordering::Release);
-                                    }
-                                    return 0;
-                                }
-
-                                let taken_samples = copy_f32_samples_to_wasapi_bytes(
-                                    &mut consumer,
-                                    out,
-                                    step.should_read_samples,
-                                );
-                                let remaining = consumer.slots();
+                            if step.should_read_samples == 0 {
                                 st_ref
                                     .fill_samples
-                                    .store(remaining as u32, Ordering::Relaxed);
-                                if taken_samples > 0 {
-                                    ff.store(true, Ordering::Release);
-                                    st_ref.on_consumed(avail_samples, taken_samples);
+                                    .store(avail_samples as u32, Ordering::Relaxed);
+                                if step.count_underflow {
+                                    st_ref.underflows.fetch_add(1, Ordering::Relaxed);
                                 }
-                                taken_samples * 4
-                            },
+                                if step.reset_to_reprime {
+                                    st_ref.primed.store(false, Ordering::Release);
+                                    st_ref.drift_reset_needed.store(true, Ordering::Release);
+                                }
+                                return 0;
+                            }
+
+                            let taken_samples = copy_f32_samples_to_wasapi_bytes(
+                                &mut consumer,
+                                out,
+                                step.should_read_samples,
+                            );
+                            let remaining = consumer.slots();
+                            st_ref
+                                .fill_samples
+                                .store(remaining as u32, Ordering::Relaxed);
+                            if taken_samples > 0 {
+                                ff.store(true, Ordering::Release);
+                                st_ref.on_consumed(avail_samples, taken_samples);
+                            }
+                            taken_samples * 4
+                        },
+                    );
+
+                    if stop_t.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let elapsed = opened.map_or(Duration::ZERO, |start| start.elapsed());
+                    let reason = match &res {
+                        Ok(()) => format!("物理设备「{label_t}」已断开连接"),
+                        Err(e) => explain_audio_error(e),
+                    };
+                    first_fill_t.store(false, Ordering::Release);
+                    stats_t.primed.store(false, Ordering::Release);
+                    stats_t.drift_reset_needed.store(true, Ordering::Release);
+                    stats_t.ratio_ppm.store(1_000_000, Ordering::Relaxed);
+                    stats_t.fill_samples.store(0, Ordering::Relaxed);
+                    let Some(delay) = retries.next_delay(res.is_ok(), elapsed) else {
+                        crate::debug_log::error(
+                            "matrix",
+                            format!("物理输出「{label_t}」连续重试失败：{reason}"),
                         );
+                        set_branch_state(&state_t, BranchState::Failed {
+                            reason,
+                            attempts: retries.attempts,
+                        });
+                        failure_wake_t.notify();
+                        return;
+                    };
 
-                        match res {
-                            Ok(()) => {
-                                if stop_t.load(Ordering::Acquire) {
-                                    crate::debug_log::debug(
-                                        "matrix",
-                                        format!("物理输出「{label_t}」按指令停止"),
-                                    );
-                                    set_branch_state(&state_t, BranchState::Stopped);
-                                    return;
-                                }
-                                // 切流或驱动重置触发瞬时 EndpointDisconnected：做有限次快速自愈重试，不立即判死
-                                if let Some(&re_delay) =
-                                    RUNTIME_RECONNECT_DELAYS_MS.get(runtime_reconnects)
-                                {
-                                    runtime_reconnects += 1;
-                                    primed = false;
-                                    active_preroll = reprime_samples;
-                                    dry_streak = 0;
-                                    stats_t.primed.store(false, Ordering::Release);
-                                    stats_t.drift_reset_needed.store(true, Ordering::Release);
-                                    crate::debug_log::warn(
-                                        "matrix",
-                                        format!(
-                                            "物理输出「{label_t}」流瞬时中断，{}ms 后自动重连（第 {runtime_reconnects} 次）",
-                                            re_delay
-                                        ),
-                                    );
-                                    sleep_interruptible(
-                                        &stop_t,
-                                        Duration::from_millis(re_delay),
-                                        MONITOR_SLICE,
-                                    );
-                                    if stop_t.load(Ordering::Acquire) {
-                                        set_branch_state(&state_t, BranchState::Stopped);
-                                        return;
-                                    }
-                                    continue;
-                                }
-
-                                let msg = format!("物理设备「{label_t}」已断开连接");
-                                crate::debug_log::warn("matrix", &msg);
-                                set_branch_state(
-                                    &state_t,
-                                    BranchState::Failed {
-                                        reason: msg,
-                                        attempts: attempts_t.load(Ordering::Relaxed),
-                                    },
-                                );
-                                failure_wake_t.notify();
-                                return;
-                            }
-                            Err(e) => {
-                                last_reason = explain_audio_error(&e);
-                                crate::debug_log::warn(
-                                    "matrix",
-                                    format!(
-                                        "物理输出「{label_t}」（原生格式 {}）启动/运行异常：{last_reason}",
-                                        native_format
-                                    ),
-                                );
-                                continue 'retry;
-                            }
+                    set_branch_state(&state_t, BranchState::Starting);
+                    active_preroll = reprime_samples;
+                    if resume.is_none() {
+                        // 丢弃旧消费端，让断开的输出立刻退出共同水位计算。
+                        // 新生产端只在设备真正打开后挂载，避免冷却期间积压旧音频。
+                        let (next, fresh) = RingBuffer::new(cap_samples);
+                        consumer = fresh;
+                        resume = Some(next);
+                        if let Some(waker) = stats_t.puller.get() {
+                            waker.wake_by_ref();
                         }
                     }
+                    crate::debug_log::warn(
+                        "matrix",
+                        format!("物理输出「{label_t}」异常：{reason}，{delay}ms 后重试"),
+                    );
+                    sleep_interruptible(&stop_t, Duration::from_millis(delay), MONITOR_SLICE);
                 }
-
-                crate::debug_log::error(
-                    "matrix",
-                    format!("物理输出「{label_t}」多次尝试失败并已放弃：{last_reason}"),
-                );
-                set_branch_state(
-                    &state_t,
-                    BranchState::Failed {
-                        reason: last_reason,
-                        attempts: attempts_t.load(Ordering::Relaxed),
-                    },
-                );
-                failure_wake_t.notify();
+                set_branch_state(&state_t, BranchState::Stopped);
             })
             .map_err(|e| format!("启动 {label} 渲染线程失败：{e}"))?;
 

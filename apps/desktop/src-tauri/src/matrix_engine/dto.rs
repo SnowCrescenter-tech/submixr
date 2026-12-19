@@ -26,8 +26,6 @@ pub(super) const MONITOR_TICK: Duration = Duration::from_millis(DRIFT_OBSERVE_IN
 pub(super) const MONITOR_SLICE: Duration = Duration::from_millis(20);
 /// 诊断周期日志输出间隔（秒）。
 pub(super) const DIAG_LOG_INTERVAL: Duration = Duration::from_secs(5);
-/// 默认立即打开。迁流时若原应用尚未释放独占设备，先给一次短暂重试机会。
-pub(super) const RENDER_RETRY_DELAYS_MS: &[u64] = &[0, 120, 1_000, 2_000];
 
 /// 一条从虚拟线缆到物理设备的混音馈送参数。
 #[derive(Debug, Clone, PartialEq)]
@@ -125,6 +123,11 @@ pub(super) enum PullerCmd {
     },
     AddBranch {
         endpoint_id: String,
+        producer: Producer<f32>,
+        stats: Arc<OutStats>,
+    },
+    /// 同一渲染分支重新打开后换用空队列，旧实例的迟到通知不能覆盖新分支。
+    ResumeBranch {
         producer: Producer<f32>,
         stats: Arc<OutStats>,
     },

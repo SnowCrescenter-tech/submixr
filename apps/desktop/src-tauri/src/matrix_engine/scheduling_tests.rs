@@ -28,6 +28,10 @@ struct Matrix {
 
 impl Matrix {
     fn start(routes: &[&[usize]], buffer_ms: u32) -> Self {
+        Self::start_with_delay(routes, buffer_ms, 0)
+    }
+
+    fn start_with_delay(routes: &[&[usize]], buffer_ms: u32, delay_ms: i32) -> Self {
         let count = routes.iter().flat_map(|route| route.iter()).max().unwrap() + 1;
         let registry = Arc::new(DeviceRegistry::new_split(count, buffer_ms).unwrap());
         for idx in 0..count {
@@ -48,7 +52,7 @@ impl Matrix {
                 .map(|&cable_idx| MatrixFeed {
                     cable_idx,
                     gain: 1.0,
-                    delay_ms: 0,
+                    delay_ms,
                 })
                 .collect();
             plan.insert(idx.to_string(), feeds);
@@ -185,6 +189,53 @@ fn staggered_ten_ms_packets_share_one_mix_timeline() {
         assert_eq!(out.consumer.pop().unwrap(), sample, "混音样本 {idx}");
     }
     assert_eq!(out.stats.overflows.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn disconnected_output_drains_its_private_input_without_stalling_a_peer() {
+    let mut matrix = Matrix::start(&[&[0, 1], &[1]], 80);
+    // 第一个端点断开，线缆 0 暂无听众，线缆 1 仍有在线输出。
+    let (_producer, fresh) = RingBuffer::new(cap_samples_for_ms(80));
+    matrix.outputs[0].consumer = fresh;
+    matrix.write(0, &[0, 32].repeat(TEN_MS));
+    matrix.write(1, &[0, 64].repeat(TEN_MS));
+    let private = matrix.registry.device(0).unwrap();
+    wait_until(|| {
+        private.lock().unwrap().playback_buffered() == 0
+            && matrix.outputs[1].consumer.slots() == TEN_MS
+    });
+    assert_eq!(matrix.outputs[1].consumer.pop().unwrap(), 0.5);
+    assert_eq!(
+        matrix.outputs[0].stats.fill_samples.load(Ordering::Relaxed),
+        0
+    );
+}
+
+#[test]
+fn reopening_a_branch_drops_old_audio_and_delay_history() {
+    let matrix = Matrix::start_with_delay(&[&[0]], 80, 10);
+    matrix.write(0, &[0, 32].repeat(2 * TEN_MS));
+    let old = &matrix.outputs[0];
+    wait_until(|| old.consumer.slots() == 2 * TEN_MS);
+    let (producer, mut fresh) = RingBuffer::new(cap_samples_for_ms(80));
+    matrix
+        .tx
+        .send(PullerCmd::ResumeBranch {
+            producer,
+            stats: old.stats.clone(),
+        })
+        .unwrap();
+    wait_until(|| old.consumer.is_abandoned());
+    matrix.write(0, &[0, 64].repeat(2 * TEN_MS));
+    wait_until(|| fresh.slots() == 2 * TEN_MS);
+    // 新会话首段延迟必须是静音，随后才是新音源。不得携带旧会话的 0.25。
+    for expected in [0.0, 0.5] {
+        assert!(fresh
+            .read_chunk(TEN_MS)
+            .unwrap()
+            .into_iter()
+            .all(|value| value == expected));
+    }
 }
 
 #[test]

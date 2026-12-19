@@ -152,6 +152,20 @@ fn apply_puller_cmd(
             );
             Change::Rebuild
         }
+        PullerCmd::ResumeBranch { producer, stats } => {
+            if let Some(branch) = branches
+                .values_mut()
+                .find(|b| Arc::ptr_eq(&b.stats, &stats))
+            {
+                branch.producer = producer;
+                branch.resampler = BranchResampler::new();
+                branch.delays.clear();
+                if let Some(waker) = stats.puller.get() {
+                    waker.wake_by_ref();
+                }
+            }
+            Change::Keep
+        }
         PullerCmd::RemoveBranch { endpoint_id } => {
             branches.remove(&endpoint_id);
             Change::Rebuild
@@ -353,7 +367,11 @@ impl MixGroup {
         let mut selected = [false; MAX_CABLE_COUNT];
         let mut chunk = usize::MAX;
         for (idx, _) in &self.cables {
-            let budget = if common[*idx] == 0 || common[*idx] == usize::MAX {
+            // 仅断线分支使用的线缆也要持续排空，否则重连时会重放旧数据。
+            // 若仍有在线分支（包括满队列），必须继续遵守它的消费预算。
+            let budget = if common[*idx] == usize::MAX {
+                MAX_PULL_BYTES
+            } else if common[*idx] == 0 {
                 available[*idx]
             } else {
                 common[*idx]
@@ -476,6 +494,9 @@ pub(super) fn run_puller_loop(
                 let Some(branch) = branches.get_mut(id) else {
                     continue;
                 };
+                if branch.producer.is_abandoned() {
+                    continue;
+                }
                 let n =
                     mix_cable_feeds_f32(&cable_pcm, &plan[id], &mut branch.delays, &mut accum_buf);
                 if n == 0 {
