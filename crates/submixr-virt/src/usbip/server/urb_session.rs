@@ -1,7 +1,7 @@
 //! USB/IP URB 主循环、单线程等时最小堆调度器及控制/音频数据面分发。
 
 use std::cmp::{Ordering as CmpOrdering, Reverse};
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::BinaryHeap;
 use std::io::{self, BufReader, BufWriter};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +26,7 @@ use super::timer::{InflightGate, WinTimerGuard};
 struct ScheduledIso {
     deadline: Instant,
     order: u64,
+    cancelled: bool,
     submit: SubmitRequest,
     precomputed: Option<(i32, u32, Vec<u8>)>,
 }
@@ -55,8 +56,6 @@ impl PartialOrd for ScheduledIso {
 /// 等时调度器共享队列状态。
 struct IsoQueueState {
     heap: BinaryHeap<Reverse<ScheduledIso>>,
-    active_seqs: HashSet<u32>,
-    cancelled: HashSet<u32>,
     next_order: u64,
     closed: bool,
 }
@@ -65,11 +64,43 @@ impl IsoQueueState {
     fn new() -> Self {
         Self {
             heap: BinaryHeap::new(),
-            active_seqs: HashSet::new(),
-            cancelled: HashSet::new(),
             next_order: 0,
             closed: false,
         }
+    }
+
+    fn cancel(&mut self, sequence: u32, timeline: &mut IsoTimeline) -> bool {
+        // 队尾的取消请求也必须尽快归还在飞名额，否则满队列会阻塞另一端点。
+        // 仅在取消时取出原有缓冲并重新建堆，正常收发无需维护额外的序号表。
+        let mut jobs = std::mem::take(&mut self.heap).into_vec();
+        let Some(Reverse(job)) = jobs
+            .iter_mut()
+            .find(|item| item.0.submit.header.sequence == sequence)
+        else {
+            self.heap = jobs.into();
+            return false;
+        };
+        let header = job.submit.header;
+        job.cancelled = true;
+        job.deadline = job.deadline.min(Instant::now());
+        self.heap = jobs.into();
+        if endpoint_number(header.ep) == ENDPOINT_CAPTURE
+            && header.effective_direction() == DIRECTION_IN
+        {
+            // 录音在到期时才取数，可以回收队尾。播放已写入设备，不能提前其时钟。
+            // 已排队的有效请求保留原截止时间，包括被取消请求之后的预约。
+            let last = self
+                .heap
+                .iter()
+                .filter_map(|Reverse(item)| {
+                    let h = item.submit.header;
+                    (endpoint_number(h.ep) == ENDPOINT_CAPTURE && !item.cancelled)
+                        .then_some(item.deadline)
+                })
+                .max();
+            timeline.trim_endpoint(ENDPOINT_CAPTURE, last);
+        }
+        true
     }
 }
 
@@ -119,15 +150,14 @@ impl IsoScheduler {
             self.gate.release();
             return;
         }
-        let seq = submit.header.sequence;
         let order = st.next_order;
         st.next_order = st.next_order.wrapping_add(1);
-        st.active_seqs.insert(seq);
         // 调度线程只等待最早的截止时刻，后续同端点排队无需打断它。
         let wake = st.heap.peek().is_none_or(|head| deadline < head.0.deadline);
         st.heap.push(Reverse(ScheduledIso {
             deadline,
             order,
+            cancelled: false,
             submit,
             precomputed,
         }));
@@ -136,11 +166,10 @@ impl IsoScheduler {
         }
     }
 
-    pub(super) fn cancel(&self, sequence: u32) -> bool {
+    pub(super) fn cancel(&self, sequence: u32, timeline: &mut IsoTimeline) -> bool {
         let (ref mtx, ref cv) = *self.shared;
         let mut st = lock(mtx);
-        if st.active_seqs.contains(&sequence) {
-            st.cancelled.insert(sequence);
+        if st.cancel(sequence, timeline) {
             cv.notify_one();
             true
         } else {
@@ -163,8 +192,39 @@ impl IsoScheduler {
     #[cfg(test)]
     pub(super) fn active_len(&self) -> (usize, usize) {
         let st = lock(&self.shared.0);
-        (st.active_seqs.len(), st.cancelled.len())
+        (
+            st.heap.len(),
+            st.heap.iter().filter(|job| job.0.cancelled).count(),
+        )
     }
+}
+
+fn send_iso_reply(
+    writer: &Arc<Mutex<BufWriter<TcpStream>>>,
+    frame: &mut Vec<u8>,
+    submit: &SubmitRequest,
+    (status, actual_length, data): (i32, u32, Vec<u8>),
+) -> Result<(), UsbIpError> {
+    let error_count = if status == STATUS_OK {
+        0
+    } else {
+        submit.packets.len() as u32
+    };
+    protocol::encode_ret_submit_into(
+        frame,
+        submit,
+        status,
+        actual_length,
+        &data,
+        &submit.packets,
+        error_count,
+    );
+    let result = send_frame(writer, frame);
+    // 覆盖 250 ms 标准音频及其描述符，偶发超大回复不应让长连接长期持有大块内存。
+    if frame.capacity() > 64 * 1024 {
+        *frame = Vec::new();
+    }
+    result
 }
 
 fn run_iso_scheduler(
@@ -178,34 +238,22 @@ fn run_iso_scheduler(
     let (ref mtx, ref cv) = *shared;
     let mut timer_guard: Option<WinTimerGuard> = None;
     let mut empty_since: Option<Instant> = None;
+    let mut frame = Vec::new();
 
     loop {
         let mut st = lock(mtx);
         if st.closed || shutdown.load(Ordering::SeqCst) {
             while let Some(Reverse(mut job)) = st.heap.pop() {
-                st.active_seqs.remove(&job.submit.header.sequence);
-                st.cancelled.remove(&job.submit.header.sequence);
                 drop(st);
-                let (status, actual_length, data) = cancelled(&mut job.submit);
-                let error_count = job.submit.packets.len() as u32;
-                let frame = protocol::encode_ret_submit(
-                    &job.submit,
-                    status,
-                    actual_length,
-                    &data,
-                    &job.submit.packets,
-                    error_count,
-                );
-                let _ = send_frame(&writer, &frame);
+                let reply = cancelled(&mut job.submit);
+                let _ = send_iso_reply(&writer, &mut frame, &job.submit, reply);
                 gate.release();
                 st = lock(mtx);
             }
-            st.active_seqs.clear();
-            st.cancelled.clear();
             break;
         }
 
-        let Some(top_deadline) = st.heap.peek().map(|Reverse(item)| item.deadline) else {
+        let Some(Reverse(top)) = st.heap.peek() else {
             if timer_guard.is_some() {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 let elapsed = since.elapsed();
@@ -230,23 +278,16 @@ fn run_iso_scheduler(
             timer_guard = Some(WinTimerGuard::acquire());
         }
 
-        let top_seq = st
-            .heap
-            .peek()
-            .map(|Reverse(item)| item.submit.header.sequence)
-            .unwrap_or(0);
-        let is_cancelled = st.cancelled.remove(&top_seq);
+        let top_deadline = top.deadline;
         let now = Instant::now();
 
-        if is_cancelled || now >= top_deadline {
+        if top.cancelled || now >= top_deadline {
             let Some(Reverse(mut job)) = st.heap.pop() else {
                 continue;
             };
-            st.active_seqs.remove(&job.submit.header.sequence);
-            st.cancelled.remove(&job.submit.header.sequence);
             drop(st);
 
-            let (status, actual_length, data) = if is_cancelled || shutdown.load(Ordering::SeqCst) {
+            let reply = if job.cancelled || shutdown.load(Ordering::SeqCst) {
                 cancelled(&mut job.submit)
             } else if let Some(pre) = job.precomputed.take() {
                 pre
@@ -255,20 +296,7 @@ fn run_iso_scheduler(
                 process_data_urb(&device, &mut job.submit)
             };
 
-            let error_count = if status == STATUS_OK {
-                0
-            } else {
-                job.submit.packets.len() as u32
-            };
-            let frame = protocol::encode_ret_submit(
-                &job.submit,
-                status,
-                actual_length,
-                &data,
-                &job.submit.packets,
-                error_count,
-            );
-            if let Err(error) = send_frame(&writer, &frame) {
+            if let Err(error) = send_iso_reply(&writer, &mut frame, &job.submit, reply) {
                 if verbose {
                     eprintln!(
                         "submixr-virt: 等时回复失败 seq={}: {error}",
@@ -381,11 +409,13 @@ impl UrbSession {
     }
 
     fn cancel(&mut self, sequence: u32) -> bool {
-        self.scheduler.cancel(sequence)
+        self.scheduler.cancel(sequence, &mut self.timeline)
     }
 
     fn drain(self) {
         self.scheduler.drain();
+        // 等所有在飞任务结束后再清空。此时连接仍持有独占租约，不会误伤新会话。
+        lock(&self.device).set_configured(false);
     }
 }
 
@@ -549,4 +579,46 @@ fn handle_capture(device: &SharedDevice, submit: &mut SubmitRequest) -> (i32, u3
 /// 剥离方向位提取 7-bit 端点号，兼容带方向位（如 `0x82`）与裸端点号（如 `2`）。
 pub(super) fn endpoint_number(ep: u32) -> u32 {
     ep & 0x7F
+}
+
+#[test]
+fn cancel_only_trims_unused_capture_tail() {
+    let mut queue = IsoQueueState::new();
+    let mut timeline = IsoTimeline::new();
+    let now = Instant::now();
+    let mut enqueue = |sequence, ep, direction| {
+        let deadline = timeline.reserve(endpoint_number(ep), 10, now);
+        queue.heap.push(Reverse(ScheduledIso {
+            deadline,
+            order: u64::from(sequence),
+            cancelled: false,
+            submit: SubmitRequest {
+                header: protocol::BasicHeader {
+                    command: CMD_SUBMIT,
+                    sequence,
+                    devid: 1,
+                    direction,
+                    ep,
+                },
+                body: protocol::SubmitBody::default(),
+                out: Vec::new(),
+                packets: Vec::new(),
+            },
+            precomputed: None,
+        }));
+        deadline
+    };
+    let first = enqueue(1, 0x82, DIRECTION_IN);
+    let playback = enqueue(2, ENDPOINT_PLAYBACK, DIRECTION_OUT);
+    enqueue(3, ENDPOINT_CAPTURE, DIRECTION_IN);
+    let last = enqueue(4, 0x82, DIRECTION_IN);
+
+    assert!(queue.cancel(3, &mut timeline));
+    assert_eq!(timeline.next_deadline(ENDPOINT_CAPTURE), Some(last));
+    assert!(queue.cancel(4, &mut timeline));
+    assert_eq!(timeline.next_deadline(ENDPOINT_CAPTURE), Some(first));
+    assert!(queue.cancel(1, &mut timeline));
+    assert_eq!(timeline.next_deadline(ENDPOINT_CAPTURE), None);
+    assert!(queue.cancel(2, &mut timeline));
+    assert_eq!(timeline.next_deadline(ENDPOINT_PLAYBACK), Some(playback));
 }

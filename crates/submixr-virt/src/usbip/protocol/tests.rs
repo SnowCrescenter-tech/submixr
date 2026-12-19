@@ -167,6 +167,39 @@ fn ret_submit_layout() {
 }
 
 #[test]
+fn ret_submit_reuses_buffer_across_capture_playback_and_cancel() {
+    let mut capture = iso_request(42, 0x82, DIRECTION_IN, 10, 192);
+    let mut playback = iso_request(43, 1, DIRECTION_OUT, 10, 192);
+    let mut cancelled = iso_request(44, 0x82, DIRECTION_IN, 1, 192);
+    let data = [0xA5; 1920];
+    mark_iso_packets(&mut capture.packets, data.len());
+    mark_iso_packets(&mut playback.packets, data.len());
+    mark_iso_error(&mut cancelled.packets, STATUS_CONN_RESET);
+    let mut frame = Vec::with_capacity(RET_HEADER_SIZE + data.len() + 10 * ISO_PACKET_SIZE);
+    let allocation = (frame.as_ptr(), frame.capacity());
+
+    for (request, status, payload, errors) in [
+        (&capture, STATUS_OK, data.as_slice(), 0),
+        (&playback, STATUS_OK, &[][..], 0),
+        (&cancelled, STATUS_CONN_RESET, data.as_slice(), 1),
+        (&capture, STATUS_OK, data.as_slice(), 0),
+    ] {
+        let expected = encode_ret_submit(request, status, 1920, payload, &request.packets, errors);
+        encode_ret_submit_into(
+            &mut frame,
+            request,
+            status,
+            1920,
+            payload,
+            &request.packets,
+            errors,
+        );
+        assert_eq!(frame, expected);
+        assert_eq!((frame.as_ptr(), frame.capacity()), allocation);
+    }
+}
+
+#[test]
 fn ret_submit_zero_ids() {
     let request = iso_request(9, 0x82, DIRECTION_IN, 2, 192);
     assert_eq!(request.header.devid, 1);

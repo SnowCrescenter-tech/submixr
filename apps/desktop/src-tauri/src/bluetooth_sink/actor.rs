@@ -120,18 +120,10 @@ pub enum BtCmd {
     /// 系统默认播放设备变化时仅核验状态，避免因端点通知主动断开手机。
     DefaultOutputChanged,
     RadioStateChanged,
-    WatcherAdded {
-        id: String,
-        name: String,
-        is_enabled: bool,
+    Watcher {
+        generation: u64,
+        event: WatcherEvent,
     },
-    WatcherUpdated {
-        id: String,
-    },
-    WatcherRemoved {
-        id: String,
-    },
-    WatcherStopped,
     ConnectionStateChanged {
         device_id: String,
         conn_gen: u64,
@@ -147,6 +139,17 @@ pub enum BtCmd {
     Shutdown {
         reply: mpsc::Sender<()>,
     },
+}
+
+pub enum WatcherEvent {
+    Added {
+        id: String,
+        name: String,
+        is_enabled: bool,
+    },
+    Updated(String),
+    Removed(String),
+    Stopped,
 }
 
 /// Actor 内部集中定时器任务（完全取代短命 `thread::spawn + sleep`）。
@@ -178,6 +181,19 @@ enum BtTimerTask {
     WatcherRestart,
 }
 
+impl BtTimerTask {
+    fn device_id(&self) -> Option<&str> {
+        match self {
+            Self::ReArmDevice { device_id, .. }
+            | Self::DelayedConnect { device_id, .. }
+            | Self::ConnectTimeout { device_id, .. }
+            | Self::VerifyOpen { device_id, .. }
+            | Self::VerifyClosed { device_id, .. } => Some(device_id),
+            Self::RadioRecover | Self::WatcherRestart => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LinkState {
     Opened,
@@ -199,7 +215,7 @@ struct ManagedDevice {
     pending_open: Option<IAsyncOperation<AudioPlaybackConnectionOpenResult>>,
     /// 当前正在等待本次连接结果的 Tauri 命令回复通道（过期或取代时显式关闭/报错）。
     pending_reply: Option<mpsc::Sender<Result<BluetoothSinkStatusDto, String>>>,
-    /// 冷却截止时刻：在此之前禁止 `WatcherUpdated` / 刷新抢先调用 `prepare_device_connection`。
+    /// 冷却截止前禁止设备更新或刷新抢先调用 `prepare_device_connection`。
     rearm_not_before: Option<Instant>,
     /// 防止重复状态事件无限推迟断开复核，也用于丢弃已恢复连接的旧定时器。
     close_deadline: Option<Instant>,
@@ -276,6 +292,7 @@ struct ActorRuntime {
     discoverable_deadline: Option<Instant>,
     managed_discovery: bool,
     watcher: Option<DeviceWatcher>,
+    watcher_generation: Option<u64>,
     watcher_added_token: Option<i64>,
     watcher_updated_token: Option<i64>,
     watcher_removed_token: Option<i64>,
@@ -313,6 +330,7 @@ impl ActorRuntime {
             discoverable_deadline: None,
             managed_discovery: false,
             watcher: None,
+            watcher_generation: None,
             watcher_added_token: None,
             watcher_updated_token: None,
             watcher_removed_token: None,
@@ -357,16 +375,12 @@ impl ActorRuntime {
 
     fn drain_due_timers(&mut self) {
         let now = Instant::now();
-        let mut due = Vec::new();
-        let mut pending = Vec::with_capacity(self.timers.len());
-        for item in self.timers.drain(..) {
-            if item.0 <= now {
-                due.push(item.1);
-            } else {
-                pending.push(item);
-            }
-        }
-        self.timers = pending;
+        // 普通状态事件只检查期限，避免每次唤醒都重建尚未到期的队列。
+        let due: Vec<_> = self
+            .timers
+            .extract_if(.., |(at, _)| *at <= now)
+            .map(|(_, task)| task)
+            .collect();
 
         for task in due {
             match task {
@@ -607,7 +621,9 @@ impl ActorRuntime {
     ) -> Option<u64> {
         let gen_after = self.next_generation();
         let dev = self.devices.get_mut(id)?;
+        self.timers.retain(|(_, task)| task.device_id() != Some(id));
         dev.conn_gen = gen_after;
+        dev.rearm_not_before = None;
         dev.close_deadline = None;
         dev.opened_at = None;
         #[cfg(test)]
@@ -637,14 +653,14 @@ impl ActorRuntime {
     fn clear_all_connections(&mut self, cancel_reason: &str) {
         let ids: Vec<String> = self.devices.keys().cloned().collect();
         for id in ids {
-            if let Some(dev) = self.devices.get_mut(&id) {
-                dev.rearm_not_before = None;
-            }
             self.close_device_conn(&id, true, Some(cancel_reason));
         }
     }
 
     fn stop_watcher(&mut self) {
+        self.watcher_generation = None;
+        self.timers
+            .retain(|(_, task)| !matches!(task, BtTimerTask::WatcherRestart));
         if let Some(w) = self.watcher.take() {
             if let Some(tok) = self.watcher_added_token.take() {
                 let _ = w.RemoveAdded(tok);
@@ -742,7 +758,8 @@ impl ActorRuntime {
             let in_progress = dev.state == "connecting" || Self::is_in_cooldown(dev);
             (
                 in_progress || dev.conn.is_some(),
-                !is_enabled && dev.conn.is_some(),
+                // 重建和退避期间没有句柄，仍需取消旧请求并解除冷却。
+                !is_enabled && (in_progress || dev.conn.is_some()),
             )
         } else {
             self.devices.insert(
@@ -893,6 +910,7 @@ impl ActorRuntime {
         let watcher = DeviceInformation::CreateWatcherAqsFilter(&aqs)
             .map_err(|e| format!("创建蓝牙设备监听器失败：{e}"))?;
 
+        let generation = self.next_generation();
         let tx_add = self.tx.clone();
         if let Ok(tok) = watcher.Added(&TypedEventHandler::<DeviceWatcher, DeviceInformation>::new(
             move |_, info| {
@@ -907,10 +925,13 @@ impl ActorRuntime {
                                 .filter(|s| !s.trim().is_empty())
                                 .unwrap_or_else(|| "未知蓝牙设备".to_string());
                             let enabled = dev.IsEnabled().unwrap_or(true);
-                            let _ = tx_add.send(BtCmd::WatcherAdded {
-                                id: id_str,
-                                name,
-                                is_enabled: enabled,
+                            let _ = tx_add.send(BtCmd::Watcher {
+                                generation,
+                                event: WatcherEvent::Added {
+                                    id: id_str,
+                                    name,
+                                    is_enabled: enabled,
+                                },
                             });
                         }
                     }
@@ -928,7 +949,10 @@ impl ActorRuntime {
                     if let Ok(id) = u.Id() {
                         let id_str = id.to_string();
                         if !id_str.is_empty() {
-                            let _ = tx_upd.send(BtCmd::WatcherUpdated { id: id_str });
+                            let _ = tx_upd.send(BtCmd::Watcher {
+                                generation,
+                                event: WatcherEvent::Updated(id_str),
+                            });
                         }
                     }
                 }
@@ -943,7 +967,10 @@ impl ActorRuntime {
             &TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, upd| {
                 if let Some(u) = upd.as_ref() {
                     if let Ok(id) = u.Id() {
-                        let _ = tx_rem.send(BtCmd::WatcherRemoved { id: id.to_string() });
+                        let _ = tx_rem.send(BtCmd::Watcher {
+                            generation,
+                            event: WatcherEvent::Removed(id.to_string()),
+                        });
                     }
                 }
                 Ok(())
@@ -955,7 +982,10 @@ impl ActorRuntime {
         let tx_stop = self.tx.clone();
         if let Ok(tok) = watcher.Stopped(&TypedEventHandler::<DeviceWatcher, IInspectable>::new(
             move |_, _| {
-                let _ = tx_stop.send(BtCmd::WatcherStopped);
+                let _ = tx_stop.send(BtCmd::Watcher {
+                    generation,
+                    event: WatcherEvent::Stopped,
+                });
                 Ok(())
             },
         )) {
@@ -966,10 +996,44 @@ impl ActorRuntime {
             .Start()
             .map_err(|e| format!("启动蓝牙设备监听器失败：{e}"))?;
         self.watcher = Some(watcher);
+        self.watcher_generation = Some(generation);
         Ok(())
     }
 
-    /// 针对单个设备处理 `WatcherUpdated`：增量属性刷新 + 严格遵守冷却窗口，绝不抢建撞车。
+    fn handle_watcher_event(&mut self, generation: u64, event: WatcherEvent) {
+        // 注销订阅无法撤回已排队的移除通知，旧监听器不能关闭同一设备的新连接。
+        if self.watcher_generation != Some(generation) {
+            return;
+        }
+        match event {
+            WatcherEvent::Added {
+                id,
+                name,
+                is_enabled,
+            } => {
+                if self.upsert_device(id, name, is_enabled) {
+                    self.publish_snapshot(false);
+                }
+            }
+            WatcherEvent::Updated(id) => self.handle_watcher_updated(id),
+            WatcherEvent::Removed(id) => {
+                self.close_device_conn(&id, true, Some("蓝牙设备已移除"));
+                self.devices.remove(&id);
+                self.publish_snapshot(false);
+            }
+            WatcherEvent::Stopped => {
+                self.watcher_generation = None;
+                if self.active {
+                    self.schedule_timer(
+                        Duration::from_millis(WATCHER_RESTART_DELAY_MS),
+                        BtTimerTask::WatcherRestart,
+                    );
+                }
+            }
+        }
+    }
+
+    /// 增量属性刷新期间遵守冷却窗口，避免重复创建连接。
     fn handle_watcher_updated(&mut self, id: String) {
         let h_id = HSTRING::from(&id);
         let Ok(info) = DeviceInformation::CreateFromIdAsync(&h_id).and_then(|op| op.get()) else {
@@ -994,7 +1058,12 @@ impl ActorRuntime {
         let (adapter, _) = self.refresh_adapter_and_cod(true);
         let state = adapter.radio_state.as_str();
         if matches!(state, "off" | "disabled" | "unavailable") {
-            if self.watcher.is_some() || self.devices.values().any(|d| d.conn.is_some()) {
+            self.timers.clear();
+            if self.active
+                || self.watcher.is_some()
+                || self.managed_discovery
+                || self.devices.values().any(|d| d.conn.is_some())
+            {
                 debug_log::warn(
                     "bt",
                     format!(
@@ -1007,6 +1076,14 @@ impl ActorRuntime {
             }
             self.publish_snapshot(false);
         } else if state == "on" && self.active {
+            // 重复的开启通知只重建一次，避免后续恢复任务再次拆掉刚连接的音源。
+            if self
+                .timers
+                .iter()
+                .any(|(_, task)| matches!(task, BtTimerTask::RadioRecover))
+            {
+                return;
+            }
             debug_log::info("bt", "检测到本机蓝牙无线电恢复开启，准备重建设备监听");
             self.schedule_timer(
                 Duration::from_millis(RADIO_RECOVER_DELAY_MS),
@@ -1551,6 +1628,8 @@ impl ActorRuntime {
             return;
         };
         if state == LinkState::Opened {
+            // 已恢复的句柄不再需要旧复核和建链超时，避免短时抖动留下大量空唤醒。
+            self.timers.retain(|(_, task)| task.device_id() != Some(id));
             dev.close_deadline = None;
             if dev.state == "connected" {
                 return;
@@ -1958,30 +2037,8 @@ pub fn spawn_actor(
                     BtCmd::RadioStateChanged => {
                         rt.handle_radio_state_changed();
                     }
-                    BtCmd::WatcherAdded {
-                        id,
-                        name,
-                        is_enabled,
-                    } => {
-                        if rt.upsert_device(id, name, is_enabled) {
-                            rt.publish_snapshot(false);
-                        }
-                    }
-                    BtCmd::WatcherUpdated { id } => {
-                        rt.handle_watcher_updated(id);
-                    }
-                    BtCmd::WatcherRemoved { id } => {
-                        rt.close_device_conn(&id, true, Some("蓝牙设备已移除"));
-                        rt.devices.remove(&id);
-                        rt.publish_snapshot(false);
-                    }
-                    BtCmd::WatcherStopped => {
-                        if rt.active {
-                            rt.schedule_timer(
-                                Duration::from_millis(WATCHER_RESTART_DELAY_MS),
-                                BtTimerTask::WatcherRestart,
-                            );
-                        }
+                    BtCmd::Watcher { generation, event } => {
+                        rt.handle_watcher_event(generation, event);
                     }
                     BtCmd::ConnectionStateChanged {
                         device_id,

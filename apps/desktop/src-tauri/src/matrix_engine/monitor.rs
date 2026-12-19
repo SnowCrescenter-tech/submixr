@@ -12,7 +12,7 @@ use crate::runtime_util::lock_unpoison;
 
 use super::dto::{MatrixPlan, DIAG_LOG_INTERVAL, MONITOR_SLICE, MONITOR_TICK};
 use super::puller::lock_device_buffered;
-use super::runtime::{read_branch_state, set_branch_state, PhysOutRuntime};
+use super::runtime::PhysOutRuntime;
 
 pub(super) struct MatrixInner {
     pub(super) registry: Option<Arc<DeviceRegistry>>,
@@ -73,10 +73,13 @@ pub(super) fn run_monitor_loop(
         let mut spike_alerts = Vec::new();
 
         for rt in g.outputs.values_mut() {
-            if rt.first_fill.load(Ordering::Acquire)
-                && matches!(read_branch_state(&rt.state), BranchState::Starting)
+            // 检查与提升必须在同一把锁内完成，不能覆盖渲染线程刚写入的断开或失败状态。
             {
-                set_branch_state(&rt.state, BranchState::Running);
+                let mut state = lock_unpoison(&rt.state);
+                if matches!(*state, BranchState::Starting) && rt.first_fill.load(Ordering::Acquire)
+                {
+                    *state = BranchState::Running;
+                }
             }
 
             let reset = rt.stats.drift_reset_needed.swap(false, Ordering::AcqRel);

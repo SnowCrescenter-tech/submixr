@@ -123,6 +123,62 @@ fn brief_close_recovers_and_real_remote_close_keeps_listener() {
 }
 
 #[test]
+fn repeated_brief_disconnects_leave_only_the_last_close_check() {
+    let (mut rt, rx) = connecting();
+    set_state(&mut rt, LinkState::Opened);
+    finish(&mut rt, Ok(()));
+    assert!(rx.try_recv().unwrap().is_ok());
+    for _ in 0..1000 {
+        set_state(&mut rt, LinkState::Closed);
+        rt.sync_connection(PHONE);
+        set_state(&mut rt, LinkState::Opened);
+        rt.sync_connection(PHONE);
+    }
+    set_state(&mut rt, LinkState::Closed);
+    rt.sync_connection(PHONE);
+    assert_eq!(rt.timers.len(), 1);
+    run_timers(&mut rt);
+    assert_eq!(rt.snapshot().overall_state, "listening");
+    set_state(&mut rt, LinkState::Opened);
+    rt.sync_connection(PHONE);
+    assert_eq!(rt.snapshot().overall_state, "streaming");
+}
+
+#[test]
+fn radio_recovery_is_coalesced_and_cancelled_when_offline() {
+    let (mut rt, rx) = connecting();
+    for _ in 0..100 {
+        rt.handle_radio_state_changed();
+    }
+    assert_eq!(rt.timers.len(), 1);
+    rt.cached_adapter.as_mut().unwrap().radio_state = "off".into();
+    rt.handle_radio_state_changed();
+    assert!(rt.timers.is_empty());
+    assert!(rx.try_recv().unwrap().is_err());
+    assert_eq!(rt.snapshot().overall_state, "unavailable");
+}
+
+#[test]
+fn old_watcher_cannot_remove_an_already_reconnected_device() {
+    let (mut rt, rx) = connecting();
+    let old = rt.next_generation();
+    rt.watcher_generation = Some(old);
+    rt.stop_watcher();
+    let new = rt.next_generation();
+    rt.watcher_generation = Some(new);
+    set_state(&mut rt, LinkState::Opened);
+    finish(&mut rt, Ok(()));
+    assert!(rx.try_recv().unwrap().is_ok());
+    rt.handle_watcher_event(old, WatcherEvent::Removed(PHONE.into()));
+    rt.handle_watcher_event(old, WatcherEvent::Stopped);
+    assert_eq!(rt.snapshot().connected_device_id.as_deref(), Some(PHONE));
+    assert!(rt.timers.is_empty());
+    rt.handle_watcher_event(new, WatcherEvent::Removed(PHONE.into()));
+    assert_eq!(rt.snapshot().overall_state, "listening");
+    assert!(rt.snapshot().devices.is_empty());
+}
+
+#[test]
 fn normal_remote_close_does_not_report_an_error() {
     let (mut rt, rx) = connecting();
     set_state(&mut rt, LinkState::Opened);
@@ -166,6 +222,29 @@ fn retry_cannot_be_cancelled_by_first_attempt_timer() {
             ..
         }
     ));
+}
+
+#[test]
+fn disabling_during_retry_cooldown_allows_a_new_connection() {
+    let (mut rt, rx) = connecting();
+    finish(&mut rt, Err("快速失败".into()));
+    let retry = rt.devices[PHONE].connect_gen;
+    assert!(rt.upsert_device(PHONE.into(), PHONE.into(), false));
+    // 冷却期间没有句柄，也必须结束等待中的请求，不能永久停在连接中。
+    run_timers(&mut rt);
+    assert_eq!(rt.publish_snapshot(false).overall_state, "listening");
+    assert!(rx.try_recv().unwrap().unwrap_err().contains("禁用"));
+    rt.handle_connect_finished(PHONE.into(), retry, 0, false, 5, Ok(()));
+    assert_eq!(rt.devices[PHONE].state, "idle");
+    // 离线注入重新启用与手动连接，避免触发真实设备枚举。
+    rt.active = false;
+    rt.upsert_device(PHONE.into(), PHONE.into(), true);
+    rt.active = true;
+    let (tx, next) = mpsc::channel();
+    rt.start_async_connect(PHONE.into(), false, 1, Some(tx));
+    set_state(&mut rt, LinkState::Opened);
+    rt.sync_connection(PHONE);
+    assert_eq!(next.try_recv().unwrap().unwrap().overall_state, "streaming");
 }
 
 #[test]

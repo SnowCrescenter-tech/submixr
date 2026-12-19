@@ -140,7 +140,7 @@ fn iso_scheduler_releases_pending_entries_without_leak_and_cancels_cleanly() {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(sched.active_len(), (0, 0), "完成后 active_seqs 与 cancelled 必须彻底清空");
+    assert_eq!(sched.active_len(), (0, 0), "完成后队列与取消记录必须彻底清空");
 
     // 验证未来任务可被 cancel 立即取消不卡住
     let future_submit = SubmitRequest {
@@ -160,7 +160,7 @@ fn iso_scheduler_releases_pending_entries_without_leak_and_cancels_cleanly() {
         Instant::now() + Duration::from_secs(10),
         Some((0, 0, Vec::new())),
     );
-    assert!(sched.cancel(9999));
+    assert!(sched.cancel(9999, &mut IsoTimeline::new()));
 
     let cancel_deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < cancel_deadline {

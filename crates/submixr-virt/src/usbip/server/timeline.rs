@@ -55,6 +55,15 @@ impl IsoTimeline {
         self.next.get(&endpoint).copied()
     }
 
+    /// 撤销队尾预约时，仅回收该端点最后一个有效请求之后的时间。
+    pub(super) fn trim_endpoint(&mut self, endpoint: u32, last: Option<Instant>) {
+        if let Some(deadline) = last {
+            self.next.insert(endpoint, deadline);
+        } else {
+            self.next.remove(&endpoint);
+        }
+    }
+
     /// 清空时间轴（连接重建时使用）。
     pub fn reset(&mut self) {
         self.next.clear();
