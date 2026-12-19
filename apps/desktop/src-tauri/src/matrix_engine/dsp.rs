@@ -73,6 +73,20 @@ impl FeedDelayLine {
             self.cursor = (self.cursor + n) % delay;
         }
     }
+
+    /// 其他线缆仍在推进输出时，缺失的输入等价于静音。最多读出一圈尾音，
+    /// 之后历史全为零，无需构造与缺包长度相同的临时缓冲。
+    fn accumulate_silence(&mut self, gain: f32, accum: &mut [f32]) {
+        let delay = self.history.len();
+        if delay == 0 || gain <= 0.0001 {
+            return;
+        }
+        let (head, tail) = self.history.split_at_mut(self.cursor);
+        for (dst, past) in accum.iter_mut().zip(tail.iter_mut().chain(head)) {
+            *dst += std::mem::take(past) * gain;
+        }
+        self.cursor = (self.cursor + accum.len()) % delay;
+    }
 }
 
 fn add_scaled(dst: &mut [f32], src: &[f32], gain: f32) {
@@ -189,14 +203,29 @@ pub(super) fn mix_cable_feeds_f32(
     accum_buf.resize(max_samples, 0.0);
 
     for f in feeds {
-        let Some(src) = cable_pcm.get(&f.cable_idx) else {
-            continue;
+        let src = cable_pcm.get(&f.cable_idx).map_or(&[][..], Vec::as_slice);
+        let gain = f.gain.clamp(0.0, 1.0);
+        let line = if src.is_empty() {
+            // 从未收到输入时没有尾音，缺包期间也不为新延迟分配空间。
+            let Some(line) = delays.get_mut(&f.cable_idx) else {
+                continue;
+            };
+            if line.delay_ms != f.delay_ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS) {
+                line.set_delay_ms(0);
+                continue;
+            }
+            line
+        } else {
+            let line = delays
+                .entry(f.cable_idx)
+                .or_insert_with(|| FeedDelayLine::new(f.delay_ms));
+            line.set_delay_ms(f.delay_ms);
+            line.accumulate(src, gain, accum_buf);
+            line
         };
-        let line = delays
-            .entry(f.cable_idx)
-            .or_insert_with(|| FeedDelayLine::new(f.delay_ms));
-        line.set_delay_ms(f.delay_ms);
-        line.accumulate(src, f.gain.clamp(0.0, 1.0), accum_buf);
+        if src.len() < max_samples {
+            line.accumulate_silence(gain, &mut accum_buf[src.len()..]);
+        }
     }
 
     for s in accum_buf.iter_mut() {

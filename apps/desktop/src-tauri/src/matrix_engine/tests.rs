@@ -158,6 +158,72 @@ fn delay_line_pads_initial_zeros_then_outputs_original_signal() {
 }
 
 #[test]
+fn missing_or_short_feed_drains_delayed_samples_exactly_once() {
+    let feeds = [
+        MatrixFeed {
+            cable_idx: 0,
+            gain: 0.5,
+            delay_ms: 1,
+        },
+        MatrixFeed {
+            cable_idx: 1,
+            gain: 1.0,
+            delay_ms: 0,
+        },
+    ];
+    // 1 ms 延迟是 96 个交错样本。第二块足够长，必须播放完历史和短包的新尾音。
+    for len in [None, Some(0), Some(48)] {
+        let mut delays = HashMap::new();
+        let mut out = Vec::new();
+        let mut pcm = HashMap::from([(0, vec![0.5; 96]), (1, vec![0.125; 96])]);
+        mix_cable_feeds_f32(&pcm, &feeds, &mut delays, &mut out);
+        assert_eq!(out, vec![0.125; 96]);
+
+        pcm.remove(&0);
+        if let Some(n) = len {
+            pcm.insert(0, vec![0.25; n]);
+        }
+        pcm.insert(1, vec![0.125; 192]);
+        mix_cable_feeds_f32(&pcm, &feeds, &mut delays, &mut out);
+        let mut expected = vec![0.125; 192];
+        expected[..96].fill(0.375);
+        expected[96..96 + len.unwrap_or(0)].fill(0.25);
+        assert_eq!(out, expected, "缺包或短包长度 {len:?}");
+
+        pcm.insert(0, vec![0.0; 192]);
+        mix_cable_feeds_f32(&pcm, &feeds, &mut delays, &mut out);
+        assert_eq!(out, vec![0.125; 192], "恢复后不应重放尾音");
+    }
+}
+
+#[test]
+fn muted_gap_preserves_delay_until_unmuted() {
+    let mut feeds = [
+        MatrixFeed {
+            cable_idx: 0,
+            gain: 1.0,
+            delay_ms: 1,
+        },
+        MatrixFeed {
+            cable_idx: 1,
+            gain: 1.0,
+            delay_ms: 0,
+        },
+    ];
+    let mut pcm = HashMap::from([(0, vec![0.5; 96]), (1, vec![0.0; 96])]);
+    let mut delays = HashMap::new();
+    let mut out = Vec::new();
+    mix_cable_feeds_f32(&pcm, &feeds, &mut delays, &mut out);
+    pcm.remove(&0);
+    feeds[0].gain = 0.0;
+    mix_cable_feeds_f32(&pcm, &feeds, &mut delays, &mut out);
+    assert_eq!(out, vec![0.0; 96]);
+    feeds[0].gain = 1.0;
+    mix_cable_feeds_f32(&pcm, &feeds, &mut delays, &mut out);
+    assert_eq!(out, vec![0.5; 96]);
+}
+
+#[test]
 fn delay_matches_sample_queue_across_wraps_and_parameter_changes() {
     use std::collections::VecDeque;
 
