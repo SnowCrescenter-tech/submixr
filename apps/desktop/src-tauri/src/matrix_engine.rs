@@ -16,6 +16,8 @@ mod puller;
 pub(crate) mod runtime;
 
 #[cfg(test)]
+mod scheduling_tests;
+#[cfg(test)]
 mod tests;
 
 pub use dto::{MatrixFeed, MatrixPlan, MatrixStatusDto};

@@ -52,16 +52,6 @@ impl PullerBranch {
         // PI 的最大增帧率为 0.5%，即便取数期间监控线程更新比例也不能读过量。
         free_frames.saturating_sub(1) * 1000 / 1005 * PCM_FRAME_BYTES
     }
-
-    fn wait_for_space(&self) {
-        // 先登记再复查，消费恰好发生在两者之间时 unpark 的令牌仍可用。
-        self.stats.waiting_for_space.swap(true, Ordering::AcqRel);
-        if self.input_budget_bytes() == 0 {
-            // 驱动启动失败时也要能处理换路和停机命令。
-            std::thread::park_timeout(Duration::from_millis(20));
-        }
-        self.stats.waiting_for_space.store(false, Ordering::Release);
-    }
 }
 
 fn push_branch_samples(branch: &mut PullerBranch, samples: &[f32]) {
@@ -91,7 +81,7 @@ fn apply_puller_cmd(
     cmd: PullerCmd,
     registry: &mut Option<Arc<DeviceRegistry>>,
     plan: &mut MatrixPlan,
-    active_cables: &mut Vec<(usize, SharedDevice)>,
+    waker: &Waker,
     branches: &mut HashMap<String, PullerBranch>,
 ) -> bool {
     match cmd {
@@ -103,18 +93,6 @@ fn apply_puller_cmd(
                 *registry = next_reg;
             }
             *plan = next_plan;
-            // 注册表内设备固定，只需在计划变化时去重和获取句柄。
-            active_cables.clear();
-            if let Some(reg) = registry.as_ref() {
-                for feed in plan.values().flatten() {
-                    let idx = feed.cable_idx;
-                    if !active_cables.iter().any(|(id, _)| *id == idx) {
-                        if let Some(dev) = reg.device(idx) {
-                            active_cables.push((idx, dev));
-                        }
-                    }
-                }
-            }
             // 仅在路由拓扑更新时清理不再使用的延迟线，避免在音频热路径反复遍历。
             for (ep_id, branch) in branches.iter_mut() {
                 if let Some(feeds) = plan.get(ep_id) {
@@ -132,7 +110,7 @@ fn apply_puller_cmd(
             producer,
             stats,
         } => {
-            let _ = stats.puller.set(std::thread::current());
+            let _ = stats.puller.set(waker.clone());
             branches.insert(
                 endpoint_id,
                 PullerBranch {
@@ -161,18 +139,187 @@ impl Wake for PlaybackWake {
     }
 }
 
-/// 只为同一输出上缺少的已启用线缆留出等待时间。独立输出之间无需对齐。
-fn needs_gather(plan: &MatrixPlan, ready: &[bool], missing: &[bool]) -> bool {
-    plan.values().any(|feeds| {
-        feeds.len() > 1
-            && feeds.iter().any(|f| ready.get(f.cable_idx) == Some(&true))
-            && feeds
-                .iter()
-                .any(|f| missing.get(f.cable_idx) == Some(&true))
-    })
+/// 共享任意一条线缆的输出必须在同一组读取，避免一份 PCM 被多个输出重复取走。
+#[derive(Default)]
+struct MixGroup {
+    cables: Vec<(usize, SharedDevice)>,
+    outputs: Vec<String>,
+    clock: MixClock,
+    space_deadline: Option<Instant>,
 }
 
-/// 数据和控制命令共享阻塞点，停机、切换计划和任意线缆首包均能立即唤醒。
+fn build_groups(
+    registry: &DeviceRegistry,
+    plan: &MatrixPlan,
+    branches: &HashMap<String, PullerBranch>,
+) -> Vec<MixGroup> {
+    let mut groups: Vec<MixGroup> = Vec::new();
+    for (id, feeds) in plan {
+        if !branches.contains_key(id) {
+            continue;
+        }
+        let mut group = MixGroup::default();
+        // 一条新输出可以把原来独立的多个组连起来。旧组之间的线缆集合互斥。
+        for i in (0..groups.len()).rev() {
+            if groups[i]
+                .cables
+                .iter()
+                .any(|(idx, _)| feeds.iter().any(|f| f.cable_idx == *idx))
+            {
+                let mut peer = groups.swap_remove(i);
+                group.cables.append(&mut peer.cables);
+                group.outputs.append(&mut peer.outputs);
+            }
+        }
+        for feed in feeds {
+            let idx = feed.cable_idx;
+            if !group.cables.iter().any(|(c, _)| *c == idx) {
+                if let Some(dev) = registry.device(idx) {
+                    group.cables.push((idx, dev));
+                }
+            }
+        }
+        if !group.cables.is_empty() {
+            group.outputs.push(id.clone());
+            groups.push(group);
+        }
+    }
+    groups
+}
+
+/// 齐包时由最短输入决定公共前缀。缺包时按已输出帧数推进下一次单独投递的时刻，
+/// 避免错峰到达的两路各自以完整速率推进同一输出。长时间静默后重新对齐。
+#[derive(Default)]
+struct MixClock {
+    due: Option<Instant>,
+}
+
+impl MixClock {
+    fn schedule(&mut self, now: Instant, bytes: usize, missing: bool) -> Option<Instant> {
+        if !missing {
+            self.due = None;
+            return None;
+        }
+        let frames = bytes / PCM_FRAME_BYTES;
+        let span =
+            Duration::from_nanos(frames as u64 * 1_000_000_000 / submixr_audio::SAMPLE_RATE as u64);
+        // 首次只等一包，最长取低延迟档起播水位的一半，避免长期沉默拖慢起播。
+        let initial = span.clamp(GATHER_WINDOW, Duration::from_millis(20));
+        let due = self.due.get_or_insert(now + initial);
+        if now.saturating_duration_since(*due) > Duration::from_millis(20) {
+            *due = now + initial;
+        }
+        if now < *due {
+            return Some(*due);
+        }
+        *due += span;
+        None
+    }
+}
+
+enum Pull {
+    Idle,
+    Wait(Instant),
+    Read {
+        chunk: usize,
+        selected: [bool; MAX_CABLE_COUNT],
+    },
+}
+
+impl MixGroup {
+    fn poll(
+        &mut self,
+        branches: &HashMap<String, PullerBranch>,
+        plan: &MatrixPlan,
+        waker: &Waker,
+    ) -> Pull {
+        let mut buffered = [0; MAX_CABLE_COUNT];
+        let mut missing = [false; MAX_CABLE_COUNT];
+        let mut any = false;
+        for (idx, dev) in &self.cables {
+            let mut d = lock_unpoison(dev);
+            if d.poll_playback_ready(waker) {
+                any = true;
+                buffered[*idx] = d.playback_buffered() / PCM_FRAME_BYTES * PCM_FRAME_BYTES;
+            } else {
+                missing[*idx] = d.playback_active();
+            }
+        }
+        if !any {
+            return Pull::Idle;
+        }
+
+        // 同一消费周期内各声卡先后释放空间。优先按共同余量取数，避免先醒的一路
+        // 把另一条刚好尚未消费的队列写爆。某路长期停滞时才由健康分支推进。
+        let mut common = [usize::MAX; MAX_CABLE_COUNT];
+        let mut available = [0; MAX_CABLE_COUNT];
+        let mut gather = false;
+        for id in &self.outputs {
+            let branch = &branches[id];
+            let feeds = &plan[id];
+            if branch.producer.is_abandoned()
+                || !feeds
+                    .iter()
+                    .any(|f| buffered.get(f.cable_idx).is_some_and(|&n| n != 0))
+            {
+                continue;
+            }
+            let mut free = branch.input_budget_bytes();
+            if free == 0 {
+                // 消费恰好发生在检查与登记之间时，复查也能发现可用空间。
+                branch.stats.waiting_for_space.swap(true, Ordering::AcqRel);
+                free = branch.input_budget_bytes();
+            }
+            for feed in feeds {
+                let idx = feed.cable_idx;
+                if idx < MAX_CABLE_COUNT {
+                    common[idx] = common[idx].min(free);
+                    available[idx] = available[idx].max(free);
+                    gather |= free > 0 && missing[idx];
+                }
+            }
+        }
+
+        let now = Instant::now();
+        let lagging = self
+            .cables
+            .iter()
+            .any(|(idx, _)| buffered[*idx] > 0 && common[*idx] == 0 && available[*idx] > 0);
+        if lagging {
+            let until = self.space_deadline.get_or_insert(now + GATHER_WINDOW);
+            if now < *until {
+                return Pull::Wait(*until);
+            }
+        } else {
+            self.space_deadline = None;
+        }
+
+        let mut selected = [false; MAX_CABLE_COUNT];
+        let mut chunk = usize::MAX;
+        for (idx, _) in &self.cables {
+            let budget = if common[*idx] == 0 || common[*idx] == usize::MAX {
+                available[*idx]
+            } else {
+                common[*idx]
+            };
+            let bytes = buffered[*idx].min(budget);
+            if bytes > 0 {
+                selected[*idx] = true;
+                chunk = chunk.min(bytes);
+            }
+        }
+        if chunk == usize::MAX {
+            return Pull::Idle;
+        }
+        chunk = chunk.min(MAX_PULL_BYTES);
+        if let Some(at) = self.clock.schedule(now, chunk, gather) {
+            return Pull::Wait(at);
+        }
+        Pull::Read { chunk, selected }
+    }
+}
+
+/// 数据、队列余量和控制命令共享阻塞点。组间只共享工作内存，互不等待。
 pub(super) fn run_puller_loop(
     rx: mpsc::Receiver<PullerCmd>,
     wake_tx: mpsc::Sender<PullerCmd>,
@@ -183,166 +330,112 @@ pub(super) fn run_puller_loop(
     let mut registry: Option<Arc<DeviceRegistry>> = None;
     let mut plan = MatrixPlan::new();
     let mut branches: HashMap<String, PullerBranch> = HashMap::new();
-
+    let mut groups = Vec::<MixGroup>::new();
     let mut read_scratch = vec![0u8; MAX_PULL_BYTES];
     let mut accum_buf: Vec<f32> = Vec::with_capacity(MAX_PULL_BYTES / 2);
     let mut resampled_buf: Vec<f32> = Vec::with_capacity(MAX_PULL_BYTES / 2 + 64);
-    let mut active_cables: Vec<(usize, SharedDevice)> = Vec::with_capacity(8);
     let mut cable_pcm: HashMap<usize, Vec<f32>> = HashMap::new();
     let mut timer_guard: Option<TimerResolutionGuard> = None;
-    let mut gather_until: Option<Instant> = None;
-    let mut wait_for_event = true;
+    let mut first = None;
     while !stop.load(Ordering::Acquire) {
-        let first = if let Some(deadline) = gather_until {
-            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(cmd) => Some(cmd),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            }
-        } else if wait_for_event && timer_guard.is_some() {
-            // 活跃期间复用定时器精度请求，静默 20ms 后释放并恢复无限期等待。
-            match rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(cmd) => Some(cmd),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    timer_guard = None;
-                    continue;
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            }
-        } else if wait_for_event {
-            let Ok(cmd) = rx.recv() else { return };
-            Some(cmd)
-        } else {
-            None
-        };
-        wait_for_event = false;
-        for cmd in first.into_iter().chain(rx.try_iter()) {
-            if !apply_puller_cmd(
-                cmd,
-                &mut registry,
-                &mut plan,
-                &mut active_cables,
-                &mut branches,
-            ) {
+        let mut rebuild = false;
+        for cmd in first.take().into_iter().chain(rx.try_iter()) {
+            rebuild |= !matches!(cmd, PullerCmd::PlaybackReady);
+            if !apply_puller_cmd(cmd, &mut registry, &mut plan, &waker, &mut branches) {
                 return;
             }
         }
-
-        if active_cables.is_empty() || branches.is_empty() {
-            timer_guard = None;
-            gather_until = None;
-            for branch in branches.values_mut() {
-                branch.delays.clear();
-            }
-            wait_for_event = true;
-            continue;
-        }
-
-        let mut want_chunk = MAX_PULL_BYTES;
-        let mut largest = 0;
-        let mut ready = [false; MAX_CABLE_COUNT];
-        let mut missing = [false; MAX_CABLE_COUNT];
-        for (idx, dev) in &active_cables {
-            let mut d = lock_unpoison(dev);
-            if d.poll_playback_ready(&waker) {
-                ready[*idx] = true;
-                let aligned = d.playback_buffered() / PCM_FRAME_BYTES * PCM_FRAME_BYTES;
-                // 仅混合已就绪线缆的公共前缀，较快线缆的余量留到下次。
-                want_chunk = want_chunk.min(aligned);
-                largest = largest.max(aligned);
-            } else if d.playback_active() {
-                missing[*idx] = true;
+        if rebuild {
+            if let Some(reg) = &registry {
+                groups = build_groups(reg, &plan, &branches);
+                cable_pcm.retain(|idx, _| *idx < reg.len());
             }
         }
-        if largest == 0 {
-            gather_until = None;
-            wait_for_event = true;
-            continue;
-        }
-        // 同一混音块的不同线缆会错峰到达。只等一个固定窗口，静默线缆不能无限推迟输出。
-        let gather = active_cables.len() > 1 && needs_gather(&plan, &ready, &missing);
-        if gather {
-            timer_guard.get_or_insert_with(TimerResolutionGuard::acquire);
-            let deadline = gather_until.get_or_insert_with(|| Instant::now() + GATHER_WINDOW);
-            if Instant::now() < *deadline {
-                continue;
-            }
-        }
-        gather_until = None;
 
-        // 单输出时让未投递的数据留在虚拟线缆，等渲染消费后继续。多输出不能让慢设备拖住其他分支。
-        if branches.len() == 1 {
-            if let Some(branch) = branches
-                .values()
-                .next()
-                .filter(|b| !b.producer.is_abandoned())
-            {
-                want_chunk = want_chunk.min(branch.input_budget_bytes());
-                if want_chunk == 0 {
-                    branch.wait_for_space();
+        let mut deadline: Option<Instant> = None;
+        let mut progressed = false;
+        for group in &mut groups {
+            let (chunk, selected) = match group.poll(&branches, &plan, &waker) {
+                Pull::Idle => continue,
+                Pull::Wait(at) => {
+                    deadline = Some(deadline.map_or(at, |old| old.min(at)));
                     continue;
                 }
+                Pull::Read { chunk, selected } => (chunk, selected),
+            };
+            progressed = true;
+            for (idx, dev) in &group.cables {
+                if !selected[*idx] {
+                    if let Some(samples) = cable_pcm.get_mut(idx) {
+                        samples.clear();
+                    }
+                    continue;
+                }
+                let got = lock_device_read(dev, &mut read_scratch[..chunk]);
+                let samples = cable_pcm
+                    .entry(*idx)
+                    .or_insert_with(|| Vec::with_capacity(MAX_PULL_BYTES / 2));
+                samples.clear();
+                samples.extend(
+                    read_scratch[..got]
+                        .chunks_exact(2)
+                        .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32_768.0),
+                );
+            }
+            for id in &group.outputs {
+                let Some(branch) = branches.get_mut(id) else {
+                    continue;
+                };
+                let n =
+                    mix_cable_feeds_f32(&cable_pcm, &plan[id], &mut branch.delays, &mut accum_buf);
+                if n == 0 {
+                    continue;
+                }
+                let ratio = branch.stats.ratio_ppm.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+                branch
+                    .resampler
+                    .process(&accum_buf, ratio, &mut resampled_buf);
+                push_branch_samples(branch, &resampled_buf);
             }
         }
 
-        for buf in cable_pcm.values_mut() {
-            buf.clear();
-        }
-        let mut any_pcm = false;
-        for (c_idx, dev) in &active_cables {
-            let got = lock_device_read(dev, &mut read_scratch[..want_chunk]);
-            if got == 0 {
-                continue;
-            }
-            let samples = cable_pcm
-                .entry(*c_idx)
-                .or_insert_with(|| Vec::with_capacity(MAX_PULL_BYTES / 2));
-            for pair in read_scratch[..got].chunks_exact(2) {
-                let s = i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32_768.0;
-                samples.push(s);
-            }
-            any_pcm = true;
-        }
-
-        if !any_pcm {
+        // 读完后再检查全部组并登记下一次写入，无需活跃期定时轮询。
+        if progressed {
             continue;
         }
-
-        for (ep_id, branch) in branches.iter_mut() {
-            let Some(feeds) = plan.get(ep_id) else {
-                continue;
-            };
-            let n = mix_cable_feeds_f32(&cable_pcm, feeds, &mut branch.delays, &mut accum_buf);
-            if n == 0 || accum_buf.is_empty() {
-                continue;
-            }
-            let ratio = branch.stats.ratio_ppm.load(Ordering::Relaxed) as f64 / 1_000_000.0;
-            branch
-                .resampler
-                .process(&accum_buf, ratio, &mut resampled_buf);
-            push_branch_samples(branch, &resampled_buf);
+        if deadline.is_some() {
+            timer_guard.get_or_insert_with(TimerResolutionGuard::acquire);
         }
-
-        // 有余量时立即追赶，否则由下一包或控制命令唤醒，不依赖定时睡眠。
-        wait_for_event = active_cables
-            .iter()
-            .all(|(_, dev)| !lock_unpoison(dev).poll_playback_ready(&waker));
+        if let Some(wait) = deadline
+            .map(|t| t.saturating_duration_since(Instant::now()))
+            .or_else(|| timer_guard.as_ref().map(|_| Duration::from_millis(20)))
+        {
+            match rx.recv_timeout(wait) {
+                Ok(cmd) => first = Some(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) if deadline.is_none() => timer_guard = None,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            let Ok(cmd) = rx.recv() else { return };
+            first = Some(cmd);
+        }
     }
 }
 
 #[test]
-fn gather_only_waits_for_peers_of_ready_feeds() {
-    let feed = |cable_idx| super::dto::MatrixFeed {
-        cable_idx,
-        gain: 1.0,
-        delay_ms: 0,
-    };
-    let plan = MatrixPlan::from([
-        ("混音".into(), vec![feed(0), feed(1)]),
-        ("独立".into(), vec![feed(2)]),
-    ]);
-    let missing = [true, false, false];
-    assert!(needs_gather(&plan, &[false, true, false], &missing));
-    assert!(!needs_gather(&plan, &[false, false, true], &missing));
-    assert!(!needs_gather(&plan, &[false, true, true], &[false; 3]));
+fn incomplete_mix_uses_frame_clock_and_resets_after_silence() {
+    let mut clock = MixClock::default();
+    let start = Instant::now();
+    let packet = submixr_audio::FRAMES_PER_MS * 10 * PCM_FRAME_BYTES;
+    let at = |ms| start + Duration::from_millis(ms);
+    assert_eq!(clock.schedule(start, packet, true), Some(at(10)));
+    // 同组其他通知不能延长已有窗口。迟到的唤醒也不能把误差带到下一包。
+    assert_eq!(clock.schedule(at(5), packet, true), Some(at(10)));
+    assert_eq!(clock.schedule(at(12), packet, true), None);
+    assert_eq!(clock.schedule(at(13), packet, true), Some(at(20)));
+    assert_eq!(clock.schedule(at(15), packet, false), None);
+    assert_eq!(clock.schedule(at(16), packet, true), Some(at(26)));
+    assert_eq!(clock.schedule(at(26), packet, true), None);
+    assert_eq!(clock.schedule(at(100), packet, true), Some(at(110)));
 }
