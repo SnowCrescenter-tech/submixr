@@ -297,8 +297,24 @@ pub fn build_app_row(
     }
 }
 
-/// 根据缓存或最新枚举计算全局路由矩阵并应用到 Windows AudioPolicy 与矩阵引擎。
+/// 避免并发协调刚刚写回的缓存覆盖系统清理结果。
+pub(crate) fn clear_all_bindings(state: &Arc<AppState>) -> Result<(), String> {
+    let _guard = lock_unpoison(&state.reconcile_lock);
+    policy::clear_all_persisted()?;
+    *lock_unpoison(&state.last_applied_bindings) = policy::BindingCache::default();
+    Ok(())
+}
+
+/// 自动协调仅使用 WASAPI 已确认的会话。手动操作允许额外指定一个待机应用。
 pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
+    reconcile_app_routes(state, refresh_wasapi, None);
+}
+
+pub(crate) fn reconcile_app_routes(
+    state: &Arc<AppState>,
+    refresh_wasapi: bool,
+    requested: Option<(&str, Option<u32>)>,
+) {
     let _reconcile_guard = lock_unpoison(&state.reconcile_lock);
 
     let required_cables = {
@@ -359,93 +375,90 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
 
     let mut plan = matrix_engine::MatrixPlan::new();
     let mut mirror_plan = mirror_engine::MirrorPlan::new();
-    let mut desired_policy: Vec<(u32, Option<String>, bool, bool)> = Vec::new();
-    let applied_snap = lock_unpoison(&state.last_applied_bindings).clone();
+    let mut desired_policy = Vec::new();
+    let mut bindings = lock_unpoison(&state.last_applied_bindings).clone();
     let mut active_render_map: HashMap<String, Option<String>> = HashMap::new();
-    for a in &snap.apps {
-        let key = app_routing::normalize_exe_key(&a.exe_name);
-        if !key.is_empty() {
-            active_render_map.insert(key, a.render_endpoint_id.clone());
+    let mut route_subjects = HashMap::new();
+    for app in &snap.apps {
+        if is_current_app_process(app.pid, Some(&app.exe_name)) {
+            continue;
         }
+        let key = app_routing::normalize_exe_key(&app.exe_name);
+        if key.is_empty() {
+            continue;
+        }
+        active_render_map.insert(key.clone(), app.render_endpoint_id.clone());
+        route_subjects.insert(key, session_pids(app.pid, &app.pids));
     }
 
+    // 仅在会话消失或用户操作待机应用时核对进程身份，不将同名辅助进程加入策略写入。
+    let mut running = None;
+    let mut is_live = |pid: u32, key: &str| {
+        running
+            .get_or_insert_with(running_processes_snapshot)
+            .get(&pid)
+            .is_some_and(|name| name.eq_ignore_ascii_case(key))
+    };
+    bindings.retain_live(|pid, key| {
+        route_subjects.get(key).is_some_and(|pids| pids.contains(&pid)) || is_live(pid, key)
+    });
+    let requested_key = requested.map(|(exe, _)| app_routing::normalize_exe_key(exe));
+    if let Some(key) = &requested_key {
+        let pids = route_subjects.entry(key.clone()).or_default();
+        if pids.is_empty() {
+            // 待机列表显示的 PID 可能是浏览器辅助进程，优先沿用本次运行中成功绑定的宿主。
+            pids.extend(bindings.managed().filter_map(|(pid, exe)| {
+                (exe == key && bindings.endpoint(pid, key).is_some()).then_some(pid)
+            }));
+            if let Some((_, Some(pid))) = requested {
+                if pids.is_empty()
+                    && pid != 0
+                    && !is_current_app_process(pid, Some(key))
+                    && is_live(pid, key)
+                {
+                    pids.push(pid);
+                }
+            }
+        }
+    }
     {
         let mgr = lock_unpoison(&state.app_routes);
-        let all_routes = mgr.all_routes();
-        let running_map = if all_routes.is_empty() {
-            HashMap::new()
-        } else {
-            collect_running_exe_pids()
-        };
-
-        let mut route_subjects: Vec<(String, Vec<u32>)> = Vec::new();
-        let mut seen_keys: HashSet<String> = HashSet::new();
-
-        for app in &snap.apps {
-            if is_current_app_process(app.pid, Some(&app.exe_name)) {
-                continue;
-            }
-            let key = app_routing::normalize_exe_key(&app.exe_name);
-            let mut pids: Vec<u32> = if !app.pids.is_empty() {
-                app.pids.iter().copied().filter(|&p| p > 0).collect()
-            } else if app.pid > 0 {
-                vec![app.pid]
-            } else {
-                Vec::new()
-            };
-            // 黑名单应用不参与路由矩阵：若历史上残留自定义端点绑定，同步释放回系统默认
-            if !key.is_empty() && blacklist.contains(&key) {
-                for p in pids {
-                    if applied_snap.get(&p).and_then(|v| v.as_ref()).is_some() {
-                        desired_policy.push((p, None, false, false));
-                    }
-                }
-                continue;
-            }
-            // 若该应用配置了自定义路由，合并全系统在途同名进程全部 PID（防止切流后派生的新音频子进程漏绑定）
-            if !key.is_empty() {
-                seen_keys.insert(key.clone());
-                if mgr.get(&key).is_some() {
-                    if let Some((_, live_pids)) = running_map.get(&key) {
-                        for &lp in live_pids {
-                            if lp > 0 && !pids.contains(&lp) {
-                                pids.push(lp);
-                            }
-                        }
-                    }
-                }
-            }
-            route_subjects.push((app.exe_name.clone(), pids));
-        }
-
-        if !all_routes.is_empty() {
-            for route in all_routes {
-                let key = app_routing::normalize_exe_key(&route.exe_name);
-                if key.is_empty()
-                    || blacklist.contains(&key)
-                    || is_current_app_process(0, Some(&route.exe_name))
-                    || !seen_keys.insert(key.clone())
-                {
-                    continue;
-                }
-                if let Some((_, pids)) = running_map.get(&key) {
-                    route_subjects.push((route.exe_name, pids.clone()));
+        // 即使音频会话已销毁，仍应在取消路由或加入黑名单时释放此前管理的进程。
+        for (pid, key) in bindings.managed() {
+            if blacklist.contains(key) || mgr.get(key).is_none() {
+                let pids = route_subjects.entry(key.to_owned()).or_default();
+                if !pids.contains(&pid) {
+                    pids.push(pid);
                 }
             }
         }
-
         for (exe_name, pids) in route_subjects {
+            if pids.is_empty() {
+                continue;
+            }
+            let explicit = requested_key.as_ref() == Some(&exe_name);
+            if blacklist.contains(&exe_name) {
+                for pid in pids {
+                    desired_policy.push(policy::PolicyRequest {
+                        exe: exe_name.clone(),
+                        pid,
+                        target: None,
+                        restore_unknown: explicit,
+                        virtual_target: false,
+                    });
+                }
+                continue;
+            }
             let resolved = mgr.resolve_for(&exe_name, &online_phys, default_phys.as_ref());
             let is_custom = mgr.get(&exe_name).is_some();
             let first_pid = pids.first().copied().unwrap_or(0);
-
             let mut waiting_virtual_ep = false;
             let mut is_virtual_target = false;
             let target_win_ep: Option<String> = match resolved.mode {
                 app_routing::RouteMode::Default => None,
                 app_routing::RouteMode::Fallback => {
-                    if let (Some(c), Some(Some(prev_ep))) =
-                        (resolved.assigned_cable, applied_snap.get(&first_pid))
+                    if let (Some(c), Some(prev_ep)) =
+                        (resolved.assigned_cable, bindings.endpoint(first_pid, &exe_name))
                     {
                         if cable_ep_map.get(&c) == Some(prev_ep) {
                             if let Some(def) = &default_phys {
@@ -549,101 +562,82 @@ pub fn reconcile_routes_inner(state: &Arc<AppState>, refresh_wasapi: bool) {
             };
 
             if !waiting_virtual_ep {
-                for p in pids {
-                    if p > 0 {
-                        desired_policy.push((p, target_win_ep.clone(), is_custom, is_virtual_target));
-                    }
+                for pid in pids {
+                    desired_policy.push(policy::PolicyRequest {
+                        exe: exe_name.clone(),
+                        pid,
+                        target: target_win_ep.clone(),
+                        restore_unknown: is_custom || explicit,
+                        virtual_target: is_virtual_target,
+                    });
                 }
             }
         }
     }
 
-    let mut updates: Vec<(u32, Option<String>)> = Vec::new();
-    let mut update_descs: Vec<String> = Vec::new();
-    let apply_one_policy = |pid: u32,
-                            want_ep: Option<&String>,
-                            is_custom: bool,
-                            updates: &mut Vec<(u32, Option<String>)>,
-                            update_descs: &mut Vec<String>| {
-        let prev = applied_snap.get(&pid).cloned().flatten();
-        match (want_ep, is_custom) {
-            (Some(target_ep), _) => {
-                if prev.as_ref() != Some(target_ep) {
-                    if let Err(e) = policy::set_persisted_endpoint(pid, target_ep) {
-                        eprintln!("[routing] pid={pid} 定向失败：{e}");
-                        debug_log::warn("route", format!("pid={pid} 定向至 {target_ep} 失败：{e}"));
-                    } else {
-                        let label = ep_name_map
-                            .get(target_ep)
-                            .map(String::as_str)
-                            .unwrap_or(target_ep);
-                        update_descs.push(format!("pid={pid}->{label}"));
-                        updates.push((pid, Some(target_ep.clone())));
-                    }
-                }
-            }
-            (None, true) => {
-                if !applied_snap.contains_key(&pid) || prev.is_some() {
-                    if let Err(e) = policy::restore_system_default(pid) {
-                        debug_log::warn("route", format!("pid={pid} 回退清理默认端点失败：{e}"));
-                    }
-                    update_descs.push(format!("pid={pid}->系统默认"));
-                    updates.push((pid, None));
-                }
-            }
-            (None, false) => {
-                if prev.is_some() {
-                    if let Err(e) = policy::restore_system_default(pid) {
-                        debug_log::warn("route", format!("pid={pid} 释放端点重定向失败：{e}"));
-                    }
-                    update_descs.push(format!("pid={pid}->释放"));
-                    updates.push((pid, None));
-                }
+    let mut update_descs = Vec::new();
+    let mut apply_one_policy = |req: &policy::PolicyRequest| {
+        let pid = req.pid;
+        let target = req.target.as_deref();
+        let result = bindings.apply(req, Instant::now(), || match target {
+            Some(ep) => policy::set_persisted_endpoint(pid, ep),
+            None => policy::restore_system_default(pid),
+        });
+        let label = target
+            .map(|ep| ep_name_map.get(ep).map(String::as_str).unwrap_or(ep))
+            .unwrap_or("系统默认");
+        match result {
+            Ok(true) => update_descs.push(format!("pid={pid}->{label}")),
+            Ok(false) => {}
+            Err(e) => {
+                debug_log::warn("route", format!("{} pid={pid} 定向至 {label} 失败：{e}", req.exe));
             }
         }
     };
 
-    // 先将切入多设备的应用迁至虚拟线缆释放原物理设备（避免独占应用在矩阵打开瞬间触发 DEVICE_IN_USE）
-    let mut migrated_to_virtual = false;
-    for &(pid, ref want_ep, is_custom, is_virtual_target) in &desired_policy {
-        if is_virtual_target {
-            let before_len = updates.len();
-            apply_one_policy(pid, want_ep.as_ref(), is_custom, &mut updates, &mut update_descs);
-            if updates.len() > before_len {
-                migrated_to_virtual = true;
-            }
-        }
-    }
-    if migrated_to_virtual {
-        // 给予 Windows AudioSrv 与目标应用短暂迁移窗口以释放原物理输出设备，消除勾选顺序敏感竞态
-        std::thread::sleep(Duration::from_millis(120));
+    // 先切入虚拟通道，避免矩阵打开物理设备时目标应用仍占有独占流。
+    for req in desired_policy.iter().filter(|req| req.virtual_target) {
+        apply_one_policy(req);
     }
 
+    // 不在协调锁内等待固定迁移窗口，避免 80ms 缓冲在拉流开始前就被填满。
     state.matrix_engine.apply_plan(plan, &all_render_eps);
     state
         .mirror_engine
         .apply_plan(mirror_plan, &all_render_eps, buffer_ms);
 
-    for (pid, want_ep, is_custom, is_virtual_target) in desired_policy {
-        if !is_virtual_target {
-            apply_one_policy(pid, want_ep.as_ref(), is_custom, &mut updates, &mut update_descs);
-        }
+    for req in desired_policy.iter().filter(|req| !req.virtual_target) {
+        apply_one_policy(req);
     }
-
-    if !updates.is_empty() {
+    *lock_unpoison(&state.last_applied_bindings) = bindings;
+    if !update_descs.is_empty() {
         debug_log::info(
             "route",
             format!(
-                "坐标协同下发了 {} 项进程端点重定向：[{}]",
-                updates.len(),
+                "成功更新 {} 项进程端点绑定：[{}]",
+                update_descs.len(),
                 update_descs.join(", ")
             ),
         );
-        let mut map = lock_unpoison(&state.last_applied_bindings);
-        for (pid, ep) in updates {
-            map.insert(pid, ep);
+    }
+}
+
+/// 主会话优先用于镜像采集，暂停但未过期的会话也保留，避免恢复播放时错过切换。
+fn session_pids(primary: u32, sessions: &[u32]) -> Vec<u32> {
+    let mut pids = Vec::with_capacity(sessions.len().max(1));
+    for pid in std::iter::once(primary).chain(sessions.iter().copied()) {
+        if pid != 0 && !pids.contains(&pid) {
+            pids.push(pid);
         }
     }
+    pids
+}
+
+#[test]
+fn route_only_audio_hosts_and_prefer_primary_session() {
+    assert_eq!(session_pids(23720, &[6720, 0, 23720, 6720]), [23720, 6720]);
+    assert_eq!(session_pids(23720, &[]), [23720]);
+    assert!(session_pids(0, &[]).is_empty());
 }
 
 /// 获取在线物理设备与默认物理设备快照并生成全部应用行视图（合并 WASAPI 会话与后台已选输出设备待机应用）。
@@ -687,7 +681,7 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
         if !key.is_empty() {
             seen_exe.insert(key);
         }
-        let bound = applied.get(&a.pid).cloned().flatten();
+        let bound = applied.endpoint(a.pid, &a.exe_name).cloned();
         rows.push(build_app_row(
             state,
             a,
@@ -740,7 +734,7 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
                 peak: 0.0,
                 render_endpoint_id: None,
             };
-            let bound = applied.get(&pid).cloned().flatten();
+            let bound = applied.endpoint(pid, &key).cloned();
             let mut row = build_app_row(
                 state,
                 &synthetic,
@@ -1153,8 +1147,10 @@ pub fn apply_profile_impl(state: &Arc<AppState>, name: &str) -> Result<String, S
                 lines.push(format!("应用路由落盘失败：{e}"));
             }
         }
-        let _ = policy::clear_all_persisted();
-        lock_unpoison(&state.last_applied_bindings).clear();
+        if let Err(e) = clear_all_bindings(state) {
+            warnings += 1;
+            lines.push(format!("清理系统端点偏好失败：{e}"));
+        }
         state.sessions.refresh_sync();
         reconcile_routes_inner(state, true);
         if route_count == 0 {

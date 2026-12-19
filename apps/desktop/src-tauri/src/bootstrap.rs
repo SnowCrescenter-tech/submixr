@@ -1,6 +1,5 @@
 //! 桌面端 Tauri 运行时启动编排、全局状态装配、后台工作线程与窗口事件分发。
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -147,7 +146,7 @@ pub fn run(args: Vec<String>) {
         app_routes: Mutex::new(loaded_routes),
         settings: Mutex::new(loaded_settings),
         icon_cache: app_icon::IconCache::new(),
-        last_applied_bindings: Mutex::new(HashMap::new()),
+        last_applied_bindings: Mutex::default(),
         default_render_cache: Mutex::new(None),
         default_out_muted: AtomicBool::new(false),
         tray_icon: Mutex::new(None),

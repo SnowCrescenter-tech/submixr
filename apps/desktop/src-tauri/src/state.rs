@@ -1,6 +1,5 @@
 //! 桌面端全局共享状态 `AppState`、引导状态机及 DSP 运行期设置。
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -196,8 +195,8 @@ pub struct AppState {
     pub settings: Mutex<app_settings::AppSettings>,
     /// 已绑定应用的真实 `.exe` 图标缓存。
     pub icon_cache: app_icon::IconCache,
-    /// 最近一次对某 pid 下发的 Windows 默认端点（None = 跟随系统默认）。
-    pub last_applied_bindings: Mutex<HashMap<u32, Option<String>>>,
+    /// 已成功提交的进程端点及失败退避状态，写入由协调锁串行化。
+    pub last_applied_bindings: Mutex<crate::policy::BindingCache>,
     /// 当前物理系统默认输出设备 ID 缓存。
     pub default_render_cache: Mutex<Option<String>>,
     /// 主输出当前静音标志（用于驱动系统托盘 Muted 状态）。
