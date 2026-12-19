@@ -712,6 +712,61 @@ fn integration_iso_inflight_limit_applies_across_endpoints() {
 }
 
 #[test]
+fn integration_unlink_releases_full_queue_before_unrelated_deadlines() {
+    let mut config =
+        ServerConfig::from_owned_devices(vec![Device::new(1, 40).expect("创建设备")]).with_port(0);
+    config.max_iso_inflight = 2;
+    let server = TestServer::start_config(config);
+    let mut stream = import_device(&server, "1-1");
+
+    // 录音占满两个名额，取消队尾后，另一端点不应等到首个长录音完成。
+    let mut batch = iso_submit(1, 0x82, DIRECTION_IN, 200, 192, 0);
+    batch.extend(iso_submit(2, 0x82, DIRECTION_IN, 10, 192, 0));
+    let unlink = BasicHeader {
+        command: CMD_UNLINK,
+        sequence: 3,
+        devid: 1,
+        direction: 0,
+        ep: 0,
+    };
+    batch.extend(unlink.encode());
+    batch.extend(2u32.to_be_bytes());
+    batch.extend([0; 24]);
+    batch.extend(iso_submit(
+        4,
+        ENDPOINT_PLAYBACK,
+        DIRECTION_OUT,
+        10,
+        192,
+        1920,
+    ));
+    stream
+        .write_all(&batch)
+        .expect("提交满队列后取消并恢复播放");
+
+    let mut replies = [
+        read_reply(&mut stream, DIRECTION_IN),
+        read_reply(&mut stream, DIRECTION_IN),
+    ];
+    replies.sort_by_key(|reply| reply.header.sequence);
+    assert_eq!(replies[0].header.sequence, 2, "已取消的请求应先完成");
+    assert_eq!(replies[0].header.command, RET_SUBMIT);
+    assert_eq!(replies[1].header.sequence, 3);
+    assert_eq!(replies[1].header.command, RET_UNLINK);
+    assert!(replies
+        .iter()
+        .all(|reply| reply.status == STATUS_CONN_RESET));
+
+    let playback = read_reply(&mut stream, DIRECTION_OUT);
+    assert_eq!(playback.header.sequence, 4);
+    assert_eq!(playback.status, STATUS_OK);
+    let capture = read_reply(&mut stream, DIRECTION_IN);
+    assert_eq!(capture.header.sequence, 1);
+    assert_eq!(capture.status, STATUS_OK);
+    assert_eq!(capture.actual_length, 200 * 192);
+}
+
+#[test]
 fn integration_early_iso_packet_is_tolerated() {
     let server = TestServer::start(1);
     let mut stream = import_device(&server, "1-1");

@@ -1,7 +1,7 @@
 //! USB/IP URB 主循环、单线程等时最小堆调度器及控制/音频数据面分发。
 
 use std::cmp::{Ordering as CmpOrdering, Reverse};
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::BinaryHeap;
 use std::io::{self, BufReader, BufWriter};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +26,7 @@ use super::timer::{InflightGate, WinTimerGuard};
 struct ScheduledIso {
     deadline: Instant,
     order: u64,
+    cancelled: bool,
     submit: SubmitRequest,
     precomputed: Option<(i32, u32, Vec<u8>)>,
 }
@@ -55,7 +56,6 @@ impl PartialOrd for ScheduledIso {
 /// 等时调度器共享队列状态。
 struct IsoQueueState {
     heap: BinaryHeap<Reverse<ScheduledIso>>,
-    cancelled: HashSet<u32>,
     next_order: u64,
     closed: bool,
 }
@@ -64,24 +64,27 @@ impl IsoQueueState {
     fn new() -> Self {
         Self {
             heap: BinaryHeap::new(),
-            cancelled: HashSet::new(),
             next_order: 0,
             closed: false,
         }
     }
 
     fn cancel(&mut self, sequence: u32, timeline: &mut IsoTimeline) -> bool {
-        // 仅在取消时扫描有界堆，避免正常收发每次都要维护额外的序号表。
-        let Some(Reverse(job)) = self
-            .heap
-            .iter()
+        // 队尾的取消请求也必须尽快归还在飞名额，否则满队列会阻塞另一端点。
+        // 仅在取消时取出原有缓冲并重新建堆，正常收发无需维护额外的序号表。
+        let mut jobs = std::mem::take(&mut self.heap).into_vec();
+        let Some(Reverse(job)) = jobs
+            .iter_mut()
             .find(|item| item.0.submit.header.sequence == sequence)
         else {
+            self.heap = jobs.into();
             return false;
         };
         let header = job.submit.header;
-        if self.cancelled.insert(sequence)
-            && endpoint_number(header.ep) == ENDPOINT_CAPTURE
+        job.cancelled = true;
+        job.deadline = job.deadline.min(Instant::now());
+        self.heap = jobs.into();
+        if endpoint_number(header.ep) == ENDPOINT_CAPTURE
             && header.effective_direction() == DIRECTION_IN
         {
             // 录音在到期时才取数，可以回收队尾。播放已写入设备，不能提前其时钟。
@@ -91,9 +94,8 @@ impl IsoQueueState {
                 .iter()
                 .filter_map(|Reverse(item)| {
                     let h = item.submit.header;
-                    (endpoint_number(h.ep) == ENDPOINT_CAPTURE
-                        && !self.cancelled.contains(&h.sequence))
-                    .then_some(item.deadline)
+                    (endpoint_number(h.ep) == ENDPOINT_CAPTURE && !item.cancelled)
+                        .then_some(item.deadline)
                 })
                 .max();
             timeline.trim_endpoint(ENDPOINT_CAPTURE, last);
@@ -155,6 +157,7 @@ impl IsoScheduler {
         st.heap.push(Reverse(ScheduledIso {
             deadline,
             order,
+            cancelled: false,
             submit,
             precomputed,
         }));
@@ -189,7 +192,10 @@ impl IsoScheduler {
     #[cfg(test)]
     pub(super) fn active_len(&self) -> (usize, usize) {
         let st = lock(&self.shared.0);
-        (st.heap.len(), st.cancelled.len())
+        (
+            st.heap.len(),
+            st.heap.iter().filter(|job| job.0.cancelled).count(),
+        )
     }
 }
 
@@ -238,18 +244,16 @@ fn run_iso_scheduler(
         let mut st = lock(mtx);
         if st.closed || shutdown.load(Ordering::SeqCst) {
             while let Some(Reverse(mut job)) = st.heap.pop() {
-                st.cancelled.remove(&job.submit.header.sequence);
                 drop(st);
                 let reply = cancelled(&mut job.submit);
                 let _ = send_iso_reply(&writer, &mut frame, &job.submit, reply);
                 gate.release();
                 st = lock(mtx);
             }
-            st.cancelled.clear();
             break;
         }
 
-        let Some(top_deadline) = st.heap.peek().map(|Reverse(item)| item.deadline) else {
+        let Some(Reverse(top)) = st.heap.peek() else {
             if timer_guard.is_some() {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 let elapsed = since.elapsed();
@@ -274,21 +278,16 @@ fn run_iso_scheduler(
             timer_guard = Some(WinTimerGuard::acquire());
         }
 
-        let top_seq = st
-            .heap
-            .peek()
-            .map(|Reverse(item)| item.submit.header.sequence)
-            .unwrap_or(0);
-        let is_cancelled = st.cancelled.remove(&top_seq);
+        let top_deadline = top.deadline;
         let now = Instant::now();
 
-        if is_cancelled || now >= top_deadline {
+        if top.cancelled || now >= top_deadline {
             let Some(Reverse(mut job)) = st.heap.pop() else {
                 continue;
             };
             drop(st);
 
-            let reply = if is_cancelled || shutdown.load(Ordering::SeqCst) {
+            let reply = if job.cancelled || shutdown.load(Ordering::SeqCst) {
                 cancelled(&mut job.submit)
             } else if let Some(pre) = job.precomputed.take() {
                 pre
@@ -590,6 +589,7 @@ fn cancel_only_trims_unused_capture_tail() {
         queue.heap.push(Reverse(ScheduledIso {
             deadline,
             order: u64::from(sequence),
+            cancelled: false,
             submit: SubmitRequest {
                 header: protocol::BasicHeader {
                     command: CMD_SUBMIT,
