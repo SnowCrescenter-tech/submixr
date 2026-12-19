@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -19,15 +19,15 @@ pub(super) const PCM_FRAME_BYTES: usize = 4;
 pub(super) const STEREO_CH: usize = 2;
 /// 矩阵统一下发流格式（48kHz / 2ch / Float32），单帧 8 字节。
 pub(super) const STREAM_FORMAT: AudioFormat = AudioFormat::float32_stereo();
-/// 小包聚合间隔，也是多线缆等待同一混音块的最长目标时间。
-pub(super) const PULLER_ACTIVE_SLEEP: Duration = Duration::from_millis(2);
+/// 多线缆等待同一混音块的最长目标时间。
+pub(super) const GATHER_WINDOW: Duration = Duration::from_millis(2);
 /// 监控线程（PI 漂移闭环）节奏（200ms）。
 pub(super) const MONITOR_TICK: Duration = Duration::from_millis(DRIFT_OBSERVE_INTERVAL_MS);
 pub(super) const MONITOR_SLICE: Duration = Duration::from_millis(20);
 /// 诊断周期日志输出间隔（秒）。
 pub(super) const DIAG_LOG_INTERVAL: Duration = Duration::from_secs(5);
-/// 物理渲染线程退避重试计划。
-pub(super) const RENDER_RETRY_DELAYS_MS: &[u64] = &[0, 1_000, 2_000];
+/// 默认立即打开。迁流时若原应用尚未释放独占设备，先给一次短暂重试机会。
+pub(super) const RENDER_RETRY_DELAYS_MS: &[u64] = &[0, 120, 1_000, 2_000];
 
 /// 一条从虚拟线缆到物理设备的混音馈送参数。
 #[derive(Debug, Clone, PartialEq)]
@@ -55,7 +55,10 @@ pub(super) fn cap_samples_for_ms(buffer_ms: u32) -> usize {
 pub(super) struct OutStats {
     pub(super) cap_samples: u32,
     pub(super) fill_samples: AtomicU32,
-    pub(super) consumed_frames: AtomicU64,
+    /// 同步采样每次渲染读前、读后的中点，减小 PI 观测与设备周期锁相造成的误差。
+    fill_window: AtomicU64,
+    pub(super) puller: OnceLock<std::thread::Thread>,
+    pub(super) waiting_for_space: AtomicBool,
     pub(super) underflows: AtomicU64,
     pub(super) overflows: AtomicU64,
     /// 供 Puller 线程读取的 PI 重采样比例（定点 ppm：`1_000_000 = 1.0`）。
@@ -71,13 +74,33 @@ impl OutStats {
         Self {
             cap_samples: cap_samples as u32,
             fill_samples: AtomicU32::new(0),
-            consumed_frames: AtomicU64::new(0),
+            fill_window: AtomicU64::new(0),
+            puller: OnceLock::new(),
+            waiting_for_space: AtomicBool::new(false),
             underflows: AtomicU64::new(0),
             overflows: AtomicU64::new(0),
             ratio_ppm: AtomicU32::new(1_000_000),
             primed: AtomicBool::new(false),
             drift_reset_needed: AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn on_consumed(&self, available: usize, taken: usize) {
+        // 高 32 位计次数，低 32 位累积水位，监控线程一次交换即可取走完整窗口。
+        let midpoint = available - taken / 2;
+        self.fill_window
+            .fetch_add((1_u64 << 32) + midpoint as u64, Ordering::Relaxed);
+        if self.waiting_for_space.swap(false, Ordering::AcqRel) {
+            if let Some(thread) = self.puller.get() {
+                thread.unpark();
+            }
+        }
+    }
+
+    pub(super) fn take_drift_fill(&self) -> Option<f32> {
+        let window = self.fill_window.swap(0, Ordering::Relaxed);
+        let count = window >> 32;
+        (count != 0).then(|| (window as u32 as f32 / count as f32) / self.cap_samples as f32)
     }
 
     pub(super) fn fill_ratio(&self) -> f32 {
@@ -99,7 +122,6 @@ pub(super) enum PullerCmd {
     SyncPlan {
         registry: Option<Arc<DeviceRegistry>>,
         plan: MatrixPlan,
-        max_samples: usize,
     },
     AddBranch {
         endpoint_id: String,

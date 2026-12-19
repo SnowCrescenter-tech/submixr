@@ -12,7 +12,7 @@ use submixr_audio::registry::DeviceRegistry;
 use crate::audio_common::{format_is_supported_for_render, is_target_endpoint};
 use crate::runtime_util::lock_unpoison;
 
-use super::dto::{cap_samples_for_ms, MatrixPhysicalOutDto, MatrixPlan, MatrixStatusDto, PullerCmd};
+use super::dto::{MatrixPhysicalOutDto, MatrixPlan, MatrixStatusDto, PullerCmd};
 use super::monitor::{run_monitor_loop, MatrixInner};
 use super::puller::run_puller_loop;
 use super::runtime::{read_branch_state, PhysOutRuntime};
@@ -63,18 +63,17 @@ impl MatrixEngine {
 
     /// 绑定虚拟设备注册表并启动后台 Puller 与 PI 监控线程（幂等）。
     pub fn start_with_registry(&self, registry: Arc<DeviceRegistry>, buffer_ms: u32) {
-        let (plan_snap, max_samples) = {
+        let plan_snap = {
             let mut g = self.lock_inner();
             g.registry = Some(Arc::clone(&registry));
             g.buffer_ms = buffer_ms.clamp(80, 400);
-            (g.plan.clone(), cap_samples_for_ms(g.buffer_ms))
+            g.plan.clone()
         };
         self.stop.store(false, Ordering::Release);
         if let Some(tx) = self.ensure_threads() {
             let _ = tx.send(PullerCmd::SyncPlan {
                 registry: Some(registry),
                 plan: plan_snap,
-                max_samples,
             });
         }
         self.notify_monitor();
@@ -83,7 +82,7 @@ impl MatrixEngine {
     /// 运行期更新目标缓冲延迟（同步重建现存物理分支 `rtrb` 队列与 Puller 容量上限）。
     pub fn set_buffer_ms(&self, buffer_ms: u32) {
         let clamped = buffer_ms.clamp(80, 400);
-        let (reg, plan, max_samples, old_outputs) = {
+        let (reg, plan, old_outputs) = {
             let mut g = self.lock_inner();
             let changed = g.buffer_ms != clamped;
             g.buffer_ms = clamped;
@@ -92,12 +91,7 @@ impl MatrixEngine {
             } else {
                 BTreeMap::new()
             };
-            (
-                g.registry.clone(),
-                g.plan.clone(),
-                cap_samples_for_ms(g.buffer_ms),
-                old,
-            )
+            (g.registry.clone(), g.plan.clone(), old)
         };
 
         if !old_outputs.is_empty() {
@@ -131,7 +125,6 @@ impl MatrixEngine {
                 let _ = tx.send(PullerCmd::SyncPlan {
                     registry: reg,
                     plan,
-                    max_samples,
                 });
             }
         }
@@ -282,7 +275,6 @@ impl MatrixEngine {
         let _ = cmd_tx.send(PullerCmd::SyncPlan {
             registry: reg_opt,
             plan,
-            max_samples: cap_samples_for_ms(buffer_ms),
         });
         self.notify_monitor();
     }

@@ -7,6 +7,105 @@ use super::dto::MatrixFeed;
 use super::runtime::evaluate_render_step;
 
 #[test]
+fn drift_sampling_averages_callback_midpoints_and_skips_silence() {
+    let stats = super::dto::OutStats::new(7680);
+    assert_eq!(stats.take_drift_fill(), None);
+    // 20ms 一包、10ms 一次渲染。水位以 60/50/40ms 波动，均值应为 50ms。
+    stats.on_consumed(5760, 960);
+    stats.on_consumed(4800, 960);
+    assert_eq!(stats.take_drift_fill(), Some(0.625));
+    assert_eq!(stats.take_drift_fill(), None);
+}
+
+#[test]
+fn startup_burst_waits_for_render_space_and_keeps_every_frame_in_order() {
+    use super::dto::{cap_samples_for_ms, MatrixPlan, OutStats, PullerCmd};
+    use super::puller::run_puller_loop;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    };
+    use std::time::{Duration, Instant};
+    use submixr_audio::{registry::DeviceRegistry, rtrb::RingBuffer};
+    use submixr_virt::uac1::SetupPacket;
+
+    let registry = Arc::new(DeviceRegistry::new_split(1, 80).unwrap());
+    let dev = registry.device(0).unwrap();
+    let cap = cap_samples_for_ms(80);
+    let frames = 120 * 48;
+    let input: Vec<u8> = (0..frames as i16)
+        .flat_map(|f| [f, -f])
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    {
+        let mut cable = dev.lock().unwrap();
+        for (request, index) in [(0x09, 0), (0x0b, 1)] {
+            let setup = SetupPacket::parse(&[0, request, 1, 0, index, 0, 0, 0]);
+            assert_eq!(cable.handle_control(setup, &[]).1, 0);
+        }
+        // 首次排队 80ms，物理设备尚未启动时再到达两个 20ms 音频包。
+        assert_eq!(cable.write_playback(&input[..cap * 2]), cap * 2);
+    }
+    let (producer, mut consumer) = RingBuffer::<f32>::new(cap);
+    let stats = Arc::new(OutStats::new(cap));
+    let (tx, rx) = mpsc::channel();
+    let wake_tx = tx.clone();
+    let worker = std::thread::spawn(move || {
+        run_puller_loop(rx, wake_tx, Arc::new(AtomicBool::new(false)));
+    });
+    let feed = MatrixFeed {
+        cable_idx: 0,
+        gain: 1.0,
+        delay_ms: 0,
+    };
+    tx.send(PullerCmd::SyncPlan {
+        registry: Some(registry),
+        plan: MatrixPlan::from([("out".into(), vec![feed])]),
+    })
+    .unwrap();
+    tx.send(PullerCmd::AddBranch {
+        endpoint_id: "out".into(),
+        producer,
+        stats: stats.clone(),
+    })
+    .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !stats.waiting_for_space.load(Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let prefetched = consumer.slots();
+    assert!((cap / 2..=cap * 3 / 4).contains(&prefetched));
+    for packet in input[cap * 2..].chunks(3840) {
+        assert_eq!(dev.lock().unwrap().write_playback(packet), packet.len());
+    }
+    assert_eq!(
+        dev.lock().unwrap().playback_buffered(),
+        input.len() - prefetched * 2
+    );
+    stats.primed.store(true, Ordering::Release);
+    let mut actual = Vec::new();
+    while actual.len() < frames * 2 && Instant::now() < deadline {
+        let available = consumer.slots();
+        if available == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        let taken = available.min(960);
+        actual.extend(consumer.read_chunk(taken).unwrap());
+        stats.on_consumed(available, taken);
+    }
+    tx.send(PullerCmd::Shutdown).unwrap();
+    worker.join().unwrap();
+    assert_eq!(stats.overflows.load(Ordering::Relaxed), 0);
+    assert_eq!(actual.len(), frames * 2);
+    for (idx, pair) in actual.chunks_exact(2).enumerate() {
+        let left = idx as f32 / 32768.0;
+        assert_eq!(pair, &[left, -left]);
+    }
+}
+
+#[test]
 fn mixes_multiple_cables_with_independent_gains_without_overflow() {
     let mut cable_pcm = HashMap::new();
     cable_pcm.insert(0, vec![0.4f32, -0.4, 0.9, -0.9]);
@@ -287,7 +386,6 @@ fn silent_matrix_resumes_from_second_cable_and_accepts_shutdown() {
     tx.send(PullerCmd::SyncPlan {
         registry: Some(registry),
         plan: MatrixPlan::from([("out".into(), feeds)]),
-        max_samples: 1024,
     })
     .unwrap();
     tx.send(PullerCmd::AddBranch {

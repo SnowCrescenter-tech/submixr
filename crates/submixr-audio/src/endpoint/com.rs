@@ -133,10 +133,13 @@ impl Drop for MixFormatGuard {
     }
 }
 
-pub(super) struct MmcssGuard(Option<HANDLE>);
+/// 在当前音频线程存活期间持有 MMCSS 调度注册，退出时自动归还。
+#[must_use = "须在音频线程上持有此守卫直到处理结束"]
+pub struct MmcssGuard(Option<HANDLE>);
 
 impl MmcssGuard {
-    pub(super) fn enter_pro_audio() -> Self {
+    /// 尝试以 Pro Audio 任务运行，系统拒绝注册时沿用普通线程调度。
+    pub fn enter_pro_audio() -> Self {
         let mut task_idx: u32 = 0;
         // SAFETY: 线程内注册 MMCSS Pro Audio 实时调度特性，退出通过 `AvRevertMmThreadCharacteristics` 释放。
         let handle =

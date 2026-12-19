@@ -6,10 +6,10 @@ use std::sync::{mpsc, Arc};
 use std::task::{Wake, Waker};
 use std::time::{Duration, Instant};
 
+use submixr_audio::endpoint::com::MmcssGuard;
 use submixr_audio::registry::DeviceRegistry;
 use submixr_audio::rtrb::Producer;
 use submixr_audio::TimerResolutionGuard;
-use submixr_audio::SAMPLE_RATE;
 use submixr_virt::usbip::SharedDevice;
 use submixr_virt::MAX_CABLE_COUNT;
 
@@ -17,8 +17,7 @@ use crate::runtime_util::lock_unpoison;
 
 use super::dsp::{mix_cable_feeds_f32, BranchResampler, FeedDelayLine};
 use super::dto::{
-    cap_samples_for_ms, MatrixPlan, OutStats, PullerCmd, MAX_PULL_BYTES, PCM_FRAME_BYTES,
-    PULLER_ACTIVE_SLEEP, STEREO_CH,
+    MatrixPlan, OutStats, PullerCmd, GATHER_WINDOW, MAX_PULL_BYTES, PCM_FRAME_BYTES, STEREO_CH,
 };
 
 fn lock_device_read(dev: &SharedDevice, buf: &mut [u8]) -> usize {
@@ -41,7 +40,31 @@ struct PullerBranch {
     delays: HashMap<usize, FeedDelayLine>,
 }
 
-fn push_branch_samples(branch: &mut PullerBranch, samples: &[f32], max_samples: usize) {
+impl PullerBranch {
+    /// 起播保留四分之一余量，稳定播放时按实际空位取数。跨块插值最多另需一帧。
+    fn input_budget_bytes(&self) -> usize {
+        let reserve = if self.stats.primed.load(Ordering::Acquire) {
+            0
+        } else {
+            self.stats.cap_samples as usize / 4
+        };
+        let free_frames = self.producer.slots().saturating_sub(reserve) / STEREO_CH;
+        // PI 的最大增帧率为 0.5%，即便取数期间监控线程更新比例也不能读过量。
+        free_frames.saturating_sub(1) * 1000 / 1005 * PCM_FRAME_BYTES
+    }
+
+    fn wait_for_space(&self) {
+        // 先登记再复查，消费恰好发生在两者之间时 unpark 的令牌仍可用。
+        self.stats.waiting_for_space.swap(true, Ordering::AcqRel);
+        if self.input_budget_bytes() == 0 {
+            // 驱动启动失败时也要能处理换路和停机命令。
+            std::thread::park_timeout(Duration::from_millis(20));
+        }
+        self.stats.waiting_for_space.store(false, Ordering::Release);
+    }
+}
+
+fn push_branch_samples(branch: &mut PullerBranch, samples: &[f32]) {
     let aligned = (samples.len() / STEREO_CH) * STEREO_CH;
     if aligned == 0 {
         return;
@@ -57,7 +80,7 @@ fn push_branch_samples(branch: &mut PullerBranch, samples: &[f32], max_samples: 
     if aligned > to_write {
         branch.stats.overflows.fetch_add(1, Ordering::Relaxed);
     }
-    let fill = max_samples.saturating_sub(branch.producer.slots());
+    let fill = (branch.stats.cap_samples as usize).saturating_sub(branch.producer.slots());
     branch
         .stats
         .fill_samples
@@ -69,14 +92,12 @@ fn apply_puller_cmd(
     registry: &mut Option<Arc<DeviceRegistry>>,
     plan: &mut MatrixPlan,
     active_cables: &mut Vec<(usize, SharedDevice)>,
-    max_samples: &mut usize,
     branches: &mut HashMap<String, PullerBranch>,
 ) -> bool {
     match cmd {
         PullerCmd::SyncPlan {
             registry: next_reg,
             plan: next_plan,
-            max_samples: next_max,
         } => {
             if next_reg.is_some() {
                 *registry = next_reg;
@@ -94,8 +115,7 @@ fn apply_puller_cmd(
                     }
                 }
             }
-            *max_samples = next_max.max(STEREO_CH);
-            // 仅在路由拓扑更新时同步清理不再使用的延迟线，不在 2ms 音频热路径反复 retain
+            // 仅在路由拓扑更新时清理不再使用的延迟线，避免在音频热路径反复遍历。
             for (ep_id, branch) in branches.iter_mut() {
                 if let Some(feeds) = plan.get(ep_id) {
                     branch
@@ -112,6 +132,7 @@ fn apply_puller_cmd(
             producer,
             stats,
         } => {
+            let _ = stats.puller.set(std::thread::current());
             branches.insert(
                 endpoint_id,
                 PullerBranch {
@@ -157,10 +178,10 @@ pub(super) fn run_puller_loop(
     wake_tx: mpsc::Sender<PullerCmd>,
     stop: Arc<AtomicBool>,
 ) {
+    let _mmcss = MmcssGuard::enter_pro_audio();
     let waker = Waker::from(Arc::new(PlaybackWake(wake_tx)));
     let mut registry: Option<Arc<DeviceRegistry>> = None;
     let mut plan = MatrixPlan::new();
-    let mut max_samples = cap_samples_for_ms(140);
     let mut branches: HashMap<String, PullerBranch> = HashMap::new();
 
     let mut read_scratch = vec![0u8; MAX_PULL_BYTES];
@@ -201,7 +222,6 @@ pub(super) fn run_puller_loop(
                 &mut registry,
                 &mut plan,
                 &mut active_cables,
-                &mut max_samples,
                 &mut branches,
             ) {
                 return;
@@ -243,12 +263,27 @@ pub(super) fn run_puller_loop(
         let gather = active_cables.len() > 1 && needs_gather(&plan, &ready, &missing);
         if gather {
             timer_guard.get_or_insert_with(TimerResolutionGuard::acquire);
-            let deadline = gather_until.get_or_insert_with(|| Instant::now() + PULLER_ACTIVE_SLEEP);
+            let deadline = gather_until.get_or_insert_with(|| Instant::now() + GATHER_WINDOW);
             if Instant::now() < *deadline {
                 continue;
             }
         }
         gather_until = None;
+
+        // 单输出时让未投递的数据留在虚拟线缆，等渲染消费后继续。多输出不能让慢设备拖住其他分支。
+        if branches.len() == 1 {
+            if let Some(branch) = branches
+                .values()
+                .next()
+                .filter(|b| !b.producer.is_abandoned())
+            {
+                want_chunk = want_chunk.min(branch.input_budget_bytes());
+                if want_chunk == 0 {
+                    branch.wait_for_space();
+                    continue;
+                }
+            }
+        }
 
         for buf in cable_pcm.values_mut() {
             buf.clear();
@@ -285,19 +320,13 @@ pub(super) fn run_puller_loop(
             branch
                 .resampler
                 .process(&accum_buf, ratio, &mut resampled_buf);
-            push_branch_samples(branch, &resampled_buf, max_samples);
+            push_branch_samples(branch, &resampled_buf);
         }
 
-        // 小包沿用 2ms 聚合，避免每毫秒唤醒一次。常规包直接登记下一次写入通知。
-        const BATCH_BYTES: usize = SAMPLE_RATE as usize / 1000 * PCM_FRAME_BYTES * 4;
-        if largest < BATCH_BYTES && largest == want_chunk && !gather {
-            timer_guard.get_or_insert_with(TimerResolutionGuard::acquire);
-            std::thread::sleep(PULLER_ACTIVE_SLEEP);
-        } else {
-            wait_for_event = active_cables
-                .iter()
-                .all(|(_, dev)| !lock_unpoison(dev).poll_playback_ready(&waker));
-        }
+        // 有余量时立即追赶，否则由下一包或控制命令唤醒，不依赖定时睡眠。
+        wait_for_event = active_cables
+            .iter()
+            .all(|(_, dev)| !lock_unpoison(dev).poll_playback_ready(&waker));
     }
 }
 

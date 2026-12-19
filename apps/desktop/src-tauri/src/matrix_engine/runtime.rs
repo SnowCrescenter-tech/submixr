@@ -146,13 +146,11 @@ impl PhysOutRuntime {
         let (producer, mut consumer) = RingBuffer::<f32>::new(cap_samples);
         let stats = Arc::new(OutStats::new(cap_samples));
 
-        // 起播前先要求积累到 50% 水位（夹在 30ms..=70ms 之间），彻底避免冷启动 0% 贴底破音；
-        // 断供恢复重攒采用更温和的 20ms（或半数预攒）门限，避免长时间等待引入连续卡顿。
+        // 真断供后最多重攒 40ms，避免 20ms 的重攒量被 24ms 的驱动缓冲立即抽空。
         let preroll_frames =
             ((clamped_ms as usize / 2).clamp(30, 70)) * (SAMPLE_RATE as usize / 1000);
         let preroll_samples = (preroll_frames * STEREO_CH).min(cap_samples * 3 / 4);
-        let reprime_samples =
-            (preroll_samples / 2).max((SAMPLE_RATE as usize / 1000) * 20 * STEREO_CH);
+        let reprime_samples = preroll_samples.min(STREAM_FORMAT.frames_for_ms(40) * STEREO_CH);
 
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(BranchState::Starting));
@@ -271,15 +269,13 @@ impl PhysOutRuntime {
                                     out,
                                     step.should_read_samples,
                                 );
-                                let remaining = avail_samples.saturating_sub(taken_samples);
+                                let remaining = consumer.slots();
                                 st_ref
                                     .fill_samples
                                     .store(remaining as u32, Ordering::Relaxed);
                                 if taken_samples > 0 {
                                     ff.store(true, Ordering::Release);
-                                    st_ref
-                                        .consumed_frames
-                                        .fetch_add((taken_samples / STEREO_CH) as u64, Ordering::Relaxed);
+                                    st_ref.on_consumed(avail_samples, taken_samples);
                                 }
                                 taken_samples * 4
                             },
