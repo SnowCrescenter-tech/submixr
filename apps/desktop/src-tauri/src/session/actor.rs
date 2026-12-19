@@ -124,6 +124,11 @@ fn session_thread(
 
         match cmd {
             SessionCmd::Shutdown => break,
+            SessionCmd::SetBluetoothSource(source) => {
+                if mgr.set_bluetooth_source(source) {
+                    publish(&snap, &mgr, &changes, &mut last_sig);
+                }
+            }
             SessionCmd::Refresh | SessionCmd::RefreshSync(_) => {
                 mgr.refresh();
                 publish(&snap, &mgr, &changes, &mut last_sig);

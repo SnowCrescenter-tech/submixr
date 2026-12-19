@@ -47,6 +47,9 @@ impl SessionState {
 /// 同一 `.exe` 聚合后的一行应用会话状态。
 #[derive(Debug, Clone, Serialize)]
 pub struct AggregatedApp {
+    /// 与此会话关联的蓝牙源（设备 ID、展示名）。保留真实宿主名用于进程识别。
+    #[serde(skip)]
+    pub bluetooth_source: Option<(String, String)>,
     /// 可执行文件名（如 `Spotify.exe`）。
     pub exe_name: String,
     /// 可执行文件完整路径（用于提取真实图标；无权限时 `None`）。
@@ -138,6 +141,8 @@ impl SessionSnapshot {
 /// 发往专属 COM 会话线程的消息命令。
 #[derive(Debug)]
 pub enum SessionCmd {
+    /// 仅传递纯数据，音频会话识别与控音仍在会话线程执行。
+    SetBluetoothSource(Option<(String, String)>),
     /// 最后一个外部控制句柄释放时，唤醒会话线程并退订。
     Shutdown,
     /// 全量重新枚举音频会话。
@@ -251,6 +256,18 @@ pub struct SessionHandle {
 }
 
 impl SessionHandle {
+    pub fn set_bluetooth_source(&self, source: Option<(String, String)>) {
+        let _ = self.tx.send(SessionCmd::SetBluetoothSource(source));
+    }
+
+    /// 仅接受当前音源的端点，切换设备时不能显示上一台手机的输出。
+    pub fn bluetooth_render_endpoint(&self, id: &str) -> Option<String> {
+        lock_unpoison(&self.snap).apps.iter().find(|app| {
+            app.state == SessionState::Active &&
+                app.bluetooth_source.as_ref().is_some_and(|(source, _)| source == id)
+        }).and_then(|app| app.render_endpoint_id.clone())
+    }
+
     /// 绑定应用列表/PID 集合变更时的唤醒通知器。
     pub fn bind_watcher_wake(&self, tx: std::sync::mpsc::SyncSender<()>) {
         self.changes.wake.bind(tx);

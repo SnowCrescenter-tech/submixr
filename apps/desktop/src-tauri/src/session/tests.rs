@@ -146,6 +146,7 @@ fn self_process_filter_catches_pid_and_exe_names() {
 
 fn test_app(exe: &str, state: SessionState) -> AggregatedApp {
     AggregatedApp {
+        bluetooth_source: None,
         exe_name: exe.into(),
         exe_path: None,
         exe_readable: true,

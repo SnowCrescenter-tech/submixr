@@ -12,7 +12,7 @@
   } from "../lib/api";
   import { subscribeTauriEvents } from "../lib/tauri-events";
   import { toast } from "../lib/toast";
-  import { visible } from "../lib/ticker";
+  import { onVisibilityChange, visible } from "../lib/ticker";
   import SelectMenu, { type SelectOption } from "./SelectMenu.svelte";
   import AlertBanner, { type BannerKind } from "./common/AlertBanner.svelte";
   import ScrollFadeArea from "./common/ScrollFadeArea.svelte";
@@ -66,18 +66,41 @@
     if (notice?.connectId && btStatus?.connected_device_id === notice.connectId) notice = null;
   });
 
-  let defaultOutId = $state<string | null>(null);
-  let defaultOutIsNonPhysical = $state(false);
+  function findOutput(id: string | null | undefined) {
+    return id ? outputs.find((o) => o.endpoint_id.toLowerCase() === id.toLowerCase()) : undefined;
+  }
+
+  // 系统默认值用于设备选择器，实际播放端点只取自蓝牙会话，两者可能不同。
+  const connectedId = $derived(btStatus?.connected_device_id);
+  const renderId = $derived(connectedId ? btStatus?.render_endpoint_id : null);
+  const renderedOutput = $derived(findOutput(renderId));
+  const mediaId = $derived(btStatus?.multimedia_endpoint_id);
+  const mediaOutput = $derived(findOutput(mediaId));
+  const listedDefault = $derived(outputs.find((o) => o.is_default)?.endpoint_id ?? null);
+  let systemDefaultId = $state<string | null | undefined>(undefined);
+  const defaultId = $derived(systemDefaultId === undefined ? listedDefault : systemDefaultId);
+  const defaultOutId = $derived(findOutput(defaultId)?.endpoint_id ?? null);
+  const defaultMissing = $derived(Boolean(defaultId && !defaultOutId));
+  const routeMismatch = $derived(Boolean(
+    renderId && defaultId && renderId.toLowerCase() !== defaultId.toLowerCase(),
+  ));
+  const mediaMismatch = $derived(Boolean(
+    mediaId && defaultOutId && mediaId.toLowerCase() !== defaultOutId.toLowerCase(),
+  ));
+  let outputSeq = 0;
+  let volumeSeq = 0;
   let outVolume = $state(0.8);
   let outMuted = $state(false);
   let outBusy = $state(false);
 
-  const outVolUpdater = createLatestUpdater<number>(80, async (v) => {
-    if (!defaultOutId) return;
+  const outVolUpdater = createLatestUpdater<{ id: string; value: number }>(80, async ({ id, value }) => {
+    if (id !== defaultOutId) return;
+    const seq = ++volumeSeq;
     try {
-      outVolume = await api.setEndpointVolume(defaultOutId, v);
+      const actual = await api.setEndpointVolume(id, value);
+      if (seq === volumeSeq && id === defaultOutId) outVolume = actual;
     } catch (e) {
-      notice = { kind: "danger", text: String(e) };
+      if (seq === volumeSeq && id === defaultOutId) notice = { kind: "danger", text: String(e) };
     }
   });
 
@@ -138,11 +161,15 @@
     }
   });
 
-  // 显式追踪 outputs 长度与首尾标识，确保物理设备变化或外部切默认后自动刷新
+  // 首次连接与媒体会话出现可能相隔数秒，不依赖设备热插拔通知，也不响应每秒发现倒计时。
+  const outputIds = $derived(outputs.map((o) => o.endpoint_id).join("|"));
   $effect(() => {
-    const _dep = outputs.map((o) => o.endpoint_id).join("|");
-    void _dep;
-    void syncDefaultOutputState();
+    void outputIds;
+    void listedDefault;
+    void connectedId;
+    void renderId;
+    void mediaId;
+    if (visible() || BROWSER_MOCK) void syncDefaultOutputState();
   });
 
   onMount(() => {
@@ -159,31 +186,43 @@
         },
       ],
     ]);
+    const offVisibility = onVisibilityChange((shown) => {
+      if (shown) void syncDefaultOutputState();
+    });
     return () => {
+      ++outputSeq;
+      ++volumeSeq;
       pendingOp = null;
+      offVisibility();
       offEvents();
       outVolUpdater.cancel();
     };
   });
 
   async function syncDefaultOutputState() {
+    const seq = ++outputSeq;
     try {
-      const defId = await api.getDefaultOutput().catch(() => null);
-      const matched = defId ? outputs.some((o) => o.endpoint_id === defId) : false;
-      // 若系统真实默认落在虚拟声卡等非物理设备上，绝不伪装成 outputs[0]，以便用户一键切回真实物理输出
-      defaultOutIsNonPhysical = Boolean(defId && !matched && outputs.length > 0);
-      defaultOutId = matched ? defId : null;
-      if (defaultOutId) {
-        const [v, m] = await Promise.all([
-          api.getEndpointVolume(defaultOutId).catch(() => outVolume),
-          api.getEndpointMute(defaultOutId).catch(() => outMuted),
-        ]);
-        outVolume = v;
-        outMuted = m;
-        void api.setMeterFocus(defaultOutId, null).catch(() => {});
+      const defId = await api.getDefaultOutput().catch(() => undefined);
+      if (seq !== outputSeq) return;
+      systemDefaultId = defId;
+      if (defaultMissing || (renderId && !renderedOutput) || (mediaMismatch && !mediaOutput)) {
+        // 部分设备在连接后才完成枚举。未匹配只补查一次，避免把第一台音箱误报为默认。
+        await onRefreshOutputs();
+        if (seq !== outputSeq) return;
       }
-    } catch {
-      /* ignore */
+      const id = defaultOutId;
+      if (!id) return;
+      const volumeRead = volumeSeq;
+      const [v, m] = await Promise.all([
+        api.getEndpointVolume(id),
+        api.getEndpointMute(id),
+      ]);
+      if (seq !== outputSeq || id !== defaultOutId) return;
+      if (volumeRead === volumeSeq) outVolume = v;
+      outMuted = m;
+      void api.setMeterFocus(id, null).catch(() => {});
+    } catch (e) {
+      if (seq === outputSeq) notice = { kind: "warn", text: String(e) };
     }
   }
 
@@ -192,7 +231,8 @@
       value: o.endpoint_id,
       label: o.friendly_name,
       iconKind: inferDeviceKind(o.friendly_name),
-      badge: o.endpoint_id === defaultOutId ? "当前播放" : undefined,
+      badge: o.endpoint_id === defaultOutId ? "系统默认"
+        : o.endpoint_id === renderedOutput?.endpoint_id ? "蓝牙实际输出" : undefined,
     })),
   );
 
@@ -328,16 +368,21 @@
   }
 
   async function handleQuickUnmuteOutput() {
-    if (!defaultOutId || outBusy) return;
+    const id = defaultOutId;
+    if (!id || outBusy) return;
     outBusy = true;
     try {
       if (outMuted) {
-        outMuted = await api.setEndpointMute(defaultOutId, false);
+        const muted = await api.setEndpointMute(id, false);
+        if (id !== defaultOutId) return;
+        outMuted = muted;
       }
       if (outVolume <= 0.02) {
-        outVolume = await api.setEndpointVolume(defaultOutId, 0.5);
+        const volume = await api.setEndpointVolume(id, 0.5);
+        if (id !== defaultOutId) return;
+        outVolume = volume;
       }
-      void api.playVolumePreviewTone(defaultOutId).catch(() => {});
+      void api.playVolumePreviewTone(id).catch(() => {});
     } catch (e) {
       notice = { kind: "danger", text: String(e) };
     } finally {
@@ -365,26 +410,35 @@
   }
 
   async function handleSelectOutputDevice(endpointId: string) {
-    if (!endpointId || outBusy || endpointId === defaultOutId) return;
+    if (!endpointId || outBusy || (endpointId === defaultOutId && !mediaMismatch)) return;
+    ++outputSeq;
+    ++volumeSeq;
+    outVolUpdater.cancel();
     outBusy = true;
     notice = null;
     try {
-      const actual = await api.setDefaultOutput(endpointId);
-      defaultOutId = actual;
-      await onRefreshOutputs();
-      await syncDefaultOutputState();
+      // 只切换控制台与多媒体默认端点，保留用户独立设置的通信设备。
+      await api.setDeviceDefaultRole(endpointId, "render", "default");
+      const [, fresh] = await Promise.all([onRefreshOutputs(), api.getBtSinkStatus()]);
+      // 只合并本次读取的媒体默认值，避免响应覆盖期间发生的连接或断开。
+      if (btStatus && fresh.multimedia_endpoint_id !== btStatus.multimedia_endpoint_id) {
+        onBtStatusUpdated({ ...btStatus, multimedia_endpoint_id: fresh.multimedia_endpoint_id });
+      }
     } catch (e) {
       notice = { kind: "danger", text: String(e) };
     } finally {
+      await syncDefaultOutputState();
       outBusy = false;
     }
   }
 
   async function handleToggleOutMute() {
-    if (!defaultOutId || outBusy) return;
+    const id = defaultOutId;
+    if (!id || outBusy) return;
     outBusy = true;
     try {
-      outMuted = await api.setEndpointMute(defaultOutId, !outMuted);
+      const muted = await api.setEndpointMute(id, !outMuted);
+      if (id === defaultOutId) outMuted = muted;
     } catch (e) {
       notice = { kind: "danger", text: String(e) };
     } finally {
@@ -393,14 +447,17 @@
   }
 
   function handleOutVolChange(v: number) {
+    if (!defaultOutId || outBusy) return;
+    ++volumeSeq;
     outVolume = v;
-    outVolUpdater.scheduleTrailing(v);
+    outVolUpdater.scheduleTrailing({ id: defaultOutId, value: v });
   }
 
   function handleOutVolCommit(v: number) {
+    if (!defaultOutId || outBusy) return;
     outVolume = v;
-    outVolUpdater.commitNow(v);
-    if (defaultOutId && !outMuted && v > 0.005) {
+    outVolUpdater.commitNow({ id: defaultOutId, value: v });
+    if (!outMuted && v > 0.005) {
       void api.playVolumePreviewTone(defaultOutId).catch(() => {});
     }
   }
@@ -765,13 +822,15 @@
     <div class="flex items-start justify-between gap-3">
       <div class="min-w-0">
         <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-          电脑播放目标输出
+          Windows 默认播放设备
         </h3>
         <p class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          选择设备会更改 Windows 系统默认输出。切换后若仍无声，请点击「重载音频」重新连接。
+          选择设备会更改系统默认播放输出，保留原有通信设备。下方滑块控制设备主音量。
         </p>
       </div>
-      <span class="chip chip-neutral shrink-0">直通模式 · 系统默认</span>
+      {#if renderId && !routeMismatch && defaultOutId}
+        <span class="chip chip-success shrink-0">蓝牙正在使用</span>
+      {/if}
     </div>
 
     <div class="mt-3 flex flex-col gap-2.5">
@@ -779,8 +838,8 @@
         options={outputOptions}
         value={defaultOutId}
         disabled={outBusy || outputs.length === 0}
-        placeholder="未检测到物理播放设备"
-        ariaLabel="选择蓝牙音频在电脑上的目标播放设备"
+        placeholder={outputs.length === 0 ? "未检测到物理播放设备" : defaultMissing ? "当前默认输出未列出" : "未读取到默认播放设备"}
+        ariaLabel="选择 Windows 默认播放设备"
         testId="bt-output-select"
         onSelect={handleSelectOutputDevice}
       />
@@ -789,9 +848,9 @@
         source="output"
         value={outVolume}
         muted={outMuted}
-        disabled={!defaultOutId}
+        disabled={outBusy || !defaultOutId}
         tone="output"
-        ariaLabel="目标播放设备音量与实时电平"
+        ariaLabel="系统默认播放设备主音量与实时电平"
         testId="bt-output-meter"
         muteTitle={outMuted ? "取消静音" : "静音"}
         muteAriaLabel={outMuted ? "取消播放静音" : "静音播放输出"}
@@ -800,7 +859,47 @@
         onCommit={handleOutVolCommit}
       />
 
-      {#if defaultOutIsNonPhysical}
+      {#if defaultOutId && mediaMismatch}
+        <div
+          class="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[length:var(--text-xs)]"
+          style:background="var(--color-warning-soft)"
+          style:color="var(--color-warning-text)"
+          data-testid="bt-output-role-alert"
+        >
+          <span>
+            Windows 多媒体默认输出{mediaOutput ? `为「${mediaOutput.friendly_name}」` : "未列出"}，与上方设备不同。
+          </span>
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm shrink-0"
+            disabled={outBusy}
+            title="将 Windows 多媒体输出设为上方默认播放设备，保留通信设备"
+            onclick={() => defaultOutId && handleSelectOutputDevice(defaultOutId)}
+          >
+            对齐媒体输出
+          </button>
+        </div>
+      {/if}
+
+      {#if routeMismatch || (renderId && !defaultId)}
+        <div
+          class="rounded-lg px-3 py-2 text-[length:var(--text-xs)]"
+          style:background="var(--color-warning-soft)"
+          style:color="var(--color-warning-text)"
+          data-testid="bt-output-route-alert"
+        >
+          {#if renderedOutput}
+            蓝牙音频实际输出到「{renderedOutput.friendly_name}」。
+          {:else}
+            蓝牙音频实际使用的端点不在当前设备列表中。
+          {/if}
+          {#if routeMismatch && mediaMismatch}
+            可先对齐媒体输出，再点「重载音频」重新连接。
+          {:else if routeMismatch}
+            如需跟随系统默认，请检查 Windows 音量合成器中的输出设置，再点「重载音频」。
+          {/if}
+        </div>
+      {:else if defaultMissing}
         <div
           class="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[length:var(--text-xs)]"
           style:background="var(--color-warning-soft)"
@@ -818,7 +917,7 @@
           style:color="var(--color-warning-text)"
           data-testid="bt-output-muted-alert"
         >
-          <span>当前播放目标处于静音或零音量状态，蓝牙声音将无法听见</span>
+          <span>系统默认播放设备已静音或音量过低</span>
           <button
             type="button"
             class="btn btn-secondary btn-xs shrink-0"

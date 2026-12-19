@@ -96,6 +96,8 @@ pub struct AppTargetStatusDto {
 /// 一个渲染用的应用行（应用声音设置列表 / 网格 / 详情页通用）。
 #[derive(Debug, Clone, Serialize)]
 pub struct AppRow {
+    /// 蓝牙接收仅控制独立会话，不通过宿主程序配置路由。
+    pub is_bluetooth: bool,
     /// 服务端稳定 hash（控音量用）
     pub hash: u32,
     /// exe 名
@@ -197,6 +199,8 @@ pub struct PopoverDeviceGroupDto {
 /// 托盘左键浮窗一次性聚合快照（活跃输出设备分组 + 下挂应用 + 底部极简闭麦状态）。
 #[derive(Debug, Clone, Serialize)]
 pub struct PopoverMixerSnapshotDto {
+    /// 蓝牙实际输出不在物理设备列表中时，仍在蓝牙卡片中提供会话级调音。
+    pub ungrouped_bluetooth: Option<AppRow>,
     pub default_output_id: Option<String>,
     pub all_outputs: Vec<PhysicalDeviceDto>,
     pub device_groups: Vec<PopoverDeviceGroupDto>,

@@ -75,6 +75,8 @@ impl IAudioSessionEvents_Impl for SessionSink_Impl {
         Ok(())
     }
     fn OnDisplayNameChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
+        // 蓝牙媒体会话的名称可能晚于创建通知。
+        self.wake();
         Ok(())
     }
     fn OnIconPathChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {

@@ -285,6 +285,7 @@ struct ActorRuntime {
     /// 设备移除后以同一 ID 重新出现时，也不能复用上一个实例的回调编号。
     generation: u64,
     cached_adapter: Option<BluetoothAdapterInfoDto>,
+    multimedia_endpoint_id: Option<String>,
     cached_cod: Option<BluetoothCodStatusDto>,
     last_adapter_probe: Option<Instant>,
     timers: Vec<(Instant, BtTimerTask)>,
@@ -320,6 +321,7 @@ impl ActorRuntime {
             radio_state_token: None,
             generation: 0,
             cached_adapter: None,
+            multimedia_endpoint_id: None,
             cached_cod: None,
             last_adapter_probe: None,
             timers: Vec::new(),
@@ -442,6 +444,7 @@ impl ActorRuntime {
             }
         }
 
+        self.multimedia_endpoint_id = crate::system_audio::get_multimedia_render();
         let (adapter, live_cod) = probe_radio_snapshot(self.os_build, remaining);
         if !adapter.discoverable && self.discoverable_deadline.is_some() {
             self.discoverable_deadline = None;
@@ -518,6 +521,8 @@ impl ActorRuntime {
             overall_state,
             connected_device_id: connected.map(|d| d.id.clone()),
             connected_device_name: connected.map(|d| d.name.clone()),
+            render_endpoint_id: None,
+            multimedia_endpoint_id: self.multimedia_endpoint_id.clone(),
             adapter,
             cod,
             devices: list,
@@ -1944,9 +1949,11 @@ pub fn spawn_actor(
                         }
                     }
                     BtCmd::DefaultOutputChanged => {
+                        rt.multimedia_endpoint_id = crate::system_audio::get_multimedia_render();
                         if rt.active {
                             rt.sync_connections();
                         }
+                        rt.publish_snapshot(false);
                     }
                     BtCmd::RadioStateChanged => {
                         rt.handle_radio_state_changed();

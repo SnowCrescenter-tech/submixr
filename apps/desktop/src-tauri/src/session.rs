@@ -10,6 +10,7 @@
 //! * [`diag`]：`--dump-sessions` / `--dump-meters` / `--bench-meter` 命令行诊断工具
 
 mod actor;
+mod bluetooth;
 mod diag;
 mod dto;
 mod lifecycle;

@@ -19,7 +19,7 @@
     loading: boolean;
     onChangeViewMode: (mode: "list" | "grid") => void;
     onRefresh: () => void;
-    onSelectApp: (exeName: string) => void;
+    onSelectApp: (exeName: string, bluetooth?: boolean) => void;
     onAppMutated: () => void;
     onBlacklistApp?: (exeName: string) => void;
   }
@@ -214,7 +214,7 @@
     </div>
   {:else if viewMode === "list"}
     <ScrollFadeArea contentClass="flex flex-col gap-2" testId="apps-list-view">
-      {#each filteredApps as app (app.exe_name)}
+      {#each filteredApps as app (app.is_bluetooth ? "bluetooth:a2dp" : app.exe_name)}
         <AppAudioItem
           {app}
           viewMode="list"
@@ -231,7 +231,7 @@
       contentClass="apps-grid content-start"
       testId="apps-grid-view"
     >
-      {#each filteredApps as app (app.exe_name)}
+      {#each filteredApps as app (app.is_bluetooth ? "bluetooth:a2dp" : app.exe_name)}
         <AppAudioItem
           {app}
           viewMode="grid"

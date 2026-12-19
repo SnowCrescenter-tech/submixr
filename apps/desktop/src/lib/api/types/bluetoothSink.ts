@@ -57,6 +57,10 @@ export interface BluetoothSinkStatus {
     | string;
   connected_device_id: string | null;
   connected_device_name: string | null;
+  /** 当前蓝牙音源实际发声的 WASAPI 端点，未确认时为空。 */
+  render_endpoint_id?: string | null;
+  /** Windows 多媒体角色的默认播放端点。 */
+  multimedia_endpoint_id?: string | null;
   adapter: BluetoothAdapterInfo;
   cod: BluetoothCodStatus;
   devices: BluetoothSourceDevice[];

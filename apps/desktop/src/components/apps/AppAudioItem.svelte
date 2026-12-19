@@ -14,7 +14,7 @@
   interface Props {
     app: AppRow;
     viewMode: "list" | "grid";
-    onSelectApp: (exeName: string) => void;
+    onSelectApp: (exeName: string, bluetooth?: boolean) => void;
     onSessionVolChange: (app: AppRow, v: number) => void;
     onSessionVolCommit: (app: AppRow, v: number) => void;
     onToggleMute: (app: AppRow, e: MouseEvent) => void;
@@ -37,9 +37,18 @@
   let menuX = $state(0);
   let menuY = $state(0);
 
-  const canBlacklist = $derived(Boolean(app.exe_readable && onBlacklistApp));
+  const canBlacklist = $derived(Boolean(!app.is_bluetooth && app.exe_readable && onBlacklistApp));
 
   const routeInfo = $derived.by(() => {
+    if (app.is_bluetooth) {
+      const label = app.effective_targets[0]?.label;
+      return {
+        tag: "蓝牙接收",
+        devices: label ? shortDeviceName(label) : "未列出输出",
+        fullTitle: label ? `蓝牙接收 · ${label}` : "蓝牙接收",
+        tone: "accent" as const,
+      };
+    }
     if (app.route_mode === "fallback") {
       const fullDef = app.effective_targets[0]?.label ?? "系统默认";
       return {
@@ -162,14 +171,14 @@
   function handleContainerClick(e: MouseEvent) {
     const el = e.target as HTMLElement | null;
     if (el?.closest("[data-stop-detail]")) return;
-    onSelectApp(app.exe_name);
+    onSelectApp(app.exe_name, app.is_bluetooth);
   }
 
   function handleContainerKeyDown(e: KeyboardEvent) {
     if (e.target !== e.currentTarget) return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      onSelectApp(app.exe_name);
+      onSelectApp(app.exe_name, app.is_bluetooth);
     }
   }
 </script>
@@ -393,11 +402,11 @@
       onclick={(e) => {
         e.stopPropagation();
         menuOpen = false;
-        onSelectApp(app.exe_name);
+        onSelectApp(app.exe_name, app.is_bluetooth);
       }}
     >
       <UiIcon name="sliders" size={12} />
-      <span>配置输出与路由</span>
+      <span>{app.is_bluetooth ? "管理蓝牙接收" : "配置输出与路由"}</span>
     </button>
 
     {#if app.has_session}

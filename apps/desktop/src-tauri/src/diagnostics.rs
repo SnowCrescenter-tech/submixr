@@ -138,7 +138,13 @@ pub fn build_diagnostic_snapshot_text(state: &Arc<AppState>) -> String {
         }
     }
 
-    let bt = state.bt_sink.snapshot();
+    let bt = state.bt_sink.snapshot().with_session(&state.sessions);
+    if bt.active {
+        out.push_str(&format!(
+            "\n蓝牙输出核对 | Windows 常规={:?} | 多媒体={:?} | 活动会话={:?}\n",
+            crate::system_audio::get_default_render(), bt.multimedia_endpoint_id, bt.render_endpoint_id
+        ));
+    }
     out.push_str(&format!(
         "\n[蓝牙音频接收 (A2DP Sink)]\nactive: {} | state: {} | mode: {} | os_supported: {} | has_adapter: {} | classic: {} | radio: {} | name: {} | addr: {}\nconnectable: {} | discoverable: {} ({}s)\ncod_preset: {:?} (reg_major={:?}, reg_type={:?}) | live_cod: {} (pending_reload={})\nconnected: {:?} | devices: {}\n",
         bt.active,

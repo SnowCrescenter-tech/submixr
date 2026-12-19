@@ -28,6 +28,18 @@ pub fn play_volume_preview_tone(endpoint_id: Option<String>) -> Result<bool, Str
     res
 }
 
+/// Windows 默认输出可以是虚拟端点，内部路由的回退设备不能标成用户的默认输出。
+pub(super) fn mark_default_output(outputs: &mut [PhysicalDeviceDto], default_id: Option<&str>) -> Option<String> {
+    let mut matched = None;
+    for output in outputs {
+        output.is_default = default_id.is_some_and(|id| output.endpoint_id.eq_ignore_ascii_case(id));
+        if output.is_default {
+            matched = Some(output.endpoint_id.clone());
+        }
+    }
+    matched
+}
+
 #[tauri::command]
 pub async fn list_physical_outputs(
     state: tauri::State<'_, Arc<AppState>>,
@@ -67,7 +79,7 @@ pub async fn list_physical_outputs(
             if !audio_engine::is_target_endpoint(&name) {
                 continue;
             }
-            if !dtos.iter().any(|d| d.endpoint_id == id) {
+            if !dtos.iter().any(|d| d.endpoint_id.eq_ignore_ascii_case(&id)) {
                 debug_log::warn(
                     "sysaudio",
                     format!("物理输出端点「{name}」(id={id}) 未在主枚举中出现，使用基础枚举补齐"),
@@ -82,16 +94,9 @@ pub async fn list_physical_outputs(
             }
         }
 
-        let effective_def = def_id
-            .as_ref()
-            .filter(|id| dtos.iter().any(|d| &d.endpoint_id == *id))
-            .cloned()
+        let effective_def = mark_default_output(&mut dtos, def_id.as_deref())
             .or_else(|| dtos.first().map(|d| d.endpoint_id.clone()));
-        *lock_unpoison(&st.default_render_cache) = effective_def.clone();
-
-        for dto in &mut dtos {
-            dto.is_default = effective_def.as_ref() == Some(&dto.endpoint_id);
-        }
+        *lock_unpoison(&st.default_render_cache) = effective_def;
         dtos
     })
     .await
@@ -419,4 +424,39 @@ pub async fn set_audio_device_enabled(
 #[tauri::command]
 pub fn open_windows_sound_panel(tab: Option<String>) -> Result<(), String> {
     system_audio::open_windows_sound_panel(tab.as_deref().unwrap_or("render"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn output(id: &str) -> PhysicalDeviceDto {
+        PhysicalDeviceDto {
+            endpoint_id: id.into(),
+            friendly_name: "音箱".into(),
+            format: String::new(),
+            container_id: String::new(),
+            is_default: false,
+        }
+    }
+
+    #[test]
+    fn default_matches_canonical_id_even_for_identically_named_devices() {
+        let mut outputs = [output("{A}"), output("{B}")];
+        assert_eq!(
+            mark_default_output(&mut outputs, Some("{b}")).as_deref(),
+            Some("{B}")
+        );
+        assert!(!outputs[0].is_default && outputs[1].is_default);
+    }
+
+    #[test]
+    fn missing_default_never_marks_first_physical_device() {
+        let mut outputs = [output("{A}"), output("{B}")];
+        for id in [None, Some("{virtual}")] {
+            outputs[0].is_default = true;
+            assert_eq!(mark_default_output(&mut outputs, id), None);
+            assert!(outputs.iter().all(|d| !d.is_default));
+        }
+    }
 }

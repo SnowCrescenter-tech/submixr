@@ -16,7 +16,7 @@ mod tests;
 
 pub use chime::play_volume_preview_tone;
 pub use endpoints::{
-    get_default_capture, get_default_render, get_endpoint_friendly_name_and_mute,
+    get_default_capture, get_default_render, get_endpoint_friendly_name_and_mute, get_multimedia_render,
     list_capture_devices, list_managed_endpoints, list_render_devices, open_windows_sound_panel,
     set_default_capture, set_default_capture_for_role, set_default_render,
     set_default_render_for_role, set_endpoint_enabled,

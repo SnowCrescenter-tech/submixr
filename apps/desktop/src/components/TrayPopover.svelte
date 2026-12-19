@@ -7,6 +7,7 @@
   import { onMount, tick } from "svelte";
   import { api, BROWSER_MOCK } from "../lib/api";
   import type {
+    AppRow,
     BluetoothSinkStatus,
     MatrixStatus,
     PhysicalDevice,
@@ -44,6 +45,8 @@
   let totalAppCount = $state(0);
   let matrixStatus = $state<MatrixStatus | null>(null);
   let btStatus = $state<BluetoothSinkStatus | null>(null);
+  let ungroupedBluetooth = $state<AppRow | null>(null);
+  let refreshSeq = 0;
   let experimentalBtSink = $state(false);
 
   let rootPanelEl: HTMLElement | undefined = $state();
@@ -97,7 +100,7 @@
   });
 
   const defaultGroup = $derived(
-    deviceGroups.find((g) => g.is_default) ?? deviceGroups[0] ?? null,
+    deviceGroups.find((g) => g.is_default) ?? null,
   );
 
   const systemDefaultOutName = $derived(
@@ -108,6 +111,9 @@
 
   const isBtStreaming = $derived(
     experimentalBtSink && btStatus?.overall_state === "streaming",
+  );
+  const bluetoothOutputName = $derived(
+    allOutputs.find((o) => o.endpoint_id.toLowerCase() === btStatus?.render_endpoint_id?.toLowerCase())?.friendly_name,
   );
 
   const hasBtCard = $derived(
@@ -188,6 +194,7 @@
   }
 
   async function refreshAll() {
+    const seq = ++refreshSeq;
     try {
       const [snap, sup, mx, bt, cfg] = await Promise.all([
         api.getPopoverMixerSnapshot(),
@@ -197,6 +204,8 @@
         api.getAppSettings().catch(() => null),
       ]);
 
+      if (seq !== refreshSeq) return;
+      ungroupedBluetooth = snap.ungrouped_bluetooth ?? null;
       allOutputs = snap.all_outputs;
       deviceGroups = snap.device_groups;
       systemDefaultOutId = snap.default_output_id;
@@ -292,7 +301,12 @@
         (payload) => {
           if (!visible()) return;
           if (payload && typeof payload === "object" && "adapter" in payload) {
+            const previous = btStatus?.connected_device_id;
             btStatus = payload as BluetoothSinkStatus;
+            if (previous !== btStatus.connected_device_id) {
+              ungroupedBluetooth = null;
+              void refreshAll();
+            }
             syncPopoverHeight();
           } else {
             void api
@@ -415,6 +429,7 @@
   }
 
   function handleAppVolumeInput(hash: number, value: number) {
+    if (ungroupedBluetooth?.hash === hash) ungroupedBluetooth.session_volume = value;
     deviceGroups = deviceGroups.map((g) => ({
       ...g,
       apps: g.apps.map((a) => (a.hash === hash ? { ...a, session_volume: value } : a)),
@@ -433,6 +448,7 @@
   }
 
   async function handleToggleAppMute(hash: number, nextMuted: boolean) {
+    if (ungroupedBluetooth?.hash === hash) ungroupedBluetooth.session_muted = nextMuted;
     deviceGroups = deviceGroups.map((g) => ({
       ...g,
       apps: g.apps.map((a) => (a.hash === hash ? { ...a, session_muted: nextMuted } : a)),
@@ -588,7 +604,10 @@
             <PopoverBluetoothCard
               {btStatus}
               {busy}
-              outputDeviceName={shortDeviceName(systemDefaultOutName)}
+              outputDeviceName={btStatus.render_endpoint_id ? (bluetoothOutputName ?? "") : systemDefaultOutName}
+              session={ungroupedBluetooth}
+              onVolume={handleAppVolumeInput}
+              onMute={handleToggleAppMute}
               onDisconnectOrStop={onBtQuickAction}
               onOpenBluetoothPage={() => void api.openWorkspace("bluetooth")}
             />

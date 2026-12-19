@@ -30,6 +30,7 @@ export interface PopoverDeviceGroup {
 }
 
 export interface PopoverMixerSnapshot {
+  ungrouped_bluetooth?: AppRow | null;
   default_output_id: string | null;
   all_outputs: PhysicalDevice[];
   device_groups: PopoverDeviceGroup[];
@@ -63,6 +64,7 @@ export type MultiOutStrategy = "virtual_cable" | "loopback_mirror";
 export type LoopbackBackend = "process_loopback" | "device_loopback";
 
 export interface AppRow {
+  is_bluetooth?: boolean;
   hash: number;
   exe_name: string;
   display_name: string;

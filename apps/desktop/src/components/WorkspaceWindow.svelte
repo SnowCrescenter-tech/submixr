@@ -99,7 +99,7 @@
   });
 
   const selectedApp = $derived(
-    selectedExe ? apps.find((a) => a.exe_name === selectedExe) ?? null : null,
+    selectedExe ? apps.find((a) => !a.is_bluetooth && a.exe_name === selectedExe) ?? null : null,
   );
 
   // 实验性开关关闭时，若当前停留在对应实验页签，自动切回多媒体控制页（等待设置完成加载后判断，避免冷启动误跳）
@@ -120,7 +120,7 @@
       return;
     }
     const idx = apps.findIndex(
-      (a) => a.exe_name.toLowerCase() === updated.exe_name.toLowerCase(),
+      (a) => !a.is_bluetooth && a.exe_name.toLowerCase() === updated.exe_name.toLowerCase(),
     );
     if (idx >= 0) {
       apps = apps.map((a, i) => (i === idx ? updated : a));
@@ -506,7 +506,10 @@
           {loading}
           onChangeViewMode={handleChangeViewMode}
           onRefresh={() => void refreshData(true)}
-          onSelectApp={(exe) => (selectedExe = exe)}
+          onSelectApp={(exe, bluetooth) => {
+            if (bluetooth) handleTabSwitch("bluetooth");
+            else selectedExe = exe;
+          }}
           onAppMutated={() => void refreshData(false)}
           onBlacklistApp={handleBlacklistApp}
         />

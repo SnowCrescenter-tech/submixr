@@ -190,6 +190,10 @@ pub struct BluetoothSinkStatusDto {
     pub connected_device_id: Option<String>,
     /// 当前正在播放音频的远程设备友好名称。
     pub connected_device_name: Option<String>,
+    /// 已经在 WASAPI 确认的活动蓝牙播放端点。
+    pub render_endpoint_id: Option<String>,
+    /// Windows 多媒体角色的默认输出，可能与控制台角色不同。
+    pub multimedia_endpoint_id: Option<String>,
     /// 本机蓝牙适配器信息。
     pub adapter: BluetoothAdapterInfoDto,
     /// 设备类别（CoD）伪装与硬件实时读回状态。
@@ -204,6 +208,14 @@ pub struct BluetoothSinkStatusDto {
     pub last_error: Option<String>,
 }
 
+impl BluetoothSinkStatusDto {
+    pub fn with_session(mut self, sessions: &crate::session::SessionHandle) -> Self {
+        self.render_endpoint_id = self.connected_device_id.as_deref()
+            .and_then(|id| sessions.bluetooth_render_endpoint(id));
+        self
+    }
+}
+
 impl Default for BluetoothSinkStatusDto {
     fn default() -> Self {
         Self {
@@ -211,6 +223,8 @@ impl Default for BluetoothSinkStatusDto {
             overall_state: "inactive".to_string(),
             connected_device_id: None,
             connected_device_name: None,
+            render_endpoint_id: None,
+            multimedia_endpoint_id: None,
             adapter: BluetoothAdapterInfoDto::default(),
             cod: BluetoothCodStatusDto::default(),
             devices: Vec::new(),

@@ -193,7 +193,7 @@ pub async fn set_app_custom_route(
 
         let found = build_current_app_rows(&st)
             .into_iter()
-            .find(|a| a.exe_name.eq_ignore_ascii_case(&exe_name));
+            .find(|a| !a.is_bluetooth && a.exe_name.eq_ignore_ascii_case(&exe_name));
         Ok(found)
     })
     .await
@@ -259,7 +259,7 @@ pub async fn set_app_route_strategy(
 
         let found = build_current_app_rows(&st)
             .into_iter()
-            .find(|a| a.exe_name.eq_ignore_ascii_case(&exe_name));
+            .find(|a| !a.is_bluetooth && a.exe_name.eq_ignore_ascii_case(&exe_name));
         Ok(found)
     })
     .await
@@ -406,6 +406,10 @@ pub fn get_popover_app_counts(state: tauri::State<'_, Arc<AppState>>) -> Popover
         if crate::platform::process::is_current_app_process(a.pid, Some(&a.exe_name)) {
             continue;
         }
+        if a.bluetooth_source.is_some() {
+            seen.insert("bluetooth:a2dp".to_string());
+            continue;
+        }
         let key = app_routing::normalize_exe_key(&a.exe_name);
         if key.is_empty() || blacklist.contains(&key) || !seen.insert(key.clone()) {
             continue;
@@ -444,22 +448,18 @@ fn build_popover_mixer_snapshot(state: &Arc<AppState>) -> PopoverMixerSnapshotDt
         .filter(|e| audio_engine::is_target_endpoint(e.name()))
         .collect();
 
-    let default_output_id = raw_def_out
-        .as_ref()
-        .filter(|id| phys_eps.iter().any(|e| &e.device.endpoint_id == *id))
-        .cloned()
-        .or_else(|| phys_eps.first().map(|e| e.device.endpoint_id.clone()));
-
-    let all_outputs: Vec<PhysicalDeviceDto> = phys_eps
+    let mut all_outputs: Vec<PhysicalDeviceDto> = phys_eps
         .iter()
         .map(|e| PhysicalDeviceDto {
             endpoint_id: e.device.endpoint_id.clone(),
             friendly_name: e.device.friendly_name.clone(),
             format: format!("{}", e.mix_format),
             container_id: e.device.container_id.clone(),
-            is_default: default_output_id.as_deref() == Some(e.device.endpoint_id.as_str()),
+            is_default: false,
         })
         .collect();
+
+    let default_output_id = super::system_audio::mark_default_output(&mut all_outputs, raw_def_out.as_deref());
 
     // 托盘浮窗仅需存在真实音频会话的应用，跳过后台进程枚举与注册表待机应用扫描
     let all_apps = build_active_session_app_rows(state);
@@ -472,7 +472,19 @@ fn build_popover_mixer_snapshot(state: &Arc<AppState>) -> PopoverMixerSnapshotDt
     // 仅将存在真实音频会话的应用挂载到托盘对应物理输出设备下（支持多路同播在各自目标设备下出现）
     let mut grouped_apps: std::collections::HashMap<String, Vec<AppRow>> =
         std::collections::HashMap::new();
+    let mut ungrouped_bluetooth = None;
     for app in all_apps.into_iter().filter(|a| a.has_session) {
+        if app.is_bluetooth {
+            // 未列出的虚拟端点不能借用默认音箱。此时托盘蓝牙卡片仍可单独调音。
+            if let Some(output) = all_outputs.iter().find(|out| {
+                app.active_render_endpoint_id.as_deref().is_some_and(|id| out.endpoint_id.eq_ignore_ascii_case(id))
+            }) {
+                grouped_apps.entry(output.endpoint_id.clone()).or_default().push(app);
+            } else {
+                ungrouped_bluetooth = Some(app);
+            }
+            continue;
+        }
         let mut target_ids: Vec<String> = app
             .effective_targets
             .iter()
@@ -548,6 +560,7 @@ fn build_popover_mixer_snapshot(state: &Arc<AppState>) -> PopoverMixerSnapshotDt
     };
 
     PopoverMixerSnapshotDto {
+        ungrouped_bluetooth,
         default_output_id,
         all_outputs,
         device_groups,

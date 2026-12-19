@@ -174,6 +174,11 @@ pub fn get_default_render() -> Option<String> {
     get_default_for_flow(eRender)
 }
 
+/// 媒体角色可以与 Windows 常规播放角色分开设置。
+pub fn get_multimedia_render() -> Option<String> {
+    get_default_for_flow_role(eRender, eMultimedia)
+}
+
 /// 读取当前系统默认输入（麦克风）端点的 ID。
 #[must_use]
 pub fn get_default_capture() -> Option<String> {

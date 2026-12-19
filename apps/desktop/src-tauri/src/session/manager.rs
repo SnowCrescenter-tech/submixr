@@ -9,6 +9,7 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITH
 
 use crate::platform::process::is_current_app_process;
 
+use super::bluetooth::{BluetoothMatcher, Candidate};
 use super::dto::{AggregatedApp, MeterSample, SessionCmd, SessionState, RAMP_MS};
 use super::lifecycle::{transition, SessionSubscriptions};
 use super::smoother::{PeakSmoothers, PEAK_DECAY};
@@ -16,6 +17,7 @@ use super::wasapi_enum::{activate_endpoint_meter, enumerate_sessions};
 
 /// 活动会话实体（仅存在于专属 COM 线程）。
 pub(super) struct LiveSession {
+    host_display: Option<String>,
     session_id: String,
     pid: u32,
     exe_name: Option<String>,
@@ -142,6 +144,8 @@ impl VolumeRamp {
 
 /// 会话管理器（COM 指针全部驻留本结构内部，严禁跨线程传递）。
 pub struct SessionManager {
+    bluetooth_source: Option<(String, String)>,
+    bluetooth_matcher: BluetoothMatcher,
     pub(super) live: Vec<LiveSession>,
     aggregated: Vec<AggregatedApp>,
     pid_cache: HashMap<u32, (String, Option<String>)>,
@@ -171,12 +175,22 @@ impl SessionManager {
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let com_owned = hr.is_ok();
 
-        let mut mgr = Self {
+        let mut mgr = Self::empty();
+        mgr.com_owned = com_owned;
+        mgr.subscriptions = tx.filter(|_| com_owned).map(SessionSubscriptions::new);
+        mgr.refresh();
+        mgr
+    }
+
+    fn empty() -> Self {
+        Self {
+            bluetooth_source: None,
+            bluetooth_matcher: BluetoothMatcher::default(),
             live: Vec::new(),
             aggregated: Vec::new(),
             pid_cache: HashMap::new(),
-            com_owned,
-            subscriptions: tx.filter(|_| com_owned).map(SessionSubscriptions::new),
+            com_owned: false,
+            subscriptions: None,
             next_session_deadline: None,
             last_refresh_us: 0,
             output_meter: None,
@@ -188,9 +202,7 @@ impl SessionManager {
             smoothers: PeakSmoothers::new(PEAK_DECAY),
             active_meters: Vec::new(),
             blacklist: std::collections::HashSet::new(),
-        };
-        mgr.refresh();
-        mgr
+        }
     }
 
     /// 重新执行全量 WASAPI 会话枚举并刷新聚合视图与端点电平表。
@@ -234,6 +246,7 @@ impl SessionManager {
             }
 
             live.push(LiveSession {
+                host_display: r.host_display,
                 session_id: r.session_id,
                 pid: r.pid,
                 exe_name: r.exe_name,
@@ -308,14 +321,38 @@ impl SessionManager {
         !key.is_empty() && self.blacklist.contains(&key)
     }
 
-    /// 按 executable 名把同应用会话聚合成一行展示视图。
+    pub(super) fn set_bluetooth_source(&mut self, source: Option<(String, String)>) -> bool {
+        if self.bluetooth_source == source {
+            return false;
+        }
+        self.bluetooth_source = source;
+        // 连接与 WASAPI 创建通知可能乱序，立即核对一次，之后仍由原有事件驱动刷新。
+        self.refresh();
+        if self.refresh_error.is_some() {
+            self.rebuild_aggregate();
+        }
+        true
+    }
+
+    /// 在按进程聚合前分离蓝牙会话，否则托盘调音会同时改动其他系统服务。
     fn rebuild_aggregate(&mut self) {
-        let mut map: HashMap<String, Vec<&LiveSession>> = HashMap::new();
+        let hosts: Vec<_> = self.live.iter().filter_map(|s| Some(Candidate {
+            id: &s.session_id,
+            display: s.host_display.as_deref()?,
+            active: s.state == SessionState::Active,
+        })).collect();
+        let selected = self.bluetooth_matcher.select(
+            self.bluetooth_source.as_ref().map(|(id, name)| (id.as_str(), name.as_str())),
+            &hosts,
+            Instant::now(),
+        );
+        let mut map: HashMap<(String, bool), Vec<&LiveSession>> = HashMap::new();
         self.active_meters.clear();
         for (idx, s) in self.live.iter().enumerate() {
+            let is_bluetooth = selected.as_deref() == Some(s.session_id.as_str());
             if s.state == SessionState::Expired
                 || is_current_app_process(s.pid, s.exe_name.as_deref())
-                || self.is_blacklisted(s.exe_name.as_deref())
+                || (!is_bluetooth && self.is_blacklisted(s.exe_name.as_deref()))
             {
                 continue;
             }
@@ -326,7 +363,7 @@ impl SessionManager {
                 .exe_name
                 .clone()
                 .unwrap_or_else(|| format!("PID {}", s.pid));
-            map.entry(key).or_default().push(s);
+            map.entry((key, is_bluetooth)).or_default().push(s);
         }
 
         self.smoothers
@@ -334,7 +371,7 @@ impl SessionManager {
 
         let mut rows: Vec<AggregatedApp> = map
             .into_iter()
-            .map(|(exe, group)| {
+            .map(|((exe, is_bluetooth), group)| {
                 let primary = group
                     .iter()
                     .find(|s| s.state == SessionState::Active)
@@ -362,6 +399,7 @@ impl SessionManager {
                     .clone()
                     .or_else(|| group.iter().find_map(|s| s.endpoint_id.clone()));
                 AggregatedApp {
+                    bluetooth_source: if is_bluetooth { self.bluetooth_source.clone() } else { None },
                     exe_name: exe,
                     exe_path,
                     exe_readable,
@@ -388,6 +426,7 @@ impl SessionManager {
                 .sort_rank()
                 .cmp(&b.state.sort_rank())
                 .then_with(|| a.exe_name.to_lowercase().cmp(&b.exe_name.to_lowercase()))
+                .then_with(|| b.bluetooth_source.is_some().cmp(&a.bluetooth_source.is_some()))
         });
 
         self.aggregated = rows;
@@ -408,6 +447,11 @@ impl SessionManager {
         };
         for app in &self.aggregated {
             mix(&mut h, app.exe_name.as_bytes());
+            mix(&mut h, &app.primary_hash.to_le_bytes());
+            if let Some((id, name)) = &app.bluetooth_source {
+                mix(&mut h, id.as_bytes());
+                mix(&mut h, name.as_bytes());
+            }
             // 同一个进程暂停或恢复后仍需唤醒列表消费者。
             mix(&mut h, &[app.state.sort_rank()]);
             mix(&mut h, &[0xff]);
@@ -426,6 +470,8 @@ impl SessionManager {
         self.aggregated
             .iter()
             .find(|row| row.primary_hash == hash || row.child_hashes.contains(&hash))
+            // 断开前排队的调音命令可能晚于解绑到达，宿主进程禁止跨会话写入。
+            .filter(|row| !row.exe_name.eq_ignore_ascii_case("svchost.exe"))
             .map_or(&[], |row| row.child_hashes.as_slice())
     }
 
@@ -505,6 +551,82 @@ mod volume_tests {
     use crate::runtime_util::lock_unpoison;
     use crate::session::dto::SessionSender;
     use std::sync::mpsc::{channel, Receiver};
+    use windows::core::{implement, BOOL, GUID};
+    use windows::Win32::Media::Audio::ISimpleAudioVolume_Impl;
+
+    // 实现进程内音量接口，离线测试走真实聚合、斜坡和写入路径，不操作本机声音。
+    #[implement(ISimpleAudioVolume)]
+    struct TestVolume(std::sync::Mutex<(f32, bool)>);
+
+    impl ISimpleAudioVolume_Impl for TestVolume_Impl {
+        fn SetMasterVolume(&self, value: f32, _: *const GUID) -> windows::core::Result<()> {
+            lock_unpoison(&self.0).0 = value;
+            Ok(())
+        }
+
+        fn GetMasterVolume(&self) -> windows::core::Result<f32> {
+            Ok(lock_unpoison(&self.0).0)
+        }
+
+        fn SetMute(&self, value: BOOL, _: *const GUID) -> windows::core::Result<()> {
+            lock_unpoison(&self.0).1 = value.as_bool();
+            Ok(())
+        }
+
+        fn GetMute(&self) -> windows::core::Result<BOOL> {
+            Ok(lock_unpoison(&self.0).1.into())
+        }
+    }
+
+    fn host(id: &str) -> LiveSession {
+        LiveSession {
+            session_id: id.into(),
+            host_display: Some(String::new()),
+            pid: 42,
+            exe_name: Some("svchost.exe".into()),
+            exe_path: None,
+            endpoint_id: Some(format!("输出-{id}")),
+            volume: TestVolume(std::sync::Mutex::new((0.8, false))).into(),
+            meter: None,
+            state: SessionState::Active,
+            grace_deadline: None,
+        }
+    }
+
+    #[test]
+    fn bluetooth_volume_and_mute_are_isolated_even_after_unbinding() {
+        let mut mgr = SessionManager::empty();
+        mgr.live.push(host("服务"));
+        mgr.rebuild_aggregate();
+        mgr.bluetooth_source = Some(("设备一".into(), "测试手机".into()));
+        mgr.live.push(host("手机"));
+        mgr.rebuild_aggregate();
+        assert_eq!(mgr.aggregated.len(), 2);
+        let phone = mgr.aggregated.iter().find(|a| a.bluetooth_source.is_some()).unwrap();
+        let hash = phone.primary_hash;
+        assert_eq!(phone.child_hashes, [hash]);
+        assert_eq!(phone.render_endpoint_id.as_deref(), Some("输出-手机"));
+        let mut ramps = Vec::new();
+        mgr.prepare_volumes(&[(hash, 0.25)], &mut ramps);
+        assert!(mgr.advance_ramps(&mut ramps, LAST_STEP));
+        assert_eq!(mgr.live[1].current_volume(), 0.25);
+        assert_eq!(mgr.live[0].current_volume(), 0.8);
+        mgr.prepare_mute(hash, true, &mut ramps);
+        assert!(mgr.advance_ramps(&mut ramps, LAST_STEP));
+        assert!(mgr.live[1].current_mute());
+        assert!(!mgr.live[0].current_mute());
+        // 用户可能在旧版中隐藏过宿主进程，识别出的蓝牙音源仍应支持独立调音。
+        mgr.set_blacklist([crate::app_settings::normalize_blacklist_entry("svchost.exe")].into());
+        assert_eq!(mgr.aggregated.len(), 1);
+        assert_eq!(mgr.aggregated[0].primary_hash, hash);
+        mgr.set_blacklist(Default::default());
+        mgr.bluetooth_source = None;
+        mgr.rebuild_aggregate();
+        assert_eq!(mgr.aggregated.len(), 1);
+        mgr.prepare_volumes(&[(hash, 0.1)], &mut ramps);
+        assert!(mgr.advance_ramps(&mut ramps, LAST_STEP));
+        assert_eq!(mgr.live[0].current_volume(), 0.8);
+    }
 
     fn receive_batch(rx: &Receiver<SessionCmd>) -> Vec<(u32, f32)> {
         let SessionCmd::SetVolumes(batch) = rx.try_recv().unwrap() else {

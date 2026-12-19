@@ -181,7 +181,16 @@ pub fn build_app_row(
     default_phys: Option<&app_routing::OnlinePhysicalDevice>,
     mem_routed_ep: Option<String>,
 ) -> AppRow {
-    let resolved = mgr.resolve_for(&a.exe_name, online_phys, default_phys);
+    // Windows 代管的蓝牙会话不继承 svchost 的应用路由，只显示观测到的真实端点。
+    let is_bluetooth = a.bluetooth_source.is_some();
+    let resolved = if is_bluetooth {
+        let actual = a.render_endpoint_id.as_deref().and_then(|id| {
+            online_phys.iter().find(|d| d.fingerprint.endpoint_id.eq_ignore_ascii_case(id))
+        });
+        mgr.resolve_for("", online_phys, actual)
+    } else {
+        mgr.resolve_for(&a.exe_name, online_phys, default_phys)
+    };
     let mode_str = match resolved.mode {
         app_routing::RouteMode::Default => "default",
         app_routing::RouteMode::Single => "single",
@@ -261,15 +270,19 @@ pub fn build_app_row(
         && resolved.strategy == app_routing::MultiOutStrategy::VirtualCable
         && !driver_ready;
     let stored_name = mgr.get(&a.exe_name).and_then(|r| r.display_name.as_deref());
-    let display_name = resolve_app_display_name(&a.exe_name, a.exe_path.as_deref(), stored_name);
+    let display_name = match &a.bluetooth_source {
+        Some((_, name)) => name.clone(),
+        None => resolve_app_display_name(&a.exe_name, a.exe_path.as_deref(), stored_name),
+    };
 
     AppRow {
+        is_bluetooth,
         hash: a.primary_hash,
         exe_name: a.exe_name.clone(),
         display_name,
         exe_readable: a.exe_readable,
         exe_path: a.exe_path.clone(),
-        icon_data_url: state.icon_cache.get_or_extract(a.exe_path.as_deref()),
+        icon_data_url: if is_bluetooth { None } else { state.icon_cache.get_or_extract(a.exe_path.as_deref()) },
         session_count: a.session_count,
         pid: a.pid,
         routed_endpoint_id,
@@ -384,7 +397,7 @@ pub(crate) fn reconcile_app_routes(
     let mut active_render_map: HashMap<String, Option<String>> = HashMap::new();
     let mut route_subjects = HashMap::new();
     for app in &snap.apps {
-        if is_current_app_process(app.pid, Some(&app.exe_name)) {
+        if app.bluetooth_source.is_some() || is_current_app_process(app.pid, Some(&app.exe_name)) {
             continue;
         }
         let key = app_routing::normalize_exe_key(&app.exe_name);
@@ -671,7 +684,7 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
             continue;
         }
         let key = app_routing::normalize_exe_key(&a.exe_name);
-        if !key.is_empty() && blacklist.contains(&key) {
+        if a.bluetooth_source.is_none() && !key.is_empty() && blacklist.contains(&key) {
             continue;
         }
         if !key.is_empty() {
@@ -711,6 +724,7 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
                 .unwrap_or(pids[0]);
             let exe_path = exe_path_for_pid(pid);
             let synthetic = AggregatedApp {
+                bluetooth_source: None,
                 exe_name: if route.exe_name.trim().is_empty() {
                     live_name.clone()
                 } else {
@@ -790,6 +804,7 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
                 .as_ref()
                 .is_some_and(|s| s.status().is_available());
             rows.push(AppRow {
+                is_bluetooth: false,
                 hash: 0,
                 exe_name: live_name.clone(),
                 display_name,

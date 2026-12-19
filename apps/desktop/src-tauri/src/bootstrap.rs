@@ -189,6 +189,9 @@ pub fn run(args: Vec<String>) {
                 let st_bt = app.state::<Arc<AppState>>();
                 let st_bt_cb = Arc::clone(&st_bt);
                 st_bt.bt_sink.set_change_listener(Arc::new(move |snap| {
+                    st_bt_cb.sessions.set_bluetooth_source(
+                        snap.connected_device_id.clone().zip(snap.connected_device_name.clone()),
+                    );
                     // 手机端主动连接时同样持久化最近连接设备 ID，保障下次启动自动重连与偏好切换不回退旧设备
                     if let Some(conn_id) = snap.connected_device_id.as_deref().filter(|s| !s.is_empty()) {
                         let need_save = {
@@ -215,7 +218,7 @@ pub fn run(args: Vec<String>) {
                                 .ok();
                         }
                     }
-                    let _ = h_bt.emit("bt-sink-updated", snap);
+                    let _ = h_bt.emit("bt-sink-updated", snap.clone().with_session(&st_bt_cb.sessions));
                     tray::sync_tray_icon(&h_bt);
                 }));
                 if initial_experimental_bt && initial_bt_enabled && !no_audio {

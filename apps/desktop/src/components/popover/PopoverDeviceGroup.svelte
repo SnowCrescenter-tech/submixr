@@ -168,13 +168,19 @@
             aria-label={appTooltip}
             onclick={onOpenAppsWorkspace}
           >
-            <AppAvatarBadge
-              displayName={app.display_name}
-              iconDataUrl={app.icon_data_url}
-              active={app.active}
-              muted={app.session_muted}
-              size="xs"
-            />
+            {#if app.is_bluetooth}
+              <span class="flex h-6 w-6 items-center justify-center rounded-md" style:background="var(--color-accent-soft)" style:color="var(--color-accent-text)">
+                <UiIcon name="bluetooth" size={14} />
+              </span>
+            {:else}
+              <AppAvatarBadge
+                displayName={app.display_name}
+                iconDataUrl={app.icon_data_url}
+                active={app.active}
+                muted={app.session_muted}
+                size="xs"
+              />
+            {/if}
           </button>
 
           <button

@@ -11,8 +11,16 @@ use crate::state::AppState;
 
 /// 读取蓝牙接收当前状态快照。
 #[tauri::command]
-pub fn get_bt_sink_status(state: tauri::State<'_, Arc<AppState>>) -> BluetoothSinkStatusDto {
-    state.bt_sink.snapshot()
+pub async fn get_bt_sink_status(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<BluetoothSinkStatusDto, String> {
+    let mut dto = state.bt_sink.snapshot();
+    if dto.active {
+        // 显式选择输出后可能早于默认端点变更通知，直接核对媒体角色。
+        dto.multimedia_endpoint_id = tauri::async_runtime::spawn_blocking(crate::system_audio::get_multimedia_render)
+            .await.unwrap_or(dto.multimedia_endpoint_id);
+    }
+    Ok(dto.with_session(&state.sessions))
 }
 
 /// 激活或停用蓝牙虚拟耳机接收服务，并持久化启用状态。
@@ -54,7 +62,7 @@ pub async fn set_bt_sink_active(
         let _ = app_settings::save_settings_to(&app_settings::settings_path(), &cfg);
     }
     let _ = app.emit("settings-updated", ());
-    Ok(dto)
+    Ok(dto.with_session(&state.sessions))
 }
 
 /// 手动开启或关闭蓝牙限时可发现模式。
@@ -68,6 +76,7 @@ pub async fn set_bt_discoverable(
     tauri::async_runtime::spawn_blocking(move || st.bt_sink.set_discoverable(discoverable, duration_secs))
         .await
         .map_err(|e| format!("蓝牙任务执行失败：{e}"))?
+        .map(|dto| dto.with_session(&state.sessions))
 }
 
 /// 主动刷新蓝牙适配器与已配对音频源设备列表。
@@ -78,6 +87,7 @@ pub async fn refresh_bt_sink_devices(
     let st = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || st.bt_sink.refresh())
         .await
+        .map(|dto| dto.with_session(&state.sessions))
         .map_err(|e| format!("蓝牙任务执行失败：{e}"))
 }
 
@@ -105,7 +115,7 @@ pub async fn connect_bt_sink_device(
         let _ = app_settings::save_settings_to(&app_settings::settings_path(), &cfg);
     }
     let _ = app.emit("settings-updated", ());
-    Ok(dto)
+    Ok(dto.with_session(&state.sessions))
 }
 
 /// 断开指定远程蓝牙音频源设备（保持接收服务继续待命）。
@@ -130,6 +140,7 @@ pub async fn reconnect_bt_sink_stream(
     tauri::async_runtime::spawn_blocking(move || st.bt_sink.reconnect_active_stream())
         .await
         .map_err(|e| format!("蓝牙音频通路刷新任务失败：{e}"))?
+        .map(|dto| dto.with_session(&state.sessions))
 }
 
 /// 保存蓝牙接收行为偏好（自动开放发现、自动重连）。

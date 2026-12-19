@@ -29,6 +29,8 @@ pub(super) enum RawSessionState {
 
 /// 一次全量 WASAPI 枚举产出的原始会话数据。
 pub(super) struct RawSession {
+    /// 只采集服务宿主中非系统提示音的会话名称。空名称仍可按活动时间判断。
+    pub(super) host_display: Option<String>,
     pub(super) session_id: String,
     pub(super) pid: u32,
     pub(super) exe_name: Option<String>,
@@ -272,6 +274,8 @@ unsafe fn read_one_session(
     let meter: Option<IAudioMeterInformation> = ctrl.cast::<IAudioMeterInformation>().ok();
 
     Some(RawSession {
+        host_display: (!is_sys_sounds && exe_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("svchost.exe")))
+            .then(|| take_com_pwstr(ctrl.GetDisplayName()).unwrap_or_default()),
         session_id: sid,
         pid,
         exe_name,
