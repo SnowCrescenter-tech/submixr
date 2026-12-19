@@ -76,9 +76,7 @@ impl Device {
                 if setup.value > 1 {
                     return stall();
                 }
-                self.configuration = setup.value_low();
-                self.alt_setting = [0; 3];
-                self.reset_audio_state();
+                self.set_configured(setup.value == 1);
                 ok()
             }
 
@@ -237,8 +235,10 @@ impl Device {
         self.capture_has_frame = false;
     }
 
-    /// 清空双向音频数据流状态（仅在整机重新配置时使用）。
-    pub(super) fn reset_audio_state(&mut self) {
+    /// 重新配置和主机断开时都应关闭流接口，避免下一连接收到上一连接的残留音频。
+    pub(crate) fn set_configured(&mut self, configured: bool) {
+        self.configuration = u8::from(configured);
+        self.alt_setting = [0; 3];
         self.reset_playback_state();
         self.reset_capture_state();
     }

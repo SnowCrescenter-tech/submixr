@@ -457,6 +457,50 @@ fn integration_double_import_is_rejected() {
 }
 
 #[test]
+fn integration_disconnect_resets_active_streams_before_reimport() {
+    let device = Arc::new(Mutex::new(Device::new(1, 40).expect("创建设备")));
+    let server = TestServer::start_with(vec![device.clone()]);
+    let mut first = import_device(&server, "1-1");
+    for (seq, setup) in [
+        (1, [0, 9, 1, 0, 0, 0, 0, 0]),
+        (2, [1, 11, 1, 0, 1, 0, 0, 0]),
+        (3, [1, 11, 1, 0, 2, 0, 0, 0]),
+    ] {
+        let reply = control_roundtrip(&mut first, seq, setup, DIRECTION_OUT, 0, &[]);
+        assert_eq!(reply.status, STATUS_OK);
+    }
+    {
+        let mut dev = device.lock().unwrap();
+        dev.write_playback(&[1; 192]);
+        dev.write_capture_data(&[2; 192]);
+        assert_eq!(
+            (dev.playback_buffered(), dev.capture_buffered()),
+            (192, 192)
+        );
+    }
+
+    // 主机未发送停流控制包就断开，读到 EOF 时服务端应已完成清理。
+    first.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(first.read(&mut [0]).unwrap(), 0);
+    {
+        let dev = device.lock().unwrap();
+        assert!(!dev.playback_active() && !dev.capture_active());
+        assert_eq!((dev.playback_buffered(), dev.capture_buffered()), (0, 0));
+    }
+
+    let mut next = import_device(&server, "1-1");
+    let reply = control_roundtrip(
+        &mut next,
+        4,
+        [0x80, 8, 0, 0, 0, 0, 1, 0],
+        DIRECTION_IN,
+        1,
+        &[],
+    );
+    assert_eq!(reply.data, [0], "新连接应从未配置状态开始");
+}
+
+#[test]
 fn integration_unsupported_op_disconnects() {
     let server = TestServer::start(1);
     let mut stream = server.connect();

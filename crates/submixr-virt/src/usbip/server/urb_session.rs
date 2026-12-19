@@ -414,6 +414,8 @@ impl UrbSession {
 
     fn drain(self) {
         self.scheduler.drain();
+        // 等所有在飞任务结束后再清空。此时连接仍持有独占租约，不会误伤新会话。
+        lock(&self.device).set_configured(false);
     }
 }
 
