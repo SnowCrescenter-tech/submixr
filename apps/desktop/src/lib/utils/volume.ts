@@ -1,14 +1,110 @@
+import type { AppRow } from "../api/types";
+
+// 每个工作区窗口独立维护本地待写记录，与跨窗事件共用一次读取期间的回放顺序。
+type VolumeEvent = { hash: number; volume: number } | { hash: number; muted: boolean }
+  | { exe: string; endpoint: string; gain: number };
+const pending = new Map<string, VolumeEvent>();
+let replay: unknown[] | undefined;
+
+export function replayLocalVolume(events?: unknown[]) {
+  replay = events;
+  if (events) events.push(...pending.values());
+}
+
+function changeKey(event: VolumeEvent) {
+  return "exe" in event ? branchKey(event.exe, event.endpoint)
+    : `${event.hash}:${"muted" in event ? "mute" : "volume"}`;
+}
+
+function record(event: VolumeEvent) {
+  pending.set(changeKey(event), event);
+  replay?.push(event);
+}
+
+function release(event: VolumeEvent) {
+  const key = changeKey(event);
+  if (pending.get(key) === event) pending.delete(key);
+}
+
+/** 对侧窗口较早发出的音量事件可能迟到，只拦截本地仍在写入的同一个参数。 */
+export function hasPendingVolume(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  const { exe, endpoint, gain, hash, volume, muted } = payload as Record<string, unknown>;
+  if (typeof hash === "number") {
+    if (typeof volume === "number") return pending.has(changeKey({ hash, volume }));
+    if (typeof muted === "boolean") return pending.has(changeKey({ hash, muted }));
+  }
+  return typeof exe === "string" && typeof endpoint === "string" && typeof gain === "number"
+    && pending.has(branchKey(exe, endpoint));
+}
+
+export async function toggleSessionMute(
+  app: AppRow,
+  write: (hash: number, muted: boolean) => Promise<boolean>,
+  onError: (error: unknown) => void,
+) {
+  const event = { hash: app.hash, muted: !app.session_muted };
+  if (!app.has_session || !event.hash || pending.has(changeKey(event))) return;
+  record(event);
+  app.session_muted = event.muted;
+  try {
+    if (!await write(event.hash, event.muted)) throw new Error("会话已不可用");
+  } catch (error) {
+    app.session_muted = !event.muted;
+    replay?.push({ hash: event.hash, muted: app.session_muted });
+    onError(error);
+  } finally {
+    release(event);
+  }
+}
+
+/** 应用和端点均不可含空字符，组合后能稳定标识同一分路，即使快照对象被替换。 */
+export function branchKey(exe: string, endpoint: string): string {
+  return `${exe}\0${endpoint}`;
+}
+
+export function splitBranchKey(key: string): [string, string] {
+  const separator = key.indexOf("\0");
+  return [key.slice(0, separator), key.slice(separator + 1)];
+}
+
+/** 只同步变动的参数，避免另一窗口的旧快照覆盖本地正在调节的其他音量。 */
+export function applyTargetVolumeEvent(apps: AppRow[], payload: unknown): void {
+  if (!payload || typeof payload !== "object") return;
+  const { exe, endpoint, gain, hash, volume, muted } = payload as Record<string, unknown>;
+  for (const app of apps) {
+    if (app.hash === hash) {
+      if (typeof volume === "number") app.session_volume = volume;
+      if (typeof muted === "boolean") app.session_muted = muted;
+    } else if (typeof exe === "string" && app.exe_name.toLowerCase() === exe.toLowerCase()) {
+      for (const targets of [app.effective_targets, app.desired_targets]) {
+        const target = targets.find((item) => item.endpoint_id === endpoint);
+        if (!target || target.is_fallback) continue;
+        if (typeof gain === "number") target.gain = gain;
+        if (typeof muted === "boolean") target.muted = muted;
+      }
+    }
+  }
+}
+
 /** 单个目标只允许一次在途写入，慢设备不能让旧写入在松手后反向覆盖最终值。 */
 export function createVolumeUpdater<K>(
   write: (key: K, value: number) => Promise<number | boolean>,
   onError: (error: unknown, key: K) => void,
   onApplied?: (key: K, actual: number, committed: boolean) => void,
+  workspaceEvent?: (key: K, value: number) => VolumeEvent,
 ) {
-  const latest = new Map<K, { value: number; committed: boolean }>();
+  const latest = new Map<K, { value: number; committed: boolean; event?: VolumeEvent }>();
   const writing = new Set<K>();
   const timers = new Map<K, number>();
   let readOverrides: Map<K, number> | undefined;
   let disposed = false;
+
+  function enqueue(key: K, value: number, committed: boolean) {
+    const event = workspaceEvent?.(key, value);
+    if (event) record(event);
+    latest.set(key, { value, committed, event });
+  }
 
   async function flush(key: K) {
     const request = latest.get(key);
@@ -28,6 +124,7 @@ export function createVolumeUpdater<K>(
         onError(error, key);
       }
     } finally {
+      if (request.event) release(request.event);
       writing.delete(key);
       if (latest.get(key) === request) latest.delete(key);
       else if (latest.has(key)) void flush(key);
@@ -46,15 +143,21 @@ export function createVolumeUpdater<K>(
 
   return {
     scheduleThrottled(key: K, value: number) {
-      latest.set(key, { value, committed: false });
+      enqueue(key, value, false);
       if (timers.has(key)) return;
       timers.set(key, window.setTimeout(() => flushNow(key), 40));
     },
     commitNow(key: K, value: number) {
-      latest.set(key, { value, committed: true });
+      enqueue(key, value, true);
       flushNow(key);
     },
     pendingValue: (key: K) => latest.get(key)?.value,
+    // 对侧窗口推来的有效变更也要覆盖更早发出的后台读取。
+    acceptRemote(key: K, value: number) {
+      if (latest.has(key)) return false;
+      readOverrides?.set(key, value);
+      return true;
+    },
     // 只合并最新的一次后台读取。读取过程中完成的写入也比这份快照更新。
     beginRead() {
       const applied = new Map<K, number>();

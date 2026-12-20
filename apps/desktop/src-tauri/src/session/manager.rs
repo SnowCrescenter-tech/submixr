@@ -91,15 +91,17 @@ enum VolumeWrite {
 /// 同一批的各会话共用步号。只在批次结束后才允许刷新，期间索引始终有效。
 pub(super) struct VolumeRamp {
     index: usize,
+    request_hash: u32,
     from: f32,
     to: f32,
     mute: Option<bool>,
 }
 
 impl VolumeRamp {
-    fn for_mute(index: usize, current: f32, mute: bool) -> Self {
+    fn for_mute(index: usize, request_hash: u32, current: f32, mute: bool) -> Self {
         Self {
             index,
+            request_hash,
             from: if mute { current } else { 0.0 },
             to: if mute { 0.0 } else { current },
             mute: Some(mute),
@@ -187,6 +189,8 @@ pub struct SessionManager {
     pub(super) refresh_error: Option<String>,
     smoothers: PeakSmoothers,
     active_meters: Vec<(usize, u32)>,
+    // 一个应用可对应多个会话，任一子会话失败都不能确认整个应用修改成功。
+    write_results: HashMap<u32, bool>,
     blacklist: std::collections::HashSet<String>,
 }
 
@@ -225,6 +229,7 @@ impl SessionManager {
             refresh_error: None,
             smoothers: PeakSmoothers::new(PEAK_DECAY),
             active_meters: Vec::new(),
+            write_results: HashMap::new(),
             blacklist: std::collections::HashSet::new(),
         }
     }
@@ -526,31 +531,39 @@ impl SessionManager {
     }
 
     fn target_hashes(&self, hash: u32) -> &[u32] {
-        self.aggregated
-            .iter()
-            .find(|row| row.primary_hash == hash || row.child_hashes.contains(&hash))
-            // 断开前排队的调音命令可能晚于解绑到达，宿主进程禁止跨会话写入。
-            .filter(|row| !row.exe_name.eq_ignore_ascii_case("svchost.exe"))
-            .map_or(&[], |row| row.child_hashes.as_slice())
+        for row in &self.aggregated {
+            if let Some(index) = row.child_hashes.iter().position(|&id| id == hash) {
+                // 断开前排队的调音命令可能晚于解绑到达，宿主进程禁止跨会话写入。
+                if row.exe_name.eq_ignore_ascii_case("svchost.exe") {
+                    return &row.child_hashes[index..=index];
+                }
+                return &row.child_hashes;
+            }
+        }
+        // 过期或已隐藏的会话可能仍在原始列表内，不能再用旧哈希操作。
+        &[]
     }
 
-    pub(super) fn prepare_volumes(&self, targets: &[(u32, f32)], ramps: &mut Vec<VolumeRamp>) {
+    pub(super) fn prepare_volumes(&mut self, targets: &[(u32, f32)], ramps: &mut Vec<VolumeRamp>) {
+        self.write_results.clear();
         let mut volumes = HashMap::with_capacity(targets.len());
         for &(hash, target) in targets {
-            volumes.insert(hash, target);
             // 同一应用内多个子会话的命令按最后一次写入合并。
             for &child in self.target_hashes(hash) {
-                volumes.insert(child, target);
+                volumes.insert(child, (hash, target));
             }
         }
         for (index, session) in self.live.iter().enumerate() {
-            if let Some(&to) = volumes.get(&session.hash_id()) {
+            if let Some(&(request_hash, to)) = volumes.get(&session.hash_id()) {
+                let success = self.write_results.entry(request_hash).or_insert(true);
                 let Some(from) = session.read_volume() else {
+                    *success = false;
                     crate::debug_log::warn("session", "读取会话音量失败，跳过本次调音");
                     continue;
                 };
                 ramps.push(VolumeRamp {
                     index,
+                    request_hash,
                     from,
                     to,
                     mute: None,
@@ -559,11 +572,13 @@ impl SessionManager {
         }
     }
 
-    pub(super) fn prepare_mute(&self, hash: u32, mute: bool, ramps: &mut Vec<VolumeRamp>) {
+    pub(super) fn prepare_mute(&mut self, hash: u32, mute: bool, ramps: &mut Vec<VolumeRamp>) {
+        self.write_results.clear();
         let hashes = self.target_hashes(hash);
+        let mut success = true;
         for (index, session) in self.live.iter().enumerate() {
             let id = session.hash_id();
-            if id != hash && !hashes.contains(&id) {
+            if !hashes.contains(&id) {
                 continue;
             }
             let current = match session.read_volume() {
@@ -571,17 +586,31 @@ impl SessionManager {
                 // 读取失败时仍可只写静音标志，禁止凭空设定恢复音量。
                 None if mute => 0.0,
                 None => {
+                    success = false;
                     crate::debug_log::warn("session", "读取会话音量失败，跳过取消静音");
                     continue;
                 }
             };
-            ramps.push(VolumeRamp::for_mute(index, current, mute));
+            ramps.push(VolumeRamp::for_mute(index, hash, current, mute));
         }
+        self.write_results.insert(hash, success && !ramps.is_empty());
+    }
+
+    pub(super) fn write_succeeded(&self, hash: u32) -> bool {
+        self.write_results.get(&hash).copied().unwrap_or(false)
     }
 
     /// 每轮对所有子会话各写一步，整批完成后仅读回和发布一次。
     pub(super) fn advance_ramps(&mut self, ramps: &mut Vec<VolumeRamp>, step: u64) -> bool {
-        ramps.retain(|ramp| !ramp.apply(step, |action| self.live[ramp.index].write(action)));
+        ramps.retain(|ramp| {
+            !ramp.apply(step, |action| {
+                let ok = self.live[ramp.index].write(action);
+                if !ok {
+                    self.write_results.insert(ramp.request_hash, false);
+                }
+                ok
+            })
+        });
         if ramps.is_empty() {
             self.rebuild_aggregate();
             return true;
@@ -670,10 +699,13 @@ mod volume_tests {
 
     // 实现进程内音量接口，离线测试走真实聚合、斜坡和写入路径，不操作本机声音。
     #[implement(ISimpleAudioVolume)]
-    struct TestVolume(std::sync::Mutex<(f32, bool)>);
+    struct TestVolume(std::sync::Mutex<(f32, bool)>, bool);
 
     impl ISimpleAudioVolume_Impl for TestVolume_Impl {
         fn SetMasterVolume(&self, value: f32, _: *const GUID) -> windows::core::Result<()> {
+            if self.1 {
+                return Err(windows::Win32::Foundation::E_FAIL.into());
+            }
             lock_unpoison(&self.0).0 = value;
             Ok(())
         }
@@ -683,6 +715,9 @@ mod volume_tests {
         }
 
         fn SetMute(&self, value: BOOL, _: *const GUID) -> windows::core::Result<()> {
+            if self.1 {
+                return Err(windows::Win32::Foundation::E_FAIL.into());
+            }
             lock_unpoison(&self.0).1 = value.as_bool();
             Ok(())
         }
@@ -700,11 +735,47 @@ mod volume_tests {
             exe_name: Some("svchost.exe".into()),
             exe_path: None,
             endpoint_id: Some(format!("输出-{id}")),
-            volume: TestVolume(std::sync::Mutex::new((0.8, false))).into(),
+            volume: TestVolume(std::sync::Mutex::new((0.8, false)), false).into(),
             meter: None,
             state: SessionState::Active,
             grace_deadline: None,
         }
+    }
+
+    #[test]
+    fn missing_or_partially_failed_writes_do_not_confirm_success() {
+        let mut mgr = SessionManager::empty();
+        let mut first = host("主会话");
+        first.exe_name = Some("播放器.exe".into());
+        let mut broken = host("子会话");
+        broken.exe_name = first.exe_name.clone();
+        broken.volume = TestVolume(std::sync::Mutex::new((0.8, false)), true).into();
+        let mut other = host("另一应用");
+        other.exe_name = Some("音乐.exe".into());
+        let (hash, ok, missing) = (first.hash_id(), other.hash_id(), host("已退出").hash_id());
+        mgr.live.extend([first, broken, other]);
+        mgr.rebuild_aggregate();
+        let mut ramps = Vec::new();
+        mgr.prepare_volumes(&[(hash, 0.25), (ok, 0.3), (missing, 0.4)], &mut ramps);
+        assert!(mgr.advance_ramps(&mut ramps, LAST_STEP));
+        assert!(!mgr.write_succeeded(hash));
+        assert!(mgr.write_succeeded(ok));
+        assert!(!mgr.write_succeeded(missing));
+        assert_eq!(mgr.live[0].current_volume(), 0.25);
+        assert_eq!(mgr.live[1].current_volume(), 0.8);
+        mgr.prepare_mute(hash, true, &mut ramps);
+        assert!(mgr.advance_ramps(&mut ramps, LAST_STEP));
+        assert!(!mgr.write_succeeded(hash));
+        mgr.prepare_mute(missing, true, &mut ramps);
+        assert!(ramps.is_empty());
+        assert!(!mgr.write_succeeded(missing));
+        mgr.set_blacklist([crate::app_settings::normalize_blacklist_entry("音乐.exe")].into());
+        mgr.prepare_volumes(&[(ok, 0.9)], &mut ramps);
+        assert!(ramps.is_empty());
+        assert!(!mgr.write_succeeded(ok));
+        mgr.prepare_mute(ok, true, &mut ramps);
+        assert!(ramps.is_empty());
+        assert!(!mgr.write_succeeded(ok));
     }
 
     #[test]
@@ -723,10 +794,12 @@ mod volume_tests {
         let mut ramps = Vec::new();
         mgr.prepare_volumes(&[(hash, 0.25)], &mut ramps);
         assert!(mgr.advance_ramps(&mut ramps, LAST_STEP));
+        assert!(mgr.write_succeeded(hash));
         assert_eq!(mgr.live[1].current_volume(), 0.25);
         assert_eq!(mgr.live[0].current_volume(), 0.8);
         mgr.prepare_mute(hash, true, &mut ramps);
         assert!(mgr.advance_ramps(&mut ramps, LAST_STEP));
+        assert!(mgr.write_succeeded(hash));
         assert!(mgr.live[1].current_mute());
         assert!(!mgr.live[0].current_mute());
         // 用户可能在旧版中隐藏过宿主进程，识别出的蓝牙音源仍应支持独立调音。
@@ -746,7 +819,7 @@ mod volume_tests {
         let SessionCmd::SetVolumes(batch) = rx.try_recv().unwrap() else {
             panic!("预期收到音量批次");
         };
-        let targets = std::mem::take(&mut *lock_unpoison(&batch));
+        let targets = std::mem::take(&mut *lock_unpoison(&batch)).targets;
         targets
     }
 
@@ -763,6 +836,7 @@ mod volume_tests {
         sender.send(SessionCmd::SetMute {
             hash: 1,
             mute: true,
+            reply: None,
         });
         sender.set_volume(1, -0.5);
         sender.send(SessionCmd::Refresh);
@@ -772,7 +846,8 @@ mod volume_tests {
             rx.try_recv(),
             Ok(SessionCmd::SetMute {
                 hash: 1,
-                mute: true
+                mute: true,
+                ..
             })
         ));
         assert_eq!(receive_batch(&rx), [(1, 0.0)]);
@@ -798,7 +873,7 @@ mod volume_tests {
     fn mute_and_unmute_preserve_zero_and_write_in_order() {
         use VolumeWrite::{Level, Mute};
         let actions = |volume, muted| {
-            let ramp = VolumeRamp::for_mute(0, volume, muted);
+            let ramp = VolumeRamp::for_mute(0, 1, volume, muted);
             let mut out = Vec::new();
             for step in 0..=LAST_STEP {
                 if ramp.apply(step, |action| {
@@ -819,7 +894,7 @@ mod volume_tests {
             assert!(up.starts_with(&[Level(0.0), Mute(false)]));
             assert_eq!(up.last(), Some(&Level(volume)));
         }
-        let ramp = VolumeRamp::for_mute(0, 0.9, false);
+        let ramp = VolumeRamp::for_mute(0, 1, 0.9, false);
         let mut writes = Vec::new();
         assert!(ramp.apply(0, |action| {
             writes.push(action);
@@ -833,6 +908,7 @@ mod volume_tests {
         for (from, to) in [(0.0, 1.0), (0.83, 0.0), (0.5, 0.5001)] {
             let ramp = VolumeRamp {
                 index: 0,
+                request_hash: 1,
                 from,
                 to,
                 mute: None,
@@ -874,6 +950,7 @@ mod volume_tests {
                     let index = hash as usize;
                     let ramp = VolumeRamp {
                         index,
+                        request_hash: hash,
                         from: current[index],
                         to,
                         mute: None,

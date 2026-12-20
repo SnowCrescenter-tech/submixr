@@ -25,6 +25,8 @@
     onToggleDeviceMute: (endpointId: string) => void;
     onAppVolumeInput: (hash: number, value: number) => void;
     onAppVolumeCommit: (hash: number, value: number) => void;
+    onBranchVolume: (exe: string, endpoint: string, value: number, commit: boolean) => void;
+    onBranchMute: (exe: string, endpoint: string, muted: boolean) => void;
     onToggleAppMute: (hash: number, muted: boolean) => void;
     onOpenAppsWorkspace: () => void;
     onLayoutChanged?: () => void;
@@ -42,6 +44,8 @@
     onToggleDeviceMute,
     onAppVolumeInput,
     onAppVolumeCommit,
+    onBranchVolume,
+    onBranchMute,
     onToggleAppMute,
     onOpenAppsWorkspace,
     onLayoutChanged,
@@ -152,17 +156,23 @@
   {#if !collapsed && group.apps.length > 0}
     <div
       class="device-apps-list mt-2 flex flex-col gap-1.5 border-t pt-2"
-      class:device-apps-parent-muted={group.muted}
       style:border-color="var(--border-subtle)"
       data-testid="popover-device-apps"
     >
       {#each group.apps as app (app.exe_name + ":" + app.hash)}
+        {@const branch = app.effective_targets.find((t) => t.endpoint_id === group.endpoint_id && t.independent)}
+        {@const scope = branch ? "分路音量" : app.is_bluetooth ? "蓝牙音源" : "应用总音量"}
+        {@const volume = branch?.gain ?? app.session_volume}
+        {@const muted = branch ? Boolean(branch.muted) : app.session_muted}
+        {@const hint = branch ? `只调整「${nameParts.primary}」上的输出` : app.is_bluetooth
+          ? "只调整当前蓝牙音源" : "调整或静音整个应用，可能影响其他设备"}
+        {@const action = `${muted ? "取消静音" : "静音"} ${app.display_name} · ${scope}（${hint}）`}
         {@const appTooltip = app.multi_out
           ? `${app.display_name}（同时输出至 ${app.effective_targets.length} 台设备 · 点击打开多媒体控制）`
           : app.route_mode === "single"
             ? `${app.display_name}（定向输出 · 点击打开多媒体控制）`
             : `${app.display_name}（点击打开多媒体控制）`}
-        <div class="flex items-center gap-1.5" data-testid="popover-app-row">
+        <div class="flex items-center gap-1.5" data-testid="popover-app-row" data-app={app.exe_name} data-scope={branch ? "branch" : app.is_bluetooth ? "bluetooth" : "session"}>
           <button
             type="button"
             class="relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-transform active:scale-95"
@@ -179,7 +189,7 @@
                 displayName={app.display_name}
                 iconDataUrl={app.icon_data_url}
                 active={app.active}
-                muted={app.session_muted}
+                muted={app.session_muted || muted}
                 size="xs"
               />
             {/if}
@@ -188,43 +198,48 @@
           <button
             type="button"
             class="btn btn-ghost btn-icon h-7 w-7 shrink-0"
-            class:mute-active={app.session_muted}
-            title={app.session_muted ? `取消静音 ${app.display_name}` : `静音 ${app.display_name}`}
-            aria-label={app.session_muted ? `取消静音 ${app.display_name}` : `静音 ${app.display_name}`}
-            onclick={() => onToggleAppMute(app.hash, !app.session_muted)}
+            class:mute-active={muted}
+            title={action}
+            aria-label={action}
+            aria-pressed={muted}
+            onclick={() => branch ? onBranchMute(app.exe_name, branch.endpoint_id, !muted) : onToggleAppMute(app.hash, !muted)}
           >
-            <UiIcon name={app.session_muted ? "volume-off" : "volume-on"} size={13} />
+            <UiIcon name={muted ? "volume-off" : "volume-on"} size={13} />
           </button>
 
           <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span
-              class="truncate text-[length:var(--text-2xs)] font-medium leading-none"
-              style:color="var(--text-tertiary)"
-              title={appTooltip}
-            >
-              {app.display_name}
-            </span>
+            <div class="flex items-center justify-between gap-1.5 text-[length:var(--text-2xs)] leading-none">
+              <span class="truncate font-medium" style:color="var(--text-secondary)" title={appTooltip}>
+                {app.display_name}
+              </span>
+              <span class="shrink-0" style:color="var(--text-tertiary)" title={hint}>
+                {branch && app.session_muted ? "应用已静音 · " : ""}{scope}
+              </span>
+            </div>
             <div class="flex items-center gap-1.5">
-              <div class="min-w-0 flex-1">
-                <MeterSlider
-                  source={{ session: app.hash }}
-                  value={app.session_volume}
-                  muted={app.session_muted}
-                  tone="output"
-                  tier="app"
-                  wheelEnabled
-                  compact={true}
-                  ariaLabel={`${app.display_name} 应用音量`}
-                  onInput={(v) => onAppVolumeInput(app.hash, v)}
-                  onCommit={(v) => onAppVolumeCommit(app.hash, v)}
-                />
+              <div class="min-w-0 flex-1" title={hint}>
+                <!-- 输出方式发生切换时销毁旧滑块，避免同一次拖动切到另一类控制目标。 -->
+                {#key scope}
+                  <MeterSlider
+                    source={{ session: app.hash }}
+                    value={volume}
+                    muted={group.muted || app.session_muted || muted}
+                    tone="output"
+                    tier="app"
+                    wheelEnabled
+                    compact={true}
+                    ariaLabel={`${app.display_name} ${scope}（${hint}）`}
+                    onInput={(v) => branch ? onBranchVolume(app.exe_name, branch.endpoint_id, v, false) : onAppVolumeInput(app.hash, v)}
+                    onCommit={(v) => branch ? onBranchVolume(app.exe_name, branch.endpoint_id, v, true) : onAppVolumeCommit(app.hash, v)}
+                  />
+                {/key}
               </div>
 
               <span
                 class="tnum w-9 shrink-0 text-right text-[length:var(--text-2xs)] font-medium"
-                style:color={app.session_muted ? "var(--text-tertiary)" : "var(--text-secondary)"}
+                style:color={muted ? "var(--text-tertiary)" : "var(--text-secondary)"}
               >
-                {app.session_muted ? "静音" : `${Math.round(app.session_volume * 100)}%`}
+                {muted ? "静音" : `${Math.round(volume * 100)}%`}
               </span>
             </div>
           </div>
@@ -263,15 +278,4 @@
     opacity: 1;
   }
 
-  /* 父设备静音时子应用整体降透明并去饱和，同时保留滑块交互以便预先调节音量 */
-  .device-apps-list {
-    transition:
-      opacity var(--dur-fast) var(--ease-apple),
-      filter var(--dur-fast) var(--ease-apple);
-  }
-
-  .device-apps-parent-muted {
-    opacity: 0.45;
-    filter: saturate(0.25);
-  }
 </style>

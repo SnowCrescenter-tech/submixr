@@ -1,10 +1,6 @@
 <script lang="ts">
-  /**
-   * 美术级自定义系统托盘右键菜单（`?view=tray-menu`）。
-   *
-   * 彻底替代 Windows 旧式 Win32 右键菜单，完全融入 Submixr 奢石凹面微色阶与双色主题体系，
-   * 支持纯 SVG 矢量图标、实验性入口动态同步、键盘导航与紧致高度自动贴合。
-   */
+  import { platform } from "../lib/platform";
+  /** 常驻菜单按可用能力呈现入口，并支持键盘导航。 */
   import { onMount } from "svelte";
   import { api, BROWSER_MOCK } from "../lib/api";
   import type { AppSettings, BluetoothSinkStatus } from "../lib/api";
@@ -48,7 +44,7 @@
     if (settings?.experimental_audio_devices) {
       items.push({ id: "devices", label: "设备管理", icon: "speaker-wave", group: "main" });
     }
-    if (settings?.experimental_bt_sink) {
+    if (platform.bluetoothSink && settings?.experimental_bt_sink) {
       items.push({
         id: "bluetooth",
         label: "蓝牙接收",
@@ -84,7 +80,7 @@
       const [ver, cfg, bt] = await Promise.all([
         api.getAppVersion().catch(() => version),
         api.getAppSettings().catch(() => null),
-        api.getBtSinkStatus().catch(() => null),
+        platform.bluetoothSink ? api.getBtSinkStatus().catch(() => null) : null,
       ]);
       if (ver) version = ver;
       if (cfg) settings = cfg;
@@ -200,7 +196,7 @@
   bind:this={menuContainerEl}
   class="tray-menu-root flex w-full flex-col gap-1 p-1.5 select-none"
   role="menu"
-  aria-label="Submixr 托盘菜单"
+  aria-label={`Submixr ${platform.panel}菜单`}
   data-testid="tray-context-menu"
 >
   <!-- 顶部扁平品牌标题栏（拉开与菜单项的字号层级，版本号弱化为轻量文本） -->

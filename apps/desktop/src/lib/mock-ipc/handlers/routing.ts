@@ -2,8 +2,43 @@
  * Mock IPC：应用会话列表、Per-App 自定义多设备路由与数据面分支控制处理器。
  */
 import type { AudioEngineStatus, RouteResult } from "../../api/types";
-import { MOCK_PHYS_DEVICES } from "../fixtures/devices";
+import { MOCK_PHYS_DEVICES, type InternalApp } from "../fixtures/devices";
 import { mockStore, resolveAppRow, UNHANDLED } from "../state";
+
+function currentSource(): InternalApp | undefined {
+  const bt = mockStore.btSink;
+  const id = bt.connected_device_id;
+  if (!id || bt.overall_state !== "streaming") return;
+  if (!mockStore.btSources.has(id)) {
+    mockStore.btSources.set(id, {
+      hash: 0x61000000 + mockStore.btSources.size, exe_name: "svchost.exe",
+      display_name: bt.connected_device_name || "蓝牙音源",
+      exe_path: null, icon_data_url: "", session_count: 1, pid: 0, active: true,
+      session_volume: 0.64, session_muted: false, assigned_cable: null, desired: [],
+    });
+  }
+  return mockStore.btSources.get(id);
+}
+
+function session(hash: unknown) {
+  const source = currentSource();
+  return source && source.hash === hash ? source : mockStore.apps.find((a) => a.hash === hash);
+}
+
+function visibleRows() {
+  if (mockStore.emptyOverride) return [];
+  const hidden = new Set(mockStore.settings.blacklisted_apps.map((x) => x.toLowerCase()));
+  const rows = mockStore.apps.filter((a) => !hidden.has(a.exe_name.toLowerCase())).map(resolveAppRow);
+  const source = currentSource();
+  if (source) {
+    const row = resolveAppRow(source);
+    row.is_bluetooth = true;
+    row.bluetooth_device_id = mockStore.btSink.connected_device_id;
+    row.active_render_endpoint_id = mockStore.btSink.render_endpoint_id ?? mockStore.defaultOutId;
+    rows.push(row);
+  }
+  return rows;
+}
 
 export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): unknown {
   switch (cmd) {
@@ -29,12 +64,7 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
       return { total: visible.length, custom };
     }
     case "get_popover_mixer_snapshot": {
-      const bl = new Set(mockStore.settings.blacklisted_apps.map((x) => x.toLowerCase()));
-      const rows = mockStore.emptyOverride
-        ? []
-        : mockStore.apps
-            .filter((a) => !bl.has(a.exe_name.toLowerCase()))
-            .map(resolveAppRow);
+      const rows = visibleRows();
       const all_outputs = MOCK_PHYS_DEVICES.map((d) => ({
         endpoint_id: d.endpoint_id,
         friendly_name: d.friendly_name,
@@ -43,8 +73,25 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
         is_default: d.endpoint_id === mockStore.defaultOutId,
       }));
       const grouped = new Map<string, ReturnType<typeof resolveAppRow>[]>();
+      let ungrouped_bluetooth = null;
       for (const app of rows) {
         if (!app.has_session) continue;
+        if (app.is_bluetooth) {
+          const id = app.active_render_endpoint_id;
+          if (id && all_outputs.some((out) => out.endpoint_id === id)) {
+            grouped.set(id, [...(grouped.get(id) ?? []), app]);
+          } else {
+            ungrouped_bluetooth = app;
+          }
+          continue;
+        }
+        if (!app.is_bluetooth && app.route_mode === "multi") {
+          for (const target of app.effective_targets) {
+            target.independent = app.multi_out_strategy === "loopback_mirror"
+              ? app.active_render_endpoint_id !== target.endpoint_id
+              : app.assigned_cable !== null && app.driver_ready;
+          }
+        }
         const targets = app.effective_targets.filter((t) => t.online).map((t) => t.endpoint_id);
         const ids = targets.length > 0 ? targets : [mockStore.defaultOutId];
         for (const epId of new Set(ids)) {
@@ -66,6 +113,7 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
         .sort((a, b) => Number(b.is_default) - Number(a.is_default) || b.apps.length - a.apps.length);
       return {
         default_output_id: mockStore.defaultOutId,
+        ungrouped_bluetooth,
         all_outputs,
         device_groups,
         default_input_id: mockStore.defaultInId,
@@ -75,22 +123,21 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
         custom_app_count: rows.filter((a) => a.route_mode !== "default").length,
       };
     }
-    case "list_apps": {
-      if (mockStore.emptyOverride) return [];
-      const bl = new Set(mockStore.settings.blacklisted_apps.map((x) => x.toLowerCase()));
-      return mockStore.apps
-        .filter((a) => !bl.has(a.exe_name.toLowerCase()))
-        .map(resolveAppRow);
-    }
+    case "list_apps":
+      if (mockStore.failFirstAppRead) {
+        mockStore.failFirstAppRead = false;
+        throw new Error("模拟首次应用读取失败");
+      }
+      return visibleRows();
     case "set_session_volume": {
-      const a = mockStore.apps.find((x) => x.hash === args?.hash);
+      const a = session(args?.hash);
       if (a) a.session_volume = Math.max(0, Math.min(1, Number(args?.volume ?? 1)));
-      return true;
+      return Boolean(a);
     }
     case "set_session_mute": {
-      const a = mockStore.apps.find((x) => x.hash === args?.hash);
+      const a = session(args?.hash);
       if (a) a.session_muted = Boolean(args?.mute);
-      return true;
+      return Boolean(a);
     }
     case "set_app_custom_route": {
       const exeName = String(args?.exeName ?? "").toLowerCase();
@@ -100,6 +147,15 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
       const ids = (args?.endpointIds as string[]) ?? [];
       const app = mockStore.apps.find((x) => x.exe_name.toLowerCase() === exeName);
       if (!app) return null;
+      const expected = args?.expectedEndpointIds as string[] | undefined;
+      if (expected && (expected.length !== app.desired.length ||
+        expected.some((id, i) => id !== app.desired[i].endpoint_id))) {
+        throw new Error("输出配置已更改，请关闭后重新选择");
+      }
+      if (ids.some((id) => !app.desired.some((t) => t.endpoint_id === id)
+        && !MOCK_PHYS_DEVICES.some((d) => d.endpoint_id === id && d.online))) {
+        throw new Error("所选输出设备已离线或不可用");
+      }
       // 与生产后端一致：虚拟驱动未就绪且非拷贝镜像策略时，拦截多设备同播提交
       if (
         ids.length >= 2 &&
@@ -122,6 +178,7 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
             endpoint_id: id,
             label: prev?.label ?? phys?.friendly_name ?? id,
             gain: prev?.gain ?? 1.0,
+            muted: prev?.muted ?? false,
             delay_ms: prev?.delay_ms ?? 0,
             forceOffline: prev?.forceOffline,
           };
@@ -157,13 +214,15 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
       }
       return resolveAppRow(app);
     }
+    case "set_app_target_mute":
     case "set_app_target_gain": {
       const exeName = String(args?.exeName ?? "").toLowerCase();
       const epId = String(args?.endpointId ?? "");
       const gain = Math.max(0, Math.min(1, Number(args?.gain ?? 1)));
       const app = mockStore.apps.find((x) => x.exe_name.toLowerCase() === exeName);
       const t = app?.desired.find((x) => x.endpoint_id === epId);
-      if (t) t.gain = gain;
+      if (t && cmd === "set_app_target_mute") t.muted = Boolean(args?.muted);
+      else if (t) t.gain = gain;
       return Boolean(t);
     }
     case "set_app_target_delay": {

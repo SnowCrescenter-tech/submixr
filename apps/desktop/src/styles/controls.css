@@ -18,7 +18,7 @@
   border-radius: var(--radius-pill);
   background: var(--control-track);
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple);
+  transition: background-color var(--dur-fast) var(--ease-out-expo);
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -37,8 +37,8 @@
   border-radius: 50%;
   background: var(--control-thumb);
   box-shadow: var(--shadow-switch-thumb);
-  transition: transform var(--dur-fast) var(--ease-apple),
-    width var(--dur-instant) var(--ease-apple);
+  transition: transform var(--dur-fast) var(--ease-out-expo),
+    width var(--dur-instant) var(--ease-out-expo);
 }
 
 .swx-lg::after {
@@ -112,7 +112,7 @@
   );
   cursor: pointer;
   outline: none;
-  transition: background-color var(--dur-fast) var(--ease-apple);
+  transition: background-color var(--dur-fast) var(--ease-out-expo);
 }
 
 .rng::-webkit-slider-runnable-track {
@@ -137,8 +137,8 @@
   );
   border: 1px solid rgb(15 23 42 / 0.12);
   box-shadow: var(--shadow-thumb);
-  transition: transform var(--dur-instant) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple);
+  transition: transform var(--dur-instant) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo);
 }
 
 .rng:hover:not(:disabled)::-webkit-slider-thumb {
@@ -187,9 +187,9 @@
   background: var(--control-checkbox-bg);
   cursor: pointer;
   position: relative;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    transform var(--dur-instant) var(--ease-apple);
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
+    transform var(--dur-instant) var(--ease-out-expo);
 }
 
 .cbx:hover:not(:disabled) {
@@ -247,9 +247,9 @@
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
     transform var(--dur-instant) ease-out;
   -webkit-tap-highlight-color: transparent;
 }
@@ -472,9 +472,9 @@
   line-height: 1.35;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple),
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo),
     transform var(--dur-instant) ease-out;
 }
 .sel-trigger:hover:not(:disabled) {
@@ -531,7 +531,7 @@
   line-height: 1.35;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--dur-instant) var(--ease-apple);
+  transition: background-color var(--dur-instant) var(--ease-out-expo);
 }
 .sel-item:hover:not(:disabled),
 .sel-item-focused:not(:disabled) {
@@ -587,9 +587,9 @@
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    color var(--dur-fast) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple),
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    color var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo),
     transform var(--dur-instant) ease-out;
 }
 .seg-btn-nav {
@@ -642,7 +642,7 @@
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: color var(--dur-fast) var(--ease-apple);
+  transition: color var(--dur-fast) var(--ease-out-expo);
 }
 
 .sub-tab:hover {
@@ -693,8 +693,8 @@
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
     transform var(--dur-instant) ease-out;
 }
 .app-pill:hover {
@@ -713,8 +713,8 @@
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
     transform var(--dur-instant) ease-out;
 }
 .app-tile:hover {
@@ -728,9 +728,9 @@
   border-radius: var(--radius-md);
   background: var(--surface-inset);
   box-shadow: none;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple);
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo);
 }
 
 .inpx {
@@ -750,9 +750,9 @@
   user-select: text;
   -webkit-user-select: text;
   box-sizing: border-box;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple);
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo);
 }
 
 /* 多行文本域自然展开高度，严禁被单行 .inpx 的 32px 锁死，隐藏原生拖拽斜纹手柄 */
@@ -809,8 +809,8 @@ textarea.inpx {
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
-  transition: background-color var(--dur-instant) var(--ease-apple),
-    color var(--dur-instant) var(--ease-apple);
+  transition: background-color var(--dur-instant) var(--ease-out-expo),
+    color var(--dur-instant) var(--ease-out-expo);
 }
 
 .search-field-clear:hover {
@@ -882,9 +882,9 @@ textarea.inpx {
   border-radius: var(--radius-card);
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
-  transition: background-color var(--dur-theme) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple);
+  transition: background-color var(--dur-theme) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo);
 }
 
 /* 扁平次级凹槽：彻底移除 inset 内阴影，改用纯净底色与极细实线边框保证浅色白卡上边界清晰 */
@@ -940,9 +940,9 @@ textarea.inpx {
   box-shadow: none;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple);
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo);
 }
 .option-card:hover:not(:disabled) {
   background: var(--surface-inset-hover);
@@ -1015,4 +1015,13 @@ textarea.inpx {
   .rng:active:not(:disabled)::-webkit-slider-thumb {
     transform: none !important;
   }
+}
+
+:is(.seg-btn, .app-tile, .app-pill, [role="menuitem"], [role="option"]):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+:is(.app-pill, .app-tile, .target-row, .seg-ctrl, [role="meter"]) {
+  font-variant-numeric: tabular-nums;
 }

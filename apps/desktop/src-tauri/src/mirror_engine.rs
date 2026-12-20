@@ -631,6 +631,7 @@ mod tests {
             endpoint_id: id.to_string(),
             label: label.to_string(),
             gain: 0.8,
+            muted: false,
             delay_ms: 0,
             is_fallback: false,
             online: true,

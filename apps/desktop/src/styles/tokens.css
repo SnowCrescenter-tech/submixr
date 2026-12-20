@@ -5,7 +5,7 @@
  * 这是整个界面的唯一色彩、圆角、排版、材质与动效令牌源。
  * 所有业务组件与基础样式严禁散落硬编码色值（含 rgb(255 255 255 / ...)）。
  *
- * 设计语言权威源：docs/brand/submixr_apple_svg.html（谐波分流 Squircle v2.0）
+ * Submixr 品牌与交互基准
  *   - Ocean Blue #007AFF 品牌主色 / 描边 / 轨道
  *   - Accent Fill #0066D6 按钮白字压底（WCAG AA 5.42:1，与 --color-accent 强制分离）
  *   - Active Mint #34C759 运行态 / 同步输出正常
@@ -196,12 +196,12 @@
   --grid-gutter-sm: 8px;
   --card-pad: 16px;
   --card-pad-sm: 12px;
-  --section-gap: 12px;
+  --section-gap: var(--space-4);
 
   /* 字体栈 */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
-    "Inter", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
-  --font-mono: "Cascadia Mono", "Consolas", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, "PingFang SC", "Microsoft YaHei UI", monospace;
+  --dialog-scrim: rgb(0 0 0 / 32%);
 
   /* 字号阶梯（清晰舒适的桌面工具可读尺度） */
   --text-2xs: 11px;
@@ -211,7 +211,7 @@
   --text-md: 16.5px;
   --text-lg: 20px;
 
-  /* 字距（Apple §15：大字号收紧，正文近 0，微标签略放宽） */
+  /* 字距（大字号收紧，正文近 0，微标签略放宽） */
   --tracking-tight: -0.02em;
   --tracking-heading: -0.012em;
   --tracking-normal: 0em;
@@ -248,7 +248,7 @@
    * 7. 动效尺度（临界阻尼无过冲，响应迅速）
    * ------------------------------------------------------------------ */
 
-  --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
 
   --dur-instant: 90ms;
@@ -260,7 +260,7 @@
   /* 兼容既有变量名 */
   --duration-fast: var(--dur-fast);
   --duration-normal: var(--dur-normal);
-  --ease-out-expo: var(--ease-apple);
+  --ease-apple: var(--ease-out-expo);
 }
 
 /* =============================================================================

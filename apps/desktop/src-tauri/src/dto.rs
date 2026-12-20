@@ -85,6 +85,9 @@ pub struct AppTargetStatusDto {
     pub label: String,
     /// 独立输出音量 0.0..=1.0
     pub gain: f32,
+    pub muted: bool,
+    /// 托盘按实际输出链路填写，镜像主设备和原生直出只支持会话音量。
+    pub independent: bool,
     /// 独立延迟补偿 -150..=150 ms
     pub delay_ms: i32,
     /// 当前是否在线
@@ -98,6 +101,8 @@ pub struct AppTargetStatusDto {
 pub struct AppRow {
     /// 蓝牙接收仅控制独立会话，不通过宿主程序配置路由。
     pub is_bluetooth: bool,
+    /// 同名手机重连时，音量控制只绑定到当前已识别的音源。
+    pub bluetooth_device_id: Option<String>,
     /// 服务端稳定 hash（控音量用）
     pub hash: u32,
     /// exe 名

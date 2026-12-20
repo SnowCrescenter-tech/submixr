@@ -233,13 +233,15 @@
         <div class="flex items-center justify-between gap-2">
           <span class="dsp-label">实时语音检测</span>
           <span class="dsp-value tnum">
-            {micStatus ? `${Math.round(micStatus.last_vad * 100)}%` : "0%"}
+            {micStatus ? `${Math.round(micStatus.last_vad * 100)}%` : "暂无数据"}
           </span>
         </div>
-        <p class="dsp-hint mt-0.5">当前人声概率与门控触发线</p>
+        <p class="dsp-hint mt-0.5">只读 · 人声概率与门控触发线</p>
       </div>
       <div class="denoise-ctrl-slot">
-        <div class="vad-track" aria-label="实时语音检测概率指示条">
+        <div class="vad-track" role="meter" aria-label="实时语音检测概率" aria-valuemin="0" aria-valuemax="100"
+          aria-valuenow={Math.round((micStatus?.last_vad ?? 0) * 100)}
+          aria-valuetext={micStatus ? undefined : "暂无数据"}>
           <div
             class="vad-fill"
             style:width={`${Math.round((micStatus?.last_vad ?? 0) * 100)}%`}
@@ -318,7 +320,7 @@
 
   /* 关闭态整体退后一步并去饱和，但保留滑块可预调能力 */
   .denoise-grid.is-bypassed {
-    opacity: 0.42;
+    opacity: 1;
   }
   .denoise-grid.is-bypassed :global(.rng) {
     filter: grayscale(1);

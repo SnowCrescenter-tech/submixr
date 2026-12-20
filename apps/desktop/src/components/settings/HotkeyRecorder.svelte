@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platform } from "../../lib/platform";
   /**
    * 行内全局快捷键录制器：点击进入录制态并临时暂停系统级热键捕获，按下组合键即完成绑定。
    * 兼容后端 `hotkeys.rs` 支持的修饰键（Ctrl / Alt / Shift）与主键集合（字母、数字、F1-F24、Pause、小键盘及常用符号键）。
@@ -218,7 +219,7 @@
     }
 
     if (e.metaKey) {
-      hint = "暂不支持 Win 键，请使用 Ctrl / Alt / Shift 组合";
+      hint = `暂不支持 ${platform.metaKey} 键，请使用 Ctrl / Alt / Shift 组合`;
       heldMods = collectModifiers(e);
       return;
     }

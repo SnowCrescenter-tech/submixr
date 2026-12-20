@@ -5,9 +5,11 @@
    * 脱离主区 overflow-hidden 裁切，以固定定位覆盖窗口并带柔和暗色蒙层；
    * 方案操作采用卡片内联展开面板，彻底消除嵌套 fixed 菜单溢出底边的问题。
    */
+  import { formatDetailLine, readSceneConfig } from "../../lib/domain/sceneConfig";
   import { tick } from "svelte";
   import { api } from "../../lib/api";
   import type { ProfileSummary } from "../../lib/api";
+  import AlertBanner from "../common/AlertBanner.svelte";
   import { toast } from "../../lib/toast";
   import UiIcon from "../icons/UiIcon.svelte";
 
@@ -16,7 +18,6 @@
     activeProfile: string | null;
     onClose: () => void;
     onApplied: (name: string, report: string) => void;
-    onError: (msg: string | null) => void;
   }
 
   let {
@@ -24,8 +25,15 @@
     activeProfile = $bindable(),
     onClose,
     onApplied,
-    onError,
   }: Props = $props();
+
+  let failure = $state<string | null>(null);
+  let listFailure = $state(false);
+
+  function reportFailure(reason: unknown) {
+    if (open) failure = String(reason);
+    else toast.error(String(reason));
+  }
 
   let profiles = $state<ProfileSummary[]>([]);
   let busy = $state(false);
@@ -53,35 +61,6 @@
   let closeBtnEl: HTMLButtonElement | undefined = $state();
 
   const isDragOver = $derived(dragDepth > 0);
-
-  /** 常见进程名友好映射，作为历史方案旧数据未存 display_name 时的兜底转换。 */
-  const KNOWN_APP_NAMES: Record<string, string> = {
-    chrome: "Google Chrome",
-    msedge: "Microsoft Edge",
-    firefox: "Firefox",
-    spotify: "Spotify",
-    discord: "Discord",
-    cloudmusic: "网易云音乐",
-    qqmusic: "QQ 音乐",
-    obs64: "OBS Studio",
-    obs32: "OBS Studio",
-    potplayermini64: "PotPlayer",
-    vlc: "VLC",
-    wechat: "微信",
-    qq: "QQ",
-    steam: "Steam",
-    valorant: "Valorant",
-    "valorant-win64-shipping": "Valorant",
-  };
-
-  /** 将明细行中可能残留的 .exe 进程名格式化为友好软件名。 */
-  function formatDetailLine(line: string): string {
-    return line.replace(/\b([A-Za-z0-9._-]+)\.exe\b/gi, (_match, stem: string) => {
-      const mapped = KNOWN_APP_NAMES[stem.toLowerCase()];
-      if (mapped) return mapped;
-      return stem.charAt(0).toUpperCase() + stem.slice(1);
-    });
-  }
 
   function resetSubStates() {
     expandedActionName = null;
@@ -113,9 +92,14 @@
   }
 
   async function refreshList() {
+    listFailure = false;
+    failure = null;
     loadingList = true;
     try {
       profiles = await api.listProfiles();
+    } catch (error) {
+      listFailure = true;
+      reportFailure(error);
     } finally {
       loadingList = false;
     }
@@ -125,10 +109,8 @@
     if (!open || !closeBtnEl) return;
     resetSubStates();
     closeBtnEl.focus({ preventScroll: true });
-    onError(null);
-    void refreshList().catch((e) => {
-      onError(String(e));
-    });
+    failure = null;
+    void refreshList();
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Tab") {
@@ -176,16 +158,14 @@
   async function applyScene(name: string) {
     if (busy) return;
     busy = true;
-    onError(null);
+    failure = null;
     try {
       const report = await api.applyProfile(name);
       activeProfile = name;
       closeDrawer();
       onApplied(name, report);
     } catch (e) {
-      const msg = String(e);
-      onError(msg);
-      toast.error(msg);
+      reportFailure(e);
     } finally {
       busy = false;
     }
@@ -207,7 +187,7 @@
     const name = saveDraftName.trim();
     if (!name || busy) return;
     busy = true;
-    onError(null);
+    failure = null;
     try {
       await api.saveProfile(name, saveIncludeDsp, false);
       await refreshList();
@@ -216,9 +196,7 @@
       saveDraftName = "";
       toast.ok(`已保存场景方案「${name}」`);
     } catch (e) {
-      const msg = String(e);
-      onError(msg);
-      toast.error(msg);
+      reportFailure(e);
     } finally {
       busy = false;
     }
@@ -228,16 +206,14 @@
     if (busy || item.is_builtin) return;
     busy = true;
     expandedActionName = null;
-    onError(null);
+    failure = null;
     try {
       await api.saveProfile(item.name, item.include_dsp, true);
       await refreshList();
       activeProfile = item.name;
       toast.ok(`已用当前路由与音效配置覆盖「${item.name}」`);
     } catch (e) {
-      const msg = String(e);
-      onError(msg);
-      toast.error(msg);
+      reportFailure(e);
     } finally {
       busy = false;
     }
@@ -264,7 +240,7 @@
       return;
     }
     busy = true;
-    onError(null);
+    failure = null;
     try {
       await api.renameProfile(oldName, next);
       await refreshList();
@@ -273,9 +249,7 @@
       renamingName = null;
       toast.ok(`已重命名为「${next}」`);
     } catch (e) {
-      const msg = String(e);
-      onError(msg);
-      toast.error(msg);
+      reportFailure(e);
     } finally {
       busy = false;
     }
@@ -285,15 +259,13 @@
     if (busy) return;
     busy = true;
     expandedActionName = null;
-    onError(null);
+    failure = null;
     try {
       const createdName = await api.duplicateProfile(item.name);
       await refreshList();
       toast.ok(`已复制为新方案「${createdName}」`);
     } catch (e) {
-      const msg = String(e);
-      onError(msg);
-      toast.error(msg);
+      reportFailure(e);
     } finally {
       busy = false;
     }
@@ -303,15 +275,13 @@
     if (busy) return;
     busy = true;
     expandedActionName = null;
-    onError(null);
+    failure = null;
     try {
       const json = await api.exportProfileJson(item.name);
       await navigator.clipboard.writeText(json);
       toast.ok(`已复制「${item.name}」的分享配置到剪贴板`);
     } catch (e) {
-      const msg = String(e);
-      onError(msg);
-      toast.error(msg);
+      reportFailure(e);
     } finally {
       busy = false;
     }
@@ -330,29 +300,13 @@
   }
 
   async function loadConfigFile(file: File) {
-    const MAX_FILE_BYTES = 2 * 1024 * 1024;
-    if (file.size > MAX_FILE_BYTES) {
-      toast.warn("配置文件过大，请选择小于 2 MB 的 JSON 文件");
-      return;
-    }
-    const lowerName = file.name.toLowerCase();
-    const isLikelyText =
-      lowerName.endsWith(".json") ||
-      lowerName.endsWith(".txt") ||
-      file.type === "application/json" ||
-      file.type.startsWith("text/") ||
-      file.type === "";
-    if (!isLikelyText) {
-      toast.warn("仅支持导入 JSON 或文本格式的场景配置文件");
-      return;
-    }
     try {
-      const content = (await file.text()).trim();
-      if (!content) {
-        toast.warn(`文件「${file.name}」内容为空`);
+      const result = await readSceneConfig(file);
+      if ("warning" in result) {
+        toast.warn(result.warning);
         return;
       }
-      importJsonText = content;
+      importJsonText = result.text;
       toast.info(`已载入「${file.name}」，请点击确认导入`);
     } catch (e) {
       toast.error(`读取文件失败：${String(e)}`);
@@ -407,7 +361,7 @@
     const text = importJsonText.trim();
     if (!text || busy) return;
     busy = true;
-    onError(null);
+    failure = null;
     try {
       const createdName = await api.importProfileJson(text);
       await refreshList();
@@ -415,9 +369,7 @@
       importJsonText = "";
       toast.ok(`已导入场景方案「${createdName}」`);
     } catch (e) {
-      const msg = String(e);
-      onError(msg);
-      toast.error(msg);
+      reportFailure(e);
     } finally {
       busy = false;
     }
@@ -427,7 +379,7 @@
     if (busy) return;
     busy = true;
     expandedActionName = null;
-    onError(null);
+    failure = null;
     try {
       await api.deleteProfile(name);
       await refreshList();
@@ -436,9 +388,7 @@
       pendingDeleteName = null;
       toast.ok(`已删除场景方案「${name}」`);
     } catch (e) {
-      const msg = String(e);
-      onError(msg);
-      toast.error(msg);
+      reportFailure(e);
     } finally {
       busy = false;
     }
@@ -485,6 +435,17 @@
           <UiIcon name="close" size={14} />
         </button>
       </header>
+
+      {#if failure}
+        <AlertBanner kind="danger" role="alert" text={failure} extraClass="mx-3 mt-2 shrink-0"
+          onDismiss={() => (failure = null)}>
+          {#snippet actions()}
+            {#if listFailure}
+              <button type="button" class="btn btn-secondary btn-sm" onclick={refreshList}>重试</button>
+            {/if}
+          {/snippet}
+        </AlertBanner>
+      {/if}
 
       <!-- 顶部快捷创建/导入栏 -->
       <div class="scene-drawer-actions">
@@ -625,6 +586,8 @@
           <div class="py-10 text-center text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
             正在加载场景方案...
           </div>
+        {:else if listFailure && profiles.length === 0}
+          <button type="button" class="btn btn-secondary w-full" onclick={refreshList}>重新读取场景</button>
         {:else if profiles.length === 0}
           <div class="py-10 text-center text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
             暂无已保存的场景方案

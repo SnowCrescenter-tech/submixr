@@ -5,6 +5,7 @@
   import { onMount } from "svelte";
   import { api, BROWSER_MOCK } from "../lib/api";
   import type {
+    AppRow,
     AppSettings,
     BluetoothSinkStatus,
     CodProfilePreset,
@@ -19,9 +20,12 @@
   import VolumeMeterRow from "./common/VolumeMeterRow.svelte";
   import { inferDeviceKind } from "./icons/deviceKind";
   import UiIcon from "./icons/UiIcon.svelte";
-  import { createVolumeUpdater } from "../lib/utils/volume";
+  import { createVolumeUpdater, toggleSessionMute } from "../lib/utils/volume";
+  import { bluetoothIssue, isCurrentSource } from "../lib/domain/bluetoothSource";
 
   interface Props {
+    sourceApp?: AppRow | null;
+    onSourceRefresh?: () => void;
     btStatus: BluetoothSinkStatus | null;
     settings: AppSettings;
     outputs: PhysicalDevice[];
@@ -31,6 +35,8 @@
   }
 
   let {
+    sourceApp = null,
+    onSourceRefresh,
     btStatus,
     settings,
     outputs,
@@ -72,6 +78,8 @@
 
   // 系统默认值用于设备选择器，实际播放端点只取自蓝牙会话，两者可能不同。
   const connectedId = $derived(btStatus?.connected_device_id);
+  const source = $derived(isCurrentSource(sourceApp, btStatus) ? sourceApp : null);
+  const adapterIssue = $derived(bluetoothIssue(btStatus));
   const renderId = $derived(connectedId ? btStatus?.render_endpoint_id : null);
   const renderedOutput = $derived(findOutput(renderId));
   const mediaId = $derived(btStatus?.multimedia_endpoint_id);
@@ -92,6 +100,26 @@
   let outVolume = $state(0.8);
   let outMuted = $state(false);
   let outBusy = $state(false);
+
+  const sourceVolume = createVolumeUpdater<number>(
+    (hash, volume) => source?.hash === hash ? api.setSessionVolume(hash, volume) : Promise.resolve(false),
+    (error, hash) => {
+      if (source?.hash !== hash) return;
+      notice = { kind: "danger", text: `蓝牙音源音量调整失败：${String(error)}` };
+      onSourceRefresh?.();
+    },
+    undefined,
+    (hash, volume) => ({ hash, volume }),
+  );
+
+  function toggleSourceMute(row: AppRow) {
+    if (row.hash !== source?.hash) return;
+    void toggleSessionMute(row, api.setSessionMute, (error) => {
+      if (source?.hash !== row.hash) return;
+      notice = { kind: "danger", text: `蓝牙音源静音失败：${String(error)}` };
+      onSourceRefresh?.();
+    });
+  }
 
   const outVolUpdater = createVolumeUpdater<string>(
     (id, value) => api.setEndpointVolume(id, value),
@@ -202,6 +230,7 @@
       offVisibility();
       offEvents();
       outVolUpdater.dispose();
+      sourceVolume.dispose();
     };
   });
 
@@ -516,11 +545,11 @@
     />
   {/if}
 
-  {#if btStatus?.adapter.adapter_error && btStatus.adapter.adapter_error !== banner?.text}
+  {#if adapterIssue && adapterIssue !== banner?.text}
     <AlertBanner
       kind="warn"
       variant="notice"
-      text={btStatus.adapter.adapter_error}
+      text={adapterIssue}
       extraClass="shrink-0"
       testId="bt-adapter-warning"
     />
@@ -579,6 +608,38 @@
         onclick={handleToggleActive}
       ></button>
     </div>
+
+    {#if source}
+      {#key source.hash}
+        {@const row = source}
+        <div class="mt-2.5 border-t pt-2.5" style:border-color="var(--border-subtle)">
+          <p class="mb-1 truncate text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+            {row.display_name} · 蓝牙音源音量
+          </p>
+          <VolumeMeterRow
+            source={{ session: row.hash }}
+            value={row.session_volume}
+            muted={row.session_muted}
+            disabled={Boolean(pendingOp)}
+            compact
+            tier="app"
+            testId="bt-source-meter"
+            ariaLabel={`${row.display_name} 蓝牙音源音量`}
+            muteAriaLabel={row.session_muted ? "取消蓝牙音源静音" : "静音蓝牙音源"}
+            onToggleMute={() => void toggleSourceMute(row)}
+            onInput={(value) => {
+              row.session_volume = value;
+              sourceVolume.scheduleThrottled(row.hash, value);
+            }}
+            onCommit={(value) => sourceVolume.commitNow(row.hash, value)}
+          />
+        </div>
+      {/key}
+    {:else if connectedId && btStatus?.overall_state === "streaming"}
+      <p class="mt-2 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+        等待音源开始播放，识别后可独立调节音量。
+      </p>
+    {/if}
 
     <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5" style:border-color="var(--border-subtle)">
       <div class="flex flex-wrap items-center gap-2">

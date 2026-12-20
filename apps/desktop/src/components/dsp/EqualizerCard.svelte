@@ -381,6 +381,8 @@
         onclick={() => applyPreset(name)}
         disabled={!settings.eq_enabled}
         class="preset-chip"
+        aria-pressed={settings.eq_enabled && isPresetActive(name)}
+        title={name === "平直" ? "将所有频段恢复至 0 dB" : `应用「${name}」均衡器预设`}
         class:preset-chip-active={settings.eq_enabled && isPresetActive(name)}
       >
         {name}

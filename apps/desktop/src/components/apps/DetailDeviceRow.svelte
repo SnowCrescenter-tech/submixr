@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platform } from "../../lib/platform";
   /**
    * 应用详情页 · 单个物理输出设备勾选行（含离线态/待驱动态视觉联动、主副设备名拆分、分路音量与防抖延迟步进器）。
    */
@@ -20,6 +21,7 @@
     isDefault: boolean;
     checked: boolean;
     gain: number;
+    muted?: boolean;
     delay_ms: number;
     isFallbackActive: boolean;
   }
@@ -59,7 +61,7 @@
   }: Props = $props();
 
   const nameParts = $derived(splitDeviceName(dev.label));
-  const effectivePct = $derived(Math.round((sessionMuted ? 0 : sessionVolume) * dev.gain * 100));
+  const effectivePct = $derived(Math.round((sessionMuted || dev.muted ? 0 : sessionVolume) * dev.gain * 100));
   const gainPct = $derived(Math.round(Math.max(0, Math.min(1, dev.gain)) * 100));
   const isWaitingActive = $derived(dev.checked && dev.online && (waitingDriver || (!driverReady && desiredCount >= 2 && mirrorRole === null)));
   const controlsDisabled = $derived(!dev.online || isWaitingActive);
@@ -291,6 +293,8 @@
           <span class="chip chip-warning">待驱动就绪</span>
         {:else if mirrorRole === "primary"}
           <span class="chip chip-accent">原生直出</span>
+        {:else if dev.muted}
+          <span class="chip chip-warning" title={`可在${platform.panel}解除该分路的静音`}>分路已静音</span>
         {:else if mirrorRole === "secondary"}
           <span class="chip chip-success">镜像输出</span>
         {:else}
@@ -311,7 +315,7 @@
       </div>
     {:else}
       <div
-        class="mt-2.5 flex flex-col gap-1.5 border-t pt-2 pl-6"
+        class="mt-1.5 flex flex-col gap-1 pl-6"
         style:border-color="var(--border-subtle)"
       >
         <div class="flex items-center gap-2.5">
@@ -342,7 +346,7 @@
 
         <div class="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
           <span class="tnum">
-            实际输出：{!dev.online ? "已断开" : isWaitingActive ? "待驱动就绪" : `${effectivePct}%`}
+            实际输出：{!dev.online ? "已断开" : isWaitingActive ? "待驱动就绪" : dev.muted ? `分路已静音，可在${platform.panel}解除` : `${effectivePct}%`}
           </span>
 
           {#if desiredCount >= 2}
@@ -533,7 +537,7 @@
   .dev-name-group {
     display: flex;
     align-items: baseline;
-    gap: 6px;
+    gap: var(--space-2);
     min-width: 0;
     flex: 1;
     overflow: hidden;
@@ -565,7 +569,7 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-2);
   }
 
   .delay-stepper {

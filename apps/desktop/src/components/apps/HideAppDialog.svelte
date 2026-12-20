@@ -39,7 +39,4 @@
     color: var(--text-primary);
     background: var(--surface-card);
   }
-  dialog::backdrop {
-    background: rgb(0 0 0 / 32%);
-  }
 </style>

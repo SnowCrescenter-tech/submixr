@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platform } from "../lib/platform";
   /**
    * 音频设备管理页面：统一单列宽列表手风琴 + 内联可交互实时电平滑块。
    *
@@ -58,6 +59,7 @@
   let banner = $state<{ kind: BannerKind; text: string } | null>(null);
 
   let loadSeq = 0;
+  let disposed = false;
   let testToneTimer: ReturnType<typeof setTimeout> | null = null;
 
   const filteredDevices = $derived.by(() => {
@@ -116,7 +118,7 @@
     banner = null;
   }
 
-  function syncFocusForList(list: ManagedAudioDevice[], targetFlow: AudioDeviceFlow) {
+  function syncFocusForList(list: ManagedAudioDevice[]) {
     const activeList = list.filter((d) => d.state === "active");
     const keep = activeList.find((d) => d.endpoint_id === focusedEndpointId);
     const next =
@@ -125,31 +127,30 @@
       activeList.find((d) => d.is_default_comm) ??
       activeList[0] ??
       null;
-    focusedEndpointId = next?.endpoint_id ?? null;
-    if (next) {
-      void api
-        .setMeterFocus(
-          targetFlow === "render" ? next.endpoint_id : null,
-          targetFlow === "capture" ? next.endpoint_id : null,
-        )
-        .catch(() => {});
-    } else {
+    if (next) focusDeviceMeter(next);
+    else {
+      focusedEndpointId = null;
       void api.setMeterFocus(null, null).catch(() => {});
     }
   }
 
   function focusDeviceMeter(dev: ManagedAudioDevice) {
-    if (dev.state !== "active" || focusedEndpointId === dev.endpoint_id) return;
+    if (disposed || dev.state !== "active" || dev.flow !== flow || focusedEndpointId === dev.endpoint_id) return;
     focusedEndpointId = dev.endpoint_id;
     void api
       .setMeterFocus(
         flow === "render" ? dev.endpoint_id : null,
         flow === "capture" ? dev.endpoint_id : null,
       )
-      .catch(() => {});
+      .catch((err) => {
+        if (disposed || focusedEndpointId !== dev.endpoint_id) return;
+        focusedEndpointId = null;
+        notifyError(`切换电平监测设备失败：${String(err)}`);
+      });
   }
 
   async function loadDevices(refreshBattery = false) {
+    if (disposed) return;
     const seq = ++loadSeq;
     const volumeOverride = volumeUpdater.beginRead();
     const reqFlow = flow;
@@ -171,7 +172,7 @@
       if (pinnedOtherKey && !resp.other_batteries.some((b) => b.key === pinnedOtherKey)) {
         pinnedOtherKey = null;
       }
-      syncFocusForList(resp.devices, reqFlow);
+      syncFocusForList(resp.devices);
     } catch (e) {
       if (seq === loadSeq) {
         notifyError(`加载音频设备失败：${String(e)}`);
@@ -186,6 +187,9 @@
 
   function switchFlow(nextFlow: AudioDeviceFlow) {
     if (flow === nextFlow) return;
+    // 切换方向时不能让旧列表的播放设备短暂充当录音设备，读取失败也必须保持隔离。
+    devices = [];
+    otherBatteries = [];
     flow = nextFlow;
     focusedEndpointId = null;
     pinnedEndpointId = null;
@@ -390,6 +394,8 @@
   });
 
   onDestroy(() => {
+    disposed = true;
+    ++loadSeq;
     volumeUpdater.dispose();
     if (testToneTimer) {
       clearTimeout(testToneTimer);
@@ -491,16 +497,18 @@
         <UiIcon name="refresh" size={13} class={loading ? "animate-spin" : ""} />
       </button>
 
-      <button
-        type="button"
-        class="btn btn-secondary shrink-0"
-        data-testid="btn-open-win-sound"
-        title="打开 Windows 经典声音控制面板"
-        onclick={handleOpenWindowsSoundPanel}
-      >
-        <UiIcon name="external-link" size={13} />
-        <span>系统声音</span>
-      </button>
+      {#if platform.systemSoundPanel}
+        <button
+          type="button"
+          class="btn btn-secondary shrink-0"
+          data-testid="btn-open-win-sound"
+          title="打开系统声音设置"
+          onclick={handleOpenWindowsSoundPanel}
+        >
+          <UiIcon name="external-link" size={13} />
+          <span>系统声音</span>
+        </button>
+      {/if}
     </div>
   </div>
 
@@ -514,7 +522,7 @@
     <div
       class="shrink-0 rounded-lg px-3 py-2 text-[length:var(--text-xs)] notice-warn notice-warn-text"
     >
-      当前系统不支持 IPolicyConfig 接口，切换默认设备与一键禁用暂不可用，音量调节与电量查看不受影响。
+      当前系统暂不支持切换默认设备或启停设备，音量调节与电量查看仍可用。
     </div>
   {/if}
 
@@ -587,6 +595,7 @@
             aria-expanded={isExpanded}
             data-testid="managed-device-card"
             data-endpoint-id={dev.endpoint_id}
+            data-meter-focused={isFocused}
             onclick={(e) => handleCardTogglePin(dev, e)}
             onkeydown={(e) => handleCardKeyDown(dev, e)}
           >
@@ -595,6 +604,8 @@
               <div class="device-row-identity">
                 <div
                   class="device-icon-slot"
+                  class:device-icon-monitoring={isFocused}
+                  title={isFocused ? "正在监测此设备电平" : undefined}
                   class:device-icon-default={isActive && dev.is_default}
                   class:device-icon-comm={isActive && !dev.is_default && dev.is_default_comm}
                 >
@@ -604,7 +615,7 @@
                 <div class="min-w-0 flex-1">
                   <div class="flex min-w-0 items-center gap-1.5">
                     <span
-                      class="truncate text-[length:var(--text-sm)] font-semibold leading-snug"
+                      class="device-name min-w-0 truncate text-[length:var(--text-sm)] font-semibold leading-snug"
                       style:color={isActive ? "var(--text-primary)" : "var(--text-secondary)"}
                       title={dev.friendly_name}
                     >
@@ -626,9 +637,9 @@
                   </div>
                   {#if subMeta}
                     <div
-                      class="mt-0.5 truncate text-[length:var(--text-2xs)] leading-tight"
+                      class="device-name mt-0.5 truncate text-[length:var(--text-2xs)] leading-tight"
                       style:color="var(--text-tertiary)"
-                      title={dev.friendly_name}
+                      title={subMeta}
                     >
                       {subMeta}
                     </div>
@@ -640,7 +651,7 @@
                 <div
                   class="device-inline-volume"
                   role="group"
-                  aria-label="{dev.friendly_name} 音量控制区"
+                  aria-label="{dev.friendly_name} 音量控制区{isFocused ? '，正在监测电平' : ''}"
                   data-stop-toggle
                   onpointerdown={() => focusDeviceMeter(dev)}
                   onfocusin={() => focusDeviceMeter(dev)}
@@ -778,7 +789,7 @@
                         style:color="var(--text-tertiary)"
                       >
                         {dev.state === "disabled"
-                          ? "该设备当前已在 Windows 中禁用，可一键重新启用。"
+                          ? "该设备已禁用，可重新启用。"
                           : "设备未插入或未连接，接入硬件后将自动恢复。"}
                       </span>
                       {#if dev.state === "disabled"}
@@ -1032,12 +1043,8 @@
     cursor: default;
   }
 
-  .device-tile-inactive {
+  .device-tile-inactive .device-icon-slot {
     opacity: 0.72;
-  }
-
-  .device-tile-inactive.device-tile-expanded {
-    opacity: 0.92;
   }
 
   .device-tile-head {
@@ -1073,6 +1080,28 @@
     color: var(--color-accent-text);
   }
 
+  .device-icon-monitoring {
+    position: relative;
+  }
+
+  .device-icon-monitoring::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--color-accent);
+    border: 1px solid var(--surface-card);
+  }
+
+  /* 展开后应能核对型号和插孔信息，避免仅靠鼠标悬停辨认同名设备。 */
+  .device-tile-expanded .device-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .device-icon-comm {
     background: var(--color-success-soft);
     color: var(--color-success-text);
@@ -1090,6 +1119,24 @@
     gap: 8px;
     flex: 0 0 auto;
     margin-left: auto;
+  }
+
+  .device-row-tail :global(.battery-badge) {
+    max-width: clamp(100px, 22vw, 200px);
+  }
+
+  .device-row-tail :global(.battery-badge > span) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .device-tile-expanded .device-row-tail :global(.battery-badge) {
+    height: auto;
+    min-height: 22px;
+    padding-block: 4px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.3;
   }
 
   .device-tile-chevron {
@@ -1175,6 +1222,18 @@
       justify-content: flex-start;
       flex-wrap: wrap;
       gap: 8px;
+    }
+
+    /* 多节电池和双角色同时出现时，展开卡片给名称留足一整行。 */
+    .device-tile-expanded .device-tile-head {
+      flex-wrap: wrap;
+      row-gap: 8px;
+    }
+
+    .device-tile-expanded .device-inline-volume {
+      order: 3;
+      flex: 1 0 100%;
+      padding-left: 44px;
     }
   }
 

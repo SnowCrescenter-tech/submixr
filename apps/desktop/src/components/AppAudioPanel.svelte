@@ -4,12 +4,12 @@
    */
   import { onMount } from "svelte";
   import { api } from "../lib/api";
-  import type { AppRow } from "../lib/api";
+  import type { AppRow, PhysicalDevice } from "../lib/api";
   import { toast } from "../lib/toast";
-  import { createVolumeUpdater } from "../lib/utils/volume";
+  import { createVolumeUpdater, toggleSessionMute } from "../lib/utils/volume";
   import AppAudioItem from "./apps/AppAudioItem.svelte";
+  import OutputPicker from "./apps/OutputPicker.svelte";
   import ProfilePopoverMenu from "./apps/ProfilePopoverMenu.svelte";
-  import AlertBanner from "./common/AlertBanner.svelte";
   import ScrollFadeArea from "./common/ScrollFadeArea.svelte";
   import HarmonicGlyph from "./icons/HarmonicGlyph.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
@@ -19,6 +19,8 @@
     activeProfile: string | null;
     listPosition: { scrollTop: number; exe: string };
     apps: AppRow[];
+    outputs: PhysicalDevice[];
+    onAppPatched: (updated: AppRow | null) => void;
     viewMode: "list" | "grid";
     loading: boolean;
     onChangeViewMode: (mode: "list" | "grid") => void;
@@ -33,6 +35,8 @@
     activeProfile = $bindable(),
     listPosition,
     apps,
+    outputs,
+    onAppPatched,
     viewMode,
     loading,
     onChangeViewMode,
@@ -64,7 +68,14 @@
     card?.scrollIntoView({ block: "nearest" });
     listPosition.exe = "";
   });
-  let profileError = $state<string | null>(null);
+  let pickerExe = $state<string | null>(null);
+  const pickerApp = $derived(pickerExe ? apps.find((a) => !a.is_bluetooth && a.exe_name === pickerExe) : null);
+  $effect(() => {
+    if (pickerExe && !pickerApp) {
+      pickerExe = null;
+      toast.warn("应用已离开列表，输出设备选择已关闭");
+    }
+  });
 
   const trimmedQuery = $derived(query.trim());
 
@@ -75,7 +86,8 @@
       (a) =>
         a.display_name.toLowerCase().includes(q) ||
         a.exe_name.toLowerCase().includes(q) ||
-        a.active_labels.some((l) => l.toLowerCase().includes(q)),
+        a.active_labels.some((l) => l.toLowerCase().includes(q)) ||
+        a.offline_labels.some((l) => l.toLowerCase().includes(q)),
     );
   });
 
@@ -85,6 +97,8 @@
       toast.error(`应用音量调整失败：${String(error)}`);
       onAppMutated();
     },
+    undefined,
+    (hash, volume) => ({ hash, volume }),
   );
 
   $effect(() => () => sessionVolUpdater.dispose());
@@ -103,10 +117,10 @@
 
   function onToggleMute(app: AppRow, e: MouseEvent) {
     e.stopPropagation();
-    if (!app.has_session || app.hash === 0) return;
-    const next = !app.session_muted;
-    app.session_muted = next;
-    void api.setSessionMute(app.hash, next).then(() => onAppMutated());
+    void toggleSessionMute(app, api.setSessionMute, (error) => {
+      toast.error(`应用静音失败：${String(error)}`);
+      onAppMutated();
+    });
   }
 </script>
 
@@ -139,8 +153,8 @@
           </button>
         {:else}
           <span class="apps-search-count tnum" aria-live="polite">
-            <span class="hidden sm:inline">共 {filteredApps.length} 个应用</span>
-            <span class="inline sm:hidden">{filteredApps.length} 项</span>
+            <span class="count-full">共 {filteredApps.length} 个应用</span>
+            <span class="count-short">{filteredApps.length} 项</span>
           </span>
         {/if}
       </div>
@@ -150,11 +164,9 @@
       <ProfilePopoverMenu
         bind:activeProfile
         onApplied={(_, report) => {
-          profileError = null;
           toast.ok(report);
           onRefresh();
         }}
-        onError={(err) => (profileError = err)}
       />
 
       <div class="seg-ctrl seg-ctrl-sub shrink-0" role="group" aria-label="视图切换" data-testid="apps-view-switch">
@@ -196,17 +208,6 @@
       </button>
     </div>
   </div>
-
-  {#if profileError}
-    <AlertBanner
-      kind="danger"
-      variant="notice"
-      role="alert"
-      text={profileError}
-      dismissLabel="关闭错误提示"
-      onDismiss={() => (profileError = null)}
-    />
-  {/if}
 
   {#if filteredApps.length === 0}
     <div class="flex flex-1 flex-col items-center justify-center p-6 text-center" data-testid="apps-empty-state">
@@ -263,6 +264,7 @@
         <AppAudioItem
           {app}
           viewMode="grid"
+          onPickOutputs={(exe) => (pickerExe = exe)}
           onSelectApp={openApp}
           {onSessionVolChange}
           {onSessionVolCommit}
@@ -272,19 +274,45 @@
       {/each}
     </ScrollFadeArea>
   {/if}
+  {#if pickerApp}
+    <OutputPicker
+      app={pickerApp}
+      {outputs}
+      {onAppPatched}
+      onClose={() => (pickerExe = null)}
+    />
+  {/if}
 </div>
 
 <style>
   .apps-search-wrap {
+    container-type: inline-size;
     max-width: 340px;
   }
 
   .apps-search-has-count {
     padding-right: 84px;
   }
-  @media (max-width: 639px) {
+  .count-short {
+    display: none;
+  }
+  @container (max-width: 240px) {
+    .count-full {
+      display: none;
+    }
+    .count-short {
+      display: inline;
+    }
     .apps-search-has-count {
       padding-right: 52px;
+    }
+  }
+  @container (max-width: 184px) {
+    .apps-search-count {
+      display: none;
+    }
+    .apps-search-has-count {
+      padding-right: 10px;
     }
   }
 
@@ -316,16 +344,11 @@
     border-color: rgb(15 23 42 / 0.08);
   }
 
-  /* 网格视图响应式：默认 780px 窗口稳守 3 列，仅在宽屏 >= 1100px 切入自适应多列 */
+  /* 按实际可用宽度分列，扣除滚动条后仍为名称、输出入口和音量条保留空间。 */
   :global(.apps-grid) {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 234px), 1fr));
     gap: 0.625rem;
-  }
-  @media (min-width: 768px) {
-    :global(.apps-grid) {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
   }
   @media (min-width: 1100px) {
     :global(.apps-grid) {

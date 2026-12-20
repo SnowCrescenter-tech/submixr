@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platform } from "../lib/platform";
   /**
    * 独立主工作区窗口（780×560 可调节，绝不从托盘浮窗右侧强行展开溢出）。
    *
@@ -7,7 +8,7 @@
    * - 设置（AI 降噪模型与 VAD 门控参数 / 10 段均衡器 / 延迟缓冲与虚拟通道上限 / 外观品牌图标）
    */
   import { onMount } from "svelte";
-  import { api, BROWSER_MOCK } from "../lib/api";
+  import { api } from "../lib/api";
   import type {
     AppRow,
     AppSettings,
@@ -16,8 +17,8 @@
     PhysicalDevice,
     VirtualAudioStatus,
   } from "../lib/api";
-  import { subscribeTauriEvents } from "../lib/tauri-events";
-  import { gatedInterval, onVisibilityChange, visible } from "../lib/ticker";
+  import { createWorkspaceRefresh } from "../lib/controllers/workspaceRefresh";
+  import { gatedInterval } from "../lib/ticker";
   import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
   import { toast } from "../lib/toast";
   import {
@@ -83,7 +84,6 @@
   let settingsLoaded = $state(false);
   let selectedExe = $state<string | null>(null);
   let settingsSection = $state<SettingsSection>("general");
-  let refreshSeq = 0;
 
   let theme = $state<ResolvedTheme>("dark");
   let brandIcon = $state<BrandIconVariant>("dark");
@@ -108,7 +108,7 @@
   $effect(() => {
     if (!settingsLoaded) return;
     if (
-      (!appSettings.experimental_bt_sink && activeTab === "bluetooth") ||
+      ((!platform.bluetoothSink || !appSettings.experimental_bt_sink) && activeTab === "bluetooth") ||
       (!appSettings.experimental_audio_devices && activeTab === "devices")
     ) {
       activeTab = "apps";
@@ -116,8 +116,7 @@
   });
 
   function handleAppPatched(updated: AppRow | null) {
-    refreshSeq += 1;
-    loading = false;
+    refresh.invalidate("apps");
     if (!updated) {
       void refreshData(false, false);
       return;
@@ -149,7 +148,7 @@
         if (!result) throw new Error("应用配置已变化，请重新确认");
       }
       const { settings, undo_id } = result;
-      appSettings = settings;
+      patchSettings(settings);
       if (selectedExe?.toLowerCase() === lower) selectedExe = null;
       apps = apps.filter((a) => a.exe_name.toLowerCase() !== lower);
       void refreshData(false, false);
@@ -158,7 +157,7 @@
           label: "撤销",
           onClick: async () => {
             try {
-              appSettings = await api.removeBlacklistedApp(exeName, undo_id);
+              patchSettings(await api.removeBlacklistedApp(exeName, undo_id));
               await refreshData(false);
               toast.info(`已撤销对「${label}」的隐藏`);
             } catch (error) {
@@ -182,51 +181,31 @@
   let activeProfile = $state<string | null>(null);
   const listPosition = { scrollTop: 0, exe: "" };
 
-  async function refreshData(forceSessionScan = false, includeOutputs = true) {
-    const seq = ++refreshSeq;
-    loading = true;
-    // 局部刷新不能清掉其他来源尚未恢复的错误。
-    const failures = new Set(includeOutputs ? [] : failedSources);
-    async function read<T>(name: string, fetch: () => Promise<T>): Promise<T | undefined> {
-      try {
-        const value = await fetch();
-        failures.delete(name);
-        return value;
-      } catch (error) {
-        failures.add(name);
-        console.error(`读取${name}失败`, error);
-        return undefined;
-      }
-    }
-    try {
-      if (forceSessionScan) await read("会话扫描", api.refreshSessions);
-      const [appList, mx, outList, cfg, virt, bt] = await Promise.all([
-        read("应用列表", api.listApps),
-        read("通道状态", api.getMatrixStatus),
-        includeOutputs ? read("输出设备", api.listPhysicalOutputs) : undefined,
-        includeOutputs ? read("应用设置", api.getAppSettings) : undefined,
-        includeOutputs ? read("虚拟音频", api.getVirtualAudioStatus) : undefined,
-        includeOutputs ? read("蓝牙状态", api.getBtSinkStatus) : undefined,
-      ]);
-      if (seq !== refreshSeq) return;
-      if (appList) {
-        apps = appList;
+  const refresh = createWorkspaceRefresh(
+    (snapshot, failures) => {
+      if (snapshot.apps) {
+        apps = snapshot.apps;
         appsLoaded = true;
         if (selectedExe && !selectedApp) selectedExe = null;
       }
-      if (outList) outputs = outList;
-      if (cfg) {
-        appSettings = cfg;
+      if (snapshot.outputs) outputs = snapshot.outputs;
+      if (snapshot.settings) {
+        appSettings = snapshot.settings;
         settingsLoaded = true;
       }
-      if (mx) matrixStatus = mx;
-      if (virt) virtualStatus = virt;
-      if (bt) btStatus = bt;
-      if (!appSettings.experimental_bt_sink) failures.delete("蓝牙状态");
-      failedSources = [...failures];
-    } finally {
-      if (seq === refreshSeq) loading = false;
-    }
+      if (snapshot.matrix) matrixStatus = snapshot.matrix;
+      if (snapshot.virtual) virtualStatus = snapshot.virtual;
+      if (snapshot.bluetooth) btStatus = snapshot.bluetooth;
+      failedSources = failures.filter((name) => name !== "蓝牙状态" || appSettings.experimental_bt_sink);
+    },
+    (busy) => (loading = busy),
+    () => apps,
+  );
+  const refreshData = refresh.refresh;
+
+  function patchSettings(next: AppSettings) {
+    refresh.invalidate("settings");
+    appSettings = next;
   }
 
   onMount(() => {
@@ -252,108 +231,7 @@
       }
     }
 
-    let dirtyRoutes = false;
-    let dirtySettings = false;
-    let dirtyBt = false;
-    let pendingBtPayload: BluetoothSinkStatus | null = null;
-
-    if (visible() || BROWSER_MOCK) {
-      void refreshData(false);
-    } else {
-      dirtyRoutes = true;
-    }
-
-    const offEvents = subscribeTauriEvents([
-      [
-        "routes-updated",
-        () => {
-          if (!visible()) {
-            dirtyRoutes = true;
-            return;
-          }
-          void refreshData(false);
-        },
-      ],
-      [
-        "apps-updated",
-        () => {
-          if (!visible()) {
-            dirtyRoutes = true;
-            return;
-          }
-          void refreshData(false);
-        },
-      ],
-      [
-        "settings-updated",
-        () => {
-          if (!visible()) {
-            dirtySettings = true;
-            return;
-          }
-          void api
-            .getAppSettings()
-            .then((s) => {
-              appSettings = s;
-              settingsLoaded = true;
-            })
-            .catch(() => {});
-        },
-      ],
-      [
-        "bt-sink-updated",
-        (payload) => {
-          if (!visible()) {
-            dirtyBt = true;
-            if (payload && typeof payload === "object" && "adapter" in payload) {
-              pendingBtPayload = payload as BluetoothSinkStatus;
-            }
-            return;
-          }
-          if (payload && typeof payload === "object" && "adapter" in payload) {
-            btStatus = payload as BluetoothSinkStatus;
-          } else {
-            void api.getBtSinkStatus().then((s) => (btStatus = s)).catch(() => {});
-          }
-        },
-      ],
-    ]);
-
-    const offVis = onVisibilityChange((v) => {
-      if (!v) return;
-      if (dirtyRoutes) {
-        dirtyRoutes = false;
-        dirtySettings = false;
-        dirtyBt = false;
-        pendingBtPayload = null;
-        void refreshData(false);
-      } else {
-        if (dirtySettings) {
-          dirtySettings = false;
-          void api
-            .getAppSettings()
-            .then((s) => {
-              appSettings = s;
-              settingsLoaded = true;
-            })
-            .catch(() => {});
-        }
-        if (dirtyBt) {
-          dirtyBt = false;
-          if (pendingBtPayload) {
-            btStatus = pendingBtPayload;
-            pendingBtPayload = null;
-          } else {
-            void api.getBtSinkStatus().then((s) => (btStatus = s)).catch(() => {});
-          }
-        }
-      }
-    });
-
-    return () => {
-      offVis();
-      offEvents();
-    };
+    return refresh.mount();
   });
 
   // 20Hz 电平采样（多媒体控制、设备管理与蓝牙接收页启用，设置页与拖动时零高频 IPC 负担）
@@ -371,14 +249,14 @@
   async function handleChangeViewMode(mode: "list" | "grid") {
     appSettings = { ...appSettings, apps_view_mode: mode };
     try {
-      appSettings = await api.setAppsViewMode(mode);
+      patchSettings(await api.setAppsViewMode(mode));
     } catch {
       /* ignore */
     }
   }
 
   function handleTabSwitch(tab: WorkspaceTab) {
-    if (tab === "bluetooth" && !appSettings.experimental_bt_sink) {
+    if (tab === "bluetooth" && (!platform.bluetoothSink || !appSettings.experimental_bt_sink)) {
       return;
     }
     if (tab === "devices" && !appSettings.experimental_audio_devices) {
@@ -388,7 +266,7 @@
     if (tab === "apps") {
       void refreshData(false);
     } else if (tab === "bluetooth") {
-      void api.listPhysicalOutputs().then((o) => (outputs = o)).catch(() => {});
+      void refresh.request("outputs", "apps", "bluetooth");
     }
   }
 </script>
@@ -396,6 +274,7 @@
 <div class="flex h-full w-full flex-col overflow-hidden select-none" data-testid="workspace-window">
   <!-- 可拖拽无边框顶栏（三栏对称，窄窗自动收紧导航避免挤出右侧窗口控制键） -->
   <header
+    data-control-side={platform.controls}
     class="ws-header grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 border-b px-3.5 py-2.5"
     style:border-color="var(--border-subtle)"
     data-tauri-drag-region
@@ -413,6 +292,7 @@
         type="button"
         class="seg-btn seg-btn-nav"
         class:seg-btn-active={activeTab === "apps"}
+        aria-pressed={activeTab === "apps"}
         data-testid="ws-nav-apps"
         onclick={() => handleTabSwitch("apps")}
       >
@@ -424,6 +304,7 @@
           type="button"
           class="seg-btn seg-btn-nav"
           class:seg-btn-active={activeTab === "devices"}
+          aria-pressed={activeTab === "devices"}
           data-testid="ws-nav-devices"
           onclick={() => handleTabSwitch("devices")}
         >
@@ -431,11 +312,12 @@
           <span>设备管理</span>
         </button>
       {/if}
-      {#if appSettings.experimental_bt_sink}
+      {#if platform.bluetoothSink && appSettings.experimental_bt_sink}
         <button
           type="button"
           class="seg-btn seg-btn-nav relative"
           class:seg-btn-active={activeTab === "bluetooth"}
+          aria-pressed={activeTab === "bluetooth"}
           data-testid="ws-nav-bluetooth"
           onclick={() => handleTabSwitch("bluetooth")}
         >
@@ -460,6 +342,7 @@
         type="button"
         class="seg-btn seg-btn-nav"
         class:seg-btn-active={activeTab === "settings"}
+        aria-pressed={activeTab === "settings"}
         data-testid="ws-nav-settings"
         onclick={() => handleTabSwitch("settings")}
       >
@@ -492,8 +375,8 @@
         type="button"
         class="btn btn-ghost btn-icon h-7 w-7"
         onclick={() => api.closeWorkspace()}
-        title="隐藏到托盘"
-        aria-label="关闭窗口并保持托盘常驻"
+        title={`隐藏到${platform.panel}`}
+        aria-label={`关闭窗口并保持${platform.panel}常驻`}
       >
         <UiIcon name="close" size={13} />
       </button>
@@ -543,6 +426,8 @@
       {:else}
         <AppAudioPanel
           {apps}
+          {outputs}
+          onAppPatched={handleAppPatched}
           bind:query
           bind:activeProfile
           {listPosition}
@@ -554,7 +439,7 @@
             if (bluetooth) handleTabSwitch("bluetooth");
             else selectedExe = exe;
           }}
-          onAppMutated={() => void refreshData(false)}
+          onAppMutated={() => void refresh.request("apps")}
           onBlacklistApp={handleBlacklistApp}
         />
       {/if}
@@ -564,16 +449,16 @@
           void refreshData(false);
         }}
       />
-    {:else if activeTab === "bluetooth" && appSettings.experimental_bt_sink}
+    {:else if activeTab === "bluetooth" && platform.bluetoothSink && appSettings.experimental_bt_sink}
       <BluetoothSinkPanel
         {btStatus}
+        sourceApp={apps.find((a) => a.is_bluetooth) ?? null}
+        onSourceRefresh={() => void refreshData(false, false)}
         settings={appSettings}
         {outputs}
         onBtStatusUpdated={(next) => (btStatus = next)}
-        onSettingsUpdated={(next) => (appSettings = next)}
-        onRefreshOutputs={async () => {
-          outputs = await api.listPhysicalOutputs().catch(() => outputs);
-        }}
+        onSettingsUpdated={patchSettings}
+        onRefreshOutputs={() => refresh.request("outputs")}
       />
     {:else if activeTab === "settings"}
       <SettingsPanel
@@ -582,7 +467,7 @@
         settings={appSettings}
         {matrixStatus}
         {virtualStatus}
-        onSettingsUpdated={(next) => (appSettings = next)}
+        onSettingsUpdated={patchSettings}
         onRefreshEngine={() => void refreshData(true)}
       />
     {/if}
@@ -590,6 +475,17 @@
 </div>
 
 <style>
+  .ws-header[data-control-side="left"] > :first-child {
+    grid-area: 1 / 3;
+    justify-self: end;
+  }
+
+  .ws-header[data-control-side="left"] > :last-child {
+    grid-area: 1 / 1;
+    justify-self: start;
+    flex-direction: row-reverse;
+  }
+
   /* 蓝牙接收 Tab 右上角状态指示点（常驻语义绿，浅色激活白底仍保持清晰辨识） */
   .bt-nav-dot {
     position: absolute;

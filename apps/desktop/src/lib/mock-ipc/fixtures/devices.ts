@@ -61,6 +61,7 @@ export interface InternalApp {
     endpoint_id: string;
     label: string;
     gain: number;
+    muted?: boolean;
     delay_ms: number;
     forceOffline?: boolean;
   }>;

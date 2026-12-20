@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platform } from "../../lib/platform";
   /**
    * 设置中心 · 性能与通道选项卡（缓冲延迟、通道上限、虚拟驱动健康及技术详情）。
    */
@@ -237,6 +238,7 @@
     </div>
   </section>
 
+  {#if platform.driverTools}
   <!-- 多设备通道上限 -->
   <section class="card flex flex-wrap items-center justify-between gap-3 p-4">
     <div class="flex flex-col gap-1">
@@ -484,4 +486,7 @@
       </div>
     {/if}
   </section>
+  {:else}
+    <p class="text-[length:var(--text-xs)]" style:color="var(--text-secondary)">当前平台由系统管理音频通道。</p>
+  {/if}
 </div>

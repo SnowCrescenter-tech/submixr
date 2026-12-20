@@ -19,7 +19,7 @@ pub fn config_dir() -> PathBuf {
 
 /// 将任意可序列化对象原子写入目标 JSON 文件（先写同目录 `.json.tmp`，再原子替换）。
 ///
-/// Windows 上 `fs::rename` 在目标已存在时偶发被旧锁阻断，失败后会自动尝试删除目标再重试并清理残留临时文件。
+/// 目标被锁定时保留原文件并向调用者报告错误，避免替换失败时丢失配置。
 pub fn write_json_atomic<T: Serialize>(
     path: &Path,
     value: &T,
@@ -36,11 +36,8 @@ pub fn write_json_atomic<T: Serialize>(
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, json).map_err(|e| format!("写临时{label}文件失败：{e}"))?;
     if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(path);
-        std::fs::rename(&tmp, path).map_err(|e2| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("替换{label}文件失败：{e} / {e2}")
-        })?;
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("替换{label}文件失败：{e}"));
     }
     Ok(())
 }

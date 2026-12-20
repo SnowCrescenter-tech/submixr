@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platform } from "../lib/platform";
   /**
    * 单个应用的详细多设备输出配置页。
    */
@@ -14,7 +15,7 @@
   } from "../lib/api";
   import { isDuplicateVirtualDriverError } from "../lib/domain/driverHealth";
   import { toast } from "../lib/toast";
-  import { createVolumeUpdater } from "../lib/utils/volume";
+  import { createVolumeUpdater, toggleSessionMute } from "../lib/utils/volume";
   import { shortDeviceName } from "../lib/utils/format";
   import MeterSlider from "./MeterSlider.svelte";
   import DetailDeviceRow, { type DisplayDeviceRow } from "./apps/DetailDeviceRow.svelte";
@@ -71,7 +72,7 @@
   );
   const mirrorTechTooltip = $derived(
     useProcessLoopback
-      ? "技术原理：通过进程级精准环回（Process Loopback）直接抓取该应用音频流并镜像至其余已勾选副设备，不改写应用在 Windows 中的默认端点绑定。"
+      ? "技术原理：通过进程级精准环回（Process Loopback）直接抓取该应用音频流并镜像至其余已勾选副设备，不改写应用在系统中的默认端点绑定。"
       : "技术原理：当前系统版本通过主设备环回（Device Loopback）实时抓取主输出设备音频并拷贝至其余已勾选副设备，不改写应用自身的设备选择。",
   );
   const cableTooltip = $derived(
@@ -129,6 +130,15 @@
     return def?.endpoint_id ?? app.effective_targets[0]?.endpoint_id ?? null;
   });
 
+  // 进入详情时排一次，之后只更新状态，避免勾选、键盘调节和设备重连时行跳动。
+  const initialOrder = untrack(() => {
+    const ids = [
+      ...app.effective_targets.filter((t) => t.online).map((t) => t.endpoint_id),
+      ...app.desired_targets.map((t) => t.endpoint_id),
+      ...outputs.map((o) => o.endpoint_id),
+    ];
+    return new Map([...new Set(ids)].map((id, i) => [id, i]));
+  });
   const deviceRows: DisplayDeviceRow[] = $derived.by(() => {
     const desiredMap = new Map<string, AppTargetStatus>(
       app.desired_targets.map((t) => [t.endpoint_id, t]),
@@ -145,6 +155,7 @@
         isDefault: phys.is_default,
         checked: Boolean(want),
         gain: want?.gain ?? 1.0,
+        muted: want?.muted,
         delay_ms: want?.delay_ms ?? 0,
         isFallbackActive,
       };
@@ -159,12 +170,15 @@
           isDefault: false,
           checked: true,
           gain: want.gain,
+          muted: want.muted,
           delay_ms: want.delay_ms,
           isFallbackActive: false,
         });
       }
     }
-    return list;
+    return list.sort((a, b) =>
+      (initialOrder.get(a.endpoint_id) ?? initialOrder.size) -
+      (initialOrder.get(b.endpoint_id) ?? initialOrder.size));
   });
 
   function recoverVolume(error: unknown) {
@@ -175,6 +189,8 @@
   const sessionVolUpdater = createVolumeUpdater<number>(
     (hash, volume) => api.setSessionVolume(hash, volume),
     recoverVolume,
+    undefined,
+    (hash, volume) => ({ hash, volume }),
   );
 
   // 离开详情时父组件会清空所选应用，尾部写入仍属于打开本页的应用。
@@ -182,6 +198,8 @@
   const targetGainUpdater = createVolumeUpdater<string>(
     (epId, gain) => api.setAppTargetGain(gainOwner, epId, gain),
     recoverVolume,
+    undefined,
+    (endpoint, gain) => ({ exe: gainOwner, endpoint, gain }),
   );
 
   // 延迟微调按设备独立 150ms 尾部防抖 + 松手立即提交，防止高频重建后端 FeedDelayLine 产生爆音
@@ -329,10 +347,10 @@
   }
 
   function onToggleSessionMute() {
-    if (!app.has_session || app.hash === 0) return;
-    const next = !app.session_muted;
-    app.session_muted = next;
-    void api.setSessionMute(app.hash, next).then(() => onChanged());
+    void toggleSessionMute(app, api.setSessionMute, (error) => {
+      toast.error(`应用静音失败：${String(error)}`);
+      void onChanged();
+    });
   }
 
   function onTargetGainInput(epId: string, v: number) {
@@ -401,10 +419,10 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 flex-col gap-3" data-testid="app-detail-view">
+<div class="flex h-full min-h-0 flex-col gap-2" data-testid="app-detail-view">
   <!-- 无外框 Page Header：返回按钮直接铺在画布上，与 App 信息保持清晰呼吸间距 -->
   <header class="detail-page-header flex flex-wrap items-center justify-between gap-2.5">
-    <div class="flex min-w-0 items-center gap-3">
+    <div class="flex min-w-0 flex-1 items-center gap-3">
       <button
         type="button"
         class="btn btn-ghost btn-icon-md detail-back-btn shrink-0"
@@ -436,7 +454,7 @@
               <span class="chip chip-neutral">跟随系统默认</span>
             {/if}
           </div>
-          <div class="tnum text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+          <div class="tnum truncate text-[length:var(--text-2xs)]" title={app.exe_name} style:color="var(--text-tertiary)">
             {app.exe_name}
           </div>
         </div>
@@ -470,8 +488,8 @@
     </div>
   </header>
 
-  <ScrollFadeArea contentClass="flex flex-col gap-2.5">
-    {#if app.pid === 0}
+  <ScrollFadeArea contentClass="flex flex-col gap-2">
+    {#if platform.elevation && app.pid === 0}
       <AlertBanner
         kind="warn"
         variant="notice"
@@ -501,7 +519,7 @@
       </div>
     {/if}
 
-    {#if virtualStatus && !virtualStatus.available && virtualStatus.status !== "starting" && !isMirrorMode}
+    {#if platform.driverTools && virtualStatus && !virtualStatus.available && virtualStatus.status !== "starting" && !isMirrorMode}
       <DriverHealthBanner
         {virtualStatus}
         busy={virtBusy}
@@ -519,7 +537,7 @@
             <button type="button" class="btn btn-secondary btn-sm" onclick={onGoEngineSettings}>
               前往扩充通道
             </button>
-          {:else if virtualStatus?.repairable}
+          {:else if platform.driverTools && virtualStatus?.repairable}
             <button
               type="button"
               class="btn btn-primary btn-sm"
@@ -538,10 +556,10 @@
     {/if}
 
     <!-- 1. 应用音量（紧凑单行布局，静音按钮无红框） -->
-    <section class="card px-3.5 py-2.5">
+    <section class="card px-3 py-1.5">
       <div class="flex items-center gap-2.5">
         <h3 class="shrink-0 text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-          应用音量
+          应用总音量
         </h3>
 
         <button
@@ -589,8 +607,8 @@
     </section>
 
     <!-- 2. 输出设备与分路音量 -->
-    <section class="card p-3.5">
-      <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+    <section class="card p-3">
+      <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
             输出设备
@@ -605,6 +623,7 @@
               type="button"
               class="seg-btn"
               class:seg-btn-active={!isMirrorMode}
+              aria-pressed={!isMirrorMode}
               disabled={busy}
               title="虚拟线缆：通过独立虚拟通道隔离输出，各分支可精细分路控音"
               data-testid="strategy-virtual-cable"
@@ -616,6 +635,7 @@
               type="button"
               class="seg-btn"
               class:seg-btn-active={isMirrorMode}
+              aria-pressed={isMirrorMode}
               disabled={busy}
               title="拷贝镜像：无需切换软件默认输出，同步复制声音至其他设备"
               data-testid="strategy-loopback-mirror"
@@ -694,7 +714,7 @@
 <style>
   /* 无外框页面头部：直接平铺于画布，减少卡片套娃并保留充足纵向内容空间 */
   .detail-page-header {
-    padding: 2px 2px 4px;
+    padding-inline: 2px;
   }
 
   .detail-back-btn {

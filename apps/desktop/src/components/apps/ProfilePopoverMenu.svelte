@@ -9,10 +9,9 @@
   interface Props {
     activeProfile: string | null;
     onApplied: (name: string, report: string) => void;
-    onError: (msg: string | null) => void;
   }
 
-  let { activeProfile = $bindable(), onApplied, onError }: Props = $props();
+  let { activeProfile = $bindable(), onApplied }: Props = $props();
 
   let drawerOpen = $state(false);
   let triggerEl: HTMLButtonElement;
@@ -44,6 +43,5 @@
     bind:activeProfile
     onClose={closeDrawer}
     {onApplied}
-    {onError}
   />
 </div>

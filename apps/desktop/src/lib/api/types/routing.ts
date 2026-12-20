@@ -54,6 +54,8 @@ export interface AppTargetStatus {
   endpoint_id: string;
   label: string;
   gain: number;
+  muted?: boolean;
+  independent?: boolean;
   delay_ms: number;
   online: boolean;
   is_fallback: boolean;
@@ -65,6 +67,7 @@ export type LoopbackBackend = "process_loopback" | "device_loopback";
 
 export interface AppRow {
   is_bluetooth?: boolean;
+  bluetooth_device_id?: string | null;
   hash: number;
   exe_name: string;
   display_name: string;

@@ -9,12 +9,15 @@
   import { shortDeviceName } from "../../lib/utils/format";
   import AppAvatarBadge from "../common/AppAvatarBadge.svelte";
   import VolumeMeterRow from "../common/VolumeMeterRow.svelte";
+  import DeviceIcon from "../icons/DeviceIcon.svelte";
+  import { inferDeviceKind } from "../icons/deviceKind";
   import UiIcon from "../icons/UiIcon.svelte";
 
   interface Props {
     app: AppRow;
     viewMode: "list" | "grid";
     onSelectApp: (exeName: string, bluetooth?: boolean) => void;
+    onPickOutputs?: (exeName: string) => void;
     onSessionVolChange: (app: AppRow, v: number) => void;
     onSessionVolCommit: (app: AppRow, v: number) => void;
     onToggleMute: (app: AppRow, e: MouseEvent) => void;
@@ -25,6 +28,7 @@
     app,
     viewMode,
     onSelectApp,
+    onPickOutputs,
     onSessionVolChange,
     onSessionVolCommit,
     onToggleMute,
@@ -39,6 +43,9 @@
   let menuY = $state(0);
 
   const canBlacklist = $derived(Boolean(!app.is_bluetooth && app.exe_readable && onBlacklistApp));
+  const nameTitle = $derived(app.session_count > 1
+    ? `${app.display_name} · ${app.session_count} 个音频会话`
+    : app.display_name);
 
   const routeInfo = $derived.by(() => {
     if (app.is_bluetooth) {
@@ -51,11 +58,13 @@
       };
     }
     if (app.route_mode === "fallback") {
-      const fullDef = app.effective_targets[0]?.label ?? "系统默认";
+      const fullDef = app.effective_targets[0]?.label ?? "暂无可用设备";
       return {
-        tag: "回退默认",
+        tag: app.effective_targets.length
+          ? `${app.offline_labels.length} 台断开 · 回退默认`
+          : `${app.offline_labels.length} 台断开`,
         devices: shortDeviceName(fullDef),
-        fullTitle: `全断回退默认 · ${fullDef}`,
+        fullTitle: `已回退至 ${fullDef}，已断开：${app.offline_labels.join("、")}`,
         tone: "warn" as const,
       };
     }
@@ -63,9 +72,9 @@
       const fullNames = app.effective_targets.map((t) => t.label).join(" + ");
       const shortNames = app.effective_targets.map((t) => shortDeviceName(t.label)).join(" + ");
       return {
-        tag: "部分已断开",
+        tag: `${app.desired_targets.length} 台中 ${app.offline_labels.length} 台断开`,
         devices: shortNames,
-        fullTitle: `${fullNames}（部分已断开）`,
+        fullTitle: `当前输出：${fullNames}，已断开：${app.offline_labels.join("、")}`,
         tone: "warn" as const,
       };
     }
@@ -74,7 +83,7 @@
       const shortList = app.effective_targets.map((t) => shortDeviceName(t.label));
       const shortNames =
         shortList.length > 2
-          ? `${shortList[0]} + ${shortList[1]} 等 ${shortList.length} 台`
+          ? `${shortList[0]} + ${shortList[1]} 等`
           : shortList.join(" + ");
       return {
         tag: `${app.effective_targets.length} 台同播`,
@@ -83,7 +92,8 @@
         tone: "accent" as const,
       };
     }
-    if (app.route_mode === "single" && app.effective_targets[0]) {
+    // 多设备减到一台时仍可能保留虚拟通道，标签应按实际输出数量显示。
+    if ((app.route_mode === "single" || app.route_mode === "multi") && app.effective_targets.length === 1) {
       const fullDef = app.effective_targets[0].label;
       return {
         tag: "定向",
@@ -211,18 +221,9 @@
 
     <div class="min-w-0 flex-1">
       <div class="flex min-w-0 items-center gap-1.5">
-        <span class="truncate text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+        <span class="truncate text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)" title={nameTitle}>
           {app.display_name}
         </span>
-        {#if app.session_count > 1}
-          <span
-            class="tnum shrink-0 text-[length:var(--text-2xs)] font-normal"
-            style:color="var(--text-tertiary)"
-            title="{app.session_count} 个音频会话"
-          >
-            · {app.session_count}
-          </span>
-        {/if}
         {#if app.session_state === "inactive"}
           <span class="app-idle-tag shrink-0" title="当前无音频输出，处于待机状态">待机</span>
         {:else if !app.has_session}
@@ -233,7 +234,7 @@
         <span class="chip shrink-0 {chipClass}">{routeInfo.tag}</span>
         <span
           class="min-w-0 truncate text-[length:var(--text-xs)]"
-          style:color="var(--text-tertiary)"
+          style:color="var(--text-secondary)"
         >
           {routeInfo.devices}
         </span>
@@ -311,19 +312,10 @@
               <span
                 class="truncate text-[length:var(--text-sm)] font-semibold leading-snug"
                 style:color="var(--text-primary)"
-                title={app.display_name}
+                title={nameTitle}
               >
                 {app.display_name}
               </span>
-              {#if app.session_count > 1}
-                <span
-                  class="tnum shrink-0 text-[length:var(--text-2xs)] font-normal"
-                  style:color="var(--text-tertiary)"
-                  title="{app.session_count} 个音频会话"
-                >
-                  · {app.session_count}
-                </span>
-              {/if}
             </div>
             <div class="mt-1 flex flex-wrap items-center gap-1.5">
               <span class="chip shrink-0 {chipClass}">{routeInfo.tag}</span>
@@ -358,16 +350,42 @@
         </div>
       </div>
 
-      <div
-        class="truncate text-[length:var(--text-xs)]"
-        style:color="var(--text-tertiary)"
-        title={routeInfo.fullTitle}
-      >
-        {routeInfo.devices}
-      </div>
+      {#if onPickOutputs && !app.is_bluetooth && app.pid !== 0}
+        <button
+          type="button"
+          class="tile-outputs"
+          data-stop-detail
+          data-testid="grid-output-trigger-{app.exe_name}"
+          aria-haspopup="dialog"
+          aria-label="选择 {app.display_name} 的输出设备，{routeInfo.fullTitle}"
+          title="选择输出设备 · {routeInfo.fullTitle}"
+          onclick={() => onPickOutputs?.(app.exe_name)}
+        >
+          <span class="min-w-0 flex-1">
+            {#each app.effective_targets.slice(0, 2) as target, index (target.endpoint_id)}
+              <span class="flex items-center gap-1.5">
+                <DeviceIcon kind={inferDeviceKind(target.label)} size={13} />
+                <span class="min-w-0 truncate">{shortDeviceName(target.label)}</span>
+                {#if index === 1 && app.effective_targets.length > 2}
+                  <span class="shrink-0 tnum" style:color="var(--text-tertiary)">
+                    +{app.effective_targets.length - 2}
+                  </span>
+                {/if}
+              </span>
+            {:else}
+              {routeInfo.devices}
+            {/each}
+          </span>
+          <UiIcon name="chevron-down" size={12} />
+        </button>
+      {:else}
+        <div class="truncate text-[length:var(--text-xs)]" style:color="var(--text-secondary)" title={routeInfo.fullTitle}>
+          {routeInfo.devices}
+        </div>
+      {/if}
     </div>
 
-    <div class="pt-1" data-stop-detail>
+    <div data-stop-detail>
       <VolumeMeterRow
         source={{ session: app.hash }}
         value={app.session_volume}
@@ -454,19 +472,27 @@
 {/if}
 
 <style>
-  /* 列表视图滑块容器加宽：默认 780px 窗口净轨约 180px，宽屏约 204px，窄屏平滑收窄防截断标题 */
+  /* 同一列等宽，窄窗将更多空间让给设备名，不依赖最小窗口以下的断点。 */
   .app-list-vol {
-    width: 16.5rem;
+    width: clamp(11.5rem, calc(50% - 6.5rem), 18rem);
   }
-  @media (min-width: 960px) {
-    .app-list-vol {
-      width: 18rem;
-    }
+  .tile-outputs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 7px;
+    min-height: 40px;
+    line-height: 16px;
+    color: var(--text-secondary);
+    background: var(--surface-inset);
+    border-radius: var(--radius-sm);
+    text-align: left;
+    font-size: var(--text-xs);
+    cursor: pointer;
   }
-  @media (max-width: 639px) {
-    .app-list-vol {
-      width: 12.5rem;
-    }
+  .tile-outputs:hover {
+    color: var(--text-primary);
+    background: var(--surface-inset-hover);
   }
 
   /* 轻量运行态标签（无实底胶囊），与实底路由标签 [系统默认] 明确分层 */

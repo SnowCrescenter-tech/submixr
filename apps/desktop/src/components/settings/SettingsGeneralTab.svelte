@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platform } from "../../lib/platform";
   /**
    * 设置中心 · 常规选项卡（启动与权限、全局快捷键、软件黑名单、实验性功能、调试日志、其他与关于）。
    */
@@ -236,7 +237,7 @@
   async function handleResetOnboarding() {
     try {
       await api.resetOnboarding();
-      onNotify("ok", "下次打开托盘面板将展示首次引导");
+      onNotify("ok", `下次打开${platform.panel}面板将展示首次引导`);
     } catch (e) {
       onNotify("danger", String(e));
     }
@@ -366,16 +367,16 @@
     <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5">
       <div class="flex items-center gap-2">
         <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-          启动与权限
+          {platform.elevation ? "启动与权限" : "启动设置"}
         </h3>
-        {#if startupStatus?.is_elevated}
+        {#if platform.elevation && startupStatus?.is_elevated}
           <span class="chip chip-success" data-testid="privilege-badge-admin">管理员权限</span>
-        {:else}
+        {:else if platform.elevation}
           <span class="chip chip-neutral" data-testid="privilege-badge-user">标准用户</span>
         {/if}
       </div>
 
-      {#if startupStatus && !startupStatus.is_elevated}
+      {#if platform.elevation && startupStatus && !startupStatus.is_elevated}
         <button
           type="button"
           class="btn btn-secondary btn-sm"
@@ -408,7 +409,7 @@
           const next = !(startupStatus?.autostart_enabled ?? false);
           void applyStartup(
             next,
-            next ? (startupStatus?.run_as_admin ?? false) : false,
+            next ? (platform.elevation && (startupStatus?.run_as_admin ?? false)) : false,
             startupStatus?.delay_secs ?? settings.startup_delay_secs,
           );
         }}
@@ -430,7 +431,7 @@
               class="seg-btn"
               class:seg-btn-active={(startupStatus?.delay_secs ?? settings.startup_delay_secs) === opt.value}
               disabled={startupBusy}
-              onclick={() => applyStartup(true, startupStatus?.run_as_admin ?? false, opt.value)}
+              onclick={() => applyStartup(true, platform.elevation && (startupStatus?.run_as_admin ?? false), opt.value)}
             >
               {opt.label}
             </button>
@@ -439,36 +440,38 @@
       </div>
     {/if}
 
-    <div
-      class="flex items-center justify-between gap-3 border-t py-2.5"
-      style:border-color="var(--border-subtle)"
-    >
-      <div class="min-w-0">
-        <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
-          以管理员权限开机自启
+    {#if platform.elevation}
+      <div
+        class="flex items-center justify-between gap-3 border-t py-2.5"
+        style:border-color="var(--border-subtle)"
+      >
+        <div class="min-w-0">
+          <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
+            以管理员权限开机自启
+          </div>
+          <div class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+            允许直接控制以管理员身份运行的应用声音
+          </div>
         </div>
-        <div class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          允许直接控制以管理员身份运行的应用声音
-        </div>
+        <button
+          type="button"
+          class="swx swx-lg swx-glow shrink-0"
+          role="switch"
+          aria-checked={platform.elevation && (startupStatus?.run_as_admin ?? false)}
+          aria-label="以管理员权限开机自启"
+          disabled={startupBusy}
+          data-testid="switch-autostart-admin"
+          onclick={() => {
+            const nextAdmin = !(platform.elevation && (startupStatus?.run_as_admin ?? false));
+            void applyStartup(
+              true,
+              nextAdmin,
+              startupStatus?.delay_secs ?? settings.startup_delay_secs,
+            );
+          }}
+        ></button>
       </div>
-      <button
-        type="button"
-        class="swx swx-lg swx-glow shrink-0"
-        role="switch"
-        aria-checked={startupStatus?.run_as_admin ?? false}
-        aria-label="以管理员权限开机自启"
-        disabled={startupBusy}
-        data-testid="switch-autostart-admin"
-        onclick={() => {
-          const nextAdmin = !(startupStatus?.run_as_admin ?? false);
-          void applyStartup(
-            true,
-            nextAdmin,
-            startupStatus?.delay_secs ?? settings.startup_delay_secs,
-          );
-        }}
-      ></button>
-    </div>
+    {/if}
 
     {#if startupError}
       <div class="mb-2.5 rounded-lg px-3 py-2 text-[length:var(--text-xs)] notice-danger notice-danger-text">
@@ -742,29 +745,31 @@
       </div>
     </div>
 
-    <div
-      class="flex items-center justify-between gap-3 border-t py-2.5"
-      style:border-color="var(--border-subtle)"
-    >
-      <div class="min-w-0">
-        <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
-          虚拟蓝牙音频接收（A2DP Sink）
+    {#if platform.bluetoothSink}
+      <div
+        class="flex items-center justify-between gap-3 border-t py-2.5"
+        style:border-color="var(--border-subtle)"
+      >
+        <div class="min-w-0">
+          <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
+            虚拟蓝牙音频接收（A2DP Sink）
+          </div>
+          <div class="mt-0.5 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
+            开启后在顶部导航与{platform.panel}菜单显示「蓝牙接收」入口，支持将手机、平板或游戏机声音经蓝牙传入电脑播放；关闭时自动停用接收。
+          </div>
         </div>
-        <div class="mt-0.5 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
-          开启后在顶部导航与托盘菜单显示「蓝牙接收」入口，支持将手机、平板或游戏机声音经蓝牙传入电脑播放；关闭时自动停用接收。
-        </div>
+        <button
+          type="button"
+          class="swx swx-lg swx-glow shrink-0"
+          role="switch"
+          aria-checked={settings.experimental_bt_sink}
+          aria-label="开启实验性虚拟蓝牙音频接收"
+          disabled={expBusy}
+          data-testid="switch-experimental-bt-sink"
+          onclick={handleToggleExperimentalBtSink}
+        ></button>
       </div>
-      <button
-        type="button"
-        class="swx swx-lg swx-glow shrink-0"
-        role="switch"
-        aria-checked={settings.experimental_bt_sink}
-        aria-label="开启实验性虚拟蓝牙音频接收"
-        disabled={expBusy}
-        data-testid="switch-experimental-bt-sink"
-        onclick={handleToggleExperimentalBtSink}
-      ></button>
-    </div>
+    {/if}
 
     <div
       class="flex items-center justify-between gap-3 border-t py-2.5"
@@ -775,7 +780,7 @@
           设备管理与无线电量监测
         </div>
         <div class="mt-0.5 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
-          开启后在顶部导航与托盘菜单显示「设备管理」入口，轻量化管理播放/录音设备默认角色、一键启停、实时电平与蓝牙/无线外设电量（低频按需采集，未开启不占用外设通信）。
+          开启后在顶部导航与{platform.panel}菜单显示「设备管理」入口，轻量化管理播放/录音设备默认角色、一键启停、实时电平与蓝牙/无线外设电量（低频按需采集，未开启不占用外设通信）。
         </div>
       </div>
       <button

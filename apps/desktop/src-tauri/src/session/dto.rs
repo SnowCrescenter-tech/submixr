@@ -1,7 +1,7 @@
 //! 会话子系统纯数据快照、线程命令与跨线程控制句柄（全部 `Send + Sync`，绝不含 COM 指针）。
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -100,6 +100,9 @@ pub struct AggregatedApp {
 /// 单次电平采样结果（纯数据快照）。
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct MeterSample {
+    /// 仅用于进程内识别断流，避免给停滞的快照反复分配新序号。
+    #[serde(skip)]
+    pub(crate) sampled_at: Option<std::time::Instant>,
     /// 输出端点峰值。
     pub output_peak: f32,
     /// 麦克风端点峰值。
@@ -174,13 +177,14 @@ pub enum SessionCmd {
     /// 请求事件驱动全量刷新，由会话线程在 250ms 窗口内合并。
     DebouncedRefresh,
     /// 多个连续调音请求共享一个队列位置，取走后不再接受追加。
-    SetVolumes(VolumeBatch),
+    SetVolumes(Arc<Mutex<VolumeBatch>>),
     /// 设置某会话静音状态（带斜坡）。
     SetMute {
         /// 会话 hash。
         hash: u32,
         /// 是否静音。
         mute: bool,
+        reply: Option<Sender<bool>>,
     },
     /// 切换可见/隐藏刷新节流节奏。
     SetFastPoll {
@@ -201,12 +205,16 @@ pub enum SessionCmd {
     SetBlacklist(std::collections::HashSet<String>),
 }
 
-type VolumeBatch = Arc<Mutex<Vec<(u32, f32)>>>;
+#[derive(Debug, Default)]
+pub(super) struct VolumeBatch {
+    pub targets: Vec<(u32, f32)>,
+    pub replies: std::collections::HashMap<u32, Sender<bool>>,
+}
 
 /// 各个句柄共用同一发送顺序，静音、刷新等命令都必须封住前一批音量。
 pub(super) struct SessionSender {
     tx: Sender<SessionCmd>,
-    pending: Mutex<Option<VolumeBatch>>,
+    pending: Mutex<Option<Arc<Mutex<VolumeBatch>>>>,
 }
 
 impl SessionSender {
@@ -224,13 +232,18 @@ impl SessionSender {
     }
 
     pub(super) fn set_volume(&self, hash: u32, volume: f32) {
+        self.enqueue_volume(hash, volume, None);
+    }
+
+    fn enqueue_volume(&self, hash: u32, volume: f32, reply: Option<Sender<bool>>) {
         if !volume.is_finite() {
             return;
         }
         let volume = volume.clamp(0.0, 1.0);
         let mut pending = lock_unpoison(&self.pending);
         if let Some(batch) = pending.as_ref() {
-            let mut targets = lock_unpoison(batch);
+            let mut batch = lock_unpoison(batch);
+            let targets = &mut batch.targets;
             // 空批次表示已被会话线程取走。限制单批查找开销，避免无效哈希无限拉长临界区。
             if !targets.is_empty() {
                 if let Some(i) = targets.iter().position(|&(h, _)| h == hash) {
@@ -239,11 +252,21 @@ impl SessionSender {
                 }
                 if targets.len() < 64 {
                     targets.push((hash, volume));
+                    // 被覆盖的旧请求没有真正下发，不能据此广播成功。
+                    batch.replies.remove(&hash);
+                    if let Some(tx) = reply {
+                        batch.replies.insert(hash, tx);
+                    }
                     return;
                 }
             }
         }
-        let batch = Arc::new(Mutex::new(vec![(hash, volume)]));
+        let mut batch = VolumeBatch::default();
+        batch.targets.push((hash, volume));
+        if let Some(tx) = reply {
+            batch.replies.insert(hash, tx);
+        }
+        let batch = Arc::new(Mutex::new(batch));
         if self.tx.send(SessionCmd::SetVolumes(batch.clone())).is_ok() {
             *pending = Some(batch);
         }
@@ -319,10 +342,13 @@ impl SessionHandle {
 
     /// 阻塞等待会话线程完成一次全量枚举刷新（最多等待 1.5s），避免刚切流后的旧 PID 快照竞态。
     pub fn refresh_sync(&self) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        if self.tx.send(SessionCmd::RefreshSync(tx)) {
-            let _ = rx.recv_timeout(Duration::from_millis(1500));
-        }
+        let _ = self.try_refresh_sync();
+    }
+
+    pub fn try_refresh_sync(&self) -> bool {
+        let (tx, rx) = channel();
+        self.tx.send(SessionCmd::RefreshSync(tx))
+            && rx.recv_timeout(Duration::from_millis(1500)).is_ok()
     }
 
     /// 设置指定会话音量。
@@ -332,7 +358,20 @@ impl SessionHandle {
 
     /// 设置指定会话静音状态。
     pub fn set_mute(&self, hash: u32, mute: bool) {
-        let _ = self.tx.send(SessionCmd::SetMute { hash, mute });
+        let _ = self.tx.send(SessionCmd::SetMute { hash, mute, reply: None });
+    }
+
+    /// 先在调用方按顺序入队，仅在后台线程等待实际写入结果。
+    pub fn request_volume(&self, hash: u32, volume: f32) -> Receiver<bool> {
+        let (tx, rx) = channel();
+        self.tx.enqueue_volume(hash, volume, Some(tx));
+        rx
+    }
+
+    pub fn request_mute(&self, hash: u32, mute: bool) -> Receiver<bool> {
+        let (tx, rx) = channel();
+        let _ = self.tx.send(SessionCmd::SetMute { hash, mute, reply: Some(tx) });
+        rx
     }
 
     /// 切换前台快速采样开关。
@@ -369,13 +408,69 @@ impl SessionHandle {
         let _ = self.tx.send(SessionCmd::SetBlacklist(set));
     }
 
-    /// 当前活跃应用数。
-    pub fn active_count(&self) -> usize {
-        lock_unpoison(&self.snap).active_count()
+    /// 枚举失败时禁止使用上次成功的活跃应用数。
+    pub fn active_count(&self) -> Result<usize, String> {
+        let snapshot = lock_unpoison(&self.snap);
+        if !snapshot.ok {
+            return Err(snapshot.error.clone().unwrap_or_else(|| "未能读取音频会话".into()));
+        }
+        Ok(snapshot.active_count())
     }
 
     /// 最近一帧电平采样。
     pub fn meters(&self) -> MeterSample {
         lock_unpoison(&self.snap).meters.clone()
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    fn session_channel() -> (SessionHandle, Receiver<SessionCmd>) {
+        let (tx, rx) = channel();
+        let handle = SessionHandle {
+            tx: Arc::new(SessionSender::new(tx)),
+            snap: Default::default(),
+            changes: Default::default(),
+        };
+        (handle, rx)
+    }
+
+    #[test]
+    fn only_latest_request_for_each_hash_receives_write_result() {
+        let (handle, rx) = session_channel();
+        let previous = handle.request_volume(1, 0.2);
+        let other = handle.request_volume(2, 0.5);
+        let latest = handle.request_volume(1, 0.3);
+        assert_eq!(previous.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+        let SessionCmd::SetVolumes(batch) = rx.try_recv().unwrap() else {
+            panic!("预期收到音量批次");
+        };
+        let batch = std::mem::take(&mut *lock_unpoison(&batch));
+        assert_eq!(batch.targets, [(2, 0.5), (1, 0.3)]);
+        batch.replies[&1].send(true).unwrap();
+        batch.replies[&2].send(false).unwrap();
+        assert_eq!(latest.try_recv(), Ok(true));
+        assert_eq!(other.try_recv(), Ok(false));
+    }
+
+    #[test]
+    fn refresh_waits_for_snapshot_and_detects_stopped_worker() {
+        let (handle, rx) = session_channel();
+        let snap = handle.snap.clone();
+        let worker = std::thread::spawn(move || {
+            let SessionCmd::RefreshSync(reply) = rx.recv().unwrap() else {
+                panic!("预期收到同步刷新请求");
+            };
+            lock_unpoison(&snap).ok = true;
+            reply.send(()).unwrap();
+        });
+        assert!(handle.active_count().is_err());
+        assert!(handle.try_refresh_sync());
+        assert_eq!(handle.active_count(), Ok(0));
+        worker.join().unwrap();
+        assert!(!handle.try_refresh_sync());
+        assert!(handle.request_mute(1, true).try_recv().is_err());
     }
 }

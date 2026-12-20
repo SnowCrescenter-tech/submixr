@@ -28,6 +28,7 @@ pub async fn set_app_custom_route(
     exe_name: String,
     pid: Option<u32>,
     endpoint_ids: Vec<String>,
+    expected_endpoint_ids: Option<Vec<String>>,
 ) -> Result<Option<AppRow>, String> {
     let st = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || -> Result<Option<AppRow>, String> {
@@ -80,47 +81,40 @@ pub async fn set_app_custom_route(
                 .iter()
                 .any(|e| &e.device.endpoint_id == want && audio_engine::is_target_endpoint(e.name()))
         });
-        if need_refresh || all_eps.is_empty() {
-            all_eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+        // 清单打开期间设备可能掉线，新增的端点必须仍在线，原有离线目标可继续保留。
+        let added = expected_endpoint_ids.as_ref().is_some_and(|original| {
+            endpoint_ids.iter().any(|id| !original.contains(id))
+        });
+        if added || need_refresh || all_eps.is_empty() {
+            all_eps = submixr_audio::PhysicalEndpoint::enumerate()
+                .map_err(|e| format!("无法核对当前输出设备：{e}"))?;
             *lock_unpoison(&st.device_cache) = all_eps.clone();
         }
 
-        let phys_eps: Vec<&submixr_audio::EndpointInfo> = all_eps
-            .iter()
-            .filter(|e| audio_engine::is_target_endpoint(e.name()))
-            .collect();
+        let online = online_physical_from_eps(&all_eps);
 
         let mut specs = Vec::with_capacity(endpoint_ids.len());
+        let previous;
         {
             let mgr = lock_unpoison(&st.app_routes);
+            previous = mgr.get(&exe_name).cloned();
+            if let Some(expected) = &expected_endpoint_ids {
+                let ids = previous.iter().flat_map(|r| &r.targets).map(|t| {
+                    app_routing::match_online_device(&t.fingerprint, &online)
+                        .map_or(&t.fingerprint.endpoint_id, |m| &m.fingerprint.endpoint_id)
+                });
+                if !ids.eq(expected.iter()) {
+                    return Err("输出设备已变化，请重新打开设备清单".into());
+                }
+            }
             let prev_targets = mgr
                 .get(&exe_name)
                 .map(|r| r.targets.as_slice())
                 .unwrap_or(&[]);
 
             for ep_id in &endpoint_ids {
-                if let Some(ep) = phys_eps.iter().find(|e| &e.device.endpoint_id == ep_id) {
-                    let fp = submixr_audio::DeviceFingerprint::from_device(&ep.device);
-                    let prev = prev_targets
-                        .iter()
-                        .find(|t| t.fingerprint.endpoint_id == *ep_id)
-                        .or_else(|| {
-                            prev_targets.iter().find(|t| {
-                                crate::device_memory::is_usable_container_id(
-                                    &t.fingerprint.container_id,
-                                ) && t
-                                    .fingerprint
-                                    .container_id
-                                    .eq_ignore_ascii_case(&fp.container_id)
-                                    && t.label.eq_ignore_ascii_case(&ep.device.friendly_name)
-                            })
-                        });
-                    specs.push(app_routing::AppTargetSpec::new(
-                        crate::router::StoredFingerprint::from(&fp),
-                        ep.device.friendly_name.clone(),
-                        prev.map(|p| p.gain).unwrap_or(1.0),
-                        prev.map(|p| p.delay_ms).unwrap_or(0),
-                    ));
+                if let Some(device) = online.iter().find(|d| &d.fingerprint.endpoint_id == ep_id) {
+                    specs.push(app_routing::AppTargetSpec::for_device(device, prev_targets, &online));
                 } else if let Some(prev) =
                     prev_targets.iter().find(|t| t.fingerprint.endpoint_id == *ep_id)
                 {
@@ -155,15 +149,19 @@ pub async fn set_app_custom_route(
                 .and_then(crate::platform::process::friendly_name_for_exe_path)
         };
         let assigned_cable = {
+            let settings = lock_unpoison(&st.settings);
             let mut mgr = lock_unpoison(&st.app_routes);
-            let cable = mgr.set_route(&exe_name, specs)?;
+            if settings.blacklist_set().contains(&exe_key) || mgr.get(&exe_name) != previous.as_ref() {
+                return Err("应用配置已更新，请刷新后重试".into());
+            }
+            // 落盘前保持原路由可用，失败时不能让界面与实际声音分离。
+            let mut next = mgr.clone();
+            let cable = next.set_route(&exe_name, specs)?;
             if resolved_display_name.is_some() {
-                mgr.set_display_name(&exe_name, resolved_display_name);
+                next.set_display_name(&exe_name, resolved_display_name);
             }
-            if let Err(e) = mgr.save_to(&app_routing::routes_path()) {
-                eprintln!("[routing] 保存应用路由失败：{e}");
-                debug_log::error("route", format!("保存应用路由失败：{e}"));
-            }
+            next.save_to(&app_routing::routes_path())?;
+            *mgr = next;
             cable
         };
         debug_log::info(
@@ -293,8 +291,21 @@ where
     .map_err(|e| format!("{err_ctx}失败：{e}"))?
 }
 
+// 只推送给对侧窗口，避免拖动音量时触发两窗全量设备枚举。
+fn publish_volume(window: &tauri::WebviewWindow, payload: serde_json::Value) {
+    let peer = match window.label() {
+        "workspace" => "popover",
+        "popover" => "workspace",
+        _ => return,
+    };
+    if let Err(err) = window.emit_to(peer, "target-volume-updated", payload) {
+        debug_log::warn("volume", format!("同步音量到另一窗口失败：{err}"));
+    }
+}
+
 #[tauri::command]
 pub async fn set_app_target_gain(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
     exe_name: String,
     endpoint_id: String,
@@ -303,10 +314,33 @@ pub async fn set_app_target_gain(
     update_target_param(Arc::clone(&state), "调整分路增益", move |mgr, online_phys| {
         let ok = mgr.update_target_gain(&exe_name, &endpoint_id, gain, online_phys);
         if ok {
+            publish_volume(&window, serde_json::json!({
+                "exe": exe_name, "endpoint": endpoint_id, "gain": gain
+            }));
             debug_log::debug(
                 "route",
                 format!("调整分路增益 exe={exe_name} ep={endpoint_id} gain={gain:.2}"),
             );
+        }
+        ok
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_app_target_mute(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+    endpoint_id: String,
+    muted: bool,
+) -> Result<bool, String> {
+    update_target_param(Arc::clone(&state), "切换分路静音", move |mgr, online_phys| {
+        let ok = mgr.update_target_mute(&exe_name, &endpoint_id, muted, online_phys);
+        if ok {
+            publish_volume(&window, serde_json::json!({
+                "exe": exe_name, "endpoint": endpoint_id, "muted": muted
+            }));
         }
         ok
     })
@@ -473,7 +507,7 @@ fn build_popover_mixer_snapshot(state: &Arc<AppState>) -> PopoverMixerSnapshotDt
     let mut grouped_apps: std::collections::HashMap<String, Vec<AppRow>> =
         std::collections::HashMap::new();
     let mut ungrouped_bluetooth = None;
-    for app in all_apps.into_iter().filter(|a| a.has_session) {
+    for mut app in all_apps.into_iter().filter(|a| a.has_session) {
         if app.is_bluetooth {
             // 未列出的虚拟端点不能借用默认音箱。此时托盘蓝牙卡片仍可单独调音。
             if let Some(output) = all_outputs.iter().find(|out| {
@@ -491,6 +525,30 @@ fn build_popover_mixer_snapshot(state: &Arc<AppState>) -> PopoverMixerSnapshotDt
             .filter(|t| t.online)
             .map(|t| t.endpoint_id.clone())
             .collect();
+
+        if app.route_mode == "multi" {
+            // 与引擎规划一致。源设备可能不在用户勾选的镜像副设备中。
+            if app.multi_out_strategy == "loopback_mirror" {
+                let source = app.active_render_endpoint_id.as_ref()
+                    .filter(|id| all_outputs.iter().any(|o| o.endpoint_id.eq_ignore_ascii_case(id)))
+                    .or(default_output_id.as_ref())
+                    .or_else(|| target_ids.first())
+                    .cloned();
+                if let Some(id) = source {
+                    for target in &mut app.effective_targets {
+                        target.independent = target.online && !target.endpoint_id.eq_ignore_ascii_case(&id);
+                    }
+                    target_ids.push(id);
+                }
+            } else if app.assigned_cable.is_some_and(|idx| {
+                let name = submixr_virt::branding::product_name(idx + 1);
+                eps.iter().any(|ep| audio_engine::is_our_endpoint_name(ep.name()) && ep.name().contains(&name))
+            }) && app.driver_ready {
+                for target in &mut app.effective_targets {
+                    target.independent = target.online && !target.is_fallback;
+                }
+            }
+        }
 
         if target_ids.is_empty() {
             if let Some(ep) = app
@@ -580,34 +638,69 @@ pub async fn list_apps(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<App
         .map_err(|e| format!("读取应用列表失败：{e}"))
 }
 
+async fn await_session_write(reply: std::sync::mpsc::Receiver<bool>) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        match reply.recv_timeout(std::time::Duration::from_millis(1500)) {
+            Ok(ok) => Ok(ok),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Ok(false),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err("等待音频会话写入超时".into()),
+        }
+    })
+    .await
+    .map_err(|e| format!("等待音频会话写入失败：{e}"))?
+}
+
 #[tauri::command]
-pub fn set_session_volume(
+pub async fn set_session_volume(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
     hash: u32,
     volume: f32,
-) -> bool {
+) -> Result<bool, String> {
+    if !volume.is_finite() {
+        return Ok(false);
+    }
+    let volume = volume.clamp(0.0, 1.0);
     debug_log::trace(
         "session",
         format!("设置应用会话音量 hash=0x{hash:08X} vol={volume:.2}"),
     );
-    state.sessions.set_volume(hash, volume);
-    true
+    if !await_session_write(state.sessions.request_volume(hash, volume)).await? {
+        return Ok(false);
+    }
+    publish_volume(&window, serde_json::json!({"hash": hash, "volume": volume}));
+    Ok(true)
 }
 
 #[tauri::command]
-pub fn set_session_mute(state: tauri::State<'_, Arc<AppState>>, hash: u32, mute: bool) -> bool {
+pub async fn set_session_mute(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    hash: u32,
+    mute: bool,
+) -> Result<bool, String> {
     debug_log::info(
         "session",
         format!("切换应用会话静音 hash=0x{hash:08X} mute={mute}"),
     );
-    state.sessions.set_mute(hash, mute);
-    true
+    if !await_session_write(state.sessions.request_mute(hash, mute)).await? {
+        return Ok(false);
+    }
+    publish_volume(&window, serde_json::json!({"hash": hash, "muted": mute}));
+    Ok(true)
 }
 
 #[tauri::command]
-pub fn refresh_sessions(state: tauri::State<'_, Arc<AppState>>) -> usize {
-    state.sessions.refresh();
-    state.sessions.active_count()
+pub async fn refresh_sessions(state: tauri::State<'_, Arc<AppState>>) -> Result<usize, String> {
+    let sessions = state.sessions.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !sessions.try_refresh_sync() {
+            return Err("音频会话刷新超时或线程已退出".into());
+        }
+        sessions.active_count()
+    })
+    .await
+    .map_err(|e| format!("刷新音频会话失败：{e}"))?
 }
 
 #[tauri::command]

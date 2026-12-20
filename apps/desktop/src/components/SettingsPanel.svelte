@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platform } from "../lib/platform";
   /**
    * 全局设置中心壳容器：管理二级分类导航、状态通知栏并分派子视图。
    */
@@ -101,7 +102,7 @@
         api.getStartupStatus().catch(() => null),
         api.getHotkeyStatus().catch(() => null),
         api.getDebugLogInfo().catch(() => null),
-        api.getDriverHealth().catch(() => null),
+        platform.driverTools ? api.getDriverHealth().catch(() => null) : null,
       ]);
       if (st) startupStatus = st;
       if (hk) hotkeyStatus = hk;
@@ -160,7 +161,7 @@
     <ScrollFadeArea>
       {#if section === "general"}
         <SettingsGeneralTab
-        {onBlacklistApp}
+          {onBlacklistApp}
           {settings}
           {startupStatus}
           {hotkeyStatus}

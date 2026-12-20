@@ -73,7 +73,7 @@ body {
   background-clip: content-box;
   background-color: var(--scrollbar-thumb-idle);
   border-radius: var(--radius-pill);
-  transition: background-color 180ms var(--ease-apple);
+  transition: background-color var(--dur-fast) var(--ease-out-expo);
 }
 *:hover::-webkit-scrollbar-thumb,
 .is-scrolling::-webkit-scrollbar-thumb {
@@ -140,7 +140,7 @@ input[type="range"] {
   font-variant-numeric: tabular-nums;
 }
 
-/* 滚动边缘渐隐（Apple §12：用柔隐渐变替代生硬 1px 分割线） */
+/* 滚动边缘渐隐（用柔隐渐变替代生硬 1px 分割线） */
 .scroll-fade-bottom {
   mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
@@ -160,7 +160,7 @@ input[type="range"] {
     color-mix(in srgb, var(--scroll-fade-bg, var(--surface-window)) 92%, transparent) 0%,
     transparent 100%
   );
-  transition: opacity 160ms var(--ease-apple);
+  transition: opacity var(--dur-fast) var(--ease-out-expo);
 }
 
 .scroll-fade-top-blur {
@@ -181,7 +181,7 @@ input[type="range"] {
     color-mix(in srgb, var(--scroll-fade-bg, var(--surface-window)) 92%, transparent) 0%,
     transparent 100%
   );
-  transition: opacity 160ms var(--ease-apple);
+  transition: opacity var(--dur-fast) var(--ease-out-expo);
 }
 
 .scroll-fade-top.is-visible,
@@ -194,6 +194,8 @@ input[type="range"] {
   *,
   *::before,
   *::after {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
@@ -202,9 +204,6 @@ input[type="range"] {
   .app-shell,
   .app-pill,
   .app-tile {
-    transition-property: opacity, background-color, color, border-color !important;
-    transition-duration: 150ms !important;
-    transition-timing-function: ease !important;
     transform: none !important;
   }
 }
@@ -228,4 +227,32 @@ input[type="range"] {
 }
 :root[data-reduced-transparency="true"] .app-shell {
   background-image: none !important;
+}
+
+/* 对话框共用遮罩，避免两种确认流程在同一主题下明暗跳变。 */
+dialog::backdrop {
+  background: var(--dialog-scrim);
+}
+
+@media (prefers-contrast: more) {
+  .app-shell :is(.card, .btn, .seg-ctrl, .app-pill, .app-tile) {
+    border-color: var(--text-secondary);
+  }
+}
+
+@media (forced-colors: active) {
+  .app-shell :is(button, input, [tabindex]):focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px;
+  }
+
+  .app-shell :is([aria-pressed="true"], [aria-checked="true"], .seg-btn-active) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .app-shell :disabled {
+    color: GrayText !important;
+    opacity: 1;
+  }
 }

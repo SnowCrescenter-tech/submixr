@@ -12,9 +12,7 @@
 //!
 //! # 为什么用二进制而不是 JSON
 //!
-//! 16.6ms 一帧 = 60 帧/秒。JSON 序列化 + 前端 parse 在 10 个条目时
-//! 约 40–80µs/帧，占满 16.6ms 预算的 0.4%；且会产生大量临时字符串
-//! 触发 GC 抖动。二进制帧前端只需一次 `DataView` 读取。
+//! 两窗共用 20 Hz 采样周期。二进制帧前端只需一次 `DataView` 读取。
 //!
 //! # 无背压
 //!
@@ -194,27 +192,32 @@ pub struct TelemetryStats {
 pub fn spawn_pusher(telemetry: Arc<Telemetry>, wm: Arc<WindowManager>, sessions: SessionHandle) {
     std::thread::Builder::new()
         .name("submixr-telemetry".into())
-        .spawn(move || loop {
-            if !wm.any_visible() {
-                // 两窗同时隐藏时不再发布，必须主动清除尚未读取的旧帧。
-                telemetry.replace_latest(LatestFrames::default());
-                wm.wait_until_visible();
-                continue;
+        .spawn(move || {
+            let tick = std::time::Duration::from_millis(crate::session::METER_TICK_MS);
+            let mut first = true;
+            loop {
+                if !wm.any_visible() {
+                    telemetry.replace_latest(LatestFrames::default());
+                    wm.wait_until_visible();
+                    first = true;
+                    continue;
+                }
+                // 会话线程在恢复时立即采样。错开半个周期，避免首次取帧与投递同时到达。
+                std::thread::sleep(if first { tick / 2 } else { tick });
+                if !wm.any_visible() {
+                    continue;
+                }
+                let meters = sessions.meters();
+                if meters.sampled_at.is_none_or(|at| at.elapsed() > tick * 2) {
+                    continue;
+                }
+                first = false;
+                telemetry.publish(
+                    meters,
+                    wm.is_workspace_visible(),
+                    wm.state() != PopoverState::Hidden,
+                );
             }
-            std::thread::sleep(std::time::Duration::from_millis(
-                crate::session::METER_TICK_MS,
-            ));
-
-            if !wm.any_visible() {
-                continue;
-            }
-
-            let meters = sessions.meters();
-            telemetry.publish(
-                meters,
-                wm.is_workspace_visible(),
-                wm.state() != PopoverState::Hidden,
-            );
         })
         .expect("无法启动遥测线程");
 }
