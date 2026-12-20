@@ -1,0 +1,299 @@
+// 仅在本地开发服务的模拟页面运行。每个用例由审计脚本重新加载，禁止向原生后端写入。
+async (scenario) => {
+  const { api, BROWSER_MOCK } = await import("/src/lib/api.ts");
+  if (!BROWSER_MOCK || window.__TAURI_INTERNALS__) throw new Error("交互回归仅限浏览器模拟环境");
+
+  const wait = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+  const get = (id) => document.querySelector(`[data-testid="${CSS.escape(id)}"]`);
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  async function until(test, message) {
+    const deadline = performance.now() + 3000;
+    while (!test()) {
+      check(performance.now() < deadline, message);
+      await wait(20);
+    }
+  }
+  async function key(key, shiftKey = false) {
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {
+      key, shiftKey, bubbles: true, cancelable: true,
+    }));
+    await wait();
+  }
+  function input(el, value) {
+    el.value = value;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  const row = async (exe) => (await api.listApps()).find((app) => app.exe_name === exe);
+  const original = { ...api };
+  try {
+    if (scenario === "apps") {
+      const exe = "Discord.exe";
+      const card = () => get("app-row-" + exe);
+      const more = () => get("app-more-btn-" + exe);
+      const menu = () => get("app-context-menu-" + exe);
+      const trigger = async () => {
+        more().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        await wait();
+        more().click();
+        await wait();
+      };
+      input(get("apps-search-input"), "Discord");
+      await wait();
+      card().click();
+      await wait();
+      get("detail-back-btn").click();
+      await wait();
+      check(get("apps-search-input").value === "Discord" && document.activeElement === card(),
+        "F04 返回列表后丢失搜索或焦点");
+      await trigger();
+      check(menu(), "F05 更多菜单未打开");
+      await trigger();
+      check(!menu(), "F05 重复点击未收起菜单");
+
+      // Discord 样本同时含离线设备、非默认增益与延迟。
+      const before = await row(exe);
+      await trigger();
+      get("blacklist-app-btn-" + exe).click();
+      await until(() => get("hide-app-dialog")?.open, "F01 未显示隐藏确认");
+      get("hide-app-dialog").querySelector('[value="cancel"]').click();
+      await wait(50);
+      check(card() && !!(await row(exe)), "F01 取消后仍隐藏");
+      await trigger();
+      get("blacklist-app-btn-" + exe).click();
+      await until(() => get("hide-app-dialog")?.open, "F01 二次确认未打开");
+      get("detail-confirm-blacklist-btn").click();
+      await until(() => !card() && document.querySelector(".toast-action-btn"), "F01 隐藏后无撤销入口");
+      document.querySelector(".toast-action-btn").click();
+      await until(card, "F01 撤销后应用未恢复");
+      const after = await row(exe);
+      check(before.multi_out_strategy === after.multi_out_strategy &&
+        JSON.stringify(before.desired_targets) === JSON.stringify(after.desired_targets),
+        "F01 撤销未还原全部路由参数");
+
+      const opener = get("profile-menu-btn");
+      opener.focus();
+      opener.click();
+      await until(() => get("profile-popover-menu")?.contains(document.activeElement), "F11 打开后焦点未进入抽屉");
+      const first = document.activeElement;
+      await key("Tab", true);
+      check(get("profile-popover-menu").contains(document.activeElement) && document.activeElement !== first,
+        "F11 反向切换未回到抽屉末项");
+      await key("Tab");
+      check(document.activeElement === first, "F11 正向切换未回到抽屉首项");
+      await key("Escape");
+      check(!get("profile-popover-menu") && document.activeElement === opener, "F11 关闭未恢复焦点");
+
+      api.listApps = async () => { throw new Error("模拟应用列表暂时不可用"); };
+      document.querySelector('[aria-label="刷新应用列表"]').click();
+      await until(() => get("workspace-load-error"), "F07 读取失败未提示");
+      check(card() && !get("apps-empty-state"), "F07 后台刷新失败清空了列表");
+      api.listApps = original.listApps;
+      get("workspace-load-error").querySelector("button").click();
+      await until(() => !get("workspace-load-error") && card(), "F07 重试未恢复");
+      return "搜索返回、菜单、隐藏撤销、抽屉焦点与刷新重试通过";
+    }
+
+    if (scenario === "grid") {
+      const calls = [];
+      let fail = false;
+      api.setAppCustomRoute = async (...args) => {
+        calls.push(args);
+        if (fail) throw new Error("模拟设备断开");
+        return original.setAppCustomRoute(...args);
+      };
+      const dialog = () => get("grid-output-picker");
+      async function open(exe = "Spotify.exe") {
+        get("grid-output-trigger-" + exe).click();
+        await until(() => dialog()?.open, "V05 设备清单未打开");
+      }
+      const toggle = async (index) => {
+        dialog().querySelectorAll("input")[index].click();
+        await wait();
+      };
+      const selected = () => Array.from(dialog().querySelectorAll("input:checked"), (el) => el.value);
+      const closed = () => until(() => !dialog(), "V05 设备清单未关闭");
+      await open();
+      const initial = selected();
+      check(initial.length === 2, "V05 初始勾选不一致");
+      await toggle(2);
+      dialog().querySelector(".btn-secondary").click();
+      await closed();
+      await open();
+      check(selected().length === 2, "V05 取消后保留了草稿");
+      await toggle(0);
+      dialog().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      await closed();
+      check(!calls.length, "V05 取消或外部关闭仍写入");
+      await open();
+      await toggle(2);
+      await toggle(0);
+      const draft = selected();
+      check(!calls.length && draft.includes(initial[1]), "V05 勾选立即写入或丢失未操作的设备");
+      get("grid-output-apply").click();
+      get("grid-output-apply").click();
+      await closed();
+      check(calls.length === 1 && JSON.stringify(calls[0][2]) === JSON.stringify(draft), "V05 未正确合并提交");
+      await open();
+      await toggle(1);
+      get("grid-output-apply").click();
+      await closed();
+      const one = await row("Spotify.exe");
+      check(one.route_mode === "multi" && one.assigned_cable !== null && one.effective_targets.length === 1,
+        "V05 单设备样本未保留虚拟通道");
+      check(get("app-tile-Spotify.exe").querySelector(".chip").innerText === "定向",
+        "V02 减至单设备后定向输出误标为系统默认");
+      await open();
+      await toggle(2);
+      get("grid-output-apply").click();
+      await closed();
+      check((await row("Spotify.exe")).route_mode === "default", "V05 全取消未回到系统默认");
+      await open("Discord.exe");
+      await toggle(0);
+      fail = true;
+      get("grid-output-apply").click();
+      await until(() => dialog()?.querySelector('[role="alert"]'), "V05 写入失败未提示");
+      check(selected().length === 3, "V05 写入失败丢失草稿");
+      fail = false;
+      get("grid-output-apply").click();
+      await closed();
+      const discord = await row("Discord.exe");
+      check(discord.desired_targets.length === 3 && discord.desired_targets.some((t) => !t.online),
+        "V05 重试丢失离线设备");
+      await open("chrome.exe");
+      await toggle(0);
+      // 直接修改模拟后端，检验用户提交时客户端仍持有旧快照的冲突保护。
+      await original.setAppCustomRoute("chrome.exe", null, []);
+      get("grid-output-apply").click();
+      await until(() => dialog()?.querySelector('[role="alert"]'), "V05 未检测配置冲突");
+      check((await row("chrome.exe")).desired_targets.length === 0, "V05 旧草稿覆盖了新路由");
+      dialog().querySelector(".btn-secondary").click();
+      await closed();
+      return "多选、取消、一次提交、全取消、离线保留、重试与冲突保护通过";
+    }
+
+    if (scenario === "engine") {
+      const trigger = get("settings-cable-count-select-trigger");
+      trigger.focus();
+      trigger.click();
+      await wait();
+      const menu = document.querySelector(".sel-menu");
+      const visible = () => {
+        const active = document.getElementById(trigger.getAttribute("aria-activedescendant"));
+        check(active, "F06 缺少当前活动选项");
+        const rect = active.getBoundingClientRect();
+        const bounds = menu.getBoundingClientRect();
+        check(rect.top >= bounds.top && rect.bottom <= bounds.bottom &&
+          active.contains(document.elementFromPoint(rect.left + 8, rect.top + 8)), "F06 活动项滚出或被遮挡");
+        return active.innerText;
+      };
+      await key("Home");
+      check(visible().startsWith("2 "), "F06 未定位到首项");
+      for (let i = 3; i <= 12; i++) {
+        await key("ArrowDown");
+        check(visible().startsWith(i + " "), "F06 方向键未移到第 " + i + " 条通道");
+      }
+      await key("Escape");
+      check(!menu.isConnected && trigger.innerText.includes("4 "), "F06 取消后配置改变");
+      trigger.click();
+      await wait();
+      await key("End");
+      await key("Enter");
+      await until(() => trigger.innerText.includes("12 "), "F06 末项提交失败");
+      return "首尾定位、逐项可见、取消及确认通过";
+    }
+
+    if (scenario === "general") {
+      const viewport = () => get("settings-panel").querySelector(".scroll-fade-viewport");
+      for (const section of ["denoise", "general"]) {
+        await until(() => viewport().scrollHeight > viewport().clientHeight, "F12 等待分类加载后仍无法滚动");
+        viewport().scrollTop = viewport().scrollHeight;
+        check(viewport().scrollTop > 0, "F12 样本无法滚动");
+        get("settings-tab-" + section).click();
+        await wait();
+        check(viewport().scrollTop === 0, "F12 切换设置分类后滚动位置未重置");
+      }
+      return "常规与音效设置互切滚动归零";
+    }
+
+    if (scenario === "detail") {
+      const plus = () => document.querySelector(".delay-stepper:not(.delay-stepper-disabled) button:last-child");
+      const read = () => parseInt(plus().parentElement.querySelector(".delay-step-val").innerText, 10);
+      const writes = [];
+      api.setAppTargetDelay = (...args) => {
+        writes.push(args[2]);
+        return original.setAppTargetDelay(...args);
+      };
+      const initial = read();
+      plus().click();
+      await wait();
+      get("detail-back-btn").click();
+      await until(() => writes.length && get("app-row-Discord.exe"), "F10 快速离页未提交");
+      get("app-row-Discord.exe").click();
+      await until(plus, "F10 无法重进详情");
+      check(read() === initial + 5 && writes[0] === read(), "F10 快速离页未保存末次短点");
+      plus().dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true }));
+      await wait(640);
+      const held = read();
+      plus().dispatchEvent(new PointerEvent("pointerup", { button: 0, bubbles: true }));
+      plus().dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true }));
+      await wait(200);
+      check(held > initial + 10 && read() === held && writes.at(-1) === held, "F10 长按松手步进错误");
+      plus().click();
+      await until(() => writes.at(-1) === held + 5, "F10 键盘等价点击未步进 5 毫秒");
+      return "快速离页、长按松手与单步延迟通过";
+    }
+
+    if (scenario === "popover") {
+      const count = window.__mockCalls.length;
+      for (const event of ["routes-updated", "apps-updated", "settings-updated"]) {
+        window.dispatchEvent(new CustomEvent("submixr-mock:" + event));
+      }
+      await wait(200);
+      for (const cmd of ["get_popover_mixer_snapshot", "get_app_settings"]) {
+        check(window.__mockCalls.slice(count).filter((item) => item.cmd === cmd).length === 1,
+          "E02 托盘通知未合并 " + cmd);
+      }
+      const spotify = () => row("Spotify.exe");
+      const before = await spotify();
+      const branches = document.querySelectorAll('[data-app="Spotify.exe"][data-scope="branch"]');
+      check(branches.length === 2, "V01 缺少独立分路");
+      const slider = branches[1].querySelector('input[type="range"]');
+      const mute = branches[1].querySelector("button[aria-pressed]");
+      const calls = [];
+      api.setAppTargetGain = (...args) => {
+        calls.push(args);
+        return original.setAppTargetGain(...args);
+      };
+      const start = slider.value;
+      slider.dispatchEvent(new WheelEvent("wheel", { deltaX: 25, deltaY: 0, bubbles: true, cancelable: true }));
+      await wait(80);
+      check(slider.value === start && !calls.length, "F03 横向滚动误调音量");
+      for (let i = 0; i < 20; i++) {
+        input(slider, ((60 - i * 2) / 100).toFixed(2));
+        await wait(16);
+      }
+      check(calls.length > 0 && calls[0][2] !== 0.22, "F02 拖动中未提交中间值");
+      slider.dispatchEvent(new Event("change", { bubbles: true }));
+      await until(() => calls.at(-1)?.[2] === 0.22, "F02 未提交松手值");
+      const after = await spotify();
+      const [first, second] = after.desired_targets;
+      check(after.session_volume === before.session_volume && first.gain === before.desired_targets[0].gain &&
+        second.gain === 0.22 && calls.every((args) => args[1] === second.endpoint_id), "V01 分路音量串改");
+      mute.click();
+      await until(() => mute.ariaPressed === "true", "V01 分路静音未生效");
+      const muted = await spotify();
+      check(!muted.session_muted && !muted.desired_targets[0].muted && muted.desired_targets[1].muted,
+        "V01 分路静音影响整个应用或其他设备");
+      mute.click();
+      await until(() => mute.ariaPressed === "false", "V01 无法解除静音");
+      const restored = (await spotify()).desired_targets[1];
+      check(!restored.muted && restored.gain === 0.22, "V01 解除静音未恢复增益");
+      check(document.querySelector('[data-scope="session"]')?.innerText.includes("应用总音量"),
+        "V01 直出行未明确音量范围");
+      return "托盘通知合并、横滑、连续调音、松手提交、分路隔离和静音恢复通过";
+    }
+    throw new Error("未知交互检查场景：" + scenario);
+  } finally {
+    Object.assign(api, original);
+  }
+}
