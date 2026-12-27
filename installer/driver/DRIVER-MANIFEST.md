@@ -1,6 +1,6 @@
 # 内嵌驱动文件清单（审计用）
 
-本文件由 `stage-driver.ps1` 自动生成，记录随 Subsmixture 安装包分发的驱动文件。
+本文件由 `stage-driver.ps1` 自动生成，记录随 Submixr 安装包分发的驱动文件。
 
 ## 许可
 
@@ -27,14 +27,14 @@ BSD-2-Clause 要求再分发时保留上述版权声明（安装器许可页已�
 | `resources.dll` | 3584 | `4BFC862E5891D9B4C12A8EBD43D3BA871EBF94B65F7A00C22527C905949E0FFF` | usbip.exe 本地化资源库（BSD-2-Clause） |
 | `devnode.exe` | 524112 | `CCBF1813C7EF33303A7FEBE6E288F27BFA9B0EA189D1BAAFCBABF2ADA7105964` | UDE 根枚举设备节点安装/移除工具（BSD-2-Clause） |
 
-## 来源路径（本机）
+## 典型来源路径
 
-- `usbip2_ude.sys` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_ude.inf_amd64_bcfb5e9b79f800fa\usbip2_ude.sys`
-- `usbip2_ude.inf` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_ude.inf_amd64_bcfb5e9b79f800fa\usbip2_ude.inf`
-- `usbip2_ude.cat` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_ude.inf_amd64_bcfb5e9b79f800fa\usbip2_ude.cat`
-- `usbip2_filter.sys` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_filter.inf_amd64_2af67c4689565fb6\usbip2_filter.sys`
-- `usbip2_filter.inf` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_filter.inf_amd64_2af67c4689565fb6\usbip2_filter.inf`
-- `usbip2_filter.cat` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_filter.inf_amd64_2af67c4689565fb6\usbip2_filter.cat`
+- `usbip2_ude.sys` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_ude.inf_amd64_<hash>\usbip2_ude.sys`
+- `usbip2_ude.inf` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_ude.inf_amd64_<hash>\usbip2_ude.inf`
+- `usbip2_ude.cat` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_ude.inf_amd64_<hash>\usbip2_ude.cat`
+- `usbip2_filter.sys` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_filter.inf_amd64_<hash>\usbip2_filter.sys`
+- `usbip2_filter.inf` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_filter.inf_amd64_<hash>\usbip2_filter.inf`
+- `usbip2_filter.cat` ← `C:\Windows\System32\DriverStore\FileRepository\usbip2_filter.inf_amd64_<hash>\usbip2_filter.cat`
 - `usbip.exe` ← `C:\Program Files\USBip\usbip.exe`
 - `libusbip.dll` ← `C:\Program Files\USBip\libusbip.dll`
 - `resources.dll` ← `C:\Program Files\USBip\resources.dll`
@@ -49,6 +49,6 @@ CN=Microsoft Windows Hardware Compatibility Publisher, O=Microsoft Corporation,
 L=Redmond, S=Washington, C=US
 ```
 
-**铁律：这些文件一个字节都不能改。** 签名与文件哈希绑定，改动会导致签名失效、驱动无法加载。
+**约束：这些文件一个字节都不能改。** 签名与文件哈希绑定，改动会导致签名失效、驱动无法加载。
 本清单的 SHA256 值就是基线，`Install-Driver.ps1` 安装前会逐个核对。
 

@@ -8,7 +8,7 @@
 # 做法：把 Get-UsbBootStatus 的判定核心抽成正则匹配的函数，
 # 用合成的物理盘属性表逐条验证：
 #   - 真 USB 启动（各种表现）→ 必须 IsUsbBoot = true
-#   - 真非 USB（NVMe / SATA / 本机实测值）→ 必须 IsUsbBoot = false
+#   - 真非 USB（NVMe / SATA / 虚拟磁盘）→ 必须 IsUsbBoot = false
 #
 # 用法： powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-UsbBootGuard.ps1
 
@@ -77,19 +77,19 @@ Assert-Case -Name 'MediaType=Removable' -ExpectUsb $true -Disk @{
     PnpDeviceId   = ''; BusType = ''
 }
 
-# ── 反向：必须不误报（本机真实数据） ──
+# ── 反向：必须不误报（通用非 USB 磁盘样例） ──
 Write-Host ''
 Write-Host '反向用例（不应拒绝安装）：' -ForegroundColor Yellow
 
-Assert-Case -Name '本机实测：WD_BLACK SN7100 NVMe' -ExpectUsb $false -Disk @{
+Assert-Case -Name 'NVMe SSD（WMI 报告 SCSI 接口）' -ExpectUsb $false -Disk @{
     InterfaceType = 'SCSI'; MediaType = 'Fixed hard disk media'
-    PnpDeviceId   = 'SCSI\DISK&VEN_NVME&PROD_WD_BLACK_SN7100\5&C1873D6&0&000000'
+    PnpDeviceId   = 'SCSI\DISK&VEN_NVME&PROD_GENERIC_NVME_01\5&0000001&0&000000'
     BusType       = 'NVMe'
 } -Note 'NVMe 在 WMI 里报 SCSI，绝不能误判成 USB'
 
-Assert-Case -Name '本机实测：Acer SSD N3500CN' -ExpectUsb $false -Disk @{
+Assert-Case -Name 'NVMe SSD（第二盘位样例）' -ExpectUsb $false -Disk @{
     InterfaceType = 'SCSI'; MediaType = 'Fixed hard disk media'
-    PnpDeviceId   = 'SCSI\DISK&VEN_NVME&PROD_ACER_SSD_N3500CN\5&1234567&0&000000'
+    PnpDeviceId   = 'SCSI\DISK&VEN_NVME&PROD_GENERIC_NVME_02\5&0000002&0&000000'
     BusType       = 'NVMe'
 }
 

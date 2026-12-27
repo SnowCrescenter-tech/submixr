@@ -1,8 +1,8 @@
-# cargo-deny 配置 —— M7-A 许可审计 / 发布前合规门禁
+# cargo-deny 配置 —— 开源许可合规门禁
 #
 # 适用 workspace：仓库根（crates/submixr-{virt,audio,dsp}，许可 Apache-2.0）
 # 桌面端 apps/desktop/src-tauri 是独立 workspace（GPL-3.0-only），需在该目录下单独运行，
-# 详见 项目内部审计 §5。
+# 详见 docs/CI与构建指南.md 与 THIRD_PARTY_NOTICES.md。
 #
 # 运行：
 #   cargo deny check licenses     # 仅许可
@@ -22,7 +22,7 @@ all-features = true
 [licenses]
 # 允许的许可证（SPDX 标识符）。
 #
-# 判定依据（详见 项目内部审计 §2）：
+# 判定依据（与仓库双层开源许可边界对齐，见 THIRD_PARTY_NOTICES.md）：
 #   MIT / Apache-2.0 / BSD-2-Clause / BSD-3-Clause / ISC / Zlib / 0BSD / Unicode-3.0
 #       —— 宽松许可，与 Apache-2.0 及 GPL-3.0-only 均兼容。
 #   Apache-2.0 WITH LLVM-exception
@@ -68,7 +68,7 @@ confidence-threshold = 0.8
 # 私有 crate 的许可覆盖。
 #
 # 桌面端 workspace（apps/desktop/src-tauri）的根包 submixr-desktop 自身是
-# GPL-3.0-only（PRD §1 双协议治理）。它不是"第三方依赖"，而是我们自己的产物，
+# GPL-3.0-only（桌面端与核心库双层许可隔离）。它不是"第三方依赖"，而是我们自己的产物，
 # 因此不能用全局 allow 放行（那等于允许任何 GPL 依赖混入核心库），
 # 只能用 crate 级例外精确授权。
 #

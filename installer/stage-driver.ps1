@@ -1,7 +1,7 @@
 ﻿# 从本机已安装的 usbip-win2 提取「最小驱动文件集」到 installer\driver\
 #
 # 用途：审核/复现。把本机 DriverStore + Program Files 里的驱动文件原样复制出来，
-#       用于随安装包分发。**不修改任何字节**（铁律 1：签名绑定哈希）。
+#       用于随安装包分发。**不修改任何字节**（驱动签名与文件哈希绑定）。
 #
 # 为什么要单独一个脚本：
 #   驱动文件不在 GitHub release 里单独提供，只能从「已安装的机器」上提取。
@@ -130,7 +130,7 @@ Write-Step3 '生成审计清单 DRIVER-MANIFEST.md'
 $md = New-Object System.Text.StringBuilder
 [void]$md.AppendLine('# 内嵌驱动文件清单（审计用）')
 [void]$md.AppendLine('')
-[void]$md.AppendLine('本文件由 `stage-driver.ps1` 自动生成，记录随 Subsmixture 安装包分发的驱动文件。')
+[void]$md.AppendLine('本文件由 `stage-driver.ps1` 自动生成，记录随 Submixr 安装包分发的驱动文件。')
 [void]$md.AppendLine('')
 [void]$md.AppendLine('## 许可')
 [void]$md.AppendLine('')
@@ -150,10 +150,11 @@ foreach ($entry in $manifest) {
     [void]$md.AppendLine("| ``$($entry.Name)`` | $($entry.Bytes) | ``$($entry.SHA256)`` | $($entry.Note) |")
 }
 [void]$md.AppendLine('')
-[void]$md.AppendLine('## 来源路径（本机）')
+[void]$md.AppendLine('## 典型来源路径')
 [void]$md.AppendLine('')
 foreach ($entry in $manifest) {
-    [void]$md.AppendLine("- ``$($entry.Name)`` ← ``$($entry.Source)``")
+    $sanitizedSource = $entry.Source -replace '(_amd64_)[0-9a-fA-F]+', '${1}<hash>'
+    [void]$md.AppendLine("- ``$($entry.Name)`` ← ``$sanitizedSource``")
 }
 [void]$md.AppendLine('')
 [void]$md.AppendLine('## 签名验证')
@@ -165,7 +166,7 @@ foreach ($entry in $manifest) {
 [void]$md.AppendLine('L=Redmond, S=Washington, C=US')
 [void]$md.AppendLine('```')
 [void]$md.AppendLine('')
-[void]$md.AppendLine('**铁律：这些文件一个字节都不能改。** 签名与文件哈希绑定，改动会导致签名失效、驱动无法加载。')
+[void]$md.AppendLine('**约束：这些文件一个字节都不能改。** 签名与文件哈希绑定，改动会导致签名失效、驱动无法加载。')
 [void]$md.AppendLine('本清单的 SHA256 值就是基线，`Install-Driver.ps1` 安装前会逐个核对。')
 $md.ToString() | Set-Content -Path (Join-Path $OutDir 'DRIVER-MANIFEST.md') -Encoding UTF8
 Write-Ok3 'DRIVER-MANIFEST.md'
