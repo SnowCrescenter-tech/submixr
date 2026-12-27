@@ -61,13 +61,20 @@ Submixr introduces **Harmonic Split** — simply check the physical or virtual e
 
 </div>
 
+### Highlights in v0.4.0
+
+- **Full Routing Scenes & Multi-Device Mirroring**: Switch per-app multi-device strategies between virtual cable fanout and WASAPI mirroring; upgrade device profiles to full **Routing Scenes** (with context menu management and import/export) plus an **App Blacklist** with undo protection.
+- **Grouped Tray Volume Popover & Deep Links**: Rebuilt tray popover tiles active devices alongside per-app icons and volume faders; custom dual-theme tray context menu adapts to multi-monitor work areas, with deep-link jumps directly into app details and settings tabs.
+- **Bluetooth A2DP Sink & Device Management (Experimental)**: Receive Bluetooth audio from phones/tablets on Windows with independent per-source volume control; manage output/capture devices in a responsive grid with 1.5 s stereo test tones and wireless peripheral battery telemetry.
+- **Audio Engine Resilience & Ultra-Low Idle Footprint**: Suspends hidden WebView2 instances, batches COM calls, removes hot-path allocations, groups outputs by shared cable, and performs per-device single-ppm clock drift compensation with automatic dead-output isolation and recovery.
+
 ### How Submixr Compares
 
 | Feature | Submixr | Windows Volume Mixer | EarTrumpet | VoiceMeeter |
 |---|---|---|---|---|
 | **Per-App Multi-Device Sync** | Native (check multiple outputs per app) | No (1 output device per app) | No (quick switch to single output) | Yes (manual virtual bus wiring) |
 | **Learning Curve** | Minimal (check devices and play) | Minimal | Minimal | Steep (`A1/A2/B1/B2` routing matrix) |
-| **Installer Size** | ~3.8 MB | Built-in | ~10 MB | ~15–50 MB |
+| **Installer Size** | ~4.7 MB | Built-in | ~10 MB | ~15–50 MB |
 | **Parametric EQ & AI Denoise** | Built-in 10-band EQ + `nnnoiseless` | None | None | EQ on select tiers; no built-in AI denoise |
 | **Muted / Idle Session Control** | Persistent visibility + self-loop guard | Hard to target when silent | Follows active Windows sessions | Requires manual OS-side binding |
 | **License & Driver Transparency** | GPL-3.0 / Apache-2.0 (signed stock driver) | Proprietary | MIT (no virtual audio driver) | Proprietary (donationware) |
@@ -128,7 +135,7 @@ Below is a crisp vector overview faithfully matching the actual **TrayPopover** 
 
 ### Option 1: Prebuilt Installer (Recommended)
 
-Download the latest Windows x64 installer from [GitHub Releases (Latest)](https://github.com/SnowCrescenter-tech/submixr/releases/latest) (~`3.8 MB`):
+Download the latest Windows x64 installer from [GitHub Releases (Latest)](https://github.com/SnowCrescenter-tech/submixr/releases/latest) (~`4.7 MB`):
 
 1. Run `Submixr-<version>-x64-setup.exe` and complete the guided setup (optionally installing the `usbip-win2` virtual audio driver).
 2. Click the system tray icon or launch the Workspace window, check multiple output devices, and enjoy synchronized playback.
@@ -141,7 +148,7 @@ Download the latest Windows x64 installer from [GitHub Releases (Latest)](https:
 ```powershell
 # 1. Clone the repository (public builds have zero private dependencies)
 git clone https://github.com/SnowCrescenter-tech/submixr.git
-Set-Location Submixr
+Set-Location submixr
 
 # 2. Install the Rust 1.95 toolchain required by the desktop workspace and frontend packages
 rustup toolchain install 1.95-x86_64-pc-windows-msvc
@@ -204,9 +211,9 @@ Submixr relies on a Microsoft-signed standard UDE virtual USB audio stack, while
 </details>
 
 <details>
-<summary><strong>What are the measured CPU overhead, DSP budget, and clock-drift characteristics?</strong></summary>
+<summary><strong>What are the idle overhead, DSP budget, and clock-drift characteristics?</strong></summary>
 
-In 30-second clean-machine sampling with an active single-branch data plane, resident CPU usage measures around `0.25%–0.27%`. The 10-band parametric EQ plus `nnnoiseless` voice denoise pipeline takes ~`58.9 µs` per `10 ms` frame (~`0.6%` DSP budget). End-to-end latency across 1–2 virtual cables measures ~`74 ms` (varying with physical hardware and buffer settings), with built-in PI drift compensation handling hardware crystal skew up to `±0.5%`.
+The desktop shell suspends hidden WebView2 surfaces, batches COM queries, and waits on OS events while releasing idle 1 ms system timers and avoiding hot-path allocations. The 10-band parametric EQ plus `nnnoiseless` voice denoise pipeline consumes ~`0.6%` of a `10 ms` frame budget, and the matrix engine performs independent per-device single-ppm clock drift compensation with automatic dropout recovery and configurable buffer presets in Settings.
 
 </details>
 
