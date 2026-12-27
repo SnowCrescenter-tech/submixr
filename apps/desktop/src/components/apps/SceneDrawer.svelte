@@ -52,15 +52,38 @@
   let renamingName = $state<string | null>(null);
   let renameDraft = $state("");
   let pendingDeleteName = $state<string | null>(null);
+  let pendingOverwriteName = $state<string | null>(null);
 
+  const idPrefix = $props.id();
+  let dialogEl: HTMLDialogElement | undefined = $state();
   let saveInputEl: HTMLInputElement | undefined = $state();
   let renameInputEl: HTMLInputElement | undefined = $state();
   let importInputEl: HTMLTextAreaElement | undefined = $state();
   let fileInputEl: HTMLInputElement | undefined = $state();
   let panelEl: HTMLDivElement | undefined = $state();
   let closeBtnEl: HTMLButtonElement | undefined = $state();
+  let cancelConfirmBtnEl: HTMLButtonElement | undefined = $state();
 
   const isDragOver = $derived(dragDepth > 0);
+
+  function summarizeSceneMeta(item: ProfileSummary): string {
+    const parts: string[] = [];
+    if (item.apply_routes) {
+      parts.push(item.app_route_count > 0 ? `${item.app_route_count} 项路由` : "还原默认输出");
+    } else {
+      parts.push("仅调音效");
+    }
+    if (item.default_output_label) {
+      parts.push(`默认：${item.default_output_label}`);
+    }
+    if (item.denoise_mix > 0) {
+      parts.push(`降噪 ${item.denoise_mix}%`);
+    }
+    if (item.eq_enabled) {
+      parts.push("10 段 EQ");
+    }
+    return parts.join(" · ");
+  }
 
   function resetSubStates() {
     expandedActionName = null;
@@ -68,27 +91,16 @@
     importFormOpen = false;
     renamingName = null;
     pendingDeleteName = null;
+    pendingOverwriteName = null;
     dragDepth = 0;
   }
 
   function closeDrawer() {
     resetSubStates();
-    onClose();
-  }
-
-  function trapTab(e: KeyboardEvent) {
-    if (!panelEl) return;
-    // 表单和方案操作栏会动态替换控件，只在切换焦点时取当前可见项。
-    const controls = Array.from(
-      panelEl.querySelectorAll<HTMLElement>("button, input, textarea, [tabindex]"),
-    ).filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length > 0);
-    const first = controls[0];
-    const last = controls[controls.length - 1];
-    const current = document.activeElement;
-    if (!panelEl.contains(current) || current === (e.shiftKey ? first : last)) {
-      e.preventDefault();
-      (e.shiftKey ? last : first)?.focus();
+    if (dialogEl?.open) {
+      dialogEl.close();
     }
+    onClose();
   }
 
   async function refreshList() {
@@ -106,43 +118,76 @@
   }
 
   $effect(() => {
-    if (!open || !closeBtnEl) return;
+    if (!open || !dialogEl) return;
     resetSubStates();
-    closeBtnEl.focus({ preventScroll: true });
     failure = null;
+    if (!dialogEl.open) {
+      dialogEl.showModal();
+    }
+    closeBtnEl?.focus({ preventScroll: true });
     void refreshList();
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Tab") {
-        trapTab(e);
-        return;
-      }
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      if (renamingName) {
-        renamingName = null;
-      } else if (pendingDeleteName) {
-        pendingDeleteName = null;
-      } else if (saveFormOpen) {
-        saveFormOpen = false;
-      } else if (importFormOpen) {
-        importFormOpen = false;
-        dragDepth = 0;
-      } else if (expandedActionName) {
-        expandedActionName = null;
-      } else {
-        closeDrawer();
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      if (dialogEl?.open) {
+        dialogEl.close();
+      }
     };
   });
 
+  function getFocusableElements(): HTMLElement[] {
+    if (!panelEl) return [];
+    const selector =
+      'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+    return Array.from(panelEl.querySelectorAll<HTMLElement>(selector)).filter(
+      (el) => el.offsetParent !== null || el === document.activeElement,
+    );
+  }
+
+  function handleDialogKeyDown(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      handleDialogCancel(e);
+      return;
+    }
+    if (e.key !== "Tab") return;
+    const focusables = getFocusableElements();
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    if (e.shiftKey) {
+      if (!active || active === first || !panelEl?.contains(active)) {
+        e.preventDefault();
+        last.focus({ preventScroll: true });
+      }
+    } else if (!active || active === last || !panelEl?.contains(active)) {
+      e.preventDefault();
+      first.focus({ preventScroll: true });
+    }
+  }
+
+  function handleDialogCancel(e: Event) {
+    e.preventDefault();
+    if (renamingName) {
+      renamingName = null;
+    } else if (pendingDeleteName) {
+      pendingDeleteName = null;
+    } else if (pendingOverwriteName) {
+      pendingOverwriteName = null;
+    } else if (saveFormOpen) {
+      saveFormOpen = false;
+    } else if (importFormOpen) {
+      importFormOpen = false;
+      dragDepth = 0;
+    } else if (expandedActionName) {
+      expandedActionName = null;
+    } else {
+      closeDrawer();
+    }
+  }
+
   function toggleItemActions(item: ProfileSummary) {
     pendingDeleteName = null;
+    pendingOverwriteName = null;
     renamingName = null;
     expandedActionName = expandedActionName === item.name ? null : item.name;
   }
@@ -151,8 +196,25 @@
     e.preventDefault();
     e.stopPropagation();
     pendingDeleteName = null;
+    pendingOverwriteName = null;
     renamingName = null;
     expandedActionName = item.name;
+  }
+
+  async function promptDelete(name: string) {
+    pendingOverwriteName = null;
+    pendingDeleteName = name;
+    expandedActionName = null;
+    await tick();
+    cancelConfirmBtnEl?.focus({ preventScroll: true });
+  }
+
+  async function promptOverwrite(name: string) {
+    pendingDeleteName = null;
+    pendingOverwriteName = name;
+    expandedActionName = null;
+    await tick();
+    cancelConfirmBtnEl?.focus({ preventScroll: true });
   }
 
   async function applyScene(name: string) {
@@ -206,6 +268,7 @@
     if (busy || item.is_builtin) return;
     busy = true;
     expandedActionName = null;
+    pendingOverwriteName = null;
     failure = null;
     try {
       await api.saveProfile(item.name, item.include_dsp, true);
@@ -396,30 +459,31 @@
 </script>
 
 {#if open}
-  <div class="scene-drawer-root" data-testid="scene-drawer-overlay">
-    <!-- 柔和暗色蒙层，浅色模式下彻底消除浮层与底层白卡粘连 -->
-    <button
-      type="button"
-      class="scene-drawer-backdrop"
-      aria-label="关闭场景方案抽屉"
-      tabindex="-1"
-      onclick={closeDrawer}
-    ></button>
-
-    <div
-      class="scene-drawer-panel"
-      bind:this={panelEl}
-      role="dialog"
-      aria-modal="true"
-      aria-label="全路由场景方案"
-      data-testid="profile-popover-menu"
-    >
-      <!-- 抽屉顶栏：标题 + 操作按钮 + 关闭键 -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<dialog
+  bind:this={dialogEl}
+  class="scene-drawer-dialog"
+  aria-labelledby="{idPrefix}-title"
+  data-testid="scene-drawer-overlay"
+  oncancel={handleDialogCancel}
+  onkeydown={handleDialogKeyDown}
+  onpointerdown={(e) => {
+    if (e.target === dialogEl) {
+      closeDrawer();
+    }
+  }}
+>
+  <div
+    class="scene-drawer-panel"
+    bind:this={panelEl}
+    data-testid="profile-popover-menu"
+  >
+      <!-- 抽屉顶栏：语义标题 + 数量 + 关闭键 -->
       <header class="scene-drawer-header">
         <div class="flex min-w-0 items-center gap-2">
-          <span class="truncate text-[length:var(--text-base)] font-semibold" style:color="var(--text-primary)">
+          <h2 id="{idPrefix}-title" class="truncate text-[length:var(--text-base)] font-semibold" style:color="var(--text-primary)">
             全路由场景方案
-          </span>
+          </h2>
           {#if profiles.length > 0}
             <span class="tnum chip chip-neutral shrink-0">{profiles.length}</span>
           {/if}
@@ -472,16 +536,19 @@
       {#if saveFormOpen}
         <div class="scene-drawer-subform" data-testid="scene-save-form">
           <div class="surface-well flex flex-col gap-2.5 rounded-xl p-3">
-            <div class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
+            <label for="{idPrefix}-save-name" class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
               保存当前场景方案
-            </div>
+            </label>
             <input
+              id="{idPrefix}-save-name"
               bind:this={saveInputEl}
               bind:value={saveDraftName}
               type="text"
+              maxlength={64}
               placeholder="方案名称（如：下班听歌 / 游戏开黑）"
               class="inpx"
               onkeydown={(e) => {
+                if (e.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter") void submitSaveScene();
                 if (e.key === "Escape") {
                   e.stopPropagation();
@@ -526,9 +593,9 @@
             ondrop={handleImportDrop}
           >
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
+              <label for="{idPrefix}-import-json" class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
                 导入配置（支持粘贴文本或拖入文件）
-              </span>
+              </label>
               <button
                 type="button"
                 class="btn btn-ghost btn-xs shrink-0"
@@ -547,12 +614,13 @@
             </div>
 
             <textarea
+              id="{idPrefix}-import-json"
               bind:this={importInputEl}
               bind:value={importJsonText}
               rows="4"
               placeholder={isDragOver
-                ? "松开鼠标即可载入该配置文件..."
-                : "粘贴分享配置文本，或直接将 .json 配置文件拖入此处..."}
+                ? "松开鼠标即可载入该配置文件…"
+                : "粘贴分享配置文本，或直接将 .json 配置文件拖入此处…"}
               class="inpx min-h-[84px] font-mono text-[length:var(--text-2xs)]"
             ></textarea>
 
@@ -584,20 +652,30 @@
       <div class="scene-list-scroll min-h-0 flex-1 overflow-y-auto px-3">
         {#if loadingList && profiles.length === 0}
           <div class="py-10 text-center text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
-            正在加载场景方案...
+            正在加载场景方案…
           </div>
         {:else if listFailure && profiles.length === 0}
           <button type="button" class="btn btn-secondary w-full" onclick={refreshList}>重新读取场景</button>
         {:else if profiles.length === 0}
-          <div class="py-10 text-center text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
-            暂无已保存的场景方案
+          <div class="flex flex-col items-center gap-2.5 px-4 py-10 text-center">
+            <p class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-secondary)">
+              暂无已保存的场景方案
+            </p>
+            <p class="text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
+              将当前默认设备、应用分流与音效存为方案，后续可一键切换办公、游戏或听歌环境。
+            </p>
+            <button type="button" class="btn btn-primary btn-sm mt-1" onclick={openSaveForm}>
+              保存当前方案
+            </button>
           </div>
         {:else}
           <div class="flex flex-col gap-2 py-1">
-            {#each profiles as item (item.name)}
+            {#each profiles as item, idx (item.name)}
               {@const isExpanded = expandedDetailName === item.name}
               {@const isActionsOpen = expandedActionName === item.name}
               {@const isRenaming = renamingName === item.name}
+              {@const metaSummary = summarizeSceneMeta(item)}
+              {@const actionsId = `${idPrefix}-actions-${idx}`}
               <div
                 class="scene-item-card"
                 class:scene-item-active={activeProfile === item.name}
@@ -612,8 +690,12 @@
                       bind:this={renameInputEl}
                       bind:value={renameDraft}
                       type="text"
+                      maxlength={64}
+                      aria-label={`重命名方案 ${item.name}`}
+                      placeholder="输入新方案名称"
                       class="inpx h-7 flex-1 text-[length:var(--text-xs)]"
                       onkeydown={(e) => {
+                        if (e.isComposing || e.keyCode === 229) return;
                         if (e.key === "Enter") void submitRename(item.name);
                         if (e.key === "Escape") {
                           e.stopPropagation();
@@ -641,13 +723,15 @@
                   <div class="flex items-start gap-2">
                     <button
                       type="button"
-                      class="flex min-w-0 flex-1 cursor-pointer flex-col items-start gap-1.5 text-left"
+                      class="flex min-w-0 flex-1 cursor-pointer flex-col items-start gap-1 text-left"
                       disabled={busy}
+                      title={`点击应用「${item.name}」`}
                       onclick={() => void applyScene(item.name)}
                     >
                       <div class="flex w-full items-center gap-1.5">
                         <span
                           class="truncate text-[length:var(--text-sm)] font-semibold"
+                          title={item.name}
                           style:color="var(--text-primary)"
                         >
                           {item.name}
@@ -660,25 +744,12 @@
                         {/if}
                       </div>
 
-                      <div class="flex flex-wrap items-center gap-1">
-                        {#if item.apply_routes}
-                          <span class="tnum chip {item.app_route_count > 0 ? 'chip-accent' : 'chip-neutral'}">
-                            {item.app_route_count > 0 ? `${item.app_route_count} 项路由` : "还原默认输出"}
-                          </span>
-                        {:else}
-                          <span class="chip chip-neutral">仅调音效</span>
-                        {/if}
-                        {#if item.default_output_label}
-                          <span class="chip chip-neutral max-w-[200px] truncate" title={item.default_output_label}>
-                            默认：{item.default_output_label}
-                          </span>
-                        {/if}
-                        {#if item.denoise_mix > 0}
-                          <span class="tnum chip chip-success">降噪 {item.denoise_mix}%</span>
-                        {/if}
-                        {#if item.eq_enabled}
-                          <span class="tnum chip chip-accent">10 段 EQ</span>
-                        {/if}
+                      <div
+                        class="tnum w-full truncate text-[length:var(--text-2xs)] leading-snug"
+                        style:color="var(--text-tertiary)"
+                        title={metaSummary}
+                      >
+                        {metaSummary}
                       </div>
                     </button>
 
@@ -692,9 +763,26 @@
                           确认删除
                         </button>
                         <button
+                          bind:this={cancelConfirmBtnEl}
                           type="button"
                           class="btn btn-ghost btn-xs px-1.5"
                           onclick={() => (pendingDeleteName = null)}
+                        >
+                          取消
+                        </button>
+                      {:else if pendingOverwriteName === item.name && !item.is_builtin}
+                        <button
+                          type="button"
+                          class="btn btn-primary btn-xs px-2"
+                          onclick={() => void overwriteScene(item)}
+                        >
+                          确认覆盖
+                        </button>
+                        <button
+                          bind:this={cancelConfirmBtnEl}
+                          type="button"
+                          class="btn btn-ghost btn-xs px-1.5"
+                          onclick={() => (pendingOverwriteName = null)}
                         >
                           取消
                         </button>
@@ -706,6 +794,7 @@
                           title="管理此方案"
                           aria-label={`管理方案 ${item.name}`}
                           aria-expanded={isActionsOpen}
+                          aria-controls={isActionsOpen ? actionsId : undefined}
                           data-testid="scene-more-btn"
                           onclick={(e) => {
                             e.stopPropagation();
@@ -718,23 +807,15 @@
                     </div>
                   </div>
 
-                  <!-- 行内轻量操作栏：完全替代 fixed 嵌套子菜单，避免冲出抽屉底边 -->
+                  <!-- 精简行内操作栏：移除与卡片重复的应用入口，控制认知负荷并防误触覆盖 -->
                   {#if isActionsOpen}
                     <div
+                      id={actionsId}
                       class="scene-inline-actions"
-                      role="menu"
+                      role="group"
                       aria-label={`管理方案 ${item.name}`}
                       data-testid="scene-context-menu"
                     >
-                      <button
-                        type="button"
-                        class="scene-action-btn"
-                        onclick={() => void applyScene(item.name)}
-                      >
-                        <UiIcon name="play" size={12} />
-                        <span>应用此方案</span>
-                      </button>
-
                       <button
                         type="button"
                         class="scene-action-btn"
@@ -751,7 +832,7 @@
                         <button
                           type="button"
                           class="scene-action-btn"
-                          onclick={() => void overwriteScene(item)}
+                          onclick={() => void promptOverwrite(item.name)}
                         >
                           <UiIcon name="refresh" size={12} />
                           <span>用当前配置覆盖更新</span>
@@ -789,10 +870,7 @@
                         <button
                           type="button"
                           class="scene-action-btn scene-action-danger col-span-2"
-                          onclick={() => {
-                            pendingDeleteName = item.name;
-                            expandedActionName = null;
-                          }}
+                          onclick={() => void promptDelete(item.name)}
                         >
                           <UiIcon name="trash" size={12} />
                           <span>删除方案</span>
@@ -803,12 +881,13 @@
 
                   {#if isExpanded}
                     <div
-                      class="surface-well mt-2 flex flex-col gap-1 rounded-lg px-2.5 py-2 text-[11.5px]"
+                      class="scene-detail-list mt-2 flex flex-col gap-1 border-t pt-2 text-[length:var(--text-2xs)]"
+                      style:border-color="var(--border-subtle)"
                       style:color="var(--text-secondary)"
                       data-testid="scene-detail-box"
                     >
                       {#each item.detail_lines as line}
-                        <div class="tnum leading-snug">{formatDetailLine(line)}</div>
+                        <div class="tnum break-words leading-snug">{formatDetailLine(line)}</div>
                       {/each}
                     </div>
                   {/if}
@@ -818,27 +897,56 @@
           </div>
         {/if}
       </div>
-    </div>
   </div>
+</dialog>
 {/if}
 
 <style>
-  .scene-drawer-root {
+  .scene-drawer-dialog {
     position: fixed;
     inset: 0;
-    z-index: 120;
-    display: flex;
-    justify-content: flex-end;
+    margin: 0;
+    padding: 0;
+    width: 100vw;
+    max-width: 100vw;
+    height: 100vh;
+    max-height: 100vh;
+    border: none;
+    background: transparent;
+    overflow: hidden;
+    color: var(--text-primary);
+    opacity: 0;
+    transition:
+      opacity 170ms var(--ease-out-expo),
+      display 170ms allow-discrete,
+      overlay 170ms allow-discrete;
   }
 
-  .scene-drawer-backdrop {
-    position: absolute;
-    inset: 0;
-    border: none;
-    padding: 0;
-    background: rgb(0 0 0 / 0.35);
-    cursor: default;
-    animation: scene-backdrop-in var(--dur-normal) var(--ease-apple) both;
+  .scene-drawer-dialog[open] {
+    display: flex;
+    justify-content: flex-end;
+    opacity: 1;
+    transition:
+      opacity 220ms var(--ease-out-expo),
+      display 220ms allow-discrete,
+      overlay 220ms allow-discrete;
+  }
+
+  .scene-drawer-dialog::backdrop {
+    background: var(--dialog-scrim);
+    opacity: 0;
+    transition:
+      opacity 170ms var(--ease-out-expo),
+      display 170ms allow-discrete,
+      overlay 170ms allow-discrete;
+  }
+
+  .scene-drawer-dialog[open]::backdrop {
+    opacity: 1;
+    transition:
+      opacity 220ms var(--ease-out-expo),
+      display 220ms allow-discrete,
+      overlay 220ms allow-discrete;
   }
 
   .scene-drawer-panel {
@@ -851,12 +959,26 @@
     overflow: hidden;
     background: var(--surface-float);
     border-left: 1px solid var(--border-float);
-    box-shadow: -10px 0 32px rgb(0 0 0 / 0.32);
-    animation: scene-drawer-in var(--dur-normal) var(--ease-apple) both;
+    box-shadow: var(--shadow-float);
+    transform: translateX(32px);
+    transition: transform 170ms var(--ease-out-expo);
   }
 
-  :global(:root[data-theme="light"]) .scene-drawer-panel {
-    box-shadow: -8px 0 24px rgb(15 23 42 / 0.14);
+  .scene-drawer-dialog[open] .scene-drawer-panel {
+    transform: translateX(0);
+    transition: transform 240ms var(--ease-drawer);
+  }
+
+  @starting-style {
+    .scene-drawer-dialog[open] {
+      opacity: 0;
+    }
+    .scene-drawer-dialog[open]::backdrop {
+      opacity: 0;
+    }
+    .scene-drawer-dialog[open] .scene-drawer-panel {
+      transform: translateX(32px);
+    }
   }
 
   .scene-drawer-header {
@@ -880,7 +1002,7 @@
 
   :global(:root[data-theme="light"]) .scene-drawer-actions :global(.btn-secondary) {
     box-shadow: none;
-    border-color: rgb(15 23 42 / 0.1);
+    border-color: var(--border-default);
   }
 
   .scene-drawer-subform {
@@ -944,12 +1066,17 @@
     border-top: 1px solid var(--border-subtle);
   }
 
+  .scene-detail-list {
+    overflow-wrap: anywhere;
+  }
+
   .scene-action-btn {
     display: flex;
     align-items: center;
     gap: 6px;
     width: 100%;
-    padding: 6px 8px;
+    min-height: 28px;
+    padding: 4px 8px;
     border: none;
     border-radius: var(--radius-xs);
     background: transparent;
@@ -962,15 +1089,19 @@
     cursor: pointer;
     transition:
       background-color var(--dur-instant) var(--ease-apple),
-      color var(--dur-instant) var(--ease-apple);
+      color var(--dur-instant) var(--ease-apple),
+      transform var(--dur-instant) var(--ease-out-expo);
   }
   .scene-action-btn:hover {
     background: var(--surface-inset-hover);
     color: var(--text-primary);
   }
+  .scene-action-btn:active {
+    transform: scale(0.98);
+  }
   .scene-action-btn:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring-soft);
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
   }
 
   .scene-action-danger {
@@ -981,32 +1112,14 @@
     color: var(--color-danger-text);
   }
 
-  @keyframes scene-backdrop-in {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-
-  @keyframes scene-drawer-in {
-    from {
-      opacity: 0;
-      transform: translateX(28px);
-    }
-    to {
-      opacity: 1;
-      transform: translateX(0);
-    }
-  }
-
   @media (prefers-reduced-motion: reduce) {
-    .scene-drawer-backdrop,
     .scene-drawer-panel {
-      animation: none !important;
-      transition: opacity 120ms ease !important;
       transform: none !important;
+      transition: none !important;
+    }
+    .scene-drawer-dialog,
+    .scene-drawer-dialog::backdrop {
+      transition: opacity 120ms ease, display 120ms allow-discrete, overlay 120ms allow-discrete;
     }
   }
 </style>

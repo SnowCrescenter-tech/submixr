@@ -66,7 +66,7 @@ export const mockStore = {
   btSources: new Map<string, InternalApp>(),
   emptyOverride: false,
   failFirstAppRead: false,
-  workspaceTab: "apps" as "apps" | "devices" | "bluetooth" | "settings",
+  workspaceTab: "apps" as string,
   mockUdeMissingScenario: false,
   mockInstallerMode: "install" as "install" | "uninstall",
   mockUsbBootState: "ok" as "ok" | "usb_boot" | "unknown",

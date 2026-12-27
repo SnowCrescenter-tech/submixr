@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { api, type AppRow, type PhysicalDevice } from "../../lib/api";
   import { outputOptions, snapshotOutputs, validateSelection } from "../../lib/domain/outputSelection";
+  import { toast } from "../../lib/toast";
   import { splitDeviceName } from "../../lib/utils/format";
   import DeviceIcon from "../icons/DeviceIcon.svelte";
   import { inferDeviceKind } from "../icons/deviceKind";
@@ -14,9 +15,11 @@
   }
 
   let { app, outputs, onAppPatched, onClose }: Props = $props();
+  const idPrefix = $props.id();
   let dialog: HTMLDialogElement;
   let busy = $state(false);
   let error = $state("");
+  let destroyed = false;
   const original = untrack(() => snapshotOutputs(app));
   let selected = $state([...original.ids]);
   const draftNames = new Map<string, string>();
@@ -35,7 +38,13 @@
   const issue = $derived(validateSelection(app, original, selected, outputs));
 
   onMount(() => {
-    dialog.showModal();
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+    }
+  });
+
+  onDestroy(() => {
+    destroyed = true;
   });
 
   function toggle(id: string, name: string) {
@@ -62,31 +71,44 @@
       dialog?.close();
       onAppPatched(updated);
     } catch (e) {
-      error = String(e);
+      const msg = String(e);
+      if (destroyed) {
+        toast.error(`切换输出设备失败：${msg}`);
+      } else {
+        error = msg;
+      }
     } finally {
       busy = false;
     }
   }
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <dialog
   bind:this={dialog}
   class="card m-auto w-[388px] max-w-[90%]"
-  aria-labelledby="outputs-title"
+  aria-labelledby="{idPrefix}-title"
   data-testid="grid-output-picker"
   onclose={onClose}
   oncancel={(event) => { if (busy) event.preventDefault(); }}
-  onpointerdown={(event) => { if (!busy && event.target === dialog) dialog.close(); }}
+  onpointerdown={(event) => {
+    // 仅当按压起点直接落在 dialog 背景遮罩上时关闭，内部框选拖出不会触发误关
+    if (!busy && event.target === dialog) {
+      dialog.close();
+    }
+  }}
 >
   <div class="flex max-h-[90vh] flex-col gap-3 p-4">
-    <h2 id="outputs-title" class="truncate text-[length:var(--text-base)] font-semibold" title={app.display_name}>
+    <h2 id="{idPrefix}-title" class="truncate text-[length:var(--text-base)] font-semibold" title={app.display_name}>
       {app.display_name} · 输出设备
     </h2>
     <div class="min-h-0 overflow-y-auto">
       {#each options as device (device.id)}
         {@const name = splitDeviceName(device.name)}
+        {@const isChecked = selected.includes(device.id)}
         <label
           class="picker-row"
+          class:picker-row-selected={isChecked}
           title={device.name}
           data-testid="grid-output-option"
         >
@@ -94,7 +116,7 @@
             class="cbx"
             type="checkbox"
             value={device.id}
-            checked={selected.includes(device.id)}
+            checked={isChecked}
             disabled={busy}
             onchange={() => toggle(device.id, device.name)}
           />
@@ -108,13 +130,15 @@
             {/if}
           </span>
           {#if !device.online}
-            <span class="chip chip-warning">已断开</span>
+            <span class="chip chip-warning shrink-0">已断开</span>
           {:else if device.isDefault}
-            <span class="chip chip-neutral">系统默认</span>
+            <span class="chip chip-neutral shrink-0">系统默认</span>
           {/if}
         </label>
       {:else}
-        <p class="text-[length:var(--text-xs)]">暂未检测到可用输出设备。</p>
+        <p class="py-3 text-center text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
+          暂未检测到可用输出设备，请接入音箱或耳机后重试。
+        </p>
       {/each}
     </div>
     {#if error || issue}
@@ -123,7 +147,7 @@
       </p>
     {/if}
     <div class="flex items-center gap-2">
-      <span class="mr-auto text-[length:var(--text-xs)]" style:color="var(--text-secondary)" aria-live="polite">
+      <span class="tnum mr-auto text-[length:var(--text-xs)]" style:color="var(--text-secondary)" aria-live="polite">
         {selected.length ? `已选 ${selected.length} 台` : "未勾选时跟随系统默认"}
       </span>
       <button type="button" class="btn btn-secondary" disabled={busy} onclick={() => dialog.close()}>取消</button>
@@ -143,18 +167,33 @@
 <style>
   dialog {
     color: var(--text-primary);
-    background: var(--surface-card);
+    background: var(--surface-float);
+    border-color: var(--border-float);
+    box-shadow: var(--shadow-float);
   }
   .picker-row {
     display: flex;
     align-items: center;
     gap: 10px;
     padding: var(--space-3);
+    border: 1px solid transparent;
     border-radius: var(--radius-md);
     cursor: pointer;
+    transition:
+      background-color var(--dur-instant) var(--ease-out-expo),
+      border-color var(--dur-instant) var(--ease-out-expo);
+  }
+  .picker-row + .picker-row {
+    margin-top: 2px;
   }
   .picker-row:hover,
   .picker-row:focus-within {
     background: var(--surface-inset-hover);
+    border-color: var(--border-subtle);
+  }
+  .picker-row-selected,
+  .picker-row-selected:hover {
+    background: var(--row-selected-bg);
+    border-color: var(--row-selected-border);
   }
 </style>

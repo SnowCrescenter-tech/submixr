@@ -101,6 +101,7 @@
     bufferProfile: AppSettings["buffer_profile"],
     cableCount: number,
   ) {
+    if (engineBusy) return;
     engineBusy = true;
     onClearNotice();
     try {
@@ -116,6 +117,7 @@
   }
 
   async function handleRestartEngine() {
+    if (engineBusy) return;
     engineBusy = true;
     onClearNotice();
     try {
@@ -130,6 +132,7 @@
   }
 
   async function handleRetryFailed() {
+    if (engineBusy) return;
     engineBusy = true;
     onClearNotice();
     try {
@@ -213,12 +216,13 @@
       缓冲延迟
     </h3>
 
-    <div class="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+    <div class="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3" role="group" aria-label="缓冲延迟档位">
       {#each BUFFER_PROFILES as bp (bp.id)}
         <button
           type="button"
           class="option-card"
           class:option-card-active={settings.buffer_profile === bp.id}
+          aria-pressed={settings.buffer_profile === bp.id}
           disabled={engineBusy}
           onclick={() => saveEngineConfig(bp.id, settings.virtual_cable_count)}
         >
@@ -363,7 +367,9 @@
         data-testid="btn-toggle-driver-details"
         onclick={() => (showDriverDetails = !showDriverDetails)}
       >
-        <UiIcon name={showDriverDetails ? "chevron-up" : "chevron-down"} size={12} />
+        <span class="inline-flex transition-transform duration-150" style:transform={showDriverDetails ? "rotate(180deg)" : "rotate(0deg)"}>
+          <UiIcon name="chevron-down" size={12} />
+        </span>
         <span>{showDriverDetails ? "收起技术详情" : "技术详情"}</span>
       </button>
       <button
@@ -418,8 +424,7 @@
 
         {#if diagDetailText}
           <div
-            class="relative rounded-lg px-3 py-2 pr-16 font-mono text-[length:var(--text-2xs)] leading-relaxed whitespace-pre-wrap break-all select-text"
-            style:background="var(--surface-inset)"
+            class="surface-well relative rounded-lg px-3 py-2 pr-16 font-mono text-[length:var(--text-2xs)] leading-relaxed whitespace-pre-wrap break-all select-text"
             style:color="var(--text-secondary)"
             data-testid="driver-health-detail"
           >
@@ -439,8 +444,7 @@
 
         {#if !driverReady}
           <div
-            class="flex items-center gap-2 rounded-lg px-3 py-2 text-[length:var(--text-2xs)]"
-            style:background="var(--surface-inset)"
+            class="surface-well flex items-center gap-2 rounded-lg px-3 py-2 text-[length:var(--text-2xs)]"
             style:color="var(--text-tertiary)"
             data-testid="driver-inactive-routes-hint"
           >
@@ -450,10 +454,7 @@
         {:else if matrixStatus && matrixStatus.outputs.length > 0}
           <div class="flex flex-col gap-1.5">
             {#each matrixStatus.outputs as out (out.endpoint_id)}
-              <div
-                class="flex items-center justify-between gap-2 rounded-lg px-3 py-2"
-                style:background="var(--surface-inset)"
-              >
+              <div class="surface-well flex items-center justify-between gap-2 rounded-lg px-3 py-2">
                 <div class="min-w-0">
                   <div class="truncate text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
                     {out.label}

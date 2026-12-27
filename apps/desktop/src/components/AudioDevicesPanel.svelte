@@ -58,9 +58,38 @@
   let policyConfigAvailable = $state(true);
   let banner = $state<{ kind: BannerKind; text: string } | null>(null);
 
+  const tabIdPrefix = $props.id();
+  let flowTabEls: Array<HTMLButtonElement | undefined> = $state([]);
+  let showRefreshSpin = $state(false);
+  const mutingIds = new Set<string>();
+
   let loadSeq = 0;
   let disposed = false;
   let testToneTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    if (!loading) {
+      showRefreshSpin = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      showRefreshSpin = true;
+    }, 280);
+    return () => window.clearTimeout(timer);
+  });
+
+  function handleFlowTabKeyDown(e: KeyboardEvent, index: number) {
+    const order: AudioDeviceFlow[] = ["render", "capture"];
+    let next = -1;
+    if (e.key === "ArrowRight") next = (index + 1) % order.length;
+    else if (e.key === "ArrowLeft") next = (index - 1 + order.length) % order.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = order.length - 1;
+    else return;
+    e.preventDefault();
+    switchFlow(order[next]);
+    flowTabEls[next]?.focus();
+  }
 
   const filteredDevices = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -83,9 +112,7 @@
     return pinnedOtherKey === key;
   }
 
-  function handleCardTogglePin(dev: ManagedAudioDevice, e: MouseEvent) {
-    const el = e.target as HTMLElement | null;
-    if (el?.closest("[data-stop-toggle]")) return;
+  function toggleDeviceCard(dev: ManagedAudioDevice) {
     const closing = pinnedEndpointId === dev.endpoint_id;
     pinnedEndpointId = closing ? null : dev.endpoint_id;
     if (!closing) {
@@ -93,21 +120,21 @@
     }
   }
 
-  function handleCardKeyDown(dev: ManagedAudioDevice, e: KeyboardEvent) {
-    if (e.target !== e.currentTarget) return;
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      const closing = pinnedEndpointId === dev.endpoint_id;
-      pinnedEndpointId = closing ? null : dev.endpoint_id;
-      if (!closing) focusDeviceMeter(dev);
-    }
+  function handleCardTogglePin(dev: ManagedAudioDevice, e: MouseEvent) {
+    const el = e.target as HTMLElement | null;
+    if (el?.closest("button, input, [data-stop-toggle]")) return;
+    toggleDeviceCard(dev);
+  }
+
+  function toggleOtherCard(key: string) {
+    const closing = pinnedOtherKey === key;
+    pinnedOtherKey = closing ? null : key;
   }
 
   function handleOtherTogglePin(key: string, e?: MouseEvent) {
     const el = e?.target as HTMLElement | null;
-    if (el?.closest("[data-stop-toggle]")) return;
-    const closing = pinnedOtherKey === key;
-    pinnedOtherKey = closing ? null : key;
+    if (el?.closest("button, input, [data-stop-toggle]")) return;
+    toggleOtherCard(key);
   }
 
   function notifyError(text: string) {
@@ -222,8 +249,11 @@
 
   async function handleToggleMute(dev: ManagedAudioDevice, e: MouseEvent) {
     e.stopPropagation();
+    if (mutingIds.has(dev.endpoint_id)) return;
+    mutingIds.add(dev.endpoint_id);
     focusDeviceMeter(dev);
-    const targetMute = !dev.muted;
+    const prevMute = dev.muted;
+    const targetMute = !prevMute;
     devices = devices.map((d) =>
       d.endpoint_id === dev.endpoint_id ? { ...d, muted: targetMute } : d,
     );
@@ -234,9 +264,11 @@
       );
     } catch (err) {
       devices = devices.map((d) =>
-        d.endpoint_id === dev.endpoint_id ? { ...d, muted: dev.muted } : d,
+        d.endpoint_id === dev.endpoint_id ? { ...d, muted: prevMute } : d,
       );
       notifyError(String(err));
+    } finally {
+      mutingIds.delete(dev.endpoint_id);
     }
   }
 
@@ -415,13 +447,18 @@
       data-testid="devices-flow-tabs"
     >
       <button
+        bind:this={flowTabEls[0]}
         type="button"
+        id="{tabIdPrefix}-tab-render"
         role="tab"
         aria-selected={flow === "render"}
+        aria-controls="{tabIdPrefix}-panel"
+        tabindex={flow === "render" ? 0 : -1}
         class="seg-btn"
         class:seg-btn-active={flow === "render"}
         data-testid="devices-tab-render"
         onclick={() => switchFlow("render")}
+        onkeydown={(e) => handleFlowTabKeyDown(e, 0)}
       >
         <UiIcon name="volume-on" size={13} />
         <span>播放</span>
@@ -430,13 +467,18 @@
         {/if}
       </button>
       <button
+        bind:this={flowTabEls[1]}
         type="button"
+        id="{tabIdPrefix}-tab-capture"
         role="tab"
         aria-selected={flow === "capture"}
+        aria-controls="{tabIdPrefix}-panel"
+        tabindex={flow === "capture" ? 0 : -1}
         class="seg-btn"
         class:seg-btn-active={flow === "capture"}
         data-testid="devices-tab-capture"
         onclick={() => switchFlow("capture")}
+        onkeydown={(e) => handleFlowTabKeyDown(e, 1)}
       >
         <UiIcon name="mic-on" size={13} />
         <span>录音</span>
@@ -494,7 +536,7 @@
         aria-label="刷新设备列表"
         onclick={() => void loadDevices(true)}
       >
-        <UiIcon name="refresh" size={13} class={loading ? "animate-spin" : ""} />
+        <UiIcon name="refresh" size={13} class={showRefreshSpin ? "animate-spin" : ""} />
       </button>
 
       {#if platform.systemSoundPanel}
@@ -573,9 +615,15 @@
         {/if}
       </div>
     {:else}
-      <!-- 单列宽列表手风琴：纵向平滑展开更多参数与操作按钮，零跨列重排跳动 -->
-      <div class="devices-accordion-list" data-testid="devices-grid">
-        {#each filteredDevices as dev (dev.endpoint_id)}
+      <!-- 单列宽列表手风琴：语义卡片容器 + 头部独立展开按钮，彻底解除嵌套交互控件违规 -->
+      <div
+        id="{tabIdPrefix}-panel"
+        role="tabpanel"
+        aria-labelledby="{tabIdPrefix}-tab-{flow}"
+        class="devices-accordion-list"
+        data-testid="devices-grid"
+      >
+        {#each filteredDevices as dev, devIdx (dev.endpoint_id)}
           {@const isActive = dev.state === "active"}
           {@const isExpanded = isCardExpanded(dev.endpoint_id)}
           {@const isFocused = isActive && focusedEndpointId === dev.endpoint_id}
@@ -584,24 +632,28 @@
           {@const devVia = dev.battery?.via?.trim() || ""}
           {@const nameParts = splitDeviceName(dev.friendly_name)}
           {@const subMeta = buildSubMeta(dev, nameParts.detail ?? "")}
+          {@const bodyId = `${tabIdPrefix}-dev-body-${devIdx}`}
 
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <div
+          <!-- 外层仅透传空白区域点击以兼容测试钩子，真实展开按钮为内部原生 button -->
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+          <article
             class="device-tile"
             class:device-tile-expanded={isExpanded}
             class:device-tile-inactive={!isActive}
-            role="button"
-            tabindex="0"
-            aria-expanded={isExpanded}
             data-testid="managed-device-card"
             data-endpoint-id={dev.endpoint_id}
             data-meter-focused={isFocused}
             onclick={(e) => handleCardTogglePin(dev, e)}
-            onkeydown={(e) => handleCardKeyDown(dev, e)}
           >
-            <!-- 主行：设备圆图标 + 名称/状态徽章 + 内联紧凑滑块 + 电池电量（如有） + 展开箭头 -->
+            <!-- 主行：独立语义展开按钮（含图标/名称/徽章） + 兄弟音量条 + 电池与展开箭头 -->
             <div class="device-tile-head">
-              <div class="device-row-identity">
+              <button
+                type="button"
+                class="device-row-identity device-toggle-btn"
+                aria-expanded={isExpanded}
+                aria-controls={bodyId}
+                onclick={() => toggleDeviceCard(dev)}
+              >
                 <div
                   class="device-icon-slot"
                   class:device-icon-monitoring={isFocused}
@@ -612,7 +664,7 @@
                   <DeviceIcon kind={inferDeviceKind(dev.friendly_name, dev.flow)} size={16} />
                 </div>
 
-                <div class="min-w-0 flex-1">
+                <div class="min-w-0 flex-1 text-left">
                   <div class="flex min-w-0 items-center gap-1.5">
                     <span
                       class="device-name min-w-0 truncate text-[length:var(--text-sm)] font-semibold leading-snug"
@@ -645,7 +697,7 @@
                     </div>
                   {/if}
                 </div>
-              </div>
+              </button>
 
               {#if isActive}
                 <div
@@ -696,6 +748,7 @@
 
             <!-- 原地双向手风琴展开控制区（零重排跳动、可随时中断反转） -->
             <div
+              id={bodyId}
               class="device-collapse"
               class:is-open={isExpanded}
               aria-hidden={!isExpanded}
@@ -763,7 +816,7 @@
                         >
                           <UiIcon name="play" size={11} />
                           <span>
-                            {testingEndpointId === dev.endpoint_id ? "试听中..." : "测试音"}
+                            {testingEndpointId === dev.endpoint_id ? "试听中…" : "测试音"}
                           </span>
                         </button>
                       {/if}
@@ -809,7 +862,7 @@
                 </div>
               </div>
             </div>
-          </div>
+          </article>
         {/each}
       </div>
     {/if}
@@ -849,34 +902,31 @@
         >
           <div class="device-collapse-inner">
             <div class="devices-accordion-list pt-0.5">
-              {#each otherBatteries as item (item.key)}
+              {#each otherBatteries as item, otherIdx (item.key)}
                 {@const expanded = isOtherExpanded(item.key)}
                 {@const itemTime = formatEpochTime(item.updated_at_epoch_ms)}
                 {@const itemVia = item.via?.trim() || ""}
                 {@const itemDetail = item.detail?.trim() || ""}
+                {@const otherBodyId = `${tabIdPrefix}-other-body-${otherIdx}`}
 
-                <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-                <div
+                <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+                <article
                   class="device-tile"
                   class:device-tile-expanded={expanded}
-                  role="button"
-                  tabindex="0"
-                  aria-expanded={expanded}
                   onclick={(e) => handleOtherTogglePin(item.key, e)}
-                  onkeydown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      handleOtherTogglePin(item.key);
-                    }
-                  }}
                 >
                   <div class="device-tile-head">
-                    <div class="device-row-identity">
+                    <button
+                      type="button"
+                      class="device-row-identity device-toggle-btn"
+                      aria-expanded={expanded}
+                      aria-controls={otherBodyId}
+                      onclick={() => toggleOtherCard(item.key)}
+                    >
                       <div class="device-icon-slot">
                         <UiIcon name={peripheralIconName(item.kind)} size={15} />
                       </div>
-                      <div class="min-w-0 flex-1">
+                      <div class="min-w-0 flex-1 text-left">
                         <div
                           class="truncate text-[length:var(--text-sm)] font-semibold leading-snug"
                           style:color="var(--text-primary)"
@@ -891,7 +941,7 @@
                           {peripheralKindLabel(item.kind)}{itemVia ? ` · ${itemVia}` : ""}
                         </div>
                       </div>
-                    </div>
+                    </button>
 
                     <div class="device-row-tail">
                       <BatteryBadge battery={item} />
@@ -908,6 +958,7 @@
                   </div>
 
                   <div
+                    id={otherBodyId}
                     class="device-collapse"
                     class:is-open={expanded}
                     aria-hidden={!expanded}
@@ -952,7 +1003,7 @@
                       </div>
                     </div>
                   </div>
-                </div>
+                </article>
               {/each}
             </div>
           </div>
@@ -1061,6 +1112,21 @@
     gap: 10px;
     flex: 1 1 200px;
     min-width: 0;
+  }
+
+  .device-toggle-btn {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-family: var(--font-sans);
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+  }
+
+  .device-toggle-btn:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
   }
 
   .device-icon-slot {
@@ -1224,20 +1290,7 @@
       gap: 8px;
     }
 
-    /* 多节电池和双角色同时出现时，展开卡片给名称留足一整行。 */
-    .device-tile-expanded .device-tile-head {
-      flex-wrap: wrap;
-      row-gap: 8px;
-    }
-
-    .device-tile-expanded .device-inline-volume {
-      order: 3;
-      flex: 1 0 100%;
-      padding-left: 44px;
-    }
-  }
-
-  @media (max-width: 639px) {
+    /* 640px 最小工作区下自动折行，确保设备名+徽章+电量与滑块互不挤压 */
     .device-tile-head {
       flex-wrap: wrap;
       row-gap: 8px;

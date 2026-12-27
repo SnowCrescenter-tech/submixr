@@ -30,7 +30,8 @@
   }: Props = $props();
 </script>
 
-<div class="flex flex-1 flex-col justify-center gap-3.5" data-testid="installer-uninstall-options">
+<div class="flex flex-1 flex-col" data-testid="installer-uninstall-options">
+  <div class="my-auto flex flex-col gap-3.5 py-1">
   <div class="flex items-center gap-4 px-1">
     <BrandIcon variant={brandIcon} size={48} />
     <div class="min-w-0 flex-1">
@@ -40,7 +41,7 @@
           <span class="chip chip-neutral tnum">v{ctx.version}</span>
         {/if}
       </div>
-      <p class="mt-1 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+      <p class="mt-1 text-[length:var(--text-xs)] break-all" style:color="var(--text-secondary)">
         位置：{ctx.default_install_dir}
       </p>
     </div>
@@ -48,14 +49,20 @@
 
   <section class="wiz-surface px-4 py-1">
     <div class="flex items-center justify-between gap-3 py-3">
-      <span class="text-[length:var(--text-sm)] font-medium" style:color="var(--text-primary)">
-        同时卸载虚拟音频驱动
-      </span>
+      <div class="flex min-w-0 items-center gap-2">
+        <span class="text-[length:var(--text-sm)] font-medium" style:color="var(--text-primary)">
+          同时卸载虚拟音频驱动
+        </span>
+        <span class="chip {ctx.driver_installed ? 'chip-neutral' : 'chip-neutral opacity-75'}">
+          {ctx.driver_installed ? "已检测到驱动" : "未安装驱动"}
+        </span>
+      </div>
       <button
         type="button"
-        class="swx swx-glow shrink-0"
+        class="swx shrink-0"
         role="switch"
-        aria-checked={uninstallDriver}
+        aria-checked={ctx.driver_installed && uninstallDriver}
+        disabled={!ctx.driver_installed}
         aria-label="同时卸载虚拟音频驱动"
         data-testid="uninstall-driver-switch"
         onclick={onToggleDriver}
@@ -102,8 +109,12 @@
   {/if}
 
   {#if submitError}
-    <div class="wiz-surface px-4 py-2.5 text-[length:var(--text-xs)] notice-danger notice-danger-text">
+    <div
+      class="wiz-surface px-4 py-2.5 text-[length:var(--text-xs)] break-words notice-danger notice-danger-text"
+      role="alert"
+    >
       {submitError}
     </div>
   {/if}
+  </div>
 </div>

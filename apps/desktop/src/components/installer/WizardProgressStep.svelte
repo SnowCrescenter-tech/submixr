@@ -16,6 +16,9 @@
 
   let { mode, percent, stepTitle, currentMsg, logs }: Props = $props();
   let logBoxEl: HTMLElement | undefined = $state();
+  const safePercent = $derived(
+    Math.max(0, Math.min(100, Number.isFinite(percent) ? Math.round(percent) : 0)),
+  );
 
   $effect(() => {
     void logs.length;
@@ -31,19 +34,29 @@
 >
   <section class="wiz-surface p-5">
     <div class="flex items-center justify-between gap-3">
-      <span class="text-[length:var(--text-md)] font-semibold" style:color="var(--text-primary)">
+      <span
+        class="min-w-0 truncate text-[length:var(--text-md)] font-semibold"
+        style:color="var(--text-primary)"
+        title={stepTitle}
+        aria-live="polite"
+      >
         {stepTitle}
       </span>
-      <span class="tnum text-[length:var(--text-lg)] font-bold" style:color="var(--color-accent-text)">
-        {percent}%
+      <span class="tnum shrink-0 text-[length:var(--text-lg)] font-bold" style:color="var(--color-accent-text)">
+        {safePercent}%
       </span>
     </div>
 
-    <div class="progress-track mt-3.5">
-      <div class="progress-fill" style:width={`${percent}%`}></div>
+    <progress class="sr-only" value={safePercent} max="100" aria-label={stepTitle}></progress>
+    <div class="progress-track mt-3.5" aria-hidden="true">
+      <div class="progress-fill" style:transform={`scaleX(${safePercent / 100})`}></div>
     </div>
 
-    <p class="mt-3 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+    <p
+      class="mt-3 truncate text-[length:var(--text-xs)]"
+      style:color="var(--text-secondary)"
+      title={currentMsg}
+    >
       {currentMsg}
     </p>
   </section>

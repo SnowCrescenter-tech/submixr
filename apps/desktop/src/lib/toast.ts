@@ -4,6 +4,8 @@
  * 仅用于瞬态操作反馈与轻量撤销提示；常驻警告与带复杂恢复操作的错误仍由 AlertBanner 承载。
  */
 
+import { onVisibilityChange, visible } from "./ticker";
+
 export type ToastKind = "ok" | "info" | "warn" | "error";
 
 export interface ToastAction {
@@ -17,6 +19,7 @@ export interface ToastItem {
   message: string;
   action?: ToastAction;
   durationMs: number;
+  exiting?: boolean;
 }
 
 export interface ToastOptions {
@@ -28,16 +31,38 @@ export interface ToastOptions {
 type ToastListener = (items: ToastItem[]) => void;
 
 const DEFAULT_DURATION_MS = 2500;
-const ACTION_DEFAULT_DURATION_MS = 4500;
+const ACTION_DEFAULT_DURATION_MS = 5000;
 const MAX_VISIBLE_TOASTS = 3;
+const EXIT_ANIMATION_MS = 150;
+
+interface TimerState {
+  handle?: number;
+  remainingMs: number;
+  startedAt: number;
+  pausedByUser: boolean;
+}
 
 let nextId = 1;
 let items: ToastItem[] = [];
 const listeners = new Set<ToastListener>();
-const timers = new Map<number, number>();
+const timerStates = new Map<number, TimerState>();
+const exitTimers = new Map<number, number>();
+let visibilityHookInstalled = false;
+
+function ensureVisibilityHook(): void {
+  if (visibilityHookInstalled || typeof window === "undefined") return;
+  visibilityHookInstalled = true;
+  onVisibilityChange((isVisible) => {
+    if (!isVisible) {
+      pauseAllForHidden();
+    } else {
+      resumeAllForVisible();
+    }
+  });
+}
 
 function notify(): void {
-  const snapshot = [...items];
+  const snapshot = items.map((item) => ({ ...item }));
   for (const fn of listeners) {
     try {
       fn(snapshot);
@@ -47,25 +72,72 @@ function notify(): void {
   }
 }
 
-function clearTimer(id: number): void {
-  const handle = timers.get(id);
+function clearDismissHandle(id: number): void {
+  const st = timerStates.get(id);
+  if (st?.handle !== undefined && typeof window !== "undefined") {
+    window.clearTimeout(st.handle);
+    st.handle = undefined;
+  }
+}
+
+function clearExitHandle(id: number): void {
+  const handle = exitTimers.get(id);
   if (handle !== undefined && typeof window !== "undefined") {
     window.clearTimeout(handle);
   }
-  timers.delete(id);
+  exitTimers.delete(id);
 }
 
-function scheduleDismiss(id: number, durationMs: number): void {
-  clearTimer(id);
+function removeImmediately(id: number): void {
+  clearDismissHandle(id);
+  timerStates.delete(id);
+  clearExitHandle(id);
+  const prevLen = items.length;
+  items = items.filter((item) => item.id !== id);
+  if (items.length !== prevLen) {
+    notify();
+  }
+}
+
+function startTimer(id: number, durationMs: number): void {
+  clearDismissHandle(id);
   if (durationMs <= 0 || typeof window === "undefined") return;
-  const handle = window.setTimeout(() => {
+  const st: TimerState = {
+    remainingMs: durationMs,
+    startedAt: Date.now(),
+    pausedByUser: false,
+  };
+  timerStates.set(id, st);
+  if (!visible()) return;
+  st.handle = window.setTimeout(() => {
     dismissToast(id);
   }, durationMs);
-  timers.set(id, handle);
+}
+
+function pauseAllForHidden(): void {
+  const now = Date.now();
+  for (const [id, st] of timerStates) {
+    if (st.handle !== undefined) {
+      const elapsed = Math.max(0, now - st.startedAt);
+      st.remainingMs = Math.max(400, st.remainingMs - elapsed);
+      clearDismissHandle(id);
+    }
+  }
+}
+
+function resumeAllForVisible(): void {
+  for (const [id, st] of timerStates) {
+    if (st.pausedByUser || st.handle !== undefined || st.remainingMs <= 0) continue;
+    st.startedAt = Date.now();
+    st.handle = window.setTimeout(() => {
+      dismissToast(id);
+    }, st.remainingMs);
+  }
 }
 
 /** 展示一条底部悬浮 Toast，返回唯一 ID 可用于手动关闭。 */
 export function showToast(message: string, options: ToastOptions = {}): number {
+  ensureVisibilityHook();
   const text = message.trim();
   if (!text) return -1;
 
@@ -74,12 +146,12 @@ export function showToast(message: string, options: ToastOptions = {}): number {
     options.durationMs ?? (options.action ? ACTION_DEFAULT_DURATION_MS : DEFAULT_DURATION_MS);
 
   // 同文案同类型去重：直接刷新计时器，避免连续点击导致胶囊刷屏
-  const existing = items.find((item) => item.kind === kind && item.message === text);
+  const existing = items.find((item) => !item.exiting && item.kind === kind && item.message === text);
   if (existing) {
     existing.action = options.action;
     existing.durationMs = durationMs;
     items = [...items.filter((item) => item.id !== existing.id), existing];
-    scheduleDismiss(existing.id, durationMs);
+    startTimer(existing.id, durationMs);
     notify();
     return existing.id;
   }
@@ -91,34 +163,51 @@ export function showToast(message: string, options: ToastOptions = {}): number {
     message: text,
     action: options.action,
     durationMs,
+    exiting: false,
   };
 
   items = [...items, nextItem];
   // 限制同时可见上限，防止极端高频操作遮挡底栏内容
-  while (items.length > MAX_VISIBLE_TOASTS) {
-    const dropped = items.shift();
-    if (dropped) clearTimer(dropped.id);
+  const activeItems = items.filter((item) => !item.exiting);
+  if (activeItems.length > MAX_VISIBLE_TOASTS) {
+    const excess = activeItems.length - MAX_VISIBLE_TOASTS;
+    for (let i = 0; i < excess; i++) {
+      removeImmediately(activeItems[i].id);
+    }
   }
 
-  scheduleDismiss(id, durationMs);
+  startTimer(id, durationMs);
   notify();
   return id;
 }
 
-/** 立即移除指定 ID 的 Toast。 */
+/** 平滑退场并移除指定 ID 的 Toast。 */
 export function dismissToast(id: number): void {
-  clearTimer(id);
-  const prevLen = items.length;
-  items = items.filter((item) => item.id !== id);
-  if (items.length !== prevLen) {
-    notify();
+  clearDismissHandle(id);
+  timerStates.delete(id);
+  const target = items.find((item) => item.id === id);
+  if (!target || target.exiting) return;
+  target.exiting = true;
+  notify();
+  clearExitHandle(id);
+  if (typeof window === "undefined") {
+    removeImmediately(id);
+    return;
   }
+  const handle = window.setTimeout(() => {
+    removeImmediately(id);
+  }, EXIT_ANIMATION_MS);
+  exitTimers.set(id, handle);
 }
 
 /** 清空全部 Toast。 */
 export function clearToasts(): void {
-  for (const id of timers.keys()) {
-    clearTimer(id);
+  for (const id of [...timerStates.keys()]) {
+    clearDismissHandle(id);
+  }
+  timerStates.clear();
+  for (const id of [...exitTimers.keys()]) {
+    clearExitHandle(id);
   }
   if (items.length > 0) {
     items = [];
@@ -126,16 +215,32 @@ export function clearToasts(): void {
   }
 }
 
-/** 鼠标悬停时暂停自动消失倒计时，避免用户点击撤销动作前意外消失。 */
+/** 鼠标悬停或键盘获焦时暂停自动消失倒计时，避免用户点击撤销动作前意外消失。 */
 export function pauseToastTimer(id: number): void {
-  clearTimer(id);
+  const st = timerStates.get(id);
+  if (!st) return;
+  st.pausedByUser = true;
+  if (st.handle !== undefined) {
+    const elapsed = Math.max(0, Date.now() - st.startedAt);
+    st.remainingMs = Math.max(800, st.remainingMs - elapsed);
+    clearDismissHandle(id);
+  }
 }
 
-/** 鼠标离开后恢复自动消失倒计时。 */
+/** 鼠标离开且键盘失焦后恢复自动消失倒计时。 */
 export function resumeToastTimer(id: number): void {
-  const found = items.find((item) => item.id === id);
-  if (!found || found.durationMs <= 0) return;
-  scheduleDismiss(id, Math.min(found.durationMs, 1800));
+  const st = timerStates.get(id);
+  const found = items.find((item) => item.id === id && !item.exiting);
+  if (!st || !found || found.durationMs <= 0) return;
+  st.pausedByUser = false;
+  if (!visible()) return;
+  const delay = Math.max(1200, Math.min(st.remainingMs, 2000));
+  st.remainingMs = delay;
+  st.startedAt = Date.now();
+  clearDismissHandle(id);
+  st.handle = window.setTimeout(() => {
+    dismissToast(id);
+  }, delay);
 }
 
 /** 订阅 Toast 队列变化，立即回放当前列表并返回取消订阅函数。 */

@@ -120,9 +120,10 @@ impl WindowManager {
         false
     }
 
-    /// 规范化工作区页签标识（仅允许 `"apps"` | `"devices"` | `"bluetooth"` | `"settings"`）。
+    /// 规范化工作区主页签标识（仅允许 `"apps"` | `"devices"` | `"bluetooth"` | `"settings"`）。
     pub fn normalize_workspace_tab(tab: &str) -> &'static str {
-        match tab {
+        let base = tab.split(':').next().unwrap_or(tab);
+        match base {
             "settings" => "settings",
             "bluetooth" => "bluetooth",
             "devices" => "devices",
@@ -130,10 +131,32 @@ impl WindowManager {
         }
     }
 
-    /// 记录待切换的工作区页签，供工作窗挂载后拉取兜底。
+    /// 规范化完整工作区路由（支持 `"settings:general|denoise|engine|appearance"` 与 `"apps:<exe>"`）。
+    pub fn normalize_workspace_route(raw: &str) -> String {
+        let trimmed = raw.trim();
+        if let Some(section) = trimmed.strip_prefix("settings:") {
+            return match section {
+                "general" | "denoise" | "engine" | "appearance" => format!("settings:{section}"),
+                _ => "settings".to_string(),
+            };
+        }
+        if let Some(exe) = trimmed.strip_prefix("apps:") {
+            let clean = exe.trim();
+            let valid = !clean.is_empty()
+                && clean.len() <= 128
+                && !clean.chars().any(|c| c.is_control() || matches!(c, '\'' | '"' | '\\' | '<' | '>'));
+            if valid {
+                return format!("apps:{clean}");
+            }
+            return "apps".to_string();
+        }
+        Self::normalize_workspace_tab(trimmed).to_string()
+    }
+
+    /// 记录待切换的工作区路由，供工作窗挂载后拉取兜底。
     pub fn set_workspace_tab(&self, tab: &str) {
-        let safe = Self::normalize_workspace_tab(tab);
-        *lock_unpoison(&self.pending_workspace_tab) = safe.to_string();
+        let safe = Self::normalize_workspace_route(tab);
+        *lock_unpoison(&self.pending_workspace_tab) = safe;
     }
 
     /// 读取当前待展示的工作区页签（`"apps"` | `"devices"` | `"bluetooth"` | `"settings"`）。

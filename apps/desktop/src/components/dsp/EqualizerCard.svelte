@@ -8,6 +8,7 @@
   import { toast } from "../../lib/toast";
   import { createKeyedUpdater, createLatestUpdater } from "../../lib/utils/debounce";
   import { clampRange, formatSignedDb } from "../../lib/utils/format";
+  import { createSvgId } from "../icons/svgId";
   import UiIcon from "../icons/UiIcon.svelte";
 
   interface Props {
@@ -32,10 +33,16 @@
     人声: [-2, -1, 0.5, 2, 3, 3, 2.5, 1, 0, -1],
   };
 
+  const idPrefix = $props.id();
+  const curveStrokeId = createSvgId("eq-curve-stroke");
+  const areaFillId = createSvgId("eq-area-fill");
+
   let liveGains = $state<number[]>([]);
   let livePreamp = $state(0);
   let draggingBand = $state<number | null>(null);
   let draggingPreamp = $state(false);
+  let toggleBusy = $state(false);
+  let presetBusy = $state(false);
   let activeRangeMax = $state<12 | 24>(12);
   let activePreampMax = $state<12 | 20>(12);
 
@@ -151,6 +158,9 @@
     try {
       onSettingsUpdated(await api.setEqBand(index, gainDb));
     } catch (e) {
+      if (settings.band_gains[index] !== undefined) {
+        liveGains[index] = settings.band_gains[index];
+      }
       onError(String(e));
     }
   });
@@ -159,31 +169,51 @@
     try {
       onSettingsUpdated(await api.setEqPreamp(preampDb));
     } catch (e) {
+      livePreamp = settings.preamp_db;
       onError(String(e));
     }
   });
 
   $effect(() => {
     return () => {
-      bandUpdater.cancelAll();
-      preampUpdater.cancel();
+      bandUpdater.flushAll();
+      preampUpdater.flush();
     };
   });
 
   async function toggleEq(enabled: boolean) {
+    if (toggleBusy) return;
+    toggleBusy = true;
     try {
       onSettingsUpdated(await api.setEqEnabled(enabled, livePreamp));
     } catch (e) {
       onError(String(e));
+    } finally {
+      toggleBusy = false;
     }
   }
 
-  function barHalfPct(db: number): number {
-    // 严格锚定至 144px 轨道与 14px 圆形节点的真实物理圆心位移，绝不穿出节点外侧
+  function barScaleY(db: number): number {
+    // 严格锚定至 144px 轨道与 14px 圆形节点的真实物理圆心位移，走纯合成层 scaleY
     if (Math.abs(db) < 0.05) return 0;
     const norm = Math.min(Math.abs(db) / activeRangeMax, 1);
-    const halfPx = norm * HALF_TRAVEL;
-    return Number(((halfPx / TRACK_HEIGHT) * 100).toFixed(2));
+    const halfRatio = (norm * HALF_TRAVEL) / (TRACK_HEIGHT / 2);
+    const clamped = Number(Math.min(1, halfRatio).toFixed(4));
+    return db >= 0 ? -clamped : clamped;
+  }
+
+  function onBandKeyDown(index: number, e: KeyboardEvent) {
+    if (e.key === "Backspace" || e.key === "Delete" || e.key === "0") {
+      e.preventDefault();
+      resetBand(index);
+    }
+  }
+
+  function onPreampKeyDown(e: KeyboardEvent) {
+    if (e.key === "Backspace" || e.key === "Delete" || e.key === "0") {
+      e.preventDefault();
+      resetPreamp();
+    }
   }
 
   function onBandInput(index: number, e: Event) {
@@ -231,6 +261,7 @@
   }
 
   function resetPreamp() {
+    if (!settings.eq_enabled) return;
     livePreamp = 0;
     draggingPreamp = false;
     activePreampMax = 12;
@@ -239,12 +270,17 @@
 
   async function applyPreset(name: string) {
     const gains = PRESETS[name];
-    if (!gains) return;
+    if (!gains || presetBusy || !settings.eq_enabled) return;
+    presetBusy = true;
+    const previous = [...liveGains];
     liveGains = [...gains];
     try {
       onSettingsUpdated(await api.setEqBands(gains));
     } catch (e) {
+      liveGains = previous;
       onError(String(e));
+    } finally {
+      presetBusy = false;
     }
   }
 
@@ -366,10 +402,11 @@
 
     <button
       type="button"
-      class="swx swx-lg swx-glow mt-0.5 shrink-0"
+      class="swx swx-lg mt-0.5 shrink-0"
       role="switch"
       aria-checked={settings.eq_enabled}
       aria-label="均衡器开关"
+      disabled={toggleBusy}
       onclick={() => toggleEq(!settings.eq_enabled)}
     ></button>
   </div>
@@ -379,7 +416,7 @@
       <button
         type="button"
         onclick={() => applyPreset(name)}
-        disabled={!settings.eq_enabled}
+        disabled={!settings.eq_enabled || presetBusy}
         class="preset-chip"
         aria-pressed={settings.eq_enabled && isPresetActive(name)}
         title={name === "平直" ? "将所有频段恢复至 0 dB" : `应用「${name}」均衡器预设`}
@@ -422,7 +459,7 @@
           >
             <defs>
               <linearGradient
-                id="eq-curve-stroke"
+                id={curveStrokeId}
                 gradientUnits="userSpaceOnUse"
                 x1="0"
                 y1={THUMB_RADIUS}
@@ -435,7 +472,7 @@
                 <stop offset="100%" stop-color="var(--color-accent)" />
               </linearGradient>
               <linearGradient
-                id="eq-area-fill"
+                id={areaFillId}
                 gradientUnits="userSpaceOnUse"
                 x1="0"
                 y1={THUMB_RADIUS}
@@ -449,13 +486,13 @@
               </linearGradient>
             </defs>
             {#if curvePaths.area}
-              <path d={curvePaths.area} fill="url(#eq-area-fill)" />
+              <path d={curvePaths.area} fill={`url(#${areaFillId})`} />
             {/if}
             {#if curvePaths.line}
               <path
                 d={curvePaths.line}
                 fill="none"
-                stroke="url(#eq-curve-stroke)"
+                stroke={`url(#${curveStrokeId})`}
                 stroke-width="1.75"
                 stroke-linecap="round"
                 stroke-linejoin="round"
@@ -467,12 +504,12 @@
 
         <div class="eq-bands-grid">
           {#each liveGains as gain, i}
-            {@const halfPct = barHalfPct(gain)}
+            {@const scaleY = barScaleY(gain)}
             <div class="eq-band-col">
               <span
                 class="dsp-db tnum"
                 role="presentation"
-                title="双击归零 (0 dB)"
+                title="双击或聚焦滑块按 Backspace/0 归零"
                 ondblclick={() => resetBand(i)}
                 style:color={gain > 0.05
                   ? "var(--color-warning-text)"
@@ -489,8 +526,7 @@
                   <div
                     class="eq-vfill"
                     style:background={barColor(gain)}
-                    style:top={gain >= 0 ? `${50 - halfPct}%` : "50%"}
-                    style:height={`${halfPct}%`}
+                    style:transform={`scaleY(${scaleY})`}
                   ></div>
                 </div>
                 <input
@@ -502,6 +538,7 @@
                   disabled={!settings.eq_enabled}
                   oninput={(e) => onBandInput(i, e)}
                   onchange={(e) => onBandChange(i, e)}
+                  onkeydown={(e) => onBandKeyDown(i, e)}
                   onblur={() => {
                     if (draggingBand === i) draggingBand = null;
                   }}
@@ -509,8 +546,10 @@
                   class="eq-vrange"
                   class:is-boost={gain > 0.05}
                   class:is-cut={gain < -0.05}
+                  aria-orientation="vertical"
                   aria-label="{fmtFreq(settings.band_freqs[i])} Hz 增益"
-                  title="拖动调节增益，双击归零"
+                  aria-valuetext={`${formatSignedDb(gain)} dB`}
+                  title="拖动调节增益，双击或按 Backspace / 0 归零"
                 />
               </div>
 
@@ -531,17 +570,20 @@
       class="eq-preamp-bar flex flex-wrap items-center gap-2.5"
       class:is-muted={!settings.eq_enabled}
     >
-      <span class="dsp-label shrink-0">预放大 (Preamp)</span>
+      <label for="{idPrefix}-preamp" class="dsp-label shrink-0">预放大 (Preamp)</label>
       <div class="eq-preamp-slider-wrap">
         <span class="eq-preamp-zero" aria-hidden="true"></span>
         <input
+          id="{idPrefix}-preamp"
           type="range"
           min={-activePreampMax}
           max={activePreampMax}
           step="0.5"
           value={livePreamp}
+          disabled={!settings.eq_enabled}
           oninput={onPreampInput}
           onchange={onPreampChange}
+          onkeydown={onPreampKeyDown}
           onblur={() => (draggingPreamp = false)}
           ondblclick={resetPreamp}
           class="rng eq-preamp-rng"
@@ -549,7 +591,8 @@
           class:is-cut={livePreamp < -0.05}
           style={preampFillStyle}
           aria-label="预放大增益 (dB)"
-          title="拖动调节预放大，双击归零 (0.0 dB)"
+          aria-valuetext={`${formatSignedDb(livePreamp)} dB`}
+          title="拖动调节预放大，双击或按 Backspace / 0 归零 (0.0 dB)"
           data-testid="eq-preamp-slider"
         />
       </div>
@@ -630,6 +673,7 @@
         bind:this={eqapoTextareaEl}
         bind:value={eqapoDraft}
         rows="4"
+        aria-label="EqualizerAPO 配置文本"
         class="inpx mt-2 min-h-[112px] font-mono text-[length:var(--text-xs)]"
         placeholder="粘贴 EqualizerAPO 配置文本或拖入 .txt 文件&#10;示例：Preamp: -2.0 dB&#10;Filter 1: ON PK Fc 100 Hz Gain 3.0 dB Q 1.41"
         onkeydown={(e) => {
@@ -883,6 +927,9 @@
     position: absolute;
     left: 0;
     right: 0;
+    top: 50%;
+    height: 50%;
+    transform-origin: top center;
     border-radius: var(--radius-pill);
   }
 
@@ -895,6 +942,7 @@
     margin: 0;
     background: transparent;
     transform: rotate(-90deg);
+    touch-action: pan-x;
     cursor: pointer;
     outline: none;
   }

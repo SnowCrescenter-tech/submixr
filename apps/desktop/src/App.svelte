@@ -18,12 +18,32 @@
 
   type ViewMode = "popover" | "workspace" | "installer" | "tray-menu";
   type WorkspaceTab = "apps" | "devices" | "bluetooth" | "settings";
+  type SettingsSection = "general" | "denoise" | "engine" | "appearance";
 
-  function normalizeWorkspaceTab(raw: string | null | undefined): WorkspaceTab {
-    if (raw === "settings") return "settings";
-    if (raw === "bluetooth") return "bluetooth";
-    if (raw === "devices") return "devices";
-    return "apps";
+  interface ParsedWorkspaceRoute {
+    tab: WorkspaceTab;
+    section: SettingsSection | null;
+    detailExe: string | null;
+  }
+
+  function parseWorkspaceRoute(raw: string | null | undefined): ParsedWorkspaceRoute {
+    const value = raw?.trim() ?? "";
+    if (value === "settings") return { tab: "settings", section: null, detailExe: null };
+    if (value.startsWith("settings:")) {
+      const sec = value.slice("settings:".length);
+      const validSec =
+        sec === "general" || sec === "denoise" || sec === "engine" || sec === "appearance"
+          ? sec
+          : null;
+      return { tab: "settings", section: validSec, detailExe: null };
+    }
+    if (value === "bluetooth") return { tab: "bluetooth", section: null, detailExe: null };
+    if (value === "devices") return { tab: "devices", section: null, detailExe: null };
+    if (value.startsWith("apps:")) {
+      const exe = value.slice("apps:".length).trim();
+      return { tab: "apps", section: null, detailExe: exe || null };
+    }
+    return { tab: "apps", section: null, detailExe: null };
   }
 
   function parseView(): ViewMode {
@@ -36,15 +56,44 @@
     return "popover";
   }
 
-  function parseTab(): WorkspaceTab {
-    if (typeof window === "undefined") return "apps";
+  function parseInitialRoute(): ParsedWorkspaceRoute {
+    if (typeof window === "undefined") {
+      return { tab: "apps", section: null, detailExe: null };
+    }
     const p = new URLSearchParams(window.location.search);
     const pending = (window as unknown as { __pendingWorkspaceTab?: string }).__pendingWorkspaceTab;
-    return normalizeWorkspaceTab(p.get("tab") ?? pending);
+    const base = parseWorkspaceRoute(p.get("tab") ?? pending);
+    const secParam = p.get("section");
+    if (
+      !base.section &&
+      (secParam === "general" ||
+        secParam === "denoise" ||
+        secParam === "engine" ||
+        secParam === "appearance")
+    ) {
+      base.section = secParam;
+    }
+    const detailParam = p.get("detail")?.trim();
+    if (!base.detailExe && detailParam) {
+      base.detailExe = detailParam;
+    }
+    return base;
   }
 
+  const initialRoute = parseInitialRoute();
   const view = $state<ViewMode>(parseView());
-  let workspaceTab = $state<WorkspaceTab>(parseTab());
+  let workspaceTab = $state<WorkspaceTab>(initialRoute.tab);
+  let workspaceSection = $state<SettingsSection | null>(initialRoute.section);
+  let workspaceDetailExe = $state<string | null>(initialRoute.detailExe);
+  let workspaceRouteNonce = $state(0);
+
+  function applyWorkspaceRoute(raw: string | null | undefined) {
+    const next = parseWorkspaceRoute(raw);
+    workspaceTab = next.tab;
+    workspaceSection = next.section;
+    workspaceDetailExe = next.detailExe;
+    workspaceRouteNonce += 1;
+  }
 
   if (view !== "installer" && view !== "tray-menu") {
     ensureLoop();
@@ -89,7 +138,7 @@
       __setWorkspaceTab?: (tab: string) => void;
     };
     w.__setWorkspaceTab = (t: string) => {
-      workspaceTab = normalizeWorkspaceTab(t);
+      applyWorkspaceRoute(t);
     };
 
     // 浏览器调试模式下若带 ?tab=... 参数不覆盖，仅 Tauri 真实窗口主动拉取宿主的 pending tab
@@ -97,7 +146,7 @@
       api
         .getWorkspaceTab()
         .then((t) => {
-          workspaceTab = normalizeWorkspaceTab(t);
+          applyWorkspaceRoute(t);
         })
         .catch(() => {});
     }
@@ -106,7 +155,7 @@
       [
         "workspace-tab",
         (payload) => {
-          workspaceTab = normalizeWorkspaceTab(typeof payload === "string" ? payload : null);
+          applyWorkspaceRoute(typeof payload === "string" ? payload : null);
         },
       ],
     ]);
@@ -124,7 +173,13 @@
   data-view={view}
 >
   {#if view === "workspace"}
-    <WorkspaceWindow initialTab={workspaceTab} bind:activeTab={workspaceTab} />
+    <WorkspaceWindow
+      initialTab={workspaceTab}
+      bind:activeTab={workspaceTab}
+      requestedSection={workspaceSection}
+      requestedExe={workspaceDetailExe}
+      routeNonce={workspaceRouteNonce}
+    />
   {:else if view === "installer"}
     <InstallerWizard />
   {:else if view === "tray-menu"}
@@ -149,10 +204,7 @@
       var(--window-ambient-glow) 0%,
       transparent 62%
     );
-    transition:
-      background-color var(--dur-theme) var(--ease-apple),
-      color var(--dur-theme) var(--ease-apple),
-      border-color var(--dur-fast) var(--ease-apple);
+    transition: border-color var(--dur-fast) var(--ease-apple);
   }
 
   /* Win11 由系统原生承担 8px 硬件圆角与阴影时，撤除前端外边框线 */

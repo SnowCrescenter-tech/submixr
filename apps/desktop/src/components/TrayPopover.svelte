@@ -63,6 +63,7 @@
 
   let heightSyncTimer: number | undefined;
   let lastSentHeight = 0;
+  const mutingEndpoints = new Set<string>();
 
   function recoverVolume(error: unknown) {
     actionError = `音量调整失败：${String(error)}`;
@@ -224,7 +225,17 @@
     if (!rootPanelEl || BROWSER_MOCK) return;
     let needed = 340;
     if (showOnboarding) {
-      needed = Math.max(410, rootPanelEl.scrollHeight + 8);
+      const obPanel = rootPanelEl.querySelector<HTMLElement>('[data-testid="onboarding-panel"]');
+      const obScroll = obPanel?.querySelector<HTMLElement>(".ob-scroll");
+      const rootStyle = window.getComputedStyle(rootPanelEl);
+      const padY =
+        (parseFloat(rootStyle.paddingTop) || 0) + (parseFloat(rootStyle.paddingBottom) || 0);
+      if (obPanel && obScroll) {
+        const chromeH = obPanel.offsetHeight - obScroll.clientHeight;
+        needed = Math.max(410, Math.ceil(padY + chromeH + obScroll.scrollHeight + 8));
+      } else {
+        needed = Math.max(410, rootPanelEl.scrollHeight + 8);
+      }
     } else if (headerEl && contentEl && footerEl) {
       const rootStyle = window.getComputedStyle(rootPanelEl);
       const padY =
@@ -340,6 +351,21 @@
     }
   }
 
+  // 响应式绑定 ResizeObserver，确保从引导页切换步骤或切回主面板时均持续观测当前挂载节点
+  $effect(() => {
+    const targets = [rootPanelEl, mainScrollEl, contentEl, headerEl, footerEl].filter(
+      (el): el is HTMLElement => Boolean(el),
+    );
+    if (targets.length === 0) return;
+    const ro = new ResizeObserver(() => {
+      if (!BROWSER_MOCK && !visible()) return;
+      syncPopoverHeight();
+      schedulePopoverScroll();
+    });
+    for (const el of targets) ro.observe(el);
+    return () => ro.disconnect();
+  });
+
   onMount(() => {
     void api
       .onboardingCompleted()
@@ -348,16 +374,6 @@
         syncPopoverHeight();
       })
       .catch(() => {});
-
-    const ro = new ResizeObserver(() => {
-      if (!BROWSER_MOCK && !visible()) return;
-      syncPopoverHeight();
-      schedulePopoverScroll();
-    });
-    if (mainScrollEl) ro.observe(mainScrollEl);
-    if (contentEl) ro.observe(contentEl);
-    if (headerEl) ro.observe(headerEl);
-    if (footerEl) ro.observe(footerEl);
 
     if (visible() || BROWSER_MOCK) {
       void refreshAll();
@@ -412,9 +428,11 @@
             }
             syncPopoverHeight();
           } else {
+            const seq = refreshSeq;
             void api
               .getBtSinkStatus()
               .then((s) => {
+                if (seq !== refreshSeq) return;
                 btStatus = s;
                 syncPopoverHeight();
               })
@@ -440,7 +458,6 @@
     return () => {
       settingsRevision++;
       window.clearTimeout(refreshTimer);
-      ro.disconnect();
       window.clearTimeout(heightSyncTimer);
       if (popScrollRaf !== null) window.cancelAnimationFrame(popScrollRaf);
       offVis();
@@ -487,7 +504,8 @@
 
   async function handleToggleDeviceMute(endpointId: string) {
     const target = deviceGroups.find((g) => g.endpoint_id === endpointId);
-    if (!target || busy) return;
+    if (!target || busy || mutingEndpoints.has(endpointId)) return;
+    mutingEndpoints.add(endpointId);
     const nextMuted = !target.muted;
     deviceGroups = deviceGroups.map((g) =>
       g.endpoint_id === endpointId ? { ...g, muted: nextMuted } : g,
@@ -500,6 +518,8 @@
     } catch (e) {
       actionError = String(e);
       await refreshAll();
+    } finally {
+      mutingEndpoints.delete(endpointId);
     }
   }
 
@@ -521,14 +541,18 @@
   }
 
   async function handleToggleMicMute() {
-    if (!defaultInId || busy) return;
+    if (!defaultInId || busy || mutingEndpoints.has(defaultInId)) return;
+    const targetId = defaultInId;
+    mutingEndpoints.add(targetId);
     const next = !defaultInMuted;
     defaultInMuted = next;
     try {
-      defaultInMuted = await api.setEndpointMute(defaultInId, next);
+      defaultInMuted = await api.setEndpointMute(targetId, next);
     } catch (e) {
       defaultInMuted = !next;
       actionError = String(e);
+    } finally {
+      mutingEndpoints.delete(targetId);
     }
   }
 
@@ -558,8 +582,13 @@
     }
   }
 
-  function openAppsWorkspace() {
-    void api.openWorkspace("apps");
+  function openAppsWorkspace(exeName?: string, bluetooth?: boolean) {
+    if (bluetooth && experimentalBtSink) {
+      void api.openWorkspace("bluetooth");
+      return;
+    }
+    const cleanExe = exeName?.trim();
+    void api.openWorkspace(cleanExe ? `apps:${cleanExe}` : "apps");
   }
 </script>
 
@@ -570,6 +599,7 @@
 >
   {#if showOnboarding}
     <Onboarding
+      onLayoutChanged={syncPopoverHeight}
       onDone={(openAppsAfter) => {
         showOnboarding = false;
         void refreshAll();
@@ -590,6 +620,7 @@
         <BrandMark variant={brandIcon} size={16} />
         <span
           class="truncate"
+          title={traySummary.label}
           style:color={traySummary.tone === "warn"
             ? "var(--color-warning-text)"
             : traySummary.tone === "muted"
@@ -716,6 +747,7 @@
         disabled={!defaultInId || busy}
         title={micTooltip}
         aria-label={micTooltip}
+        aria-pressed={defaultInMuted}
         data-testid="popover-quick-mic-mute"
         onclick={() => void handleToggleMicMute()}
       >
@@ -737,13 +769,14 @@
         class="btn btn-mixer-entry flex-[1.55] justify-center gap-1.5"
         title={mixerTooltip}
         data-testid="btn-open-apps"
-        onclick={openAppsWorkspace}
+        onclick={() => openAppsWorkspace()}
       >
         <UiIcon name="sliders" size={13} />
         <span>多媒体控制</span>
         {#if totalAppCount > 0}
           <span
             class="tnum ml-0.5 rounded-full px-1.5 py-0 text-[length:var(--text-2xs)] font-semibold"
+            aria-label="当前 {totalAppCount} 个活跃应用"
             style:background="var(--color-accent-soft)"
             style:color="var(--color-accent-text)"
           >

@@ -61,11 +61,15 @@
       </span>
       <div class="min-w-0">
         <div class="flex items-center gap-1.5">
-          <span class="truncate text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
+          <span
+            class="truncate text-[length:var(--text-xs)] font-semibold"
+            style:color="var(--text-primary)"
+            title={isStreaming && btStatus.connected_device_name ? btStatus.connected_device_name : undefined}
+          >
             {#if isStreaming && btStatus.connected_device_name}
               {btStatus.connected_device_name}
             {:else if isConnecting}
-              正在连接蓝牙设备...
+              正在连接蓝牙设备…
             {:else if isUnavailable}
               蓝牙适配器离线
             {:else if isError}
@@ -125,7 +129,7 @@
         source={{ session: source.hash }}
         value={source.session_volume}
         muted={source.session_muted}
-        compact small tier="app" wheelEnabled
+        compact small tier="app"
         ariaLabel={`${source.display_name} 蓝牙音量`}
         muteAriaLabel={source.session_muted ? "取消蓝牙静音" : "蓝牙静音"}
         onInput={(v) => onVolume(source.hash, v)}

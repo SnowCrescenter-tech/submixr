@@ -17,6 +17,7 @@
     compact?: boolean;
     small?: boolean;
     mutedLabel?: string;
+    disabledLabel?: string;
     labelSecondary?: boolean;
     ariaLabel: string;
     testId?: string;
@@ -39,6 +40,7 @@
     compact = false,
     small = false,
     mutedLabel = "静音",
+    disabledLabel,
     labelSecondary = false,
     ariaLabel,
     testId,
@@ -52,17 +54,21 @@
   const iconName = $derived(
     iconKind === "mic" ? (muted ? "mic-off" : "mic-on") : muted ? "volume-off" : "volume-on",
   );
+  const safePct = $derived(
+    Math.round(Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)) * 100),
+  );
 </script>
 
 <div class="flex items-center {small ? 'gap-1.5' : 'gap-2'}">
   <button
     type="button"
     class="btn btn-ghost btn-icon {small ? 'h-6 w-6' : 'h-7 w-7'}"
-    class:mute-active={muted}
+    class:mute-active={!disabled && muted}
     onclick={onToggleMute}
     {disabled}
     title={muteTitle}
     aria-label={muteAriaLabel}
+    aria-pressed={muted}
   >
     <UiIcon name={iconName} size={small ? 12 : 14} />
   </button>
@@ -85,15 +91,17 @@
   </div>
 
   <span
-    class="tnum w-10 shrink-0 text-right {labelSecondary ? 'font-medium' : 'font-semibold'} {small
+    class="tnum w-11 shrink-0 text-right {labelSecondary ? 'font-medium' : 'font-semibold'} {small
       ? 'text-[length:var(--text-2xs)]'
       : 'text-[length:var(--text-xs)]'}"
-    style:color={muted
+    style:color={disabled
       ? "var(--text-tertiary)"
-      : labelSecondary
-        ? "var(--text-secondary)"
-        : "var(--text-primary)"}
+      : muted
+        ? "var(--text-tertiary)"
+        : labelSecondary
+          ? "var(--text-secondary)"
+          : "var(--text-primary)"}
   >
-    {muted ? mutedLabel : `${Math.round(value * 100)}%`}
+    {disabled && disabledLabel ? disabledLabel : muted ? mutedLabel : `${safePct}%`}
   </span>
 </div>

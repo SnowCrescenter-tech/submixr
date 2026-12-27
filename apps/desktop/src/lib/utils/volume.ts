@@ -97,8 +97,14 @@ export function createVolumeUpdater<K>(
   const latest = new Map<K, { value: number; committed: boolean; event?: VolumeEvent }>();
   const writing = new Set<K>();
   const timers = new Map<K, number>();
-  let readOverrides: Map<K, number> | undefined;
+  // 独立隔离并发后台读取快照，防止旧读取结束时清掉较新读取期间的本地覆盖值
+  const activeReads = new Set<Map<K, number>>();
+  const readQueue: Map<K, number>[] = [];
   let disposed = false;
+
+  function recordReadOverride(key: K, value: number) {
+    for (const map of activeReads) map.set(key, value);
+  }
 
   function enqueue(key: K, value: number, committed: boolean) {
     const event = workspaceEvent?.(key, value);
@@ -115,7 +121,7 @@ export function createVolumeUpdater<K>(
       if (result === false) throw new Error("目标已不可用，音量未更新");
       if (!disposed && latest.get(key) === request) {
         const actual = result === true ? request.value : result;
-        readOverrides?.set(key, actual);
+        recordReadOverride(key, actual);
         onApplied?.(key, actual, request.committed);
       }
     } catch (error) {
@@ -155,17 +161,19 @@ export function createVolumeUpdater<K>(
     // 对侧窗口推来的有效变更也要覆盖更早发出的后台读取。
     acceptRemote(key: K, value: number) {
       if (latest.has(key)) return false;
-      readOverrides?.set(key, value);
+      recordReadOverride(key, value);
       return true;
     },
-    // 只合并最新的一次后台读取。读取过程中完成的写入也比这份快照更新。
+    // 为每次并发后台读取分配独立覆盖表，读取期间完成的写入只作用于对应在途快照。
     beginRead() {
       const applied = new Map<K, number>();
-      readOverrides = applied;
+      activeReads.add(applied);
+      readQueue.push(applied);
       return (key: K) => latest.get(key)?.value ?? applied.get(key);
     },
     endRead() {
-      readOverrides = undefined;
+      const finished = readQueue.shift();
+      if (finished) activeReads.delete(finished);
     },
     // 失焦或切换页面时可能收不到原生 change 事件，保留最后一次有效输入。
     flushAll,

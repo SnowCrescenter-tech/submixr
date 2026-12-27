@@ -98,10 +98,14 @@
     usbCheckLoading || usbCheck === null || usbCheck.status !== "ok",
   );
   const canRetryDriver = $derived(!driverRestrictedByDisk && ctx.driver_payload_available);
-  const hasRetryPrimaryCta = $derived(
+  const hasInstallError = $derived(
+    ctx.mode === "install" && installStep === 4 && Boolean(progress.finishError),
+  );
+  const hasDriverRetryCta = $derived(
     ctx.mode === "install" &&
       installStep === 4 &&
-      Boolean(progress.finishWarning || progress.finishError) &&
+      !progress.finishError &&
+      Boolean(progress.finishWarning) &&
       canRetryDriver,
   );
   const effectiveInstallDriver = $derived(
@@ -112,7 +116,7 @@
       installDir.trim().length > 0 &&
       (!effectiveInstallDriver || riskAcknowledged),
   );
-  const canStartUninstall = $derived(!uninstallDriver || uninstallRiskAck);
+  const canStartUninstall = $derived(!ctx.driver_installed || !uninstallDriver || uninstallRiskAck);
 
   $effect(() => subscribeTheme((t) => (theme = t)));
   $effect(() => subscribeBrandIcon((v) => (brandIcon = v)));
@@ -189,6 +193,10 @@
         if (!userToggledDriver) {
           installDriver =
             info.driver_payload_available && (usbCheck === null || usbCheck.status === "ok");
+        }
+        if (!info.driver_installed) {
+          uninstallDriver = false;
+          uninstallRiskAck = false;
         }
         progress = { ...progress, finalDriverInstalled: info.driver_installed };
 
@@ -369,18 +377,23 @@
       <span class="text-[length:var(--text-base)] font-semibold tracking-tight" style:color="var(--text-primary)">
         Submixr
       </span>
-      <div class="flex items-center gap-1.5 pl-1" aria-label="向导进度">
+      <ol class="m-0 flex list-none items-center gap-1.5 p-0 pl-1" aria-label="向导步骤">
         {#each Array.from({ length: totalSteps }, (_, i) => i + 1) as stepNum (stepNum)}
-          <span
-            class="wiz-step-dot"
-            class:wiz-step-done={stepNum < currentStepIndex}
-            class:wiz-step-now={stepNum === currentStepIndex}
-          ></span>
+          <li
+            class="flex items-center"
+            aria-current={stepNum === currentStepIndex ? "step" : undefined}
+          >
+            <span
+              class="wiz-step-dot"
+              class:wiz-step-done={stepNum < currentStepIndex}
+              class:wiz-step-now={stepNum === currentStepIndex}
+            ></span>
+          </li>
         {/each}
-        <span class="tnum ml-1 text-[length:var(--text-2xs)] font-medium" style:color="var(--text-tertiary)">
+        <li class="tnum ml-1 text-[length:var(--text-2xs)] font-medium" style:color="var(--text-tertiary)">
           {currentStepIndex}/{totalSteps} {currentStepLabel}
-        </span>
-      </div>
+        </li>
+      </ol>
     </div>
 
     <div class="flex items-center gap-1">
@@ -424,6 +437,7 @@
           {brandIcon}
           {usbCheckLoading}
           {usbCheck}
+          {submitError}
           onRetryUsbCheck={runUsbBootCheck}
         />
       {:else if installStep === 2}
@@ -476,6 +490,7 @@
         {purgeConfig}
         {submitError}
         onToggleDriver={() => {
+          if (!ctx.driver_installed) return;
           uninstallDriver = !uninstallDriver;
           if (!uninstallDriver) uninstallRiskAck = false;
         }}
@@ -494,6 +509,8 @@
         finishError={progress.finishError}
         finishWarning={progress.finishWarning}
         {uninstallDriver}
+        logs={progress.logs}
+        onOpenLogDir={() => void api.installerOpenLogDir().catch(() => {})}
       />
     {/if}
   </main>
@@ -561,18 +578,37 @@
             </span>
           </label>
         {:else}
-          <div></div>
+          <button
+            type="button"
+            class="btn btn-secondary shrink-0"
+            onclick={() => {
+              submitError = null;
+              installStep = 2;
+            }}
+          >
+            <UiIcon name="arrow-left" size={14} />
+            <span>返回修改选项</span>
+          </button>
         {/if}
         <div class="flex shrink-0 items-center gap-2.5">
           <button
             type="button"
-            class="btn {hasRetryPrimaryCta ? 'btn-secondary' : 'btn-primary'}"
+            class="btn {hasInstallError || hasDriverRetryCta ? 'btn-secondary' : 'btn-primary'}"
             data-testid="installer-finish-btn"
             onclick={() => api.installerLaunchAppAndExit(!progress.finishError && launchAfterInstall)}
           >
-            {hasRetryPrimaryCta ? "稍后处理并完成" : "完成"}
+            {hasInstallError ? "关闭" : hasDriverRetryCta ? "稍后处理并完成" : "完成"}
           </button>
-          {#if hasRetryPrimaryCta}
+          {#if hasInstallError}
+            <button
+              type="button"
+              class="btn btn-primary"
+              data-testid="installer-done-retry-btn"
+              onclick={startInstall}
+            >
+              重试安装
+            </button>
+          {:else if hasDriverRetryCta}
             <button
               type="button"
               class="btn btn-primary"

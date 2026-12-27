@@ -44,9 +44,18 @@
   interface Props {
     initialTab: WorkspaceTab;
     activeTab: WorkspaceTab;
+    requestedSection?: SettingsSection | null;
+    requestedExe?: string | null;
+    routeNonce?: number;
   }
 
-  let { initialTab, activeTab = $bindable(initialTab) }: Props = $props();
+  let {
+    initialTab,
+    activeTab = $bindable(initialTab),
+    requestedSection = null,
+    requestedExe = null,
+    routeNonce = 0,
+  }: Props = $props();
 
   let apps = $state<AppRow[]>([]);
   let outputs = $state<PhysicalDevice[]>([]);
@@ -84,9 +93,25 @@
   let settingsLoaded = $state(false);
   let selectedExe = $state<string | null>(null);
   let settingsSection = $state<SettingsSection>("general");
+  let settingsSectionNonce = $state(0);
+  let viewModeSeq = 0;
 
   let theme = $state<ResolvedTheme>("dark");
   let brandIcon = $state<BrandIconVariant>("dark");
+
+  let lastAppliedRouteNonce = -1;
+  $effect(() => {
+    const nonce = routeNonce;
+    if (nonce === lastAppliedRouteNonce) return;
+    lastAppliedRouteNonce = nonce;
+    if (requestedSection) {
+      settingsSection = requestedSection;
+      settingsSectionNonce = nonce + 1;
+    }
+    if (requestedExe) {
+      selectedExe = requestedExe;
+    }
+  });
 
   $effect(() => {
     return subscribeTheme((t) => {
@@ -101,7 +126,10 @@
   });
 
   const selectedApp = $derived(
-    selectedExe ? apps.find((a) => !a.is_bluetooth && a.exe_name === selectedExe) ?? null : null,
+    selectedExe
+      ? apps.find((a) => !a.is_bluetooth && a.exe_name.toLowerCase() === selectedExe!.toLowerCase()) ??
+          null
+      : null,
   );
 
   // 实验性开关关闭时，若当前停留在对应实验页签，自动切回多媒体控制页（等待设置完成加载后判断，避免冷启动误跳）
@@ -231,7 +259,28 @@
       }
     }
 
-    return refresh.mount();
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || !e.ctrlKey || e.metaKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+        return;
+      }
+      const tabs: WorkspaceTab[] = ["apps"];
+      if (appSettings.experimental_audio_devices) tabs.push("devices");
+      if (platform.bluetoothSink && appSettings.experimental_bt_sink) tabs.push("bluetooth");
+      tabs.push("settings");
+      const digit = Number.parseInt(e.key, 10);
+      if (digit >= 1 && digit <= tabs.length) {
+        e.preventDefault();
+        handleTabSwitch(tabs[digit - 1]);
+      }
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    const stopRefresh = refresh.mount();
+    return () => {
+      window.removeEventListener("keydown", onWindowKeyDown);
+      stopRefresh();
+    };
   });
 
   // 20Hz 电平采样（多媒体控制、设备管理与蓝牙接收页启用，设置页与拖动时零高频 IPC 负担）
@@ -247,11 +296,20 @@
   });
 
   async function handleChangeViewMode(mode: "list" | "grid") {
+    const prev = appSettings.apps_view_mode;
+    if (prev === mode) return;
+    const seq = ++viewModeSeq;
     appSettings = { ...appSettings, apps_view_mode: mode };
     try {
-      patchSettings(await api.setAppsViewMode(mode));
-    } catch {
-      /* ignore */
+      const next = await api.setAppsViewMode(mode);
+      if (seq === viewModeSeq) {
+        patchSettings(next);
+      }
+    } catch (e) {
+      if (seq === viewModeSeq) {
+        appSettings = { ...appSettings, apps_view_mode: prev };
+        toast.error(`切换视图失败：${String(e)}`);
+      }
     }
   }
 
@@ -286,13 +344,13 @@
       </span>
     </div>
 
-    <!-- 主导航分段：居中放置 + 宽裕左右留白呼吸感 + 高对比蓝实底选中高亮 -->
+    <!-- 主导航分段：居中放置 + 宽裕左右留白呼吸感 + 中性提亮激活态 -->
     <nav class="seg-ctrl seg-ctrl-nav justify-self-center" aria-label="主工作区导航" data-testid="ws-top-nav">
       <button
         type="button"
         class="seg-btn seg-btn-nav"
         class:seg-btn-active={activeTab === "apps"}
-        aria-pressed={activeTab === "apps"}
+        aria-current={activeTab === "apps" ? "page" : undefined}
         data-testid="ws-nav-apps"
         onclick={() => handleTabSwitch("apps")}
       >
@@ -304,7 +362,7 @@
           type="button"
           class="seg-btn seg-btn-nav"
           class:seg-btn-active={activeTab === "devices"}
-          aria-pressed={activeTab === "devices"}
+          aria-current={activeTab === "devices" ? "page" : undefined}
           data-testid="ws-nav-devices"
           onclick={() => handleTabSwitch("devices")}
         >
@@ -317,7 +375,7 @@
           type="button"
           class="seg-btn seg-btn-nav relative"
           class:seg-btn-active={activeTab === "bluetooth"}
-          aria-pressed={activeTab === "bluetooth"}
+          aria-current={activeTab === "bluetooth" ? "page" : undefined}
           data-testid="ws-nav-bluetooth"
           onclick={() => handleTabSwitch("bluetooth")}
         >
@@ -342,7 +400,7 @@
         type="button"
         class="seg-btn seg-btn-nav"
         class:seg-btn-active={activeTab === "settings"}
-        aria-pressed={activeTab === "settings"}
+        aria-current={activeTab === "settings" ? "page" : undefined}
         data-testid="ws-nav-settings"
         onclick={() => handleTabSwitch("settings")}
       >
@@ -401,9 +459,44 @@
   <main class="min-h-0 flex-1 overflow-hidden p-4">
     {#if activeTab === "apps"}
       {#if !appsLoaded || (apps.length === 0 && failedSources.includes("应用列表"))}
-        <div class="grid h-full place-items-center text-[length:var(--text-sm)]" role="status" data-testid="apps-load-state">
-          {loading || !failedSources.length ? "正在读取音频应用…" : "暂时无法显示音频应用"}
-        </div>
+        {#if loading || !failedSources.length}
+          <div
+            class="flex h-full flex-col gap-2.5"
+            role="status"
+            aria-label="正在读取音频应用"
+            data-testid="apps-load-state"
+          >
+            <div class="ws-skeleton-bar"></div>
+            {#each [0, 1, 2] as idx (idx)}
+              <div class="ws-skeleton-row card">
+                <div class="ws-skeleton-avatar"></div>
+                <div class="flex min-w-0 flex-1 flex-col gap-1.5">
+                  <div class="ws-skeleton-line w-32"></div>
+                  <div class="ws-skeleton-line w-48 opacity-65"></div>
+                </div>
+                <div class="ws-skeleton-slider"></div>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <div
+            class="flex h-full flex-col items-center justify-center gap-3 text-center"
+            role="status"
+            data-testid="apps-load-state"
+          >
+            <p class="text-[length:var(--text-sm)] font-medium" style:color="var(--text-secondary)">
+              暂时无法读取音频应用列表
+            </p>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              disabled={loading}
+              onclick={() => void refreshData(true)}
+            >
+              重新加载
+            </button>
+          </div>
+        {/if}
       {:else if selectedApp}
         <AppDetailView
           app={selectedApp}
@@ -413,6 +506,7 @@
           onBack={() => (selectedExe = null)}
           onGoEngineSettings={() => {
             settingsSection = "engine";
+            settingsSectionNonce += 1;
             activeTab = "settings";
           }}
           onVirtualUpdated={(nextVirt) => {
@@ -464,6 +558,7 @@
       <SettingsPanel
         onBlacklistApp={handleBlacklistApp}
         initialSection={settingsSection}
+        sectionNonce={settingsSectionNonce}
         settings={appSettings}
         {matrixStatus}
         {virtualStatus}
@@ -512,21 +607,34 @@
     }
   }
 
-  @media (prefers-reduced-motion: no-preference) {
-    .bt-nav-dot-streaming {
-      animation: bt-nav-dot-breathe 2s ease-in-out infinite;
-    }
+  .ws-skeleton-bar {
+    height: var(--ctrl-h-md);
+    border-radius: var(--radius-sm);
+    background: var(--surface-inset);
   }
-
-  @keyframes bt-nav-dot-breathe {
-    0%,
-    100% {
-      opacity: 1;
-      box-shadow: 0 0 0 0 rgb(52 199 89 / 0.55);
-    }
-    50% {
-      opacity: 0.72;
-      box-shadow: 0 0 0 4px rgb(52 199 89 / 0);
-    }
+  .ws-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+  }
+  .ws-skeleton-avatar {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-inset);
+    flex-shrink: 0;
+  }
+  .ws-skeleton-line {
+    height: 10px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-inset);
+  }
+  .ws-skeleton-slider {
+    width: 140px;
+    height: 8px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-inset);
+    flex-shrink: 0;
   }
 </style>

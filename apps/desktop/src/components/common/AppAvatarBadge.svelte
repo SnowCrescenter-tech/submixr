@@ -19,6 +19,12 @@
     muted = false,
     size = "sm",
   }: Props = $props();
+
+  let imgFailed = $state(false);
+  $effect(() => {
+    void iconDataUrl;
+    imgFailed = false;
+  });
 </script>
 
 <div
@@ -28,11 +34,13 @@
       ? 'h-6 w-6 rounded-md'
       : 'h-9 w-9 rounded-xl'}"
   style:background="var(--surface-inset)"
+  aria-hidden="true"
 >
-  {#if iconDataUrl}
+  {#if iconDataUrl && !imgFailed}
     <img
       src={iconDataUrl}
-      alt={displayName}
+      alt=""
+      onerror={() => (imgFailed = true)}
       class="{size === 'md' ? 'h-7 w-7' : size === 'xs' ? 'h-4 w-4' : 'h-6 w-6'} rounded-md object-contain"
     />
   {:else}

@@ -43,17 +43,22 @@
   const driverSwitchChecked = $derived(!driverRestrictedByDisk && installDriver);
 </script>
 
-<div class="flex flex-1 flex-col justify-center gap-3.5" data-testid="installer-step-options">
+<div class="flex flex-1 flex-col" data-testid="installer-step-options">
+  <div class="my-auto flex flex-col gap-3.5 py-1">
   <section class="wiz-surface px-4 py-1">
     <div class="flex items-center gap-3 py-3">
-      <span class="w-20 shrink-0 text-[length:var(--text-sm)] font-medium" style:color="var(--text-primary)">
+      <label
+        for="installer-dir-input"
+        class="w-20 shrink-0 text-[length:var(--text-sm)] font-medium"
+        style:color="var(--text-primary)"
+      >
         安装位置
-      </span>
+      </label>
       <input
+        id="installer-dir-input"
         bind:value={installDir}
         type="text"
         class="inpx flex-1 text-[length:var(--text-xs)]"
-        aria-label="安装路径"
         data-testid="installer-dir-input"
       />
       <button
@@ -90,7 +95,7 @@
         </div>
         <button
           type="button"
-          class="swx swx-glow shrink-0"
+          class="swx shrink-0"
           role="switch"
           aria-checked={driverSwitchChecked}
           disabled={!ctx.driver_payload_available || driverRestrictedByDisk}
@@ -181,8 +186,12 @@
   {/if}
 
   {#if submitError}
-    <div class="wiz-surface px-4 py-2.5 text-[length:var(--text-xs)] notice-danger notice-danger-text">
+    <div
+      class="wiz-surface px-4 py-2.5 text-[length:var(--text-xs)] break-words notice-danger notice-danger-text"
+      role="alert"
+    >
       {submitError}
     </div>
   {/if}
+  </div>
 </div>

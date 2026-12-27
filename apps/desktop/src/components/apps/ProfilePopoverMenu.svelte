@@ -31,11 +31,15 @@
     aria-haspopup="dialog"
     aria-expanded={drawerOpen}
     onclick={() => (drawerOpen = !drawerOpen)}
-    title="打开全路由场景方案抽屉"
+    title={activeProfile ? `当前场景方案：${activeProfile}（点击打开方案抽屉）` : "打开全路由场景方案抽屉"}
   >
     <UiIcon name="layers" size={13} />
     <span class="max-w-[118px] truncate">{activeProfile ?? "场景方案"}</span>
-    <UiIcon name={drawerOpen ? "chevron-up" : "chevron-down"} size={11} />
+    <UiIcon
+      name="chevron-down"
+      size={11}
+      class="transition-transform duration-150 {drawerOpen ? 'rotate-180' : ''}"
+    />
   </button>
 
   <SceneDrawer

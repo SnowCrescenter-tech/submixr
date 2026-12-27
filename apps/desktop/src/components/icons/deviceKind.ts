@@ -39,18 +39,32 @@ export function inferDeviceKind(
     }
     return "microphone";
   }
+  // 先识别明确耳塞/真无线关键词，再优先匹配头戴、音箱、声卡与显示器形态，最后才回退通用蓝牙/无线
   if (
     s.includes("airpods") ||
     s.includes("earbud") ||
     s.includes("buds") ||
     s.includes("tws") ||
-    s.includes("bluetooth") ||
-    s.includes("无线")
+    s.includes("入耳")
   ) {
     return "earbuds";
   }
-  if (s.includes("headphone") || s.includes("headset") || s.includes("耳机") || s.includes("耳麦")) {
+  if (
+    s.includes("headphone") ||
+    s.includes("headset") ||
+    s.includes("头戴") ||
+    s.includes("耳麦") ||
+    s.includes("耳机")
+  ) {
     return "headphones";
+  }
+  if (
+    s.includes("speaker") ||
+    s.includes("soundbar") ||
+    s.includes("音箱") ||
+    s.includes("扬声器")
+  ) {
+    return "speaker";
   }
   if (
     s.includes("usb") ||
@@ -71,6 +85,9 @@ export function inferDeviceKind(
     s.includes("显示器")
   ) {
     return "display";
+  }
+  if (s.includes("bluetooth") || s.includes("无线")) {
+    return "earbuds";
   }
   return "speaker";
 }

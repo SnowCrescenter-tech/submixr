@@ -50,7 +50,8 @@
   }
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col justify-center gap-2.5" data-testid="installer-step-done">
+<div class="flex min-h-0 flex-1 flex-col" data-testid="installer-step-done">
+  <div class="my-auto flex flex-col gap-2.5 py-1">
   <section class="wiz-surface p-4">
     <div class="flex items-center gap-3.5">
       <div
@@ -75,7 +76,7 @@
             <span class="chip chip-warning">驱动未就绪</span>
           {/if}
         </div>
-        <p class="mt-0.5 text-[length:var(--text-xs)] break-words" style:color="var(--text-secondary)">
+        <p class="mt-0.5 text-[length:var(--text-xs)] break-all" style:color="var(--text-secondary)">
           {finishError ?? `已安装至 ${installDir}`}
         </p>
       </div>
@@ -116,9 +117,11 @@
       <div class="min-w-0 flex-1 space-y-0.5">
         <div>{finishWarning ?? finishError}</div>
         <div>
-          {canRetryDriver
-            ? "可展开下方日志排查原因，处理后点击右下角「重新安装驱动」。"
-            : "可展开下方日志或打开日志文件夹排查原因。"}
+          {finishError
+            ? "可展开下方日志排查原因，返回修改安装选项或点击右下角「重试安装」。"
+            : canRetryDriver
+              ? "可展开下方日志排查原因，处理后点击右下角「重新安装驱动」。"
+              : "可展开下方日志或打开日志文件夹排查原因。"}
         </div>
       </div>
     </div>
@@ -134,7 +137,11 @@
           data-testid="installer-done-toggle-logs"
           onclick={() => (showDoneLogs = !showDoneLogs)}
         >
-          <UiIcon name={showDoneLogs ? "chevron-up" : "chevron-down"} size={12} />
+          <UiIcon
+            name="chevron-down"
+            size={12}
+            class="transition-transform duration-150 {showDoneLogs ? 'rotate-180' : ''}"
+          />
           <span>{showDoneLogs ? "收起安装日志" : `查看安装日志 (${logs.length})`}</span>
         </button>
         {#if logs.length > 0}
@@ -176,4 +183,5 @@
       {/if}
     </div>
   {/if}
+  </div>
 </div>

@@ -16,6 +16,7 @@ import argparse
 import base64
 import json
 import logging
+import os
 import shutil
 import socket
 import subprocess
@@ -143,9 +144,12 @@ def start_frontend_server(mode: str, desktop_dir: Path, explicit_url: str) -> Ma
     if mode == "preview":
         # 输出到独立目录 dist-ui-audit，避免覆盖用于打包的 dist/
         logger.info("执行独立前端构建（dist-ui-audit）...")
+        audit_env = os.environ.copy()
+        audit_env["VITE_ENABLE_MOCK"] = "true"
         build_res = subprocess.run(
             [npm_bin, "run", "build", "--", "--outDir", "dist-ui-audit"],
             cwd=str(desktop_dir),
+            env=audit_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
