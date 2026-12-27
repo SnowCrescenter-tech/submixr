@@ -74,7 +74,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 | 版权 | Copyright (c) 2021-2026 Vadym Hrynchyshyn |
 | 我们的使用方式 | 原封不动的已签名二进制；**一个字节都不修改** |
 
-> 依据 PRD §9.2 铁律 1：驱动签名绑定二进制哈希，任何修改都会使签名失效。
+> 驱动签名与二进制哈希绑定，任何字节改动都会使微软签名失效。
 > 完整 BSD-2 全文见仓库根目录 `THIRD_PARTY_NOTICES.md`。
 
 ---
@@ -105,7 +105,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 | 范围 | 许可 |
 |---|---|
 | `apps/desktop/`（主程序） | **GPL-3.0-only**（全文见 `LICENSE`） |
-| `crates/submixr-core/` | Apache-2.0（全文见 `LICENSE-APACHE-2.0`） |
 | `crates/submixr-virt/` | Apache-2.0 + 上列 BSD-2 归属 |
 | `crates/submixr-audio/` | Apache-2.0 |
 | `crates/submixr-dsp/` | Apache-2.0 |
@@ -124,4 +123,4 @@ cargo deny check licenses --config deny.toml
 
 ---
 
-*最后更新：2026-12-09*
+*最后更新：2026-12-27*

@@ -1,7 +1,7 @@
 # THIRD-PARTY NOTICES — Submixr 第三方组件声明
 
 **项目**：Submixr
-**本文件版本**：M7-A / 2026-11-18
+**本文件版本**：v0.4.0 / 2026-12-27
 **适用产品**：Submixr 桌面端（Windows x64 / ARM64）
 
 Submixr 的发布包中包含下列第三方软件。各组件的著作权归其各自作者所有，
@@ -88,7 +88,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 > （特别是 `crates/submixr-virt/src/uac1/descriptors.rs` 中的 USB 描述符字节序列，
 > 以及 `usbip/server.rs` 的协议时序处理），按 BSD-2-Clause 第 1 条，
 > **必须在源码中保留上述版权声明、条件列表与免责声明**。
-> 具体落地位置见 §4「合规待办」。
+> 具体落地位置见 §4「合规落地状态」与仓库根目录 `THIRD_PARTY_CODE_ATTRIBUTION.md`。
 
 #### Virtual Cables 许可证全文
 
@@ -144,7 +144,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - 根 workspace（`crates/`，Apache-2.0 核心库）
 - 桌面端 workspace（`apps/desktop/src-tauri`，GPL-3.0-only）
 
-统计口径与核实方法见 项目内部审计。
+统计口径以仓库两份 `Cargo.lock` 与 `cargo-deny` 门禁校验结果为准。
 **全部第三方依赖均声明了许可证字段，无「无许可」项。**
 
 ### 2.1 按许可证分组
@@ -152,7 +152,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #### MIT（含 `MIT OR Apache-2.0`、`MIT/Apache-2.0` 等双许可中选择 MIT 分支）
 
 > 这是最常见的 Rust 生态双许可形式。我们选择 MIT 分支以简化合规。
-> 完整清单见 `out/m7a/third_party_licenses.csv`（共 485 条包记录 / 389 个唯一 crate）。
+> 按两份 `Cargo.lock` 统计，当前共包含 489 条第三方包记录（393 个唯一第三方 crate），完整依赖关系可通过 `cargo metadata` 与 `cargo deny check licenses` 实时复现。
 
 代表性组件：
 
@@ -268,7 +268,7 @@ warning: nothing to print.
 ## 3. 前端依赖（构建期依赖，不随包分发）
 
 前端构建工具链不出现在最终产物中，因此其许可证不构成分发义务。
-但为完整性仍予列出（`apps/desktop/package-lock.json`，共 143 个包条目）。
+但为完整性仍予列出（`apps/desktop/package-lock.json`，共 162 个包条目）。
 
 | 包 | 版本 | 许可证 | 类型 |
 |---|---|---|---|
@@ -280,48 +280,34 @@ warning: nothing to print.
 | `@tauri-apps/api` | ^2.9.0 | Apache-2.0 OR MIT | **运行时依赖**（进入产物） |
 | `@tauri-apps/cli` | ^2.9.0 | Apache-2.0 OR MIT | 构建工具 |
 | `lightningcss` 及其平台绑定 | 1.33.0 | **MPL-2.0** | 构建工具（devDependency） |
+| `@resvg/resvg-js` 及其平台绑定 | ^2.6.2 | **MPL-2.0** | 图标光栅生成工具（devDependency） |
 
-**前端许可分布**（143 个包，全部有许可声明）：
+**前端许可分布**（162 个包，全部有许可声明）：
 
 | 许可证 | 数量 |
 |---|---|
-| MIT | 110 |
+| MIT | 116 |
+| MPL-2.0 | 25 |
 | Apache-2.0 OR MIT | 13 |
-| MPL-2.0 | 12 |
-| Apache-2.0 | 3 |
+| Apache-2.0 | 4 |
 | 0BSD / BlueOak-1.0.0 / BSD-3-Clause / ISC | 各 1 |
 
-**MPL-2.0 说明**：12 个 MPL-2.0 包全部是 `lightningcss` 及其平台绑定，
-且均为 `devDependencies`（构建期工具，见 `package-lock.json` 中 `dev: true`），
+**MPL-2.0 说明**：25 个 MPL-2.0 包全部是 `lightningcss`（12 个）与 `@resvg/resvg-js`（13 个）及其平台绑定，
+且均为 `devDependencies`（构建期与图标资产生成工具，见 `package-lock.json` 中 `dev: true`），
 **不进入最终产物**，因此不产生 MPL 分发义务。
 
 进入最终产物的前端代码只有：`svelte`（MIT，编译后）与 `@tauri-apps/api`（双许可）。
 
 ---
 
-## 4. 合规待办（发布前必须完成）
-
-> 这些是**本次审计发现的实际缺口**，不是假设。详见 项目内部审计 §3。
+## 4. 合规落地状态
 
 | # | 事项 | 依据 | 状态 |
 |---|---|---|---|
-| **C1** | 在 `crates/submixr-virt` 中保留 Virtual Cables 的 BSD-2 版权声明全文 | BSD-2-Clause 第 1 条：源码分发必须保留版权声明、条件与免责声明 | ⚠️ **未完成**。当前源码仅在注释里提到 "Virtual Cables" 与 "BSD-2"，无完整版权声明 |
-| **C2** | 仓库根目录需有 `LICENSE`（GPL-3.0-only 全文）与 `LICENSE-APACHE`（Apache-2.0 全文） | GPL-3.0 §5 要求随程序提供许可证副本；Apache-2.0 §4(a) 同理 | ⚠️ **未完成**。根目录当前无任何 LICENSE 文件 |
-| **C3** | 发布包内放入本 `THIRD_PARTY_NOTICES.md` | BSD-2 第 2 条：二进制分发需在文档中复现版权声明 | ⏳ 待打包阶段落实 |
-| **C4** | 安装器 UI 中展示第三方许可入口 | 同上（良好的实践，非硬性） | ⏳ 待打包阶段落实 |
-
-**C1 的建议做法**（不修改业务代码逻辑，只加头注释）：
-
-在 `crates/submixr-virt/src/lib.rs` 顶部加入：
-
-```rust
-// Portions of this crate are derived from Virtual Cables
-// (https://github.com/tarekwasfy01/Virtual-Cables),
-// Copyright (c) 2026, Tarek Wasfy and AI.
-// Licensed under the BSD 2-Clause License. See THIRD_PARTY_NOTICES.md for the full text.
-```
-
-并在 `LICENSES/` 目录（或 `crates/submixr-virt/LICENSE-VirtualCables.txt`）放入完整 BSD-2 文本。
+| **C1** | 在 `crates/submixr-virt` 与仓库文档中保留 Virtual Cables 的 BSD-2 版权声明全文 | BSD-2-Clause 第 1 条：源码分发必须保留版权声明、条件与免责声明 | **已完成**：已落地于 `crates/submixr-virt/src/lib.rs`、`THIRD_PARTY_CODE_ATTRIBUTION.md` 与本文件 §1.2 |
+| **C2** | 仓库根目录提供 `LICENSE`（GPL-3.0-only 全文）与 `LICENSE-APACHE-2.0`（Apache-2.0 全文） | GPL-3.0 §5 与 Apache-2.0 §4(a) 要求随程序提供许可证副本 | **已完成**：两份许可证全文均已置于仓库根目录并随发布包分发 |
+| **C3** | 发布安装包内嵌本 `THIRD_PARTY_NOTICES.md` 与 `LICENSE.txt` | BSD-2 第 2 条与 GPL-3.0：二进制分发需在文档中复现版权与许可声明 | **已完成**：`installer/build-installer.ps1` 构建安装包时自动打包仓库根完整原文 |
+| **C4** | 双 workspace 开源许可边界自动化校验 | 确保 `crates/`（Apache-2.0）不误入 GPL/LGPL 依赖，GPL 源码严格隔离于桌面端 | **已完成**：`scripts/ci.ps1` 与 `.github/workflows/ci.yml` 均强制执行双 workspace `cargo deny check licenses` |
 
 ---
 
@@ -329,29 +315,24 @@ warning: nothing to print.
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
-| 2026-11-18 | M7-A | 初版。覆盖 485 条 Rust 包记录（389 唯一 crate）+ 143 条前端包 + 2 个随包二进制组件 |
+| 2026-11-18 | v0.2.x | 初版。建立双 workspace Rust 依赖、前端依赖与随包二进制组件完整许可声明 |
 | 2026-12-09 | v0.3.x | 新增 `Wireless-Device-Battery-Monitor`（GPL-3.0）桌面端无线外设电量探测核心声明与隔离边界说明 |
+| 2026-12-27 | v0.4.0 | 同步双 `Cargo.lock`（489 条第三方包记录 / 393 个唯一 crate）与前端 `package-lock.json`（162 条）统计，更新合规落地状态 |
 
 ---
 
-## 附：完整依赖清单
+## 附：本地复现与核验命令
 
-机器可读的完整清单见审计产物目录 `out/m7a/`：
-
-| 文件 | 内容 |
-|---|---|
-| `third_party_licenses.csv` | 全部 Rust 第三方依赖（485 条，含 workspace / 名称 / 版本 / 许可 / 仓库地址） |
-| `frontend_licenses.csv` | 全部前端依赖（143 条） |
-| `root_meta.json` | 根 workspace 的 `cargo metadata` 原始输出 |
-| `desktop_meta.json` | 桌面端 workspace 的 `cargo metadata` 原始输出 |
-
-复现命令：
+如需重新导出机器可读的完整依赖元数据或执行许可合规校验，可在仓库根目录运行：
 
 ```powershell
-# 根 workspace（在仓库根目录执行）
+# 根 workspace 许可校验（Apache-2.0 核心库）
 cargo deny check licenses
 
-# 桌面端 workspace
+# 桌面端 workspace 许可校验（GPL-3.0-only 桌面端）
 Set-Location apps\desktop\src-tauri
 cargo deny --config ..\..\..\deny.toml --manifest-path Cargo.toml check licenses
+
+# 导出完整 Rust 依赖元数据（可选）
+cargo metadata --format-version 1 --locked > target\root_meta.json
 ```

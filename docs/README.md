@@ -41,14 +41,15 @@
 | 脚本 | 用途 |
 |---|---|
 | `scripts\ci.ps1` | 一键运行 6 项核心门禁（根/桌面测试、Vite 构建、`cargo-deny` 许可检查、脚本编码卫生） |
-| `scripts\bump-version.ps1` | 同步或核验四处版本清单（支持 `-Check` 只读核查） |
+| `scripts\bump-version.ps1` | 同步或核验全部版本清单与两份 `Cargo.lock`（支持 `-Check` 只读核查） |
+| `scripts\build-desktop.ps1` | 编译桌面端 Release 二进制（仅校验版本一致，不自动升版） |
 | `scripts\check-script-hygiene.ps1` | 校验 `installer\*.ps1` UTF-8 BOM、`scripts\*.ps1` 版本声明、NSIS 宏用法与版本一致性 |
 | `scripts\verify-backend.ps1` | 后端功能链路实测脚本 |
 | `scripts\verify-paths.ps1` | 运行时音频状态变更路径穷举验证脚本 |
-| `scripts\ui-audit\shot_web.py` | 浏览器无头截图验收脚本 |
+| `scripts\ui-audit\*` | 无头浏览器截图验收、场景图鉴采集与 78 组交互回归脚本套件 |
 | `scripts\brand\gen_apple_brand.mjs` | 应用图标与 40 枚托盘 PNG 光栅生成器 |
 | `scripts\brand\gen_readme_assets.mjs` | 双语双主题 README 与品牌标准化 SVG 资产生成器 |
-| `scripts\brand\sync-github-repo.ps1` | 一键将 README 与官网占位仓库替换为真实 GitHub `owner/repo` |
+| `scripts\brand\sync-github-repo.ps1` | 一键将 README 占位仓库替换为真实 GitHub `owner/repo` |
 | `scripts\brand\contrast_check.py` | 双色令牌 WCAG AA 对比度校验脚本 |
 
 ---
