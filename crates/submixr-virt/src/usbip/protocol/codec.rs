@@ -59,13 +59,18 @@ pub fn read_iso_packets<R: Read>(
     if count > MAX_ISO_PACKETS {
         return Err(UsbIpError::TooManyIsoPackets(count));
     }
-    let total = count as usize * ISO_PACKET_SIZE;
-    let mut buffer = vec![0u8; total];
-    reader.read_exact(&mut buffer)?;
-    buffer
-        .chunks_exact(ISO_PACKET_SIZE)
-        .map(UsbipIsoPacketDescriptor::decode)
-        .collect()
+    // 常见 10 ms 请求一次读完，长表分批解码，避免每个音频请求额外分配临时字节表。
+    let count = count as usize;
+    let mut packets = Vec::with_capacity(count);
+    let mut buffer = [0u8; 16 * ISO_PACKET_SIZE];
+    while packets.len() < count {
+        let bytes = ((count - packets.len()) * ISO_PACKET_SIZE).min(buffer.len());
+        reader.read_exact(&mut buffer[..bytes])?;
+        for raw in buffer[..bytes].chunks_exact(ISO_PACKET_SIZE) {
+            packets.push(UsbipIsoPacketDescriptor::decode(raw)?);
+        }
+    }
+    Ok(packets)
 }
 
 /// 读一个完整的 CMD_SUBMIT（主体 + OUT 数据 + 等时包描述符）。
@@ -78,7 +83,7 @@ pub fn read_submit<R: Read>(
         return Err(UsbIpError::TransferTooLarge(body.transfer_len));
     }
 
-    let out = if header.direction == DIRECTION_OUT && body.transfer_len > 0 {
+    let out = if header.effective_direction() == DIRECTION_OUT && body.transfer_len > 0 {
         let mut buffer = vec![0u8; body.transfer_len as usize];
         reader.read_exact(&mut buffer)?;
         buffer
@@ -113,6 +118,29 @@ pub fn encode_ret_submit(
     packets: &[UsbipIsoPacketDescriptor],
     error_count: u32,
 ) -> Vec<u8> {
+    let mut frame = Vec::new();
+    encode_ret_submit_into(
+        &mut frame,
+        request,
+        status,
+        actual_length,
+        data,
+        packets,
+        error_count,
+    );
+    frame
+}
+
+/// 复用调用方独占的回复缓冲，长帧切到短帧时不能带上上一帧的数据。
+pub(crate) fn encode_ret_submit_into(
+    frame: &mut Vec<u8>,
+    request: &SubmitRequest,
+    status: i32,
+    actual_length: u32,
+    data: &[u8],
+    packets: &[UsbipIsoPacketDescriptor],
+    error_count: u32,
+) {
     let (actual_length, data) = if status == STATUS_OK {
         (actual_length, data)
     } else {
@@ -131,22 +159,20 @@ pub fn encode_ret_submit(
         NO_ISO_PACKETS
     };
 
-    let mut frame = Vec::with_capacity(
-        RET_HEADER_SIZE + data.len() + reply_packets.len() * ISO_PACKET_SIZE,
-    );
+    frame.clear();
+    frame.reserve_exact(RET_HEADER_SIZE + data.len() + reply_packets.len() * ISO_PACKET_SIZE);
     frame.extend_from_slice(&BasicHeader::reply(RET_SUBMIT, request.header.sequence).encode());
-    put_i32(&mut frame, status);
-    put_u32(&mut frame, actual_length);
-    put_u32(&mut frame, start_frame);
-    put_u32(&mut frame, number_of_packets);
-    put_u32(&mut frame, error_count);
+    put_i32(frame, status);
+    put_u32(frame, actual_length);
+    put_u32(frame, start_frame);
+    put_u32(frame, number_of_packets);
+    put_u32(frame, error_count);
     frame.extend_from_slice(&0u64.to_be_bytes());
     frame.extend_from_slice(data);
     for packet in reply_packets {
         frame.extend_from_slice(&packet.encode());
     }
     debug_assert!(frame.len() >= RET_HEADER_SIZE);
-    frame
 }
 
 /// 写一个完整的 RET_SUBMIT 帧。

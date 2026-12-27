@@ -7,6 +7,7 @@ use tauri::Manager;
 use crate::app_settings;
 use crate::dto::PerfReport;
 use crate::runtime_util::lock_unpoison;
+use crate::session::MeterWindow;
 use crate::state::AppState;
 use crate::theme;
 use crate::window::{self, PopoverState};
@@ -35,13 +36,82 @@ pub fn get_perf(state: tauri::State<'_, Arc<AppState>>) -> PerfReport {
 }
 
 #[tauri::command]
-pub fn poll_meter(state: tauri::State<'_, Arc<AppState>>) -> tauri::ipc::Response {
-    tauri::ipc::Response::new(state.telemetry.take().unwrap_or_default())
+pub fn poll_meter(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> tauri::ipc::Response {
+    let frame =
+        MeterWindow::from_label(window.label()).and_then(|reader| state.telemetry.take(reader));
+    tauri::ipc::Response::new(frame.unwrap_or_default())
 }
 
 #[tauri::command]
 pub fn hide_popover(app: tauri::AppHandle) {
     window::hide_popover(&app);
+}
+
+#[tauri::command]
+pub fn hide_tray_menu(app: tauri::AppHandle) {
+    window::hide_tray_menu(&app);
+}
+
+#[tauri::command]
+pub fn set_tray_menu_height(app: tauri::AppHandle, height: f64) {
+    window::set_tray_menu_height(&app, height);
+}
+
+#[tauri::command]
+pub fn tray_menu_action(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    action: String,
+) {
+    window::hide_tray_menu(&app);
+    match action.as_str() {
+        "show" => {
+            window::anchor_to_last_or_bottom_right(&app);
+            window::show_popover(&app);
+            crate::tray::sync_tray_icon(&app);
+        }
+        "apps" => {
+            window::open_workspace(&app, "apps");
+            crate::tray::sync_tray_icon(&app);
+        }
+        "devices" => {
+            let target = if lock_unpoison(&state.settings).experimental_audio_devices {
+                "devices"
+            } else {
+                "apps"
+            };
+            window::open_workspace(&app, target);
+            crate::tray::sync_tray_icon(&app);
+        }
+        "bluetooth" => {
+            let target = if lock_unpoison(&state.settings).experimental_bt_sink {
+                "bluetooth"
+            } else {
+                "apps"
+            };
+            window::open_workspace(&app, target);
+            crate::tray::sync_tray_icon(&app);
+        }
+        "settings" => {
+            window::open_workspace(&app, "settings");
+            crate::tray::sync_tray_icon(&app);
+        }
+        "hide" => {
+            window::hide_popover(&app);
+            window::hide_workspace(&app);
+        }
+        "quit" => {
+            state.wireless_battery.shutdown();
+            state.bt_sink.shutdown();
+            state.mirror_engine.stop();
+            crate::routing_coordinator::stop_virtual_audio(&state);
+            app.exit(0);
+        }
+        _ => {}
+    }
 }
 
 #[tauri::command]
@@ -74,11 +144,14 @@ pub fn set_popover_height(app: tauri::AppHandle, height: f64) {
 
 #[tauri::command]
 pub fn set_meter_focus(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
     output_id: Option<String>,
     input_id: Option<String>,
 ) {
-    state.sessions.set_meter_focus(output_id, input_id);
+    if let Some(reader) = MeterWindow::from_label(window.label()) {
+        state.sessions.set_meter_focus(reader, output_id, input_id);
+    }
 }
 
 #[tauri::command]
@@ -107,7 +180,7 @@ pub fn sync_window_backdrop(
 ) -> Result<window::WindowFrameInfoDto, String> {
     let is_dark = !theme.eq_ignore_ascii_case("light");
     let mut last_info = window::current_frame_info(window::BackdropKind::None);
-    for label in ["popover", "workspace"] {
+    for label in ["popover", "workspace", "tray-menu"] {
         if let Some(w) = app.get_webview_window(label) {
             last_info = window::apply_window_backdrop(&w, backdrop_kind_for_label(label), is_dark);
         }

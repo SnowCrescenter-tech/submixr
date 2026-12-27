@@ -24,3 +24,4 @@ pub use dto::{
     InstallRequestDto, InstallerProgressSnapshot, UninstallRequestDto,
 };
 pub use host::run;
+pub use ps_runner::run_usb_boot_guard_script;

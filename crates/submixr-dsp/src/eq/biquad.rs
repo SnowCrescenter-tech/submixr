@@ -98,6 +98,10 @@ impl BiquadCoeffs {
     /// `freq` 超出 `(0, sample_rate/2)` 会被钳到边界内
     /// （超过奈奎斯特频率会导致系数发散，输出可能爆炸）。
     pub fn design(kind: FilterKind, freq: f64, gain_db: f64, q: f64, sample_rate: f64) -> Self {
+        // 零增益时分子和分母完全相同，直接约去可避免递归舍入误差。
+        if kind.uses_gain() && gain_db == 0.0 {
+            return Self::PASSTHROUGH;
+        }
         // 频率钳到 (1Hz, 0.49*fs)：太靠近奈奎斯特会导致 tan() 爆炸
         let nyquist = sample_rate * 0.5;
         let f = freq.clamp(1.0, nyquist * 0.98);

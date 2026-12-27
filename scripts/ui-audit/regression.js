@@ -1,0 +1,255 @@
+// 在截图之前设置状态。仅操作开发服务的内存数据。
+async (sc) => {
+  const { api, BROWSER_MOCK } = await import("/src/lib/api.ts");
+  if (!BROWSER_MOCK || window.__TAURI_INTERNALS__) throw new Error("仅允许在浏览器模拟环境执行");
+  const get = (id) => document.querySelector(`[data-testid="${CSS.escape(id)}"]`);
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const assert = (value, message) => { if (!value) throw new Error(message); };
+  const until = async (test, message) => {
+    for (let i = 0; i < 100; i++) {
+      if (test()) return;
+      await wait(20);
+    }
+    throw new Error(message);
+  };
+  if (sc.id.startsWith("resize-")) {
+    assert(innerWidth === sc.w && devicePixelRatio === sc.dpr, "视口或缩放不符");
+    return `宽 ${innerWidth}，设备像素比 ${devicePixelRatio}`;
+  }
+  if (sc.id.startsWith("portable")) {
+    document.documentElement.style.setProperty("--font-sans", "system-ui, sans-serif");
+    await document.fonts.ready;
+    assert(get("ws-theme-toggle").getBoundingClientRect().right < get("ws-top-nav").getBoundingClientRect().left,
+      "控制区与导航重叠");
+    const prohibited = ["btn-restart-admin", "privilege-badge-user", "switch-autostart-admin",
+      "settings-driver-health-card", "btn-open-win-sound", "ws-nav-bluetooth", "switch-experimental-bt-sink"];
+    assert(!prohibited.some(get), "缺少平台能力时仍在呈现专用操作");
+    assert(!window.__mockCalls.some(({ cmd }) =>
+      ["get_driver_health", "get_virtual_audio_status", "get_bt_sink_status"].includes(cmd)), "查询了不支持的能力");
+    return "左侧控制区、系统字体与能力缺失检查通过";
+  }
+  if (sc.id === "dropdown") {
+    const trigger = get("settings-cable-count-select-trigger");
+    trigger.focus();
+    trigger.click();
+    await wait(100);
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    await wait(120);
+    assert(document.querySelector(".sel-menu"), "下拉菜单未展开");
+    return "最小窗口展开通道菜单";
+  }
+  if (sc.id === "picker") {
+    get("grid-output-trigger-Discord.exe").click();
+    await until(() => get("grid-output-picker")?.open, "快捷选择未展开");
+    return "多选清单含离线目标";
+  }
+  const refresh = () => document.querySelector('[aria-label="刷新应用列表"]').click();
+  if (sc.id === "long-muted") {
+    const read = api.listApps;
+    api.listApps = async () => (await read()).map((app) => app.exe_name === "Discord.exe" ? {
+      ...app, display_name: "录音工作站与多声道混音监听".repeat(6), session_muted: true,
+    } : app);
+    refresh();
+    await until(() => document.body.innerText.includes("录音工作站"), "未展示长名称");
+    return "长应用名与静音并列";
+  }
+  if (sc.id === "retry") {
+    await until(() => get("workspace-load-error"), "首次读取失败未提示");
+    assert(get("apps-load-state") && !get("apps-empty-state"), "首次错误被误报为空列表");
+    window.__mockAppsEmpty(true);
+    get("workspace-load-error").querySelector("button").click();
+    await until(() => get("apps-empty-state") && !get("workspace-load-error"), "重试后未显示真实空列表");
+    assert(!get("apps-clear-search-btn"), "真实空列表误报搜索无结果");
+    window.__mockAppsEmpty(false);
+    refresh();
+    await until(() => get("apps-list-view"), "应用列表未恢复");
+    const input = get("apps-search-input");
+    input.value = "找不到的测试应用";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await until(() => get("apps-clear-search-btn"), "搜索无结果未提示");
+    get("apps-clear-search-btn").click();
+    await until(() => get("apps-list-view"), "清空搜索未恢复");
+    return "首次失败、重试、空列表及搜索无结果状态正确";
+  }
+  if (sc.id === "detail-order") {
+    const rows = () => [...document.querySelectorAll(".target-row")];
+    const order = () => rows().map((row) => row.dataset.testid).join("|");
+    const initial = order();
+    const app = (await api.listApps()).find((a) => a.exe_name === "Discord.exe");
+    assert(rows()[0].dataset.testid === "detail-device-" + app.effective_targets[0].endpoint_id,
+      "当前输出未排在首行");
+    assert(rows()[0].getBoundingClientRect().bottom <= innerHeight, "首屏看不到当前输出控件");
+    const toggle = rows().map((row) => row.querySelector("input[type=checkbox]")).find((box) => !box.checked);
+    toggle.click();
+    await until(() => toggle.checked && !toggle.disabled, "新增设备未生效");
+    assert(initial === order(), "新增设备后列表跳位");
+    toggle.click();
+    await until(() => !toggle.checked && !toggle.disabled, "取消选择未生效");
+    assert(initial === order(), "取消设备后列表跳位");
+    return "首行显示实际输出设备，勾选及取消保持原位";
+  }
+  if (sc.id === "meter-recovery") {
+    const { ingestMeterFrame, outputPeak, sessionPeak, POLL_MS } = await import("/src/lib/telemetry.ts?isolated");
+    const frame = (seq) => {
+      const data = new DataView(new ArrayBuffer(24));
+      data.setUint32(0, seq, true);
+      data.setFloat32(4, 0.25, true);
+      data.setUint32(12, 1, true);
+      data.setUint32(16, 12, true);
+      data.setFloat32(20, 0.75, true);
+      return ingestMeterFrame(data.buffer);
+    };
+    assert(frame(0xffffffff) && frame(0) && !frame(0) && !frame(0xffffffff), "回绕或旧帧判断错误");
+    assert(outputPeak() === 0.25 && sessionPeak(12) === 0.75, "峰值串台");
+    await wait(POLL_MS * 4);
+    assert(!outputPeak() && !sessionPeak(12), "断流后仍保留旧峰值");
+    assert(frame(1) && outputPeak() === 0.25, "断流恢复未唤醒");
+    return "电平序号回绕、乱序、断流衰减与恢复通过";
+  }
+  if (sc.id === "failure") {
+    api.listPhysicalOutputs = async () => { throw new Error("模拟输出读取失败"); };
+    refresh();
+    await until(() => get("workspace-load-error"), "未提示输出设备读取失败");
+    assert(get("apps-list-view"), "局部错误清空了应用列表");
+    return "单项错误保留应用列表";
+  }
+  if (sc.id === "observers") {
+    // 只跟踪测试启动后新建的观察器，切换分类时也要计入 disconnect。
+    const Native = window.ResizeObserver;
+    const tracked = new Map();
+    window.ResizeObserver = class extends Native {
+      observe(node, options) {
+        if (!tracked.has(this)) tracked.set(this, new Set());
+        tracked.get(this).add(node);
+        super.observe(node, options);
+      }
+      unobserve(node) {
+        tracked.get(this)?.delete(node);
+        super.unobserve(node);
+      }
+      disconnect() {
+        tracked.delete(this);
+        super.disconnect();
+      }
+    };
+    try {
+      get("view-mode-grid").click();
+      await until(() => get("apps-grid-view"), "网格未加载");
+      const targets = () => [...tracked.values()].flatMap((set) => [...set]);
+      const before = targets().length;
+      assert(before > 1, "没有捕获滚动区观察器");
+      for (let i = 0; i < 20; i++) {
+        const input = get("apps-search-input");
+        input.value = i % 2 ? "" : "Discord";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await wait(12);
+        assert(targets().every((node) => node.isConnected), "仍在观察已移除的节点");
+      }
+      assert(targets().length === before, "搜索后观察目标数增长");
+      get("ws-nav-settings").click();
+      for (const tab of ["engine", "general", "appearance", "general"]) {
+        await wait(50);
+        get("settings-tab-" + tab).click();
+      }
+      await wait(80);
+      assert(targets().every((node) => node.isConnected), "设置切换未清理观察器");
+      get("ws-nav-apps").click();
+      await wait(160);
+      assert(targets().length === before, "返回应用列表后观察器未收敛");
+      return `20 次筛选与 4 次设置切换，观察目标 ${before} → ${targets().length}，已移除节点为零`;
+    } finally {
+      window.ResizeObserver = Native;
+    }
+  }
+  if (sc.id === "scene-roundtrip") {
+    const name = "回归测试方案";
+    const fill = (input, value) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const open = () => get("profile-menu-btn").click();
+    const panel = () => get("profile-popover-menu");
+    const row = () => panel().querySelector('[aria-label="' + name + '"]');
+    open();
+    await until(() => get("scene-item-row"), "场景清单未加载");
+    get("scene-save-trigger").click();
+    await wait(20);
+    const form = get("scene-save-form");
+    fill(form.querySelector("input"), name);
+    await wait(20);
+    form.querySelector(".btn-primary").click();
+    await wait(120);
+    if (!panel()) open();
+    await until(row, "保存后找不到方案");
+    // 捕获复制内容，避免实际读写剪贴板。
+    let json = "";
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true, value: { writeText: async (text) => { json = text; } },
+    });
+    row().querySelector('[data-testid="scene-more-btn"]').click();
+    await wait(20);
+    const copy = [...get("scene-context-menu").querySelectorAll("button")].find((b) => b.innerText.includes("分享"));
+    copy.click();
+    await until(() => json, "分享配置未导出");
+    assert(JSON.parse(json).name === name, "导出方案错误");
+    panel().querySelector('[title^="导入分享配置"]').click();
+    await wait(20);
+    const importForm = get("scene-import-form");
+    const submit = async (value) => {
+      fill(importForm.querySelector("textarea"), value);
+      await wait(20);
+      importForm.querySelector(".btn-primary").click();
+      await wait(100);
+    };
+    await submit("{");
+    assert(panel().querySelectorAll('[role="alert"]').length === 1, "失败提示丢失或重复");
+    await submit(json);
+    assert(panel().innerText.includes(name + " (导入)"), "重试导入失败");
+    row().querySelector("button").click();
+    await until(() => !panel() && get("profile-menu-btn").innerText.includes(name), "应用后方案名未更新");
+    await wait(200);
+    get("app-row-Discord.exe").click();
+    await wait(50);
+    get("detail-back-btn").click();
+    await wait(80);
+    assert(get("profile-menu-btn").innerText.includes(name), "从详情返回丢失方案");
+    return "保存、分享、错误重试、导入及应用后返回通过";
+  }
+  if (sc.id === "refresh") {
+    get("profile-menu-btn").click();
+    await until(() => get("scene-item-row"), "未加载场景");
+    const calls = window.__mockCalls;
+    const start = calls.length;
+    get("scene-item-row").querySelector("button").click();
+    await until(() => calls.slice(start).some((v) => v.cmd === "list_apps"), "应用后未刷新");
+    await wait(160);
+    const expected = ["apply_profile", "refresh_sessions", "get_app_settings", "list_apps",
+      "list_physical_outputs", "get_matrix_status", "get_virtual_audio_status", "get_bt_sink_status"];
+    const counts = expected.map((cmd) => calls.slice(start).filter((v) => v.cmd === cmd).length);
+    assert(counts.every((count) => count === 1), `场景调用数异常 ${counts}`);
+    const read = api.listApps;
+    let resume;
+    let seen = 0;
+    api.listApps = async () => {
+      const index = ++seen;
+      const rows = await read();
+      if (index === 1) await new Promise((resolve) => { resume = resolve; });
+      return rows.map((app) => ({ ...app, display_name: index === 1 ? "过期结果" : "最新结果" }));
+    };
+    const update = () => window.dispatchEvent(new CustomEvent("submixr-mock:apps-updated"));
+    update();
+    await until(() => resume, "未发出局部读取");
+    update();
+    update();
+    resume();
+    await wait(8);
+    assert(!document.body.innerText.includes("过期结果"), "显示了旧快照");
+    await until(() => document.body.innerText.includes("最新结果"), "未追补最新结果");
+    assert(seen === 2, "重复读取应用");
+    api.listApps = read;
+    update();
+    await wait(120);
+    return "应用方案 1 次，扫描与六项读取各 1 次。在途连发两次变更只补读一次，无旧结果回写";
+  }
+  throw new Error("缺少场景断言");
+}

@@ -8,6 +8,7 @@ mod app_settings;
 mod art_tokens;
 mod audio_common;
 mod audio_engine;
+mod bluetooth_sink;
 mod bootstrap;
 mod cli_auto;
 mod commands;
@@ -22,6 +23,7 @@ mod hotkeys;
 mod installer_mode;
 mod ipc;
 mod matrix_engine;
+mod mirror_engine;
 mod platform;
 mod policy;
 mod profiles;
@@ -41,6 +43,7 @@ mod tray;
 mod ui_audit;
 mod virtual_audio;
 mod window;
+mod wireless_battery;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -61,6 +64,11 @@ fn main() {
 
     if let Some(startup_cli) = system_startup::parse_apply_startup_cli(&args) {
         let code = system_startup::run_apply_startup_cli(&startup_cli);
+        std::process::exit(code);
+    }
+
+    if let Some(cod_cli) = bluetooth_sink::parse_apply_cod_cli(&args) {
+        let code = bluetooth_sink::run_apply_cod_cli(&cod_cli);
         std::process::exit(code);
     }
 

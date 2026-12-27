@@ -1,6 +1,5 @@
 //! 桌面端 Tauri 运行时启动编排、全局状态装配、后台工作线程与窗口事件分发。
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,8 +8,8 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 use crate::commands::{
-    dsp_profiles, legacy_routing, onboarding, routing, settings_ops, system_audio as cmd_sysaudio,
-    window_perf,
+    bluetooth_sink as cmd_bt_sink, dsp_profiles, legacy_routing, onboarding, routing,
+    settings_ops, system_audio as cmd_sysaudio, window_perf,
 };
 use crate::routing_coordinator::{
     apply_dsp_to_engine, reconcile_routes_inner, spawn_route_watcher,
@@ -19,9 +18,9 @@ use crate::routing_coordinator::{
 use crate::runtime_util::lock_unpoison;
 use crate::state::{AppState, DspSettings, Onboarding};
 use crate::{
-    app_icon, app_routing, app_settings, audio_engine, cli_auto, debug_log, hotkeys, ipc,
-    matrix_engine, router::Router, rule_runtime, session, storage, system_audio, system_startup,
-    theme, tray, ui_audit, window,
+    app_icon, app_routing, app_settings, audio_engine, bluetooth_sink, cli_auto, debug_log,
+    hotkeys, ipc, matrix_engine, mirror_engine, router::Router, rule_runtime, session, storage,
+    system_audio, system_startup, theme, tray, ui_audit, window, wireless_battery,
 };
 
 struct LaunchOptions {
@@ -41,6 +40,10 @@ impl LaunchOptions {
     fn parse(args: &[String]) -> Self {
         let open_on_launch = if args.iter().any(|a| a == "--open-settings") {
             Some("settings")
+        } else if args.iter().any(|a| a == "--open-devices") {
+            Some("devices")
+        } else if args.iter().any(|a| a == "--open-bluetooth") {
+            Some("bluetooth")
         } else if args.iter().any(|a| a == "--open-apps") {
             Some("apps")
         } else {
@@ -103,6 +106,7 @@ pub fn run(args: Vec<String>) {
     };
 
     let loaded_settings = app_settings::load_settings();
+    sessions.set_blacklist(&loaded_settings.blacklisted_apps);
     debug_log::init_from_settings(
         loaded_settings.debug_logging,
         &loaded_settings.debug_log_level,
@@ -118,6 +122,12 @@ pub fn run(args: Vec<String>) {
     let loaded_routes =
         app_routing::AppRouteManager::load_from(&app_routing::routes_path(), initial_cable_limit);
 
+    let initial_experimental_bt = loaded_settings.experimental_bt_sink;
+    let initial_bt_enabled = loaded_settings.bt_sink_enabled;
+    let initial_bt_auto_discover = loaded_settings.bt_sink_auto_discover;
+    let initial_bt_auto_reconnect = loaded_settings.bt_sink_auto_reconnect;
+    let initial_bt_last_id = loaded_settings.bt_sink_last_device_id.clone();
+
     let app_state = Arc::new(AppState {
         wm: wm.clone(),
         router,
@@ -128,12 +138,16 @@ pub fn run(args: Vec<String>) {
         route_memory: Mutex::new(Vec::new()),
         dsp: Mutex::new(initial_dsp),
         virt_audio: Mutex::new(None),
+        registrations: Arc::default(),
+        bt_sink: Arc::new(bluetooth_sink::BluetoothSinkManager::new()),
+        wireless_battery: Arc::new(wireless_battery::WirelessBatteryManager::new()),
         audio_engine: Arc::new(audio_engine::AudioEngine::new()),
         matrix_engine: Arc::new(matrix_engine::MatrixEngine::new(initial_buffer_ms)),
+        mirror_engine: Arc::new(mirror_engine::MirrorEngine::new(initial_buffer_ms)),
         app_routes: Mutex::new(loaded_routes),
         settings: Mutex::new(loaded_settings),
         icon_cache: app_icon::IconCache::new(),
-        last_applied_bindings: Mutex::new(HashMap::new()),
+        last_applied_bindings: Mutex::default(),
         default_render_cache: Mutex::new(None),
         default_out_muted: AtomicBool::new(false),
         tray_icon: Mutex::new(None),
@@ -170,6 +184,63 @@ pub fn run(args: Vec<String>) {
 
             tray::install_tray(app)?;
             tray::sync_tray_icon(&handle);
+            {
+                let h_bt = handle.clone();
+                let st_bt = app.state::<Arc<AppState>>();
+                let st_bt_cb = Arc::clone(&st_bt);
+                st_bt.bt_sink.set_change_listener(Arc::new(move |snap| {
+                    st_bt_cb.sessions.set_bluetooth_source(
+                        snap.connected_device_id.clone().zip(snap.connected_device_name.clone()),
+                    );
+                    // 手机端主动连接时同样持久化最近连接设备 ID，保障下次启动自动重连与偏好切换不回退旧设备
+                    if let Some(conn_id) = snap.connected_device_id.as_deref().filter(|s| !s.is_empty()) {
+                        let need_save = {
+                            let mut cfg = lock_unpoison(&st_bt_cb.settings);
+                            if cfg.bt_sink_last_device_id != conn_id {
+                                cfg.bt_sink_last_device_id = conn_id.to_string();
+                                cfg.sanitize();
+                                Some(cfg.clone())
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(cfg_to_save) = need_save {
+                            let h_save = h_bt.clone();
+                            std::thread::Builder::new()
+                                .name("submixr-bt-save-last".into())
+                                .spawn(move || {
+                                    let _ = app_settings::save_settings_to(
+                                        &app_settings::settings_path(),
+                                        &cfg_to_save,
+                                    );
+                                    let _ = h_save.emit("settings-updated", ());
+                                })
+                                .ok();
+                        }
+                    }
+                    let _ = h_bt.emit("bt-sink-updated", snap.clone().with_session(&st_bt_cb.sessions));
+                    tray::sync_tray_icon(&h_bt);
+                }));
+                if initial_experimental_bt && initial_bt_enabled && !no_audio {
+                    let bt_mgr = Arc::clone(&st_bt.bt_sink);
+                    let last_id = initial_bt_last_id.clone();
+                    std::thread::Builder::new()
+                        .name("submixr-bt-autostart".into())
+                        .spawn(move || {
+                            if let Err(e) = bt_mgr.activate(
+                                initial_bt_auto_discover,
+                                initial_bt_auto_reconnect,
+                                last_id,
+                            ) {
+                                debug_log::warn(
+                                    "bt",
+                                    format!("启动时自动激活蓝牙接收失败：{e}"),
+                                );
+                            }
+                        })
+                        .ok();
+                }
+            }
             init_windows(app, &wm);
             start_audio_pipeline(&handle, no_audio);
 
@@ -193,7 +264,17 @@ pub fn run(args: Vec<String>) {
 
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build({
+            let mut ctx = tauri::generate_context!();
+            let win10_rounded =
+                window::needs_software_rounded_window(window::windows_build_number());
+            if win10_rounded {
+                for win_cfg in &mut ctx.config_mut().app.windows {
+                    win_cfg.transparent = true;
+                }
+            }
+            ctx
+        })
         .expect("Tauri 启动失败")
         .run(handle_run_event);
 }
@@ -266,11 +347,17 @@ fn init_windows(app: &tauri::App, wm: &Arc<window::WindowManager>) {
         window::install_workspace_animation(&w, wm);
         let _ = window::apply_window_backdrop(&w, window::BackdropKind::None, initial_is_dark);
     }
+    if let Some(w) = app.get_webview_window("tray-menu") {
+        window::lock_resizable(&w);
+        window::install_frameless_chrome_guard(&w, window::WindowRole::Popover);
+        let _ = window::apply_window_backdrop(&w, window::BackdropKind::None, initial_is_dark);
+    }
 }
 
 fn start_audio_pipeline(handle: &tauri::AppHandle, no_audio: bool) {
     let st: Arc<AppState> = Arc::clone(&handle.state::<Arc<AppState>>());
-    let subsystem = spawn_virtual_audio_subsystem(handle, &st);
+    st.audio_engine.start_device_events();
+    let subsystem = spawn_virtual_audio_subsystem(&st);
     let status = subsystem.status();
     eprintln!("[virt] 启动结果：{status:?}");
     if !status.is_available() {
@@ -280,11 +367,8 @@ fn start_audio_pipeline(handle: &tauri::AppHandle, no_audio: bool) {
         *g = Some(subsystem);
     }
 
-    reconcile_routes_inner(&st, true);
-    let engine_ev = Arc::clone(&st.audio_engine);
-    engine_ev.start_device_events();
-
     if no_audio {
+        reconcile_routes_inner(&st, true);
         eprintln!("[audio] --no-audio-data：数据面已禁用（因素分解用）");
         return;
     }
@@ -297,43 +381,24 @@ fn spawn_audio_boot(handle_boot: tauri::AppHandle, st: Arc<AppState>) {
     std::thread::Builder::new()
         .name("submixr-audio-boot".into())
         .spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            let registry = {
-                let st2 = Arc::clone(&st);
-                loop {
-                    let (status, reg) = {
-                        let guard = lock_unpoison(&st2.virt_audio);
-                        match guard.as_ref() {
-                            Some(s) => (Some(s.status()), s.registry()),
-                            None => (None, None),
-                        }
-                    };
-                    match status {
-                        Some(s) if s.is_available() => break reg,
-                        Some(s) if s.is_failure() => {
-                            let reason = s.detailed_message();
-                            eprintln!(
-                                "[audio] 虚拟音频不可用，矩阵数据面不启动（单设备路由与降级不受影响）：{reason}"
-                            );
-                            debug_log::warn(
-                                "boot",
-                                format!("虚拟音频启动降级，矩阵数据面未开启：{reason}"),
-                            );
-                            tray::sync_tray_icon(&handle_boot);
-                            return;
-                        }
-                        _ => {}
-                    }
-                    if Instant::now() >= deadline {
-                        eprintln!("[audio] 等虚拟音频就绪超时（30s），矩阵数据面不启动");
-                        debug_log::error("boot", "等待虚拟音频通道就绪超时（30s），矩阵数据面未启动");
-                        tray::sync_tray_icon(&handle_boot);
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(150));
-                }
+            let Some(signal) = lock_unpoison(&st.virt_audio).as_ref().map(|s| s.startup_signal()) else {
+                return;
             };
-
+            let status = signal.wait(Duration::from_secs(30));
+            if !status.is_available() {
+                if status.is_failure() {
+                    debug_log::warn("boot", format!("虚拟音频启动降级，矩阵未开启：{}", status.detailed_message()));
+                } else {
+                    debug_log::error("boot", "等待虚拟音频通道就绪超时（30s），矩阵未启动");
+                }
+                tray::sync_tray_icon(&handle_boot);
+                return;
+            }
+            // 等待期间可能已经重启了子系统，旧任务不能再绑定新实例。
+            let registry = lock_unpoison(&st.virt_audio)
+                .as_ref()
+                .filter(|s| Arc::ptr_eq(&s.startup_signal(), &signal))
+                .and_then(|s| s.registry());
             let Some(registry) = registry else {
                 eprintln!("[audio] 拿不到设备注册表，矩阵数据面不启动");
                 return;
@@ -342,16 +407,6 @@ fn spawn_audio_boot(handle_boot: tauri::AppHandle, st: Arc<AppState>) {
             let buffer_ms = lock_unpoison(&st.settings).buffer_ms();
             st.matrix_engine.start_with_registry(registry, buffer_ms);
             reconcile_routes_inner(&st, true);
-            for _ in 0..10 {
-                let has_virt_ep = lock_unpoison(&st.device_cache)
-                    .iter()
-                    .any(|e| audio_engine::is_our_endpoint_name(e.name()));
-                if has_virt_ep {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(300));
-                reconcile_routes_inner(&st, true);
-            }
             apply_dsp_to_engine(&st);
             let _ = handle_boot.emit("routes-updated", ());
             tray::sync_tray_icon(&handle_boot);
@@ -408,8 +463,18 @@ fn spawn_warmup(
         }
 
         window::hide_popover(&h2);
+        // 冷启动收尾时主动挂起未展示的隐藏 WebView2（降为 Low 内存档位并停用合成器），避免常驻内存虚高
+        if !wm2.is_tray_menu_visible() {
+            if let Some(tm) = h2.get_webview_window("tray-menu") {
+                window::suspend_webview(&tm);
+            }
+        }
         if let Some(tab) = open_on_launch {
             window::open_workspace(&h2, tab);
+        } else if !wm2.is_workspace_visible() {
+            if let Some(ws) = h2.get_webview_window("workspace") {
+                window::suspend_webview(&ws);
+            }
         }
         if verbose {
             eprintln!(
@@ -465,6 +530,21 @@ fn handle_run_event(app: &tauri::AppHandle, event: RunEvent) {
             label,
             event: WindowEvent::CloseRequested { api, .. },
             ..
+        } if label == "tray-menu" => {
+            api.prevent_close();
+            window::hide_tray_menu(app);
+        }
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Focused(false),
+            ..
+        } if label == "tray-menu" => {
+            window::handle_tray_menu_blur(app);
+        }
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
         } if label == "workspace" => {
             api.prevent_close();
             window::hide_workspace(app);
@@ -484,11 +564,11 @@ fn handle_run_event(app: &tauri::AppHandle, event: RunEvent) {
         }
         RunEvent::ExitRequested { .. } => {}
         RunEvent::Exit => {
-            if let Ok(g) = app.state::<Arc<AppState>>().virt_audio.lock() {
-                if let Some(sub) = g.as_ref() {
-                    sub.detach_all_on_exit();
-                }
-            }
+            let st = Arc::clone(&app.state::<Arc<AppState>>());
+            st.wireless_battery.shutdown();
+            st.bt_sink.shutdown();
+            st.mirror_engine.stop();
+            crate::routing_coordinator::stop_virtual_audio(&st);
         }
         _ => {}
     }
@@ -499,6 +579,9 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         window_perf::get_perf,
         window_perf::poll_meter,
         window_perf::hide_popover,
+        window_perf::hide_tray_menu,
+        window_perf::set_tray_menu_height,
+        window_perf::tray_menu_action,
         window_perf::open_workspace,
         window_perf::get_workspace_tab,
         window_perf::close_workspace,
@@ -525,6 +608,8 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         routing::list_devices_cached,
         cmd_sysaudio::list_physical_outputs,
         cmd_sysaudio::list_physical_inputs,
+        routing::get_popover_app_counts,
+        routing::get_popover_mixer_snapshot,
         routing::list_apps,
         routing::set_session_volume,
         routing::set_session_mute,
@@ -532,7 +617,9 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         legacy_routing::set_branch_delay,
         legacy_routing::set_app_branches,
         routing::set_app_custom_route,
+        routing::set_app_route_strategy,
         routing::set_app_target_gain,
+        routing::set_app_target_mute,
         routing::set_app_target_delay,
         routing::reset_app_route,
         routing::clear_all_custom_routes,
@@ -540,12 +627,20 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         settings_ops::get_app_settings,
         settings_ops::set_apps_view_mode,
         settings_ops::set_engine_settings,
+        settings_ops::set_experimental_bt_sink,
+        settings_ops::set_experimental_audio_devices,
         settings_ops::get_matrix_status,
         settings_ops::get_startup_status,
         settings_ops::set_startup_config,
         settings_ops::restart_as_admin,
         settings_ops::get_hotkey_status,
         settings_ops::set_hotkeys,
+        settings_ops::set_hotkeys_suspended,
+        settings_ops::add_blacklisted_app,
+        settings_ops::remove_blacklisted_app,
+        settings_ops::clear_blacklisted_apps,
+        settings_ops::list_running_process_names,
+        settings_ops::list_running_processes,
         routing::refresh_sessions,
         onboarding::onboarding_begin,
         onboarding::onboarding_step,
@@ -561,6 +656,7 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         dsp_profiles::set_denoise,
         dsp_profiles::set_denoise_advanced,
         dsp_profiles::set_eq_enabled,
+        dsp_profiles::set_eq_preamp,
         dsp_profiles::set_eq_band,
         dsp_profiles::set_eq_bands,
         dsp_profiles::get_mic_chain_status,
@@ -568,6 +664,10 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         dsp_profiles::list_profiles,
         dsp_profiles::apply_profile,
         dsp_profiles::save_profile,
+        dsp_profiles::rename_profile,
+        dsp_profiles::duplicate_profile,
+        dsp_profiles::export_profile_json,
+        dsp_profiles::import_profile_json,
         dsp_profiles::delete_profile,
         window_perf::report_diag,
         legacy_routing::route_app,
@@ -589,9 +689,25 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         cmd_sysaudio::set_endpoint_mute,
         cmd_sysaudio::get_endpoint_mute,
         cmd_sysaudio::probe_system_audio,
+        cmd_sysaudio::list_managed_audio_devices,
+        cmd_sysaudio::set_device_default_role,
+        cmd_sysaudio::set_audio_device_enabled,
+        cmd_sysaudio::open_windows_sound_panel,
         legacy_routing::get_audio_engine_status,
         legacy_routing::set_audio_targets,
         legacy_routing::restart_audio_engine,
         legacy_routing::retry_failed_branches,
+        cmd_bt_sink::get_bt_sink_status,
+        cmd_bt_sink::set_bt_sink_active,
+        cmd_bt_sink::set_bt_discoverable,
+        cmd_bt_sink::refresh_bt_sink_devices,
+        cmd_bt_sink::connect_bt_sink_device,
+        cmd_bt_sink::disconnect_bt_sink_device,
+        cmd_bt_sink::reconnect_bt_sink_stream,
+        cmd_bt_sink::set_bt_sink_preferences,
+        cmd_bt_sink::open_bt_system_settings,
+        cmd_bt_sink::open_bt_about_settings,
+        cmd_bt_sink::apply_bt_cod_preset,
+        cmd_bt_sink::recover_bt_adapter,
     ])
 }

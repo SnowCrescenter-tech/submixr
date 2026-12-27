@@ -28,6 +28,20 @@ use super::targets::{
 mod mic_tests {
     use super::*;
 
+    #[test]
+    fn bypass_does_not_require_a_microphone() {
+        let mut params = super::super::mic::DspParams::default();
+        assert!(!params.needs_microphone());
+        params.eq_enabled = true;
+        assert!(!params.needs_microphone());
+        params.band_gains.push(1.0);
+        assert!(params.needs_microphone());
+        params.eq_enabled = false;
+        assert!(!params.needs_microphone());
+        params.denoise_mix = 50;
+        assert!(params.needs_microphone());
+    }
+
     fn cap(name: &str) -> EndpointInfo {
         EndpointInfo {
             device: DeviceId::new(format!("{{cap-{name}}}"), String::new(), name, true),
@@ -48,6 +62,7 @@ mod mic_tests {
     fn rejects_own_virtual_microphone() {
         let eps = vec![
             cap("麦克风 (Submixr Virtual Audio 01)"),
+            cap("麦克风 (Submixr Virtual Microphone)"),
             cap("麦克风 (Realtek)"),
         ];
         let own_id = eps[0].device.endpoint_id.clone();
@@ -79,6 +94,7 @@ mod mic_tests {
             running: true,
             reason: None,
             endpoint_id: "{x}".into(),
+            endpoint_label: "USB 桌面麦克风 (Shure MV7)".into(),
             captured_frames: 100,
             written_bytes: 19200,
             denoise_frames: 100,
@@ -91,6 +107,7 @@ mod mic_tests {
         for k in [
             "running",
             "endpoint_id",
+            "endpoint_label",
             "captured_frames",
             "written_bytes",
             "denoise_frames",

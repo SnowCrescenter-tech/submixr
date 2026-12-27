@@ -4,9 +4,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager,
+    Emitter, Manager,
 };
 
 use crate::art_tokens;
@@ -109,112 +108,140 @@ pub fn sync_tray_icon(app: &tauri::AppHandle) {
     let next_state = compute_tray_state(&st);
     let next_theme =
         art_tokens::TaskbarTheme::from_system_uses_light(theme::system_uses_light_theme());
+    let bt_enabled = lock_unpoison(&st.settings).experimental_bt_sink;
+    let bt_snap = st.bt_sink.snapshot();
+    let tip: String = match next_state {
+        art_tokens::TrayState::Heal => "Submixr - 连接异常恢复中".to_string(),
+        art_tokens::TrayState::Muted => "Submixr - 已静音".to_string(),
+        art_tokens::TrayState::Active => {
+            if bt_enabled && bt_snap.overall_state == "streaming" {
+                let dev = bt_snap
+                    .connected_device_name
+                    .as_deref()
+                    .unwrap_or("蓝牙设备");
+                format!("Submixr - 多路同播中 · 蓝牙：{dev}")
+            } else {
+                "Submixr - 多路同播中".to_string()
+            }
+        }
+        art_tokens::TrayState::Idle => {
+            if bt_enabled && bt_snap.overall_state == "streaming" {
+                let dev = bt_snap
+                    .connected_device_name
+                    .as_deref()
+                    .unwrap_or("蓝牙设备");
+                format!("Submixr - 蓝牙音频已连接（{dev}）")
+            } else if bt_enabled && bt_snap.active {
+                "Submixr - 蓝牙接收待命".to_string()
+            } else {
+                "Submixr - 待机".to_string()
+            }
+        }
+    };
+
+    let icon_changed;
+    let tip_changed;
     {
         let mut cache = lock_unpoison(&st.tray_cache);
-        if *cache == Some((next_state, next_theme)) {
-            return;
+        match cache.as_ref() {
+            Some((prev_s, prev_t, prev_tip)) => {
+                icon_changed = *prev_s != next_state || *prev_t != next_theme;
+                tip_changed = prev_tip != &tip;
+                if !icon_changed && !tip_changed {
+                    return;
+                }
+            }
+            None => {
+                icon_changed = true;
+                tip_changed = true;
+            }
         }
-        *cache = Some((next_state, next_theme));
+        *cache = Some((next_state, next_theme, tip.clone()));
     }
 
-    let img = load_tray_icon_for(next_state, next_theme);
-    let tip = match next_state {
-        art_tokens::TrayState::Idle => "Submixr - 待机",
-        art_tokens::TrayState::Active => "Submixr - 多路同播中",
-        art_tokens::TrayState::Muted => "Submixr - 已静音",
-        art_tokens::TrayState::Heal => "Submixr - 连接异常恢复中",
+    let img = if icon_changed {
+        Some(load_tray_icon_for(next_state, next_theme))
+    } else {
+        None
     };
 
     if let Ok(guard) = st.tray_icon.lock() {
         if let Some(tray) = guard.as_ref() {
-            let _ = tray.set_icon(Some(img));
-            let _ = tray.set_tooltip(Some(tip));
+            if let Some(i) = img {
+                let _ = tray.set_icon(Some(i));
+            }
+            if tip_changed {
+                let _ = tray.set_tooltip(Some(tip.as_str()));
+            }
             return;
         }
     }
     if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_icon(Some(img));
-        let _ = tray.set_tooltip(Some(tip));
+        if let Some(i) = img {
+            let _ = tray.set_icon(Some(i));
+        }
+        if tip_changed {
+            let _ = tray.set_tooltip(Some(tip.as_str()));
+        }
     }
 }
 
-/// 注册系统托盘菜单、左键弹出锚定事件并保存句柄到 `AppState`。
-pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show_i = MenuItem::with_id(app, "show", "显示音量面板", true, None::<&str>)?;
-    let apps_i = MenuItem::with_id(app, "apps", "多媒体控制", true, None::<&str>)?;
-    let settings_i = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
-    let hidden_i = MenuItem::with_id(app, "hide", "隐藏全部窗口", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[&show_i, &apps_i, &settings_i, &hidden_i, &sep, &quit_i],
-    )?;
+/// 根据设置中“实验性功能”开关动态通知自定义右键菜单刷新条目。
+pub fn sync_tray_menu(app: &tauri::AppHandle) {
+    let _ = app.emit_to("tray-menu", "settings-updated", ());
+}
 
+/// 注册系统托盘图标：左键弹出主浮窗，右键弹出自研奢石美学右键菜单（彻底替代旧式 Win32 菜单）。
+pub fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     let tray = TrayIconBuilder::with_id("main")
         .icon(make_icon())
         .tooltip("Submixr")
-        .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, ev| match ev.id().as_ref() {
-            "show" => {
-                window::anchor_to_last_or_bottom_right(app);
-                window::show_popover(app);
-                sync_tray_icon(app);
-            }
-            "apps" => {
-                window::open_workspace(app, "apps");
-                sync_tray_icon(app);
-            }
-            "settings" => {
-                window::open_workspace(app, "settings");
-                sync_tray_icon(app);
-            }
-            "hide" => {
-                window::hide_popover(app);
-                window::hide_workspace(app);
-            }
-            "quit" => {
-                if let Ok(g) = app.state::<Arc<AppState>>().virt_audio.lock() {
-                    if let Some(sub) = g.as_ref() {
-                        sub.detach_all_on_exit();
-                    }
-                }
-                app.exit(0);
-            }
-            _ => {}
-        })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
+            let TrayIconEvent::Click {
+                button,
                 button_state: MouseButtonState::Up,
                 rect,
                 ..
             } = event
-            {
-                let app = tray.app_handle();
-                let st = app.state::<Arc<AppState>>();
-                match st.wm.state() {
-                    PopoverState::Hidden => {
-                        if st.wm.should_ignore_tray_reopen() {
-                            return;
-                        }
-                        window::anchor_to_tray(app, &rect);
-                        window::show_popover(app);
-                        sync_tray_icon(app);
-                        if let Some(w) = app.get_webview_window("popover") {
-                            if let Some((x, y, s)) = window::current_position(&w) {
-                                let tp = rect.position.to_physical::<i32>(s);
-                                let ts = rect.size.to_physical::<u32>(s);
-                                eprintln!(
-                                    "[anchor] 托盘矩形=({}, {}) {}x{} -> 浮窗=({}, {}) @{s}x",
-                                    tp.x, tp.y, ts.width, ts.height, x, y
-                                );
+            else {
+                return;
+            };
+            let app = tray.app_handle();
+            let st = app.state::<Arc<AppState>>();
+            match button {
+                MouseButton::Left => {
+                    window::hide_tray_menu(app);
+                    match st.wm.state() {
+                        PopoverState::Hidden => {
+                            if st.wm.should_ignore_tray_reopen() {
+                                return;
+                            }
+                            window::anchor_to_tray(app, &rect);
+                            window::show_popover(app);
+                            sync_tray_icon(app);
+                            if let Some(w) = app.get_webview_window("popover") {
+                                if let Some((x, y, s)) = window::current_position(&w) {
+                                    let tp = rect.position.to_physical::<i32>(s);
+                                    let ts = rect.size.to_physical::<u32>(s);
+                                    eprintln!(
+                                        "[anchor] 托盘矩形=({}, {}) {}x{} -> 浮窗=({}, {}) @{s}x",
+                                        tp.x, tp.y, ts.width, ts.height, x, y
+                                    );
+                                }
                             }
                         }
+                        _ => window::hide_popover(app),
                     }
-                    _ => window::hide_popover(app),
                 }
+                MouseButton::Right => {
+                    if st.wm.is_tray_menu_visible() {
+                        window::hide_tray_menu(app);
+                    } else {
+                        window::show_tray_menu(app, &rect);
+                    }
+                }
+                _ => {}
             }
         })
         .build(app)?;

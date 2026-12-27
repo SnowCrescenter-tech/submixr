@@ -6,16 +6,88 @@ use std::time::Duration;
 use tauri::Emitter;
 
 use crate::diagnostics::build_diagnostic_snapshot_text;
-use crate::dto::VirtualAudioStatusDto;
+use crate::dto::{RunningProcessDto, VirtualAudioStatusDto};
+use crate::installer_mode::run_usb_boot_guard_script;
 use crate::routing_coordinator::{
-    reconcile_routes_inner, restart_virtual_audio_blocking, to_virtual_audio_dto,
+    display_name_from_exe, reconcile_routes_inner, restart_virtual_audio_blocking,
+    to_virtual_audio_dto,
 };
 use crate::runtime_util::lock_unpoison;
+use crate::session::SessionState;
 use crate::state::AppState;
+use crate::tray::{sync_tray_icon, sync_tray_menu};
 use crate::{
-    app_settings, debug_log, driver_repair, driver_status, hotkeys, matrix_engine,
-    system_startup,
+    app_routing, app_settings, debug_log, driver_repair, driver_status, hotkeys, matrix_engine,
+    platform, system_startup,
 };
+
+/// 开关“虚拟蓝牙音频接收（实验性功能）”入口；关闭时同步停用蓝牙接收并回收连接。
+#[tauri::command]
+pub async fn set_experimental_bt_sink(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<app_settings::AppSettings, String> {
+    let st = Arc::clone(&state);
+    let snapshot = tauri::async_runtime::spawn_blocking(move || -> Result<app_settings::AppSettings, String> {
+        if !enabled {
+            let _ = st.bt_sink.deactivate();
+        }
+        let mut cfg = lock_unpoison(&st.settings);
+        cfg.experimental_bt_sink = enabled;
+        if !enabled {
+            cfg.bt_sink_enabled = false;
+        }
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+        Ok(cfg.clone())
+    })
+    .await
+    .map_err(|e| format!("更新实验性蓝牙开关失败：{e}"))??;
+
+    debug_log::info(
+        "settings",
+        format!("实验性功能「虚拟蓝牙音频接收」已{}", if enabled { "开启" } else { "关闭" }),
+    );
+    sync_tray_menu(&app);
+    sync_tray_icon(&app);
+    let _ = app.emit("settings-updated", ());
+    Ok(snapshot)
+}
+
+/// 开关“音频设备管理（实验性功能）”入口；关闭时同步隐藏顶栏与托盘菜单入口。
+#[tauri::command]
+pub async fn set_experimental_audio_devices(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<app_settings::AppSettings, String> {
+    let st = Arc::clone(&state);
+    let snapshot =
+        tauri::async_runtime::spawn_blocking(move || -> Result<app_settings::AppSettings, String> {
+            if !enabled {
+                st.wireless_battery.release_native_resources();
+            }
+            let mut cfg = lock_unpoison(&st.settings);
+            cfg.experimental_audio_devices = enabled;
+            cfg.sanitize();
+            app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+            Ok(cfg.clone())
+        })
+        .await
+        .map_err(|e| format!("更新实验性音频设备管理开关失败：{e}"))??;
+
+    debug_log::info(
+        "settings",
+        format!(
+            "实验性功能「音频设备管理」已{}",
+            if enabled { "开启" } else { "关闭" }
+        ),
+    );
+    sync_tray_menu(&app);
+    let _ = app.emit("settings-updated", ());
+    Ok(snapshot)
+}
 
 /// 读取当前编译期嵌入的应用版本号（来自 `Cargo.toml`）。
 #[tauri::command]
@@ -62,6 +134,10 @@ pub fn set_engine_settings(
         cfg.clone()
     };
     state.matrix_engine.set_buffer_ms(snapshot.buffer_ms());
+    {
+        let eps = lock_unpoison(&state.device_cache).clone();
+        state.mirror_engine.set_buffer_ms(snapshot.buffer_ms(), &eps);
+    }
     {
         let mut mgr = lock_unpoison(&state.app_routes);
         mgr.set_cable_limit(snapshot.virtual_cable_count);
@@ -263,6 +339,12 @@ pub async fn set_hotkeys(
     .map_err(|e| format!("保存快捷键配置失败：{e}"))?
 }
 
+/// 在前端快捷键录制期间临时挂起或恢复全局热键注册，防止按下已有快捷键被 Win32 截获。
+#[tauri::command]
+pub fn set_hotkeys_suspended(state: tauri::State<'_, Arc<AppState>>, suspended: bool) {
+    state.hotkey_mgr.set_suspended(suspended);
+}
+
 /// 查询虚拟音频核心（UDE + USB/IP + 动态通道池）当前状态快照。
 #[tauri::command]
 pub async fn get_virtual_audio_status(
@@ -301,9 +383,28 @@ pub async fn retry_virtual_audio(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<VirtualAudioStatusDto, String> {
     let st = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || restart_virtual_audio_blocking(&app, &st))
+    tauri::async_runtime::spawn_blocking(move || {
+        driver_status::invalidate_driver_health_cache();
+        restart_virtual_audio_blocking(&app, &st)
+    })
         .await
         .map_err(|e| format!("重试挂载任务调度失败：{e}"))
+}
+
+/// 定位用于驱动修复前置安全校验的 `UsbBootGuard.ps1`（依次查找驱动目录、其父目录及主程序目录）。
+fn locate_usb_boot_guard_for_repair(driver_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    candidates.push(driver_dir.join("UsbBootGuard.ps1"));
+    if let Some(parent) = driver_dir.parent() {
+        candidates.push(parent.join("UsbBootGuard.ps1"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("UsbBootGuard.ps1"));
+            candidates.push(dir.join("driver").join("UsbBootGuard.ps1"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 /// 以管理员权限运行随包 `Install-Driver.ps1` 修复驱动包与 `ROOT\USBIP_WIN2\UDE` 虚拟主机控制器节点，随后重连虚拟通道。
@@ -321,12 +422,42 @@ pub async fn repair_virtual_driver(
                     .into(),
             );
         };
+
+        // 防线 2：在提权执行驱动脚本前，强制执行 UsbBootGuard 校验（fail-closed），杜绝从主程序绕过拦截
+        let Some(guard_script) = locate_usb_boot_guard_for_repair(&driver_dir) else {
+            debug_log::error(
+                "driver",
+                "未找到 UsbBootGuard.ps1 安全校验脚本，出于防变砖原则拒绝执行驱动修复",
+            );
+            return Err(
+                "安装目录缺少 USB 启动安全检查脚本（UsbBootGuard.ps1），为防止触发系统启动故障已拒绝修复驱动，请重新运行官方安装程序。"
+                    .into(),
+            );
+        };
+        let usb_check = run_usb_boot_guard_script(&guard_script);
+        if usb_check.status != "ok" {
+            debug_log::warn(
+                "driver",
+                format!(
+                    "驱动修复前置 USB 启动检测未通过（status={}, exit={}）：{}",
+                    usb_check.status, usb_check.exit_code, usb_check.summary
+                ),
+            );
+            let reason = if usb_check.status == "usb_boot" {
+                "检测到当前系统正从 USB 介质启动，安装或修复虚拟音频驱动可能导致无法开机，已阻止操作。您仍可正常使用基础版单应用控音与默认输出切换。"
+            } else {
+                "无法可靠确认当前系统盘类型，出于防变砖安全原则已拒绝修复虚拟音频驱动。请确保系统运行于内置本地磁盘后重试。"
+            };
+            return Err(reason.into());
+        }
+
         let dir_str = driver_dir.to_string_lossy().into_owned();
         let (code, output) =
             driver_repair::run_elevated_powershell_script(&script, &["-DriverDir", &dir_str])?;
         match code {
             0 => {
                 driver_status::write_installer_flag(true);
+                driver_status::invalidate_driver_health_cache();
                 std::thread::sleep(Duration::from_millis(600));
                 Ok(restart_virtual_audio_blocking(&app, &st))
             }
@@ -355,6 +486,13 @@ pub async fn repair_virtual_driver(
                         .into(),
                 )
             }
+            6 => {
+                driver_status::write_installer_flag(false);
+                Err(
+                    "USB 启动盘安全预检未通过，已阻止驱动安装以防系统启动异常。基础版单应用控音不受影响。"
+                        .into(),
+                )
+            }
             _ => {
                 driver_status::write_installer_flag(false);
                 let tail = if output.trim().is_empty() {
@@ -368,4 +506,301 @@ pub async fn repair_virtual_driver(
     })
     .await
     .map_err(|e| format!("驱动修复任务调度失败：{e}"))?
+}
+
+#[derive(serde::Serialize)]
+pub struct HiddenAppResult {
+    settings: app_settings::AppSettings,
+    undo_id: u32,
+}
+
+/// 以后端路由为准，手工输入名称或列表过期时也要先确认。
+#[tauri::command]
+pub async fn add_blacklisted_app(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+    confirmed: bool,
+) -> Result<Option<HiddenAppResult>, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<Option<HiddenAppResult>, String> {
+        let norm = app_settings::normalize_blacklist_entry(&exe_name);
+        if norm.is_empty() {
+            return Err("请输入有效的应用可执行文件名".into());
+        }
+        if platform::process::is_current_app_process(0, Some(&norm)) {
+            return Err("不能将 Submixr 自身加入黑名单".into());
+        }
+        let snap = st.sessions.snapshot();
+        let (result, had_route) = {
+            let mut cfg = lock_unpoison(&st.settings);
+            let mut mgr = lock_unpoison(&st.app_routes);
+            if cfg.blacklist_set().contains(&norm) {
+                return Err("该应用已在黑名单中".into());
+            }
+            let had_route = mgr.get(&norm).is_some();
+            if had_route && !confirmed {
+                return Ok(None);
+            }
+            let mut settings = cfg.clone();
+            settings.blacklisted_apps.push(norm.clone());
+            settings.sanitize();
+            if !settings.blacklist_set().contains(&norm) {
+                return Err("黑名单已满，请先移除其他应用".into());
+            }
+            let mut next = mgr.clone();
+            let undo_id = next.hide_app(&norm);
+            next.save_blacklist_change(
+                &cfg, &settings, had_route, &app_settings::settings_path(), &app_routing::routes_path(),
+            )?;
+            *mgr = next;
+            *cfg = settings.clone();
+            st.sessions.set_blacklist(&settings.blacklisted_apps);
+            (HiddenAppResult { settings, undo_id }, had_route)
+        };
+        if had_route {
+            let pid = snap.apps.iter()
+                .find(|a| app_settings::normalize_blacklist_entry(&a.exe_name) == norm)
+                .map(|a| a.pid);
+            crate::routing_coordinator::reconcile_app_routes(&st, false, Some((&norm, pid)));
+        }
+        debug_log::info("settings", format!("已隐藏应用：{norm}（释放路由={had_route}）"));
+        let _ = app.emit("settings-updated", ());
+        let _ = app.emit("routes-updated", ());
+        let _ = app.emit("apps-updated", ());
+        sync_tray_icon(&app);
+        Ok(Some(result))
+    })
+    .await
+    .map_err(|e| format!("添加黑名单任务失败：{e}"))?
+}
+
+/// 只有点击原撤销提示才恢复路由，设置页手动移除仍只恢复可见性。
+#[tauri::command]
+pub async fn remove_blacklisted_app(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    exe_name: String,
+    undo_id: Option<u32>,
+) -> Result<app_settings::AppSettings, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || -> Result<app_settings::AppSettings, String> {
+        let norm = app_settings::normalize_blacklist_entry(&exe_name);
+        let (settings, restored) = {
+            let mut cfg = lock_unpoison(&st.settings);
+            let mut mgr = lock_unpoison(&st.app_routes);
+            if !cfg.blacklist_set().contains(&norm) {
+                return Err("该应用已移出黑名单，未更改当前配置".into());
+            }
+            let mut next = mgr.clone();
+            let restored = if let Some(id) = undo_id {
+                next.undo_hide(&norm, id)?
+            } else {
+                next.forget_hidden(&norm);
+                false
+            };
+            let mut settings = cfg.clone();
+            settings.blacklisted_apps.retain(|x| app_settings::normalize_blacklist_entry(x) != norm);
+            next.save_blacklist_change(
+                &cfg, &settings, restored, &app_settings::settings_path(), &app_routing::routes_path(),
+            )?;
+            *mgr = next;
+            *cfg = settings.clone();
+            st.sessions.set_blacklist(&settings.blacklisted_apps);
+            (settings, restored)
+        };
+        st.sessions.refresh_sync();
+        if restored {
+            crate::routing_coordinator::reconcile_app_routes(&st, true, Some((&norm, None)));
+            let _ = app.emit("routes-updated", ());
+            sync_tray_icon(&app);
+        }
+        debug_log::info("settings", format!("应用已移出黑名单：{norm}（恢复路由={restored}）"));
+        let _ = app.emit("settings-updated", ());
+        let _ = app.emit("apps-updated", ());
+        Ok(settings)
+    })
+    .await
+    .map_err(|e| format!("移除黑名单任务失败：{e}"))?
+}
+
+/// 清空软件黑名单。
+#[tauri::command]
+pub fn clear_blacklisted_apps(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<app_settings::AppSettings, String> {
+    let updated_cfg = {
+        let mut cfg = lock_unpoison(&state.settings);
+        cfg.blacklisted_apps.clear();
+        cfg.sanitize();
+        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
+        cfg.clone()
+    };
+
+    state.sessions.set_blacklist(&updated_cfg.blacklisted_apps);
+    state.sessions.refresh();
+    debug_log::info("settings", "已清空软件黑名单");
+    let _ = app.emit("settings-updated", ());
+    let _ = app.emit("apps-updated", ());
+    Ok(updated_cfg)
+}
+
+/// 枚举当前系统中可加入黑名单的运行中可执行文件名（已过滤自身、系统虚拟伪进程与已在黑名单中的项）。
+#[tauri::command]
+pub async fn list_running_process_names(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Vec<String>, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let blacklist = lock_unpoison(&st.settings).blacklist_set();
+        let snap_procs = platform::process::running_processes_snapshot();
+        let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+
+        for (pid, name) in snap_procs {
+            let norm = app_settings::normalize_blacklist_entry(&name);
+            if norm.is_empty()
+                || !norm.ends_with(".exe")
+                || blacklist.contains(&norm)
+                || platform::process::is_current_app_process(pid, Some(&norm))
+            {
+                continue;
+            }
+            seen.entry(norm).or_insert_with(|| name.trim().to_string());
+        }
+
+        let session_snap = st.sessions.snapshot();
+        for a in session_snap.apps {
+            let norm = app_settings::normalize_blacklist_entry(&a.exe_name);
+            if norm.is_empty()
+                || !norm.ends_with(".exe")
+                || blacklist.contains(&norm)
+                || platform::process::is_current_app_process(a.pid, Some(&norm))
+            {
+                continue;
+            }
+            seen.entry(norm)
+                .or_insert_with(|| a.exe_name.trim().to_string());
+        }
+
+        let mut list: Vec<String> = seen.into_values().collect();
+        list.sort_by_cached_key(|s| s.to_ascii_lowercase());
+        list
+    })
+    .await
+    .map_err(|e| format!("获取运行中进程列表失败：{e}"))
+}
+
+/// 枚举当前系统中可加入黑名单的运行中进程详情（按小写 exe 名去重，附带 PE 友好名、缓存图标与音频活跃标记）。
+///
+/// 对非提权下无权读取路径的受保护系统音频服务（如 `NahimicSvc64.exe`、`WavesSvc64.exe`）绝不丢弃，
+/// 而是回退 `icon_data_url: None` 与去 `.exe` 后缀的展示名。
+#[tauri::command]
+pub async fn list_running_processes(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Vec<RunningProcessDto>, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        struct Entry {
+            exe_name: String,
+            exe_path: Option<String>,
+            pids: Vec<u32>,
+            is_audio_active: bool,
+        }
+
+        let blacklist = lock_unpoison(&st.settings).blacklist_set();
+        let session_snap = st.sessions.snapshot();
+        let mut by_key: std::collections::HashMap<String, Entry> = std::collections::HashMap::new();
+
+        // 优先合并 WASAPI 会话快照中的路径与发声状态，减少重复 OpenProcess 开销
+        for a in session_snap.apps {
+            let norm = app_settings::normalize_blacklist_entry(&a.exe_name);
+            if norm.is_empty()
+                || !norm.ends_with(".exe")
+                || blacklist.contains(&norm)
+                || platform::process::is_current_app_process(a.pid, Some(&norm))
+            {
+                continue;
+            }
+            let active_now = a.state == SessionState::Active;
+            let entry = by_key.entry(norm).or_insert_with(|| Entry {
+                exe_name: a.exe_name.trim().to_string(),
+                exe_path: a.exe_path.clone(),
+                pids: Vec::new(),
+                is_audio_active: active_now,
+            });
+            entry.is_audio_active |= active_now;
+            if entry.exe_path.is_none() && a.exe_path.is_some() {
+                entry.exe_path = a.exe_path;
+            }
+            if a.pid > 0 && !entry.pids.contains(&a.pid) {
+                entry.pids.push(a.pid);
+            }
+        }
+
+        // 合并全系统运行中进程快照（包含无音频会话或受保护的系统服务进程）
+        for (pid, name) in platform::process::running_processes_snapshot() {
+            let norm = app_settings::normalize_blacklist_entry(&name);
+            if norm.is_empty()
+                || !norm.ends_with(".exe")
+                || blacklist.contains(&norm)
+                || platform::process::is_current_app_process(pid, Some(&norm))
+            {
+                continue;
+            }
+            let entry = by_key.entry(norm).or_insert_with(|| Entry {
+                exe_name: name.trim().to_string(),
+                exe_path: None,
+                pids: Vec::new(),
+                is_audio_active: false,
+            });
+            if pid > 0 && !entry.pids.contains(&pid) {
+                entry.pids.push(pid);
+            }
+        }
+
+        let mut list: Vec<RunningProcessDto> = Vec::with_capacity(by_key.len());
+        for (_, mut entry) in by_key {
+            if entry.exe_path.is_none() {
+                // 同名多进程仅查到首个可读路径即停，避免 Chrome/Edge 等多子进程重复查询
+                for pid in entry.pids {
+                    if let Some(path) = platform::process::exe_path_for_pid(pid) {
+                        entry.exe_path = Some(path);
+                        break;
+                    }
+                }
+            }
+            let icon_data_url = st.icon_cache.get_or_extract(entry.exe_path.as_deref());
+            let display_name = entry
+                .exe_path
+                .as_deref()
+                .and_then(platform::process::friendly_name_for_exe_path)
+                .unwrap_or_else(|| display_name_from_exe(&entry.exe_name));
+            list.push(RunningProcessDto {
+                exe_name: entry.exe_name,
+                display_name,
+                icon_data_url,
+                is_audio_active: entry.is_audio_active,
+            });
+        }
+
+        // 活跃发声应用置顶，其余按展示名与 exe 名稳定字母序排列
+        list.sort_by(|a, b| {
+            b.is_audio_active
+                .cmp(&a.is_audio_active)
+                .then_with(|| {
+                    a.display_name
+                        .to_ascii_lowercase()
+                        .cmp(&b.display_name.to_ascii_lowercase())
+                })
+                .then_with(|| {
+                    a.exe_name
+                        .to_ascii_lowercase()
+                        .cmp(&b.exe_name.to_ascii_lowercase())
+                })
+        });
+        list
+    })
+    .await
+    .map_err(|e| format!("获取运行中进程详情列表失败：{e}"))
 }

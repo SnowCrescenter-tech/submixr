@@ -11,7 +11,10 @@
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "paths": {
+      "#mock-ipc": ["./src/lib/mock-ipc.ts"]
+    }
   },
   "include": ["src/**/*.ts", "src/**/*.svelte"]
 }

@@ -10,8 +10,10 @@
 //! * [`diag`]：`--dump-sessions` / `--dump-meters` / `--bench-meter` 命令行诊断工具
 
 mod actor;
+mod bluetooth;
 mod diag;
 mod dto;
+mod lifecycle;
 mod manager;
 mod proc_lookup;
 mod smoother;
@@ -23,7 +25,8 @@ mod tests;
 pub use actor::spawn;
 pub use diag::{bench_meter, dump_meters, dump_sessions};
 pub use dto::{
-    AggregatedApp, MeterSample, SessionHandle, SessionSnapshot, SessionState,
+    AggregatedApp, MeterSample, MeterWindow, SessionHandle, SessionSnapshot, SessionState,
+    METER_TICK_MS,
 };
 pub use proc_lookup::verify_exe_name_fallback;
 pub use smoother::{PeakSmoother, PeakSmoothers, PEAK_DECAY};

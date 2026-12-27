@@ -16,10 +16,13 @@ pub use setup::{
     VOLUME_MAX_Q8, VOLUME_MIN_Q8, VOLUME_STEP_Q8,
 };
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+
 use crate::ring::AudioRing;
 
 use super::descriptors::{
-    Descriptors, BIT_RESOLUTION, CHANNELS, INTERFACE_STREAMING_CAPTURE,
+    AudioDirection, Descriptors, BIT_RESOLUTION, CHANNELS,
     INTERFACE_STREAMING_PLAYBACK, PACKET_SIZE, SAMPLE_RATE_48K,
 };
 use super::Uac1Error;
@@ -58,6 +61,14 @@ pub struct Device {
     pub(super) capture_carry: usize,
     /// 是否有一帧尚未发完。
     pub(super) capture_has_frame: bool,
+    /// 录音端点激活状态变更通知（供上游麦克风链路在暂停态零轮询唤醒）。
+    pub(super) capture_wake: Arc<(Mutex<()>, Condvar)>,
+    /// 播放缓冲写入通知（供多路拉流在静音空闲时零忙等唤醒）。
+    pub(super) playback_wake: Arc<(Mutex<()>, Condvar)>,
+    /// 当前正在等待播放数据通知的消费者数量（无等待者时跳过锁通知，热路径零锁）。
+    pub(super) playback_waiters: Arc<AtomicUsize>,
+    /// 单消费者混音线程的单次通知，多个设备可共享同一唤醒目标。
+    playback_reader: Option<std::task::Waker>,
 }
 
 impl Device {
@@ -66,6 +77,15 @@ impl Device {
     /// * `number`：线缆序号，合法区间 `1..=`[`super::MAX_CABLE_NUMBER`]
     /// * `latency_ms`：环形缓冲深度（毫秒），会被夹到 [`MIN_LATENCY_MS`]..=[`MAX_LATENCY_MS`]
     pub fn new(number: usize, latency_ms: u32) -> Result<Self, Uac1Error> {
+        Self::with_direction(number, latency_ms, AudioDirection::Duplex)
+    }
+
+    /// 仅向主机发布需要的方向，避免无数据的录音端点成为系统默认麦克风。
+    pub fn with_direction(
+        number: usize,
+        latency_ms: u32,
+        direction: AudioDirection,
+    ) -> Result<Self, Uac1Error> {
         if number < 1 || number > super::MAX_CABLE_NUMBER {
             return Err(Uac1Error::InvalidCableNumber(number));
         }
@@ -76,7 +96,7 @@ impl Device {
         Ok(Self {
             number,
             bus_id: format!("1-{number}"),
-            descriptors: Descriptors::new(number)?,
+            descriptors: Descriptors::with_direction(number, direction)?,
             playback_ring: AudioRing::new(capacity_bytes),
             capture_ring: AudioRing::new(capacity_bytes),
             configuration: 0,
@@ -87,7 +107,21 @@ impl Device {
             capture_frame: [0u8; FRAME_BYTES],
             capture_carry: 0,
             capture_has_frame: false,
+            capture_wake: Arc::new((Mutex::new(()), Condvar::new())),
+            playback_wake: Arc::new((Mutex::new(()), Condvar::new())),
+            playback_waiters: Arc::new(AtomicUsize::new(0)),
+            playback_reader: None,
         })
+    }
+
+    /// 获取录音端点激活状态变更的条件变量句柄。
+    pub fn capture_wake_handle(&self) -> Arc<(Mutex<()>, Condvar)> {
+        Arc::clone(&self.capture_wake)
+    }
+
+    /// 获取播放缓冲数据写入的条件变量与等待者计数句柄。
+    pub fn playback_wake_handle(&self) -> (Arc<(Mutex<()>, Condvar)>, Arc<AtomicUsize>) {
+        (Arc::clone(&self.playback_wake), Arc::clone(&self.playback_waiters))
     }
 
     /// USB/IP 总线 ID，形如 `1-3`（`busnum-devnum`）。
@@ -117,7 +151,8 @@ impl Device {
 
     /// 指定接口的当前 alt setting；接口号越界返回 `None`。
     pub fn alt_setting(&self, interface: u8) -> Option<u8> {
-        self.alt_setting.get(interface as usize).copied()
+        (interface < self.descriptors.direction.interface_count())
+            .then(|| self.alt_setting[interface as usize])
     }
 
     /// 当前采样率（Hz）。
@@ -137,12 +172,28 @@ impl Device {
 
     /// 播放是否激活：已配置且接口 1 处于 alt 1。
     pub fn playback_active(&self) -> bool {
-        self.configuration == 1 && self.alt_setting[INTERFACE_STREAMING_PLAYBACK as usize] == 1
+        self.descriptors.direction.playback()
+            && self.configuration == 1
+            && self.alt_setting[INTERFACE_STREAMING_PLAYBACK as usize] == 1
     }
 
-    /// 录音是否激活：已配置且接口 2 处于 alt 1。
+    /// 独立麦克风的录音接口是 1，双向设备是 2。
     pub fn capture_active(&self) -> bool {
-        self.configuration == 1 && self.alt_setting[INTERFACE_STREAMING_CAPTURE as usize] == 1
+        let direction = self.descriptors.direction;
+        direction.capture()
+            && self.configuration == 1
+            && self.alt_setting[direction.capture_interface() as usize] == 1
+    }
+
+    /// 已有完整采样帧时返回 true，否则登记下一次写入通知。
+    /// 在同一次设备借用中检查和登记，避免首包落在两步之间。
+    pub fn poll_playback_ready(&mut self, waker: &std::task::Waker) -> bool {
+        let sample_frame = CHANNELS as usize * (BIT_RESOLUTION as usize / 8);
+        if self.playback_buffered() >= sample_frame {
+            return true;
+        }
+        self.playback_reader = Some(waker.clone());
+        false
     }
 
     /// 写入播放数据（主机 -> 设备方向）。
@@ -153,7 +204,16 @@ impl Device {
         if !self.playback_active() {
             return data.len();
         }
-        self.playback_ring.write(data)
+        let written = self.playback_ring.write(data);
+        if written > 0 {
+            if let Some(reader) = self.playback_reader.take() {
+                reader.wake();
+            }
+        }
+        if written > 0 && self.playback_waiters.load(Ordering::Relaxed) > 0 {
+            self.playback_wake.1.notify_all();
+        }
+        written
     }
 
     /// 上层从播放缓冲取走音频数据（设备 -> 上层），空缓冲返回 0 且不补静音。

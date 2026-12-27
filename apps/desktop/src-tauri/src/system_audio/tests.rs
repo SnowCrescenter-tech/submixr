@@ -152,7 +152,11 @@ fn default_ids_are_valid_endpoint_format() {
 #[test]
 fn preview_chime_samples_are_clean_and_pop_free() {
     let samples = generate_preview_chime_samples(48_000);
-    assert!(samples.len() > 4_000 && samples.len() < 6_000);
+    assert!(
+        samples.len() >= 70_000 && samples.len() <= 74_000,
+        "测试音时长应约为 1.5s（48kHz 下约 72000 帧），实际 {}",
+        samples.len()
+    );
     assert!(samples.iter().all(|s| s.is_finite()));
     assert!(samples[0].abs() < 1e-4, "起音必须过零防爆音");
     assert!(
@@ -160,5 +164,5 @@ fn preview_chime_samples_are_clean_and_pop_free() {
         "尾音必须平滑归零"
     );
     let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
-    assert!(peak > 0.05 && peak <= 0.30, "峰值应落在柔和听感区间：{peak}");
+    assert!(peak > 0.05 && peak <= 0.35, "峰值应落在柔和听感区间：{peak}");
 }

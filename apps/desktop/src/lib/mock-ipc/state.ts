@@ -5,6 +5,7 @@ import type {
   AppRow,
   AppSettings,
   AppTargetStatus,
+  BluetoothSinkStatus,
   DebugLogInfo,
   DspSettings,
   HotkeyStatus,
@@ -35,8 +36,23 @@ interface MockWindowHooks {
 }
 
 export const mockStore = {
+  nextHideId: 1,
+  hidden: new Map<string, {
+    id: number;
+    route?: Pick<InternalApp, "desired" | "assigned_cable" | "strategy">;
+  }>(),
   defaultOutId: PHYS_A_ID,
+  defaultOutCommId: PHYS_B_ID,
   defaultInId: "{0.0.1.00000000}.{mic-usb}",
+  defaultInCommId: "{0.0.1.00000000}.{mic-usb}",
+  endpointStates: new Map<string, "active" | "disabled" | "unplugged">([
+    [PHYS_A_ID, "active"],
+    [PHYS_B_ID, "active"],
+    [PHYS_C_ID, "active"],
+    [PHYS_D_ID, "disabled"],
+    ["{0.0.1.00000000}.{mic-usb}", "active"],
+    ["{0.0.1.00000000}.{mic-array}", "active"],
+  ]),
   endpointVols: new Map<string, number>([
     [PHYS_A_ID, 0.78],
     [PHYS_B_ID, 0.85],
@@ -47,8 +63,10 @@ export const mockStore = {
   ]),
   endpointMutes: new Map<string, boolean>(),
   apps: buildInitialApps() as InternalApp[],
+  btSources: new Map<string, InternalApp>(),
   emptyOverride: false,
-  workspaceTab: "apps" as "apps" | "settings",
+  failFirstAppRead: false,
+  workspaceTab: "apps" as string,
   mockUdeMissingScenario: false,
   mockInstallerMode: "install" as "install" | "uninstall",
   mockUsbBootState: "ok" as "ok" | "usb_boot" | "unknown",
@@ -85,7 +103,51 @@ export const mockStore = {
     glass_opacity: 0.78,
     debug_logging: false,
     debug_log_level: "info",
+    blacklisted_apps: [],
+    experimental_bt_sink: false,
+    experimental_audio_devices: false,
+    bt_sink_enabled: false,
+    bt_sink_auto_discover: true,
+    bt_sink_auto_reconnect: true,
+    bt_sink_last_device_id: "",
+    bt_sink_cod_preset: "default",
   } as AppSettings,
+  btSink: {
+    active: false,
+    overall_state: "inactive",
+    connected_device_id: null,
+    connected_device_name: null,
+    adapter: {
+      os_supported: true,
+      os_build: 22631,
+      has_adapter: true,
+      classic_supported: true,
+      radio_state: "on",
+      local_name: "Submixr-PC",
+      local_address: "",
+      connectable: true,
+      discoverable: false,
+      discoverable_remaining_secs: 0,
+      adapter_error: null,
+    },
+    cod: {
+      configured_preset: "default",
+      reg_cod_major: null,
+      reg_cod_type: null,
+      live_cod_raw: 0x2e0104,
+      live_cod_hex: "0x2E0104",
+      live_service_flags: ["Audio", "Rendering", "Capturing", "Networking"],
+      live_cod_major: 1,
+      live_cod_minor: 1,
+      live_cod_label: "计算机（台式机）",
+      pending_reload: false,
+      has_backup: false,
+    },
+    devices: [],
+    output_routing_mode: "system_default",
+    codec_label: "SBC（Windows 原生 A2DP Sink）",
+    last_error: null,
+  } as BluetoothSinkStatus,
   debugLog: {
     enabled: false,
     level: "info",
@@ -136,15 +198,121 @@ export const mockStore = {
   } as RouteSupport,
   sysAudio: { available: true, reason: null } as SystemAudioSupport,
   profiles: [
-    { name: "默认（推荐）", is_builtin: true, description: "4 条虚拟多路通道，均衡器关闭", rule_count: 0, branch_count: 2, denoise_mix: 0 },
-    { name: "音乐高保真", is_builtin: true, description: "关闭降噪，轻度EQ增强声场", rule_count: 0, branch_count: 2, denoise_mix: 0 },
-    { name: "语音会议", is_builtin: true, description: "开启 AI 降噪 85%，清晰人声", rule_count: 1, branch_count: 1, denoise_mix: 85 },
-    { name: "直播分轨", is_builtin: true, description: "3 路独立设备分发", rule_count: 2, branch_count: 3, denoise_mix: 60 },
-    { name: "深夜影院", is_builtin: false, description: "用户保存配方", rule_count: 1, branch_count: 2, denoise_mix: 50 },
+    {
+      name: "深夜双设备观影",
+      is_builtin: false,
+      description: "默认 有线耳机 · 2 项应用路由 · 降噪 50%",
+      rule_count: 0,
+      branch_count: 2,
+      denoise_mix: 50,
+      app_route_count: 2,
+      apply_routes: true,
+      default_output_label: "有线头戴耳机 B",
+      default_input_label: null,
+      include_dsp: true,
+      eq_enabled: false,
+      updated_at_epoch_ms: 1796890000000,
+      detail_lines: [
+        "默认播放：有线头戴耳机 B",
+        "Google Chrome [多路同播] -> 有线头戴耳机 B + 桌面音箱 A (80%)",
+        "AI 降噪：开启 50%",
+      ],
+    },
+    {
+      name: "全局默认（还原纯净）",
+      is_builtin: true,
+      description: "清空全部应用自定义分流，关闭降噪与均衡器，恢复系统默认播放",
+      rule_count: 0,
+      branch_count: 0,
+      denoise_mix: 0,
+      app_route_count: 0,
+      apply_routes: true,
+      default_output_label: null,
+      default_input_label: null,
+      include_dsp: true,
+      eq_enabled: false,
+      updated_at_epoch_ms: 0,
+      detail_lines: [
+        "应用路由：清空全部自定义分流，所有应用跟随系统默认",
+        "AI 降噪：关闭",
+        "10 段均衡器：关闭",
+      ],
+    },
+    {
+      name: "语音开黑",
+      is_builtin: true,
+      description: "保留当前应用路由，开启 85% AI 麦克风降噪与语音门控",
+      rule_count: 0,
+      branch_count: 0,
+      denoise_mix: 85,
+      app_route_count: 0,
+      apply_routes: false,
+      default_output_label: null,
+      default_input_label: null,
+      include_dsp: true,
+      eq_enabled: false,
+      updated_at_epoch_ms: 0,
+      detail_lines: [
+        "应用路由：保持当前各应用路由不变",
+        "AI 降噪：开启 85%（门控 0.30 / 衰减 24 dB）",
+        "10 段均衡器：关闭",
+      ],
+    },
+    {
+      name: "纯音乐高保真",
+      is_builtin: true,
+      description: "保留当前应用路由，关闭麦克风降噪与均衡器，零额外麦克风处理开销",
+      rule_count: 0,
+      branch_count: 0,
+      denoise_mix: 0,
+      app_route_count: 0,
+      apply_routes: false,
+      default_output_label: null,
+      default_input_label: null,
+      include_dsp: true,
+      eq_enabled: false,
+      updated_at_epoch_ms: 0,
+      detail_lines: [
+        "应用路由：保持当前各应用路由不变",
+        "AI 降噪：关闭",
+        "10 段均衡器：关闭",
+      ],
+    },
   ] as ProfileSummary[],
 };
 
+/** 剥离括号驱动名（与后端 `app_routing::short_device_name` 保持一致）。 */
+function stripDriverParens(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed) return "";
+  if (trimmed.endsWith(")")) {
+    const idx = trimmed.lastIndexOf("(");
+    if (idx > 0) return trimmed.slice(0, idx).trim();
+  }
+  if (trimmed.endsWith("）")) {
+    const idx = trimmed.lastIndexOf("（");
+    if (idx > 0) return trimmed.slice(0, idx).trim();
+  }
+  return trimmed;
+}
+
+function formatShortDeviceGroup(labels: string[]): string {
+  const shorts = labels.map(stripDriverParens).filter(Boolean);
+  if (shorts.length === 0) return "目标设备";
+  if (shorts.length === 1) return `「${shorts[0]}」`;
+  return `「${shorts[0]}」等 ${shorts.length} 台设备`;
+}
+
+function formatShortActiveGroup(labels: string[]): string {
+  const shorts = labels.map(stripDriverParens).filter(Boolean);
+  if (shorts.length === 0) return "当前在线设备";
+  if (shorts.length === 1) return `「${shorts[0]}」`;
+  if (shorts.length === 2) return `「${shorts[0]}」与「${shorts[1]}」`;
+  return `「${shorts[0]}」等 ${shorts.length} 台设备`;
+}
+
 export function resolveAppRow(a: InternalApp): AppRow {
+  const driverReady = !mockStore.mockUdeMissingScenario;
   const defPhys =
     MOCK_PHYS_DEVICES.find((d) => d.endpoint_id === mockStore.defaultOutId) ?? MOCK_PHYS_DEVICES[0];
   if (a.desired.length === 0) {
@@ -165,7 +333,11 @@ export function resolveAppRow(a: InternalApp): AppRow {
       session_muted: a.session_muted,
       multi_out: false,
       route_mode: "default",
+      multi_out_strategy: a.strategy ?? "virtual_cable",
       assigned_cable: null,
+      active_render_endpoint_id: defPhys.endpoint_id,
+      loopback_backend: null,
+      process_loopback_supported: true,
       active_labels: [defPhys.friendly_name],
       offline_labels: [],
       effective_targets: [
@@ -181,6 +353,8 @@ export function resolveAppRow(a: InternalApp): AppRow {
       desired_targets: [],
       degraded: false,
       notice: null,
+      driver_ready: driverReady,
+      waiting_driver: false,
       branch_gains: [],
     };
   }
@@ -196,6 +370,7 @@ export function resolveAppRow(a: InternalApp): AppRow {
       endpoint_id: t.endpoint_id,
       label: t.label,
       gain: t.gain,
+      muted: t.muted ?? false,
       delay_ms: t.delay_ms,
       online: isOnline,
       is_fallback: false,
@@ -205,6 +380,7 @@ export function resolveAppRow(a: InternalApp): AppRow {
         endpoint_id: dev.endpoint_id,
         label: dev.friendly_name,
         gain: t.gain,
+        muted: t.muted ?? false,
         delay_ms: t.delay_ms,
         online: true,
         is_fallback: false,
@@ -215,6 +391,11 @@ export function resolveAppRow(a: InternalApp): AppRow {
   }
 
   if (effective_targets.length === 0) {
+    const offlineSummary = formatShortDeviceGroup(offline_labels);
+    const shortDef = stripDriverParens(defPhys.friendly_name);
+    const fallbackNotice = shortDef
+      ? `${offlineSummary}已断开，已暂切至默认输出「${shortDef}」，重连后自动恢复`
+      : `${offlineSummary}已断开，已暂切至默认输出，重连后自动恢复`;
     return {
       hash: a.hash,
       exe_name: a.exe_name,
@@ -232,7 +413,11 @@ export function resolveAppRow(a: InternalApp): AppRow {
       session_muted: a.session_muted,
       multi_out: desired_targets.length >= 2,
       route_mode: "fallback",
+      multi_out_strategy: a.strategy ?? "virtual_cable",
       assigned_cable: a.assigned_cable,
+      active_render_endpoint_id: defPhys.endpoint_id,
+      loopback_backend: null,
+      process_loopback_supported: true,
       active_labels: [defPhys.friendly_name],
       offline_labels,
       effective_targets: [
@@ -247,15 +432,20 @@ export function resolveAppRow(a: InternalApp): AppRow {
       ],
       desired_targets,
       degraded: true,
-      notice: `目标设备（${offline_labels.join("、")}）均已断开，已自动回退到默认设备「${defPhys.friendly_name}」；任一设备重连后自动恢复`,
+      notice: fallbackNotice,
+      driver_ready: driverReady,
+      waiting_driver: false,
       branch_gains: [],
     };
   }
 
   const degraded = offline_labels.length > 0;
   const notice = degraded
-    ? `设备「${offline_labels.join("、")}」已断开，当前输出至「${effective_targets.map((e) => e.label).join("、")}」；重连后自动恢复`
+    ? `${formatShortDeviceGroup(offline_labels)}已断开，当前输出至${formatShortActiveGroup(effective_targets.map((e) => e.label))}，重连后自动恢复`
     : null;
+  const routeMode = a.assigned_cable !== null || a.desired.length >= 2 ? "multi" : "single";
+  const strategy = a.strategy ?? "virtual_cable";
+  const waitingDriver = routeMode === "multi" && strategy === "virtual_cable" && !driverReady;
 
   return {
     hash: a.hash,
@@ -273,19 +463,28 @@ export function resolveAppRow(a: InternalApp): AppRow {
     session_volume: a.session_volume,
     session_muted: a.session_muted,
     multi_out: desired_targets.length >= 2 || effective_targets.length >= 2,
-    route_mode: a.desired.length >= 2 ? "multi" : "single",
+    route_mode: routeMode,
+    multi_out_strategy: strategy,
     assigned_cable: a.assigned_cable,
+    active_render_endpoint_id: effective_targets[0]?.endpoint_id ?? defPhys.endpoint_id,
+    loopback_backend:
+      strategy === "loopback_mirror" && a.desired.length >= 2
+        ? "process_loopback"
+        : null,
+    process_loopback_supported: true,
     active_labels: effective_targets.map((e) => e.label),
     offline_labels,
     effective_targets,
     desired_targets,
     degraded,
     notice,
+    driver_ready: driverReady,
+    waiting_driver: waitingDriver,
     branch_gains: effective_targets.map((t, index) => ({
       index,
       label: t.label,
       ratio: t.gain,
-      effective: t.gain * a.session_volume,
+      effective: t.muted ? 0 : t.gain * a.session_volume,
       delay_ms: t.delay_ms,
     })),
   };
@@ -322,6 +521,7 @@ export function initMockBrowserEnvironment() {
     mockStore.settings.onboarding_completed = false;
     mockStore.perf.onboarding_done = false;
   }
+  mockStore.failFirstAppRead = sp.get("failFirstAppRead") === "1";
   const av = sp.get("appsView");
   if (av === "grid" || av === "list") {
     mockStore.settings.apps_view_mode = av;
@@ -349,4 +549,45 @@ export function initMockBrowserEnvironment() {
   const th = sp.get("theme");
   if (th === "light" || th === "dark") mockStore.mockThemeParam = th;
   if (sp.get("elevated") === "1") mockStore.startup.is_elevated = true;
+  if (sp.get("experimentalBt") === "1") mockStore.settings.experimental_bt_sink = true;
+  if (sp.get("experimentalDevices") === "1") mockStore.settings.experimental_audio_devices = true;
+  if (sp.get("blacklist") === "1") {
+    mockStore.settings.blacklisted_apps = ["NahimicSvc64.exe", "WavesSvc64.exe"];
+  }
+  const btState = sp.get("btState");
+  if (btState === "streaming" || btState === "listening") {
+    const isStreaming = btState === "streaming";
+    mockStore.settings.experimental_bt_sink = true;
+    mockStore.settings.bt_sink_enabled = true;
+    mockStore.btSink = {
+      ...mockStore.btSink,
+      active: true,
+      overall_state: isStreaming ? "streaming" : "listening",
+      connected_device_id: isStreaming ? "bt-dev-iphone-16" : null,
+      connected_device_name: isStreaming ? "iPhone 16 Pro" : null,
+      adapter: {
+        ...mockStore.btSink.adapter,
+        discoverable: !isStreaming,
+        discoverable_remaining_secs: isStreaming ? 0 : 98,
+      },
+      devices: [
+        {
+          id: "bt-dev-iphone-16",
+          name: "iPhone 16 Pro",
+          is_enabled: true,
+          state: isStreaming ? "connected" : "ready",
+          is_last_connected: true,
+          last_error: null,
+        },
+        {
+          id: "bt-dev-switch",
+          name: "Nintendo Switch",
+          is_enabled: true,
+          state: "idle",
+          is_last_connected: false,
+          last_error: null,
+        },
+      ],
+    };
+  }
 }

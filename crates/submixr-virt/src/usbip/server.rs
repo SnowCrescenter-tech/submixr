@@ -30,9 +30,10 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use super::protocol::UsbIpError;
-use config::{lock, ACCEPT_POLL_MAX, ACCEPT_POLL_MIN};
+use config::lock;
 use handshake::handle_connection;
 use lease::Occupancy;
 
@@ -93,34 +94,42 @@ impl Server {
         self.config.devices.len()
     }
 
+    /// 通知阻塞在 `accept()` 的服务端线程立即退出（置位 `shutdown` 并发起一次本地自连唤醒）。
+    pub fn wake_shutdown(&self, shutdown: &AtomicBool) {
+        shutdown.store(true, Ordering::SeqCst);
+        let addr = *lock(&self.local_addr);
+        if addr.port() != 0 {
+            let connect_ip = if addr.ip().is_unspecified() {
+                SocketAddr::from(([127, 0, 0, 1], addr.port()))
+            } else {
+                addr
+            };
+            let _ = TcpStream::connect_timeout(&connect_ip, Duration::from_millis(150));
+        }
+    }
+
     /// 阻塞式服务循环，直到 `shutdown` 置位。
     ///
-    /// 每个连接独立线程；收到关机标志时显式关断活跃连接并等待线程回收。
+    /// 采用阻塞 `accept()`（空闲 0 Hz 零轮询）；关机时通过 [`Self::wake_shutdown`] 唤醒并安全回收连接线程。
     pub fn serve(&self, shutdown: Arc<AtomicBool>) -> Result<(), UsbIpError> {
         let listener = match lock(&self.listener).take() {
             Some(listener) => listener,
             None => TcpListener::bind(self.config.address)?,
         };
         *lock(&self.local_addr) = listener.local_addr()?;
-        // 设为非阻塞以便定期检查 shutdown（Windows 上 Shutdown 不能唤醒阻塞中的 accept）
-        listener.set_nonblocking(true)?;
 
         let registry: Arc<Mutex<HashMap<u64, TcpStream>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let occupancy: Occupancy = Arc::new(Mutex::new(HashMap::new()));
         let next_connection_id = AtomicU64::new(0);
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
-        let mut poll = ACCEPT_POLL_MIN;
 
         while !shutdown.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((stream, peer)) => {
-                    poll = ACCEPT_POLL_MIN;
-                    if let Err(error) = stream.set_nonblocking(false) {
-                        if self.config.verbose {
-                            eprintln!("submixr-virt: 设置阻塞模式失败 {peer}: {error}");
-                        }
-                        continue;
+                    if shutdown.load(Ordering::SeqCst) {
+                        drop(stream);
+                        break;
                     }
                     let _ = stream.set_nodelay(true);
                     let connection_id = next_connection_id.fetch_add(1, Ordering::Relaxed);
@@ -128,10 +137,12 @@ impl Server {
                         lock(&registry).insert(connection_id, clone);
                     }
                     let devices = self.config.devices.clone();
+                    let max_iso_inflight = self.config.max_iso_inflight;
                     let connection_shutdown = shutdown.clone();
                     let verbose = self.config.verbose;
                     let registry_thread = registry.clone();
                     let occupancy_thread = occupancy.clone();
+                    handles.retain(|h| !h.is_finished());
                     handles.push(thread::spawn(move || {
                         if let Err(error) = handle_connection(
                             stream,
@@ -139,6 +150,7 @@ impl Server {
                             &occupancy_thread,
                             connection_id,
                             &connection_shutdown,
+                            max_iso_inflight,
                             verbose,
                         ) {
                             if verbose {
@@ -147,10 +159,6 @@ impl Server {
                         }
                         lock(&registry_thread).remove(&connection_id);
                     }));
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(poll);
-                    poll = (poll * 2).min(ACCEPT_POLL_MAX);
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error.into()),

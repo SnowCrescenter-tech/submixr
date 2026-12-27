@@ -2,6 +2,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::OnceLock;
 
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Media::Audio::ERole;
@@ -89,6 +90,27 @@ impl PolicyConfig {
             Err(format!("SetDefaultEndpoint 失败：HRESULT 0x{hr:08X}"))
         }
     }
+
+    /// `SetEndpointVisibility(deviceId, visible)`：`true` 启用，`false` 禁用。
+    pub(super) fn set_endpoint_visibility(
+        &self,
+        device_id: &str,
+        visible: bool,
+    ) -> Result<(), String> {
+        let wide = to_wide(device_id);
+        let hr = unsafe {
+            (self.vtbl().set_endpoint_visibility)(
+                self.ptr,
+                PCWSTR(wide.as_ptr()),
+                i32::from(visible),
+            )
+        };
+        if hr >= 0 {
+            Ok(())
+        } else {
+            Err(format!("SetEndpointVisibility 失败：HRESULT 0x{hr:08X}"))
+        }
+    }
 }
 
 impl Drop for PolicyConfig {
@@ -100,14 +122,19 @@ impl Drop for PolicyConfig {
     }
 }
 
-/// 探测本模块的 API 是否可用（供 UI 决定是否灰显）。
+/// 探测本模块的 API 是否可用（供 UI 决定是否灰显；结果按进程级缓存避免重复 COM 实例化）。
 ///
 /// 返回 `(policy_config_ok, reason)`。
 #[must_use]
 pub fn probe_capabilities() -> (bool, Option<String>) {
-    let _com = ComGuard::new_mta();
-    match PolicyConfig::new() {
-        Ok(_) => (true, None),
-        Err(e) => (false, Some(e)),
-    }
+    static CACHE: OnceLock<(bool, Option<String>)> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let _com = ComGuard::new_mta();
+            match PolicyConfig::new() {
+                Ok(_) => (true, None),
+                Err(e) => (false, Some(e)),
+            }
+        })
+        .clone()
 }

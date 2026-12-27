@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use super::actor::spawn;
-use super::dto::{SessionSnapshot, METER_TICK_MS};
+use super::dto::METER_TICK_MS;
 use super::manager::SessionManager;
 
 /// `--dump-sessions` 输出当前枚举的活跃/宽限期音频会话快照。
@@ -42,7 +42,7 @@ pub fn dump_meters(secs: u64) -> String {
     let h = spawn();
     std::thread::sleep(Duration::from_millis(800));
 
-    let frames = secs.clamp(1, 60) * 60;
+    let frames = secs.clamp(1, 60) * 1000 / METER_TICK_MS;
     let mut out_max: f32 = 0.0;
     let mut mic_max: f32 = 0.0;
     let mut out_sum = 0.0f64;
@@ -91,15 +91,15 @@ pub fn dump_meters(secs: u64) -> String {
     s.push_str(&format!(
         "[电平采样] {} 帧（约 {}s）\n",
         applied,
-        applied / 60
+        u64::from(applied) * METER_TICK_MS / 1000
     ));
     s.push_str(&format!(
-        "  单帧采样耗时均值 = {:.0} us\n",
+        "  单帧轮询周期均值（含等待） = {:.0} us\n",
         tick_cost_us as f64 / applied.max(1) as f64
     ));
 
     let snap = h.snapshot();
-    if let Some(e) = meter_error_of(&snap) {
+    if let Some(e) = &snap.meter_error {
         s.push_str(&format!("  [WARN] meter 接口建立失败：{e}\n"));
     }
 
@@ -167,22 +167,20 @@ pub fn dump_meters(secs: u64) -> String {
     s
 }
 
-fn meter_error_of(_s: &SessionSnapshot) -> Option<String> {
-    None
-}
-
 /// 基准测试：直接测量热路径 `sample_meters`（不含 sleep）与全量枚举的耗时差异。
 pub fn bench_meter(iterations: u32) -> String {
-    let mut mgr = match SessionManager::new() {
-        Ok(m) => m,
-        Err(e) => return format!("[bench] [FAIL] SessionManager 初始化失败：{e}\n"),
-    };
+    let mut mgr = SessionManager::new();
+    if let Some(e) = &mgr.refresh_error {
+        return format!("[bench] [FAIL] 会话枚举失败：{e}\n");
+    }
+    let iterations = iterations.max(1);
 
-    let _ = mgr.sample_meters();
+    let mut sample = super::dto::MeterSample::default();
+    mgr.sample_meters(&mut sample);
 
     let t0 = Instant::now();
     for _ in 0..iterations {
-        let _ = mgr.sample_meters();
+        mgr.sample_meters(std::hint::black_box(&mut sample));
     }
     let sample_us = t0.elapsed().as_micros() as f64 / iterations as f64;
     let refresh_us = mgr.last_refresh_us as f64;

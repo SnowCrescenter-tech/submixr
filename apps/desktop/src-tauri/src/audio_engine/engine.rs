@@ -273,15 +273,16 @@ impl AudioEngine {
     }
 
     /// 启动麦克风链路（虚拟麦克风降噪 + EQ）。
-    pub fn start_mic(
+    pub(crate) fn start_mic(
         self: &Arc<Self>,
         registry: &Arc<DeviceRegistry>,
         dsp: DspParams,
+        lease: crate::virtual_audio::MicrophoneLease,
     ) -> Result<(), String> {
         self.stop_mic();
 
-        let Some(device) = registry.device(SOURCE_CABLE_INDEX) else {
-            let reason = format!("设备注册表里没有第 {} 条虚拟线缆", SOURCE_CABLE_INDEX + 1);
+        let Some(device) = registry.microphone() else {
+            let reason = "设备注册表缺少独立麦克风".to_owned();
             self.set_mic_reason(&reason);
             return Err(reason);
         };
@@ -304,7 +305,7 @@ impl AudioEngine {
             vad_threshold: dsp.vad_threshold,
             max_attenuation_db: dsp.max_attenuation_db,
             eq_enabled: dsp.eq_enabled,
-            cable_number: SOURCE_CABLE_INDEX + 1,
+            cable_number: lock_unpoison(&device).number(),
         };
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -317,6 +318,8 @@ impl AudioEngine {
         let handle = std::thread::Builder::new()
             .name("submixr-mic-chain".into())
             .spawn(move || {
+                // 采集失败或线程正常停止都要卸载虚拟输入，避免游戏继续读取静音数据。
+                lease.publish();
                 if let Err(e) = run_mic_chain(config, device_thread, stop_thread, stats_thread, eq) {
                     eprintln!("[mic] 麦克风链路退出：{e}");
                     crate::debug_log::warn("mic", format!("麦克风链路异常退出：{e}"));
@@ -325,11 +328,14 @@ impl AudioEngine {
             .map_err(|e| format!("启动麦克风线程失败：{e}"))?;
 
         let endpoint_label = mic.device.friendly_name.clone();
+        let capture_wake = lock_unpoison(&device).capture_wake_handle();
         *lock_unpoison(&self.mic) = Some(MicRuntime {
             stop,
+            capture_wake,
             handle: Some(handle),
             stats,
             endpoint_id: mic.device.endpoint_id,
+            endpoint_label: endpoint_label.clone(),
         });
         *lock_unpoison(&self.mic_reason) = None;
         eprintln!(
@@ -352,7 +358,12 @@ impl AudioEngine {
     pub fn stop_mic(&self) {
         let rt = lock_unpoison(&self.mic).take();
         if let Some(mut rt) = rt {
-            rt.stop.store(true, Ordering::Release);
+            {
+                // 与休眠线程共用条件变量锁，避免检查停止标志后、真正入睡前丢失通知。
+                let _guard = lock_unpoison(&rt.capture_wake.0);
+                rt.stop.store(true, Ordering::Release);
+                rt.capture_wake.1.notify_all();
+            }
             if let Some(h) = rt.handle.take() {
                 let _ = h.join();
             }
@@ -371,6 +382,7 @@ impl AudioEngine {
                 running: true,
                 reason: None,
                 endpoint_id: rt.endpoint_id.clone(),
+                endpoint_label: rt.endpoint_label.clone(),
                 captured_frames: rt.stats.captured_frames.load(Ordering::Relaxed),
                 written_bytes: rt.stats.written_bytes.load(Ordering::Relaxed),
                 denoise_frames: rt.stats.denoise_frames.load(Ordering::Relaxed),
@@ -379,11 +391,24 @@ impl AudioEngine {
                 denoise_mix: 0,
                 last_vad: rt.stats.last_vad(),
             },
-            None => MicChainStatusDto {
-                running: false,
-                reason,
-                ..Default::default()
-            },
+            None => {
+                // 链路未启动时仍探测当前默认物理麦克风友好名，便于设置页明确标注 DSP 生效目标
+                let (endpoint_id, endpoint_label) = enumerate_capture_endpoints()
+                    .ok()
+                    .and_then(|caps| {
+                        let sys_def = crate::system_audio::get_default_capture();
+                        pick_microphone(&caps, sys_def.as_deref())
+                    })
+                    .map(|m| (m.device.endpoint_id, m.device.friendly_name))
+                    .unwrap_or_default();
+                MicChainStatusDto {
+                    running: false,
+                    reason,
+                    endpoint_id,
+                    endpoint_label,
+                    ..Default::default()
+                }
+            }
         }
     }
 
@@ -447,6 +472,14 @@ impl AudioEngine {
         lock_unpoison(&self.device_events)
             .as_ref()
             .map(|l| l.signal().seq())
+    }
+
+    /// 获取设备事件信号句柄（供事件驱动监听阻塞等待）。
+    #[must_use]
+    pub fn device_event_signal(&self) -> Option<Arc<crate::device_events::DeviceEventSignal>> {
+        lock_unpoison(&self.device_events)
+            .as_ref()
+            .map(|l| Arc::clone(l.signal()))
     }
 
     /// 设备事件细分计数 `(added, state_changed, removed, default_changed)`。
@@ -514,7 +547,7 @@ impl AudioEngine {
             .any(|t| t.endpoint_id == endpoint_id)
     }
 
-    /// 设置某分路的延迟补偿（−100..+100 ms）。返回该端点是否在当前分支里。
+    /// 设置某分路的延迟补偿（-150..+150 ms）。返回该端点是否在当前分支里。
     pub fn set_branch_delay(&self, endpoint_id: &str, ms: i32) -> bool {
         self.control_for(endpoint_id).set_delay_ms(ms);
         self.lock()
@@ -529,14 +562,11 @@ impl AudioEngine {
         let g = self.lock();
         let mut branches = Vec::with_capacity(g.desired.len());
         let mut drift_ratios = Vec::with_capacity(g.desired.len());
-        let (source_bytes_read, source_underruns, uptime_secs) = match g.live.as_ref() {
-            None => (0, 0, 0.0),
-            Some(live) => {
-                let st = live.fanout.stats();
-                (st.source_bytes_read, st.source_underruns, st.uptime_secs)
-            }
-        };
         let live_stats = g.live.as_ref().map(|l| l.fanout.stats());
+        let (source_bytes_read, source_underruns, uptime_secs) = live_stats
+            .as_ref()
+            .map(|st| (st.source_bytes_read, st.source_underruns, st.uptime_secs))
+            .unwrap_or_default();
         let live_states = g.live.as_ref().map(|l| l.states());
 
         let bytes_per_ms = AudioFormat::float32_stereo().bytes_for_ms(1).max(1);
@@ -717,11 +747,10 @@ impl AudioEngine {
         {
             let mut g = self.lock();
             if let Some(live) = g.live.as_mut() {
-                let fills = live.fanout.fill_ratios();
-                for (i, f) in fills.iter().enumerate() {
-                    live.drift.observe(i, *f);
+                for (i, branch) in live.fanout.branches().iter().enumerate() {
+                    live.drift.observe(i, branch.stats(i).fill_ratio);
                 }
-                for i in 0..fills.len() {
+                for i in 0..live.fanout.branch_count() {
                     let _ = live.fanout.set_branch_ratio(i, live.drift.target_ratio(i));
                 }
 
@@ -965,6 +994,7 @@ fn spawn_render_branch(
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
+        self.stop_mic();
         self.monitor_stop.store(true, Ordering::Release);
         self.monitor_wake.1.notify_all();
         if let Ok(mut slot) = self.monitor.lock() {

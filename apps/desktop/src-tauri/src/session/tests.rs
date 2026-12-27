@@ -82,7 +82,7 @@ fn smoothers_prune_drops_dead_slots() {
         col.session(h, 0.5);
     }
     assert_eq!(col.by_hash.len(), 10);
-    col.prune(&[1, 2, 3]);
+    col.prune([1, 2, 3]);
     assert_eq!(col.by_hash.len(), 3, "只保留还活着的会话槽位");
     assert!(col.by_hash.contains_key(&1));
     assert!(!col.by_hash.contains_key(&9));
@@ -92,8 +92,21 @@ fn smoothers_prune_drops_dead_slots() {
 fn smoothers_prune_never_grows() {
     let mut col = PeakSmoothers::new(0.85);
     col.session(1, 0.5);
-    col.prune(&[1, 2, 3, 4]);
+    col.prune([1, 2, 3, 4]);
     assert_eq!(col.by_hash.len(), 1);
+}
+
+#[test]
+fn smoother_replacement_drops_inactive_child_and_respects_decay() {
+    let mut col = PeakSmoothers::new(0.5);
+    col.session(1, 1.0);
+    col.session(2, 0.5);
+    col.prune([2, 3]);
+    col.session(2, 0.0);
+    col.session(3, 0.125);
+    assert_eq!(col.group_peak(&[1, 2, 3]), 0.25);
+    assert_eq!(col.group_peak(&[1]), 0.0);
+    assert_eq!(col.session(1, 0.0), 0.0);
 }
 
 #[test]
@@ -131,13 +144,9 @@ fn self_process_filter_catches_pid_and_exe_names() {
     assert!(!is_self_process(0, None, 1234, Some("submixr-desktop.exe")));
 }
 
-#[test]
-fn session_state_rank_and_active_count_exclude_inactive() {
-    assert!(SessionState::Active.sort_rank() < SessionState::GracePeriod.sort_rank());
-    assert!(SessionState::GracePeriod.sort_rank() < SessionState::Inactive.sort_rank());
-    assert!(SessionState::Inactive.sort_rank() < SessionState::Expired.sort_rank());
-
-    let mk = |exe: &str, state: SessionState| AggregatedApp {
+fn test_app(exe: &str, state: SessionState) -> AggregatedApp {
+    AggregatedApp {
+        bluetooth_source: None,
         exe_name: exe.into(),
         exe_path: None,
         exe_readable: true,
@@ -151,7 +160,35 @@ fn session_state_rank_and_active_count_exclude_inactive() {
         child_hashes: vec![1],
         child_volumes: vec![0.8],
         peak: 0.0,
+        render_endpoint_id: None,
+    }
+}
+
+#[test]
+fn meter_rows_follow_apps_across_add_remove_and_reorder() {
+    let app = |hash, peak| AggregatedApp {
+        primary_hash: hash,
+        child_hashes: vec![hash],
+        peak,
+        ..test_app("test.exe", SessionState::Active)
     };
+    let mut snap = SessionSnapshot::default();
+    snap.replace_apps(vec![app(1, 0.3), app(2, 0.4), app(3, 0.1)]);
+    assert_eq!(snap.meters.sessions, [(1, 0.3), (2, 0.4), (3, 0.1)]);
+    snap.meters.sessions[1].1 = 0.9;
+    snap.replace_apps(vec![app(3, 0.0), app(4, 0.7), app(2, 0.2)]);
+    assert_eq!(snap.meters.sessions, [(3, 0.1), (4, 0.7), (2, 0.9)]);
+    snap.replace_apps(Vec::new());
+    assert!(snap.meters.sessions.is_empty());
+}
+
+#[test]
+fn session_state_rank_and_active_count_exclude_inactive() {
+    assert!(SessionState::Active.sort_rank() < SessionState::GracePeriod.sort_rank());
+    assert!(SessionState::GracePeriod.sort_rank() < SessionState::Inactive.sort_rank());
+    assert!(SessionState::Inactive.sort_rank() < SessionState::Expired.sort_rank());
+
+    let mk = test_app;
     let snap = SessionSnapshot {
         apps: vec![
             mk("spotify.exe", SessionState::Active),
@@ -187,4 +224,34 @@ fn bench_meter_hot_path() {
     let out = bench_meter(2000);
     println!("{out}");
     assert!(out.contains("sample_meters"), "必须有采样耗时行");
+}
+
+#[test]
+fn hidden_session_refresh_only_wakes_for_pending_events() {
+    use super::actor::refresh_deadline;
+    use std::time::{Duration, Instant};
+
+    let last = Instant::now();
+    let trailing = Some(last + Duration::from_millis(250));
+    assert_eq!(refresh_deadline(last, false, false), None);
+    assert_eq!(refresh_deadline(last, true, false), trailing);
+    assert_eq!(refresh_deadline(last, true, true), trailing);
+    assert_eq!(refresh_deadline(last, false, true), Some(last + Duration::from_secs(8)));
+}
+
+#[test]
+fn last_control_handle_stops_actor_even_when_callbacks_hold_senders() {
+    use super::dto::{SessionCmd, SessionSender};
+    use std::sync::{mpsc, Arc};
+
+    let (tx, rx) = mpsc::channel();
+    let sender = Arc::new(SessionSender::new(tx.clone()));
+    let other = Arc::clone(&sender);
+    drop(sender);
+    assert!(rx.try_recv().is_err());
+    other.set_volume(1, 0.3);
+    drop(other);
+    assert!(matches!(rx.try_recv(), Ok(SessionCmd::SetVolumes(_))));
+    assert!(matches!(rx.try_recv(), Ok(SessionCmd::Shutdown)));
+    drop(tx);
 }

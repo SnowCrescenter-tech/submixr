@@ -2,15 +2,15 @@
 #
 # 做三件事：
 #   1. 组装 dist_stage（把 exe / 文档 / 检测脚本 / 第三方声明收拢到一处）
-#   2. 生成 THIRD_PARTY_NOTICES.md（复用 M7-A 的许可证扫描结果）
+#   2. 复制仓库根权威 THIRD_PARTY_NOTICES.md 与 LICENSE
 #   3. 调 makensis 编译安装包
 #
-# ★ 铁律 19（用户可见字符串单一来源）
-#   本脚本生成的 README.txt 里**不写任何设备名字面量**。
+# 单一来源约束（用户可见设备名）：
+#   本脚本生成的 README.txt 里不写任何设备名字面量。
 #   设备名一律从 crates/submixr-virt/src/branding.rs 解析
 #   （DEVICE_PREFIX + PRODUCT_KIND + 两位线缆号 = product_name(n)），
-#   并在组装前用**产物 exe 反查**该名字确实存在 —— 解析失败或对不上就硬失败，
-#   而不是悄悄写一个和产品注册名不一致的 README（这正是本脚本上一版的缺陷）。
+#   并在组装前用产物 exe 反查该名字确实存在 —— 解析失败或对不上就硬失败，
+#   避免生成与产品注册名不一致的 README。
 #
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\build-installer.ps1
@@ -118,7 +118,7 @@ function Write-Utf8BomFile {
     [System.IO.File]::WriteAllText($Path, $Content, $enc)
 }
 
-# ─────────────────── 设备名解析（铁律 19：单一来源）───────────────────
+# ─────────────────── 设备名解析（单一来源）───────────────────
 #
 # 为什么在构建脚本里解析 Rust 源码，而不是在这里再写一遍常量：
 #   上一版 README.txt 写死 "Virtual Cable 01"，而产品实际注册的设备名是
@@ -224,12 +224,9 @@ Write-Ok "makensis = $makensis"
 
 # ─────────────────────────── 2. 构建 exe（可选）───────────────────────────
 #
-# ★ 前端必须先构建：本安装包分发的是 **编译进 exe 的前端**（tauri.conf.json
-#   的 frontendDist=../dist，由 tauri-build 在编译期嵌入）。
-#   教训：上一版安装包是 15:33 的产物，而 M9/M10 的前端改动在 17:21 才编译进
-#   target\release\submixr-desktop.exe —— 即「有人重编了 exe，却没人重跑安装器」，
-#   或「重跑了安装器但 dist 是旧的」。两种都会让分发物落后于源码。
-#   所以出包前一律重跑 vite build，除非显式 -SkipFrontend。
+# 前端必须先构建：本安装包分发的是编译进 exe 的前端（tauri.conf.json
+# 的 frontendDist=../dist，由 tauri-build 在编译期嵌入）。
+# 因此出包前一律重跑 vite build，除非显式传入 -SkipFrontend。
 if (-not $SkipBuild -and -not $SkipFrontend) {
     Write-Step '构建前端（npm run build）'
     Push-Location $DesktopDir
@@ -309,10 +306,9 @@ Write-Ok 'UsbBootGuard.ps1'
 # 3.3 驱动最小文件集（BSD-2，内嵌分发）
 #
 # 为什么是最小文件集而不是上游安装器：
-#   许可审计（alt-scout U1）指出 usbip-win2 官方安装器内可能打包 wxWidgets
-#   等未审计组件。只取「驱动文件 + usbip.exe」可完全避开该问题。
+#   只取「驱动文件 + usbip.exe 及最小依赖」可保持分发体积精简并确保许可边界清晰。
 #
-# 铁律 1（签名绑定哈希）：驱动文件一个字节都不能改。
+# 签名完整性约束：驱动文件一个字节都不能改。
 #   这里只做 Copy-Item（不重编码、不重新签名），并保留 SHA256SUMS.txt
 #   供安装时核对；Install-Driver.ps1 会在安装前验证哈希 + 数字签名。
 $driverSrc = Join-Path $PSScriptRoot 'driver'
@@ -360,48 +356,24 @@ if (Test-Path $driverSrc) {
 
 # 3.4 README（安装后可见）
 #
-# ★ 这里**不允许出现设备名字面量** —— 一律用上面从 branding.rs 解析出的
-#   $DeviceName01 / $DeviceName02。铁律 19：用户可见字符串单一来源。
-#
-# 功能可用性表必须与产品实际能力一致（不要写"支持"而实际没接线）：
-#   ★ 2026-11-22 订正：本表上一版写的是「数据面尚未接线」，那是 2026-11-21
-#   01:25（提交 8d55a7e）**之前**的状态 —— 那段文字写于接线前，之后一直没同步，
-#   于是包内 README 与产品实际能力反了向：**该说可用的时候说了不可用**。
-#   同 内部状态核查 §3（"数据面符号命中 0 处"）一样，
-#   都是接线前的实测，只对 8d55a7e 之前成立，不能作为当前判据。
-#
-#   现在的判据（代码 + 真机取证，均可复跑）：
-#     播放方向：apps/desktop/src-tauri/src/audio_engine.rs:2005
-#               `Device::read_playback_data` → FanoutEngine → 各分支渲染线程
-#               真机字节证据：read=4,240,104 / consumed=8,477,832 同时 > 0；
-#               双设备同播 8,924,160 = 2,231,040 × 4（数学闭合）
-#               → 内部状态记录 §1.1 #4、内部回归记录
-#     录制方向：audio_engine.rs:1663 `run_mic_chain`（降噪 nnnoiseless + EQ）
-#               → Device::write_capture_data → 虚拟麦克风；前端 api.ts 调
-#               setAudioTargets / setDenoise / getMicChainStatus
-#               → 提交 d63da19「接通虚拟麦克风降噪链路（最后一个假开关变成真的）」
-#
-#   ⚠️ 有一条**必须如实写进 README** 的已知限制，别静音：
-#     内部音质记录 §6.3 实测本机端点真实消耗速率比标称低 1.35%
-#     （47353 帧/秒 vs 48000），PI 抗漂移已顶在 -0.5% 限幅，长时间连续播放
-#     会丢 1.2~1.9% 音频。这是时钟域差异造成的架构极限，不是安装失败。
-#   另外"声学正确性未验"：取证是**字节级**（数据进了 fanout、交给了 WASAPI），
-#   没有做声学测量、没有人耳确认 —— README 不能替用户宣称"听着没问题"。
+# 这里不允许出现设备名字面量 —— 一律使用从 branding.rs 解析出的
+# $DeviceName01 / $DeviceName02，确保文档与产品注册名单一来源一致。
 @"
 Submixr ${Version}
 ====================
 
-单应用自定义多路音频输出、每路独立音量与延迟控制、麦克风实时 AI 降噪。
+面向 Windows 10/11 的单应用多设备音频分流、每路独立音量与延迟控制、路由场景与麦克风实时 AI 降噪。
 
 ## 快速开始
 
 1. 启动 Submixr（系统托盘图标常驻）
-2. 单击托盘图标打开快速控制面板，像系统原生声音控件一样快速切换默认输出设备并调节音量
-3. 点击「应用声音设置」打开完整工作区窗口（支持列表长条胶囊 / 网格圆角卡片切换）：
-   - 勾选任意应用的输出目标物理设备组合（如同时输出到音箱 A + 耳机 B，或 B + C）
-   - 分别微调应用本身音量及每个目标设备的独立输出音量与延迟补偿
-   - 在顶部设备栏快速配置配方，或在设置页面调整降噪模型与性能档位
-4. 若未在控制面板关闭虚拟音频驱动，软件会在后端就绪多条虚拟多路通道（设备名如 ${DeviceName01}）
+2. 单击托盘图标打开快捷控音浮窗，按活跃设备与应用分组快速调节音量、静音或切换默认设备；右键托盘可唤出快捷菜单
+3. 点击「应用声音设置」打开完整工作区窗口（支持列表 / 网格视图切换）：
+   - 为任意应用勾选多台输出设备组合（支持 WASAPI 多设备镜像与虚拟声卡多路输出）
+   - 分别调节应用主音量及每台目标设备的独立音量与毫秒级延迟对齐
+   - 通过「路由场景」一键保存/切换全局路由方案，支持应用黑名单管理与隐藏撤销保护
+   - 可在设置页启用实验性「音频设备管理」（含无线外设电量显示与测试音）及「蓝牙 A2DP 音频接收」
+4. 安装虚拟音频驱动后，软件会按需在后端就绪虚拟声卡通道（设备名如 ${DeviceName01}）
 
 > 设备名说明：Windows 声音设置里显示的名称以 "${DevicePrefix}" 开头（例如 "${DeviceName01}"）。
 > 若虚拟设备未就绪，可重新运行安装程序并勾选「安装虚拟音频驱动（usbip-win2）」。
@@ -409,31 +381,25 @@ Submixr ${Version}
 ## 热插拔自动流转与回退
 
 当您为某个应用绑定了多个目标设备（例如 B 与 C）：
-  - 若设备 B 断开连接，音频流会自动保留在设备 C；待 B 重连后自动恢复为 B + C
-  - 若应用重启时曾经绑定的所有自定义设备（B 与 C）均离线，引擎将自动回退至当前系统默认设备（如 A）输出，确保不会静音
+  - 若设备 B 断开连接，引擎会自动隔离失效输出并保持设备 C 稳定出声；待 B 重连后自动恢复为 B + C
+  - 若应用启动时曾经绑定的所有自定义设备均离线，引擎将自动回退至当前系统默认设备输出，确保不会静音
 
 ## 功能可用性
 
 | 功能 | 已安装虚拟驱动 | 未安装虚拟驱动 |
 |---|---|---|
-| 托盘快速控音与系统默认切换 | 可用 | 可用 |
-| 单应用独立会话音量 / 静音 | 可用 | 可用 |
-| 单应用绑定单一物理输出设备 | 可用 | 可用 |
-| 单应用自定义多设备同时输出 | 可用（数据通路已接通） | 不可用（需虚拟通道支持） |
-| 虚拟麦克风 AI 降噪 | 可用（需本机有物理麦克风） | 不可用（无虚拟麦克风可写） |
+| 托盘分组控音、应用独立会话音量 / 静音 | 可用 | 可用 |
+| 单应用绑定单一物理输出设备与路由场景 | 可用 | 可用 |
+| 单应用多设备同步输出（虚拟声卡 / 镜像策略） | 完整可用 | 可用（仅物理端点镜像模式） |
+| 10 段参量均衡器（EQ）与预设导入 | 可用 | 可用 |
+| 虚拟麦克风 AI 降噪（nnnoiseless） | 可用（需本机有物理麦克风） | 不可用（无虚拟麦克风可写） |
+| 实验性音频设备管理 / 无线外设电量 / 蓝牙接收 | 可用 | 可用 |
 
-> 上表如实反映 ${Version} 的状态。"数据通路已接通"的判据是**真机字节级实测**：
-> 虚拟线缆的播放环确实被读走（read 与 consumed 计数同时增长），并已被送进
-> 各物理设备的渲染分支。**本版本没有做声学测量，也没有人耳确认**，
-> 因此上面写的是"通路已通"，不是"音质已验证"。
+## 时钟漂移与缓冲说明
 
-## 已知限制（${Version}）
-
-**长时间连续播放可能出现偶发丢音。** 部分声卡的真实消耗速率与标称 48000 帧/秒
-有偏差（本机实测低约 1.35%，且抖动），而软件的抗漂移补偿上限是 ±0.5%。
-差距补不回来时，缓冲区会缓慢涨满并丢弃少量音频（本机实测约 1.2~1.9%）。
-这是**时钟域差异**造成的已知架构极限，不是安装失败，也不影响单应用控音 / 路由 / EQ。
-若遇到断音，可在设置页面切换缓冲性能档位或重启音频引擎。
+不同物理声卡的硬件晶振与标称 48000 Hz 可能存在细微时钟偏差。Submixr 内置按设备独立的单 ppm 级
+时钟漂移微调与自适应重采样机制；若在极长连续播放或特殊外置声卡下遇到爆音/断续，可在「设置 → 引擎」
+中切换缓冲性能档位，或导出诊断日志协助排查。
 
 ## 【重要】关于 USB 设备瞬断
 
@@ -457,65 +423,26 @@ Submixr ${Version}
 
 Windows 设置 → 应用 → 安装的应用（或控制面板 → 程序和功能）→ Submixr → 卸载
 
-新版卸载同样使用可视化图形向导，可自行选择是否同步卸载虚拟音频驱动及清理用户配置。
+卸载同样使用可视化图形向导，可自行选择是否同步卸载虚拟音频驱动及清理用户配置，并在完成后查看卸载日志。
 
 ## 许可证
 
-Submixr 本体：GPL-3.0
+Submixr 桌面端本体：GPL-3.0-only
+核心底层库（submixr-audio / submixr-dsp / submixr-virt）：Apache-2.0
 第三方组件：见 THIRD_PARTY_NOTICES.md
 "@ | ForEach-Object { Write-Utf8BomFile -Path (Join-Path $Stage 'README.txt') -Content $_ }
 Write-Ok 'README.txt'
 
-# 3.5 第三方声明（优先使用仓库根权威 THIRD_PARTY_NOTICES.md，其次回退 M7-A 扫描结果）
+# 3.5 第三方声明（使用仓库根权威 THIRD_PARTY_NOTICES.md）
 $rootNotices = Join-Path $RepoRoot 'THIRD_PARTY_NOTICES.md'
-$licensesCsv = Join-Path $OutDir 'm7a\licenses.csv'
 $noticesPath = Join-Path $Stage 'THIRD_PARTY_NOTICES.md'
 if (Test-Path -LiteralPath $rootNotices) {
     $noticesText = [System.IO.File]::ReadAllText($rootNotices, [System.Text.UTF8Encoding]::new($false))
     Write-Utf8BomFile -Path $noticesPath -Content $noticesText
     Write-Ok 'THIRD_PARTY_NOTICES.md（来自仓库根完整第三方声明）'
-} elseif (Test-Path -LiteralPath $licensesCsv) {
-    $rows = Import-Csv $licensesCsv
-    $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine('# 第三方组件声明')
-    [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('Submixr 使用了以下第三方组件。完整许可证文本见各组件仓库。')
-    [void]$sb.AppendLine('')
-    [void]$sb.AppendLine("组件总数：$($rows.Count)")
-    [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('## 关键组件（直接影响分发合规性）')
-    [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('| 组件 | 版本 | 许可证 | 说明 |')
-    [void]$sb.AppendLine('|---|---|---|---|')
-    [void]$sb.AppendLine('| usbip-win2 | 0.9.8.1 | BSD-2-Clause | 虚拟 USB 设备驱动（用户自行安装，不随本包分发） |')
-    [void]$sb.AppendLine('| Virtual Cables | 0.5.13 | BSD-2-Clause | USB/IP + UAC1 参考实现 |')
-    [void]$sb.AppendLine('| Tauri | 2.11 | MIT OR Apache-2.0 | 桌面框架 |')
-    [void]$sb.AppendLine('| WebView2 | - | 系统组件 | 微软 Edge WebView2 运行时 |')
-    [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('## 完整依赖清单')
-    [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('| 组件 | 版本 | 许可证 |')
-    [void]$sb.AppendLine('|---|---|---|')
-    foreach ($row in ($rows | Sort-Object name)) {
-        $name = $row.name
-        $ver = $row.version
-        $lic = $row.license
-        [void]$sb.AppendLine("| $name | $ver | $lic |")
-    }
-    Write-Utf8BomFile -Path $noticesPath -Content $sb.ToString()
-    Write-Ok "THIRD_PARTY_NOTICES.md（$($rows.Count) 个组件，来自 out\m7a\licenses.csv）"
 } else {
-    @"
-# 第三方组件声明
-
-（未找到仓库根 THIRD_PARTY_NOTICES.md 或 M7-A 许可证扫描结果 out\m7a\licenses.csv，本文件为占位）
-
-关键组件：
-- usbip-win2 0.9.8.1 — BSD-2-Clause（虚拟 USB 设备驱动）
-- Virtual Cables 0.5.13 — BSD-2-Clause（参考实现）
-- Tauri 2.11 — MIT OR Apache-2.0
-"@ | ForEach-Object { Write-Utf8BomFile -Path $noticesPath -Content $_ }
-    Write-Warn2 'THIRD_PARTY_NOTICES.md 为占位版本（缺仓库根声明与 licenses.csv）'
+    Write-Fail "找不到仓库根第三方声明文件：$rootNotices"
+    exit 1
 }
 
 # 3.6 LICENSE

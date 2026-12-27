@@ -15,6 +15,32 @@ export interface DeviceOption {
   online: boolean;
 }
 
+export interface PopoverAppCounts {
+  total: number;
+  custom: number;
+}
+
+export interface PopoverDeviceGroup {
+  endpoint_id: string;
+  friendly_name: string;
+  is_default: boolean;
+  volume: number;
+  muted: boolean;
+  apps: AppRow[];
+}
+
+export interface PopoverMixerSnapshot {
+  ungrouped_bluetooth?: AppRow | null;
+  default_output_id: string | null;
+  all_outputs: PhysicalDevice[];
+  device_groups: PopoverDeviceGroup[];
+  default_input_id: string | null;
+  default_input_name: string | null;
+  default_input_muted: boolean;
+  total_app_count: number;
+  custom_app_count: number;
+}
+
 export interface BranchGain {
   index: number;
   label: string;
@@ -28,12 +54,20 @@ export interface AppTargetStatus {
   endpoint_id: string;
   label: string;
   gain: number;
+  muted?: boolean;
+  independent?: boolean;
   delay_ms: number;
   online: boolean;
   is_fallback: boolean;
 }
 
+export type MultiOutStrategy = "virtual_cable" | "loopback_mirror";
+
+export type LoopbackBackend = "process_loopback" | "device_loopback";
+
 export interface AppRow {
+  is_bluetooth?: boolean;
+  bluetooth_device_id?: string | null;
   hash: number;
   exe_name: string;
   display_name: string;
@@ -52,13 +86,21 @@ export interface AppRow {
   session_muted: boolean;
   multi_out: boolean;
   route_mode: "default" | "single" | "multi" | "fallback";
+  multi_out_strategy: MultiOutStrategy;
   assigned_cable: number | null;
+  active_render_endpoint_id: string | null;
+  loopback_backend: LoopbackBackend | null;
+  process_loopback_supported: boolean;
   active_labels: string[];
   offline_labels: string[];
   effective_targets: AppTargetStatus[];
   desired_targets: AppTargetStatus[];
   degraded: boolean;
   notice: string | null;
+  /** 虚拟音频驱动当前是否就绪可用 */
+  driver_ready: boolean;
+  /** 是否已配置虚拟线缆多路但正等待虚拟音频驱动就绪 */
+  waiting_driver: boolean;
   branch_gains: BranchGain[];
 }
 
@@ -78,6 +120,65 @@ export interface EndpointItem {
 export interface SystemAudioSupport {
   available: boolean;
   reason: string | null;
+}
+
+export type AudioDeviceFlow = "render" | "capture";
+export type AudioDeviceState = "active" | "disabled" | "unplugged";
+export type AudioDefaultRole = "default" | "communications" | "all";
+
+export interface BatteryComponent {
+  name: string;
+  percent: number;
+  charging: boolean;
+  full: boolean;
+}
+
+export interface WirelessBatteryInfo {
+  key: string;
+  name: string;
+  via: string;
+  kind:
+    | "headset"
+    | "speaker"
+    | "microphone"
+    | "mouse"
+    | "keyboard"
+    | "gamepad"
+    | "phone"
+    | "other"
+    | string;
+  percent: number;
+  detail: string;
+  level_text: string;
+  charging: boolean;
+  full: boolean;
+  asleep: boolean;
+  vid: number;
+  updated_at_epoch_ms?: number;
+  batteries: BatteryComponent[];
+}
+
+export interface ManagedAudioDevice {
+  endpoint_id: string;
+  flow: AudioDeviceFlow;
+  friendly_name: string;
+  device_desc: string;
+  container_id: string;
+  state: AudioDeviceState;
+  format: string;
+  volume: number;
+  muted: boolean;
+  is_default: boolean;
+  is_default_comm: boolean;
+  battery: WirelessBatteryInfo | null;
+}
+
+export interface ManagedAudioDevicesResponse {
+  flow: AudioDeviceFlow;
+  devices: ManagedAudioDevice[];
+  other_batteries: WirelessBatteryInfo[];
+  battery_updated_at_ms: number;
+  policy_config_available: boolean;
 }
 
 export interface RouteResult {

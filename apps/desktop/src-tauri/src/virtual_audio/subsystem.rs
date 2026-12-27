@@ -12,7 +12,7 @@ use crate::runtime_util::lock_unpoison;
 use super::pool_manager::{dynamic_pool_manager_loop, TopologyCallback};
 use super::reconcile::DynamicPoolState;
 use super::status::{
-    set_status, VirtualAudioStatus, DEFAULT_LATENCY_MS, MIN_RESIDENT_CABLES,
+    set_status, StartupSignal, VirtualAudioStatus, DEFAULT_LATENCY_MS, MIN_RESIDENT_CABLES,
 };
 use super::usbip_cli::{
     find_usbip_exe, is_submixr_local_bus_id, query_live_port_map, run_usbip_detach_port,
@@ -24,7 +24,7 @@ use super::usbip_cli::{
 /// `Drop` 与主动退出时先卸载本机挂载的虚拟设备再通知后台线程收敛。
 pub struct VirtualAudioSubsystem {
     /// 当前状态（后台线程会更新）
-    status: Arc<Mutex<VirtualAudioStatus>>,
+    status: Arc<StartupSignal>,
     /// 关闭信号
     shutdown: Arc<AtomicBool>,
     /// 设备注册表（fanout / DSP 要用它拿共享实例）。
@@ -36,20 +36,57 @@ pub struct VirtualAudioSubsystem {
     pool_state: Arc<(Mutex<DynamicPoolState>, Condvar)>,
     /// 当前实际挂载的虚拟设备条数
     attached_count: Arc<AtomicUsize>,
+    /// USB/IP 服务端实例（用于关机时唤醒阻塞中的 accept）
+    server: Option<Arc<Server>>,
     /// 服务端端口
     #[allow(dead_code)]
     port: u16,
-    /// 确保程序退出清理仅执行一次
-    cleaned_on_exit: AtomicBool,
     /// 服务端线程句柄
     server_thread: Option<std::thread::JoinHandle<()>>,
     /// 挂载与热伸缩管理线程句柄
     attach_thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// 麦克风归录音线程持有。重调 DSP 时新线程先取得使用权，避免每次调参都重挂设备。
+pub(crate) struct MicrophoneLease(Arc<(Mutex<DynamicPoolState>, Condvar)>);
+
+impl MicrophoneLease {
+    pub(super) fn acquire(pool: &Arc<(Mutex<DynamicPoolState>, Condvar)>) -> Self {
+        lock_unpoison(&pool.0).mic_users += 1;
+        Self(Arc::clone(pool))
+    }
+
+    /// 找到可用的物理输入并成功创建线程后才通知挂载，避免无麦克风时向系统发布静音输入。
+    pub(crate) fn publish(&self) {
+        let mut guard = lock_unpoison(&self.0 .0);
+        let slot = guard.pool_capacity;
+        if guard.desired_cables.insert(slot) {
+            self.0 .1.notify_all();
+        }
+    }
+}
+
+impl Drop for MicrophoneLease {
+    fn drop(&mut self) {
+        let mut guard = lock_unpoison(&self.0 .0);
+        guard.mic_users -= 1;
+        let slot = guard.pool_capacity;
+        if guard.mic_users == 0 && guard.desired_cables.remove(&slot) {
+            self.0 .1.notify_all();
+        }
+    }
+}
+
 impl VirtualAudioSubsystem {
+    pub(crate) fn acquire_microphone(&self) -> Option<(Arc<DeviceRegistry>, MicrophoneLease)> {
+        if !self.status().is_available() || self.shutdown.load(Ordering::Acquire) {
+            return None;
+        }
+        Some((self.registry()?, MicrophoneLease::acquire(&self.pool_state)))
+    }
+
     fn dormant(
-        status: Arc<Mutex<VirtualAudioStatus>>,
+        status: Arc<StartupSignal>,
         shutdown: Arc<AtomicBool>,
         registry: Option<Arc<DeviceRegistry>>,
         pool_state: Arc<(Mutex<DynamicPoolState>, Condvar)>,
@@ -62,8 +99,8 @@ impl VirtualAudioSubsystem {
             registry,
             pool_state,
             attached_count,
+            server: None,
             port,
-            cleaned_on_exit: AtomicBool::new(false),
             server_thread: None,
             attach_thread: None,
         }
@@ -72,12 +109,11 @@ impl VirtualAudioSubsystem {
     /// 当前状态快照。
     #[must_use]
     pub fn status(&self) -> VirtualAudioStatus {
-        self.status
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or(VirtualAudioStatus::ServerFailed {
-                reason: "状态锁中毒".into(),
-            })
+        self.status.snapshot()
+    }
+
+    pub(crate) fn startup_signal(&self) -> Arc<StartupSignal> {
+        Arc::clone(&self.status)
     }
 
     /// 设备注册表。fanout / DSP / 路由都要从这里拿设备实例。
@@ -100,13 +136,10 @@ impl VirtualAudioSubsystem {
     ///
     /// - 新增所需槽位会立刻在后台热挂载（`usbip attach`）
     /// - 不再占用的扩展槽位（`idx >= 1`）在经历 [`super::IDLE_DETACH_GRACE`] 后自动热卸载（`usbip detach`）
-    pub fn sync_needed_cables(&self, mut needed: BTreeSet<usize>) {
+    pub fn sync_needed_cables(&self, needed: BTreeSet<usize>) {
         let (ref lock, ref cv) = *self.pool_state;
         let mut guard = lock_unpoison(lock);
-        if guard.pool_capacity > 0 {
-            needed.insert(0);
-        }
-        needed.retain(|&idx| idx < guard.pool_capacity);
+        let needed = guard.playback_demand(needed);
         if guard.desired_cables != needed {
             crate::debug_log::info("virt", format!("同步动态虚拟通道需求集合：{needed:?}"));
             guard.desired_cables = needed;
@@ -115,16 +148,9 @@ impl VirtualAudioSubsystem {
     }
 
     /// 程序退出前主动卸载所有由本进程挂载到 127.0.0.1 的虚拟设备，避免遗留幽灵/失联设备。
-    pub fn detach_all_on_exit(&self) {
-        if self.cleaned_on_exit.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        self.shutdown.store(true, Ordering::SeqCst);
-        let (ref lock, ref cv) = *self.pool_state;
-        cv.notify_all();
-
+    fn detach_all_on_exit(&self) {
         let (port_map, attached_snapshot, pool_capacity) = {
-            let g = lock_unpoison(lock);
+            let g = lock_unpoison(&self.pool_state.0);
             (
                 g.port_map.clone(),
                 g.attached_cables.clone(),
@@ -143,12 +169,17 @@ impl VirtualAudioSubsystem {
                 live_map
             };
             for (bus_id, port_num) in merged {
-                if is_submixr_local_bus_id(&bus_id, pool_capacity) {
-                    let _ = run_usbip_detach_port(&exe, port_num);
-                    crate::debug_log::info(
-                        "virt",
-                        format!("退出清理：已卸载虚拟通道 {bus_id} (port {port_num})"),
-                    );
+                if is_submixr_local_bus_id(&bus_id, pool_capacity + 1) {
+                    match run_usbip_detach_port(&exe, port_num) {
+                        Ok(()) => crate::debug_log::info(
+                            "virt",
+                            format!("退出清理：已卸载虚拟通道 {bus_id} (port {port_num})"),
+                        ),
+                        Err(e) => crate::debug_log::warn(
+                            "virt",
+                            format!("退出清理：卸载虚拟通道 {bus_id} 失败：{e}"),
+                        ),
+                    }
                 }
             }
             self.attached_count.store(0, Ordering::Relaxed);
@@ -156,21 +187,26 @@ impl VirtualAudioSubsystem {
     }
 
     /// 主动停止（幂等）。
-    #[allow(dead_code)]
-    pub fn stop(&self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+    fn stop(&self) {
+        if let Some(srv) = &self.server {
+            srv.wake_shutdown(&self.shutdown);
+        } else {
+            self.shutdown.store(true, Ordering::SeqCst);
+        }
+        let _guard = lock_unpoison(&self.pool_state.0);
         self.pool_state.1.notify_all();
     }
 }
 
 impl Drop for VirtualAudioSubsystem {
     fn drop(&mut self) {
-        self.detach_all_on_exit();
-        if let Some(h) = self.server_thread.take() {
-            // 不无限等：服务端的 accept 循环有轮询退避，很快退出
+        self.stop();
+        // 挂载中的命令可能在收到关闭信号后才返回，等其登记端口后再做清理。
+        if let Some(h) = self.attach_thread.take() {
             let _ = h.join();
         }
-        if let Some(h) = self.attach_thread.take() {
+        self.detach_all_on_exit();
+        if let Some(h) = self.server_thread.take() {
             let _ = h.join();
         }
     }
@@ -194,7 +230,7 @@ pub fn start_with_latency(cable_count: usize, port: u16, latency_ms: u32) -> Vir
 /// 按方案 B 启动动态虚拟音频子系统。
 ///
 /// * `pool_capacity` —— 内存槽位容量上限（未挂载的槽位对 Windows 完全不可见、零 CPU）
-/// * `initial_cables` —— 启动即需挂载的槽位（自动确保包含 `0`，保障 AI 降噪麦常驻可见）
+/// * `initial_cables` —— 启动即需挂载的播放槽位（自动确保包含 `0`）
 /// * `port` —— USB/IP 监听端口（默认 [`super::DEFAULT_PORT`]）
 /// * `latency_ms` —— 环形缓冲深度
 /// * `on_topology_changed` —— 新增/卸载通道后回调通知主控刷新 WASAPI 与矩阵绑定
@@ -206,10 +242,10 @@ pub fn start_dynamic(
     latency_ms: u32,
     on_topology_changed: Option<TopologyCallback>,
 ) -> VirtualAudioSubsystem {
-    let status = Arc::new(Mutex::new(VirtualAudioStatus::Starting));
+    let status = Arc::new(StartupSignal::new());
     let shutdown = Arc::new(AtomicBool::new(false));
     let clamped_latency = latency_ms.clamp(20, 1000);
-    let safe_capacity = pool_capacity.clamp(MIN_RESIDENT_CABLES, submixr_virt::MAX_CABLE_COUNT);
+    let safe_capacity = pool_capacity.clamp(MIN_RESIDENT_CABLES, submixr_virt::MAX_CABLE_COUNT - 1);
     let mut normalized_init = initial_cables;
     normalized_init.insert(0);
     normalized_init.retain(|&idx| idx < safe_capacity);
@@ -217,6 +253,7 @@ pub fn start_dynamic(
     let pool_state = Arc::new((
         Mutex::new(DynamicPoolState {
             pool_capacity: safe_capacity,
+            mic_users: 0,
             desired_cables: normalized_init.clone(),
             attached_cables: BTreeSet::new(),
             pending_detach: HashMap::new(),
@@ -245,7 +282,7 @@ pub fn start_dynamic(
     }
 
     // ---- 第 2 步：建逻辑注册表（全进程唯一一次 Device::new；未 attach 的槽位系统不可见） ----
-    let registry = match DeviceRegistry::new(safe_capacity, clamped_latency) {
+    let registry = match DeviceRegistry::new_split(safe_capacity, clamped_latency) {
         Ok(r) => Some(Arc::new(r)),
         Err(e) => {
             set_status(
@@ -273,7 +310,7 @@ pub fn start_dynamic(
         .shared_devices();
     let cfg = ServerConfig::new(devices).with_port(port);
     let server = match Server::new(cfg) {
-        Ok(s) => s,
+        Ok(s) => Arc::new(s),
         Err(e) => {
             set_status(
                 &status,
@@ -312,10 +349,11 @@ pub fn start_dynamic(
     // ---- 第 4 步：serve 线程 ----
     let st = Arc::clone(&status);
     let sd = Arc::clone(&shutdown);
+    let srv_run = Arc::clone(&server);
     let server_thread = std::thread::Builder::new()
         .name("submixr-virt".into())
         .spawn(move || {
-            if let Err(e) = server.serve(sd) {
+            if let Err(e) = srv_run.serve(sd) {
                 crate::debug_log::error("virt", format!("USB/IP 服务端异常退出：{e}"));
                 set_status(
                     &st,
@@ -325,7 +363,25 @@ pub fn start_dynamic(
                 );
             }
         })
+        .map_err(|e| {
+            set_status(
+                &status,
+                VirtualAudioStatus::ServerFailed {
+                    reason: format!("无法启动 USB/IP 服务线程：{e}"),
+                },
+            );
+        })
         .ok();
+    if server_thread.is_none() {
+        return VirtualAudioSubsystem::dormant(
+            status,
+            shutdown,
+            registry,
+            pool_state,
+            attached_count,
+            port,
+        );
+    }
 
     // ---- 第 5 步：动态挂载/卸载管理线程 ----
     let mgr_status = Arc::clone(&status);
@@ -345,6 +401,14 @@ pub fn start_dynamic(
                 on_topology_changed,
             );
         })
+        .map_err(|e| {
+            set_status(
+                &status,
+                VirtualAudioStatus::AttachFailed {
+                    reason: format!("无法启动虚拟设备管理线程：{e}"),
+                },
+            );
+        })
         .ok();
 
     VirtualAudioSubsystem {
@@ -353,8 +417,8 @@ pub fn start_dynamic(
         registry,
         pool_state,
         attached_count,
+        server: Some(server),
         port,
-        cleaned_on_exit: AtomicBool::new(false),
         server_thread,
         attach_thread,
     }

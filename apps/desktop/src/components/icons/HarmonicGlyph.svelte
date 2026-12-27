@@ -3,6 +3,12 @@
    * 极简纯单色谐波分流路径（提取自 submixr-wordmark-mono，不含 <text>）。
    * 适用于空状态插画与品牌装饰。
    */
+  import {
+    HARMONIC_64_BACK_CURVE,
+    HARMONIC_64_FRONT_CURVE,
+    HARMONIC_64_ORB,
+  } from "./brandPaths";
+
   interface Props {
     size?: number;
     class?: string;
@@ -20,17 +26,17 @@
   aria-hidden="true"
 >
   <path
-    d="M 10,32 C 28,32 30,50 54,50"
+    d={HARMONIC_64_BACK_CURVE}
     stroke="currentColor"
     stroke-opacity="0.45"
     stroke-width="7.5"
     stroke-linecap="round"
   />
   <path
-    d="M 10,32 C 28,32 30,14 54,14"
+    d={HARMONIC_64_FRONT_CURVE}
     stroke="currentColor"
     stroke-width="7.5"
     stroke-linecap="round"
   />
-  <circle cx="54" cy="32" r="4.5" fill="var(--color-success)" />
+  <circle cx={HARMONIC_64_ORB.cx} cy={HARMONIC_64_ORB.cy} r={HARMONIC_64_ORB.r} fill="var(--color-success)" />
 </svg>

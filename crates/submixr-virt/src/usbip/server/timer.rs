@@ -1,11 +1,8 @@
-//! 系统高精度定时器守卫、等时在飞并发闸门与可中断定时等待工具。
+//! 系统高精度定时器守卫与等时在飞并发闸门工具。
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
-use std::thread;
-use std::time::Instant;
 
-use super::config::{lock, WAIT_CHUNK};
+use super::config::lock;
 
 #[cfg(windows)]
 #[link(name = "winmm")]
@@ -14,7 +11,7 @@ extern "system" {
     fn timeEndPeriod(uPeriod: u32) -> u32;
 }
 
-/// 进程存在活跃 USB/IP 连接期间申请 1ms 系统定时器精度，避免 Windows 默认 15.6ms 节拍拖慢等时恢复节奏。
+/// 仅在等时音频流活跃期按需申请 1ms 系统定时器精度，空闲后立即归还系统默认节拍。
 pub(super) struct WinTimerGuard {
     #[cfg(windows)]
     active: bool,
@@ -45,7 +42,7 @@ impl Drop for WinTimerGuard {
     }
 }
 
-/// 等时 URB 并发闸门：通过背压限制同时在飞的工作线程数。
+/// 等时 URB 并发闸门：通过背压限制同时在飞的 URB 数量。
 #[derive(Debug)]
 pub(super) struct InflightGate {
     limit: usize,
@@ -77,19 +74,5 @@ impl InflightGate {
         let mut in_flight = lock(&self.in_flight);
         *in_flight = in_flight.saturating_sub(1);
         self.available.notify_one();
-    }
-}
-
-/// 等到指定绝对时刻，期间可被 UNLINK（`cancel`）或服务关机（`shutdown`）提前打断。
-pub(super) fn wait_until(deadline: Instant, cancel: &AtomicBool, shutdown: &AtomicBool) -> bool {
-    loop {
-        if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) {
-            return false;
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return true;
-        }
-        thread::sleep((deadline - now).min(WAIT_CHUNK));
     }
 }

@@ -395,6 +395,73 @@ fn process_i16_works_and_clamps() {
 }
 
 #[test]
+fn flat_eq_still_limits_float_samples() {
+    let mut eq = DynamicEq::default();
+    let mut samples = [-1.5, -0.2, 0.5, 2.0];
+    eq.process(&mut samples);
+    assert_eq!(samples, [-1.0, -0.2, 0.5, 1.0]);
+}
+
+#[test]
+fn invalid_parameters_do_not_poison_the_filter() {
+    let mut eq = DynamicEq::default();
+    eq.set_preamp(-6.0);
+    eq.set_preamp(f32::NAN);
+    assert_eq!(eq.preamp_db(), -6.0);
+    let original = eq.band_params(0);
+    assert!(eq.set_band(0, f32::NAN, 1.0).is_err());
+    assert!(eq.set_band(0, 6.0, f32::NAN).is_err());
+    assert_eq!(eq.band_params(0), original);
+}
+
+#[test]
+fn flat_eq_preserves_i16_exactly() {
+    let mut eq = DynamicEq::default();
+    let mut samples: Vec<i16> = (0..480).map(|i| (i * 2317) as i16).collect();
+    let original = samples.clone();
+    eq.process_i16(&mut samples);
+    assert!(samples == original, "平直均衡器不应引入量化误差");
+}
+
+#[test]
+fn zero_gain_does_not_bypass_phase_or_frequency_filters() {
+    for kind in [
+        FilterKind::HighPass,
+        FilterKind::LowPass,
+        FilterKind::BandPass,
+        FilterKind::AllPass,
+    ] {
+        let mut eq = DynamicEq::default();
+        eq.set_fade_frames(0);
+        eq.set_band_kind(2, kind, 1000.0, 0.0, 0.71).unwrap();
+        assert!(!eq.is_flat(), "{kind:?} 仍会改变信号");
+        let mut impulse = [10000, 0, 0, 0];
+        eq.process_i16(&mut impulse);
+        assert_ne!(impulse, [10000, 0, 0, 0]);
+    }
+}
+
+#[test]
+fn returning_to_flat_finishes_the_fade_before_bypass() {
+    let mut eq = DynamicEq::default();
+    eq.set_fade_frames(0);
+    eq.set_band(5, 12.0, 1.0).unwrap();
+    let mut warm = sine_scaled(1000.0, 480, 0.1);
+    eq.process(&mut warm);
+    eq.set_fade_frames(48);
+    eq.set_band(5, 0.0, 1.0).unwrap();
+    assert!(!eq.is_flat());
+    let mut signal = sine_scaled(1000.0, 96, 0.1);
+    let input = signal.clone();
+    eq.process(&mut signal[..24]);
+    assert!(signal[12] > 0.2);
+    assert!(!eq.is_flat());
+    eq.process(&mut signal[24..]);
+    assert!(eq.is_flat());
+    assert_eq!(&signal[48..], &input[48..]);
+}
+
+#[test]
 fn process_i16_disabled_is_passthrough() {
     let mut eq = DynamicEq::new(10);
     eq.set_enabled(false);

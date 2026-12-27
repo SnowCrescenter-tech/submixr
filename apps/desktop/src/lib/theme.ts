@@ -108,9 +108,6 @@ function applyGlassOpacityLocally(val: number): number {
   const clamped = clampGlassOpacity(val);
   currentGlassOpacity = clamped;
   saveGlassOpacity(clamped);
-  if (typeof document !== "undefined") {
-    document.documentElement.style.setProperty("--glass-opacity", clamped.toFixed(2));
-  }
   for (const fn of opacityListeners) {
     try {
       fn(clamped);
@@ -217,7 +214,8 @@ export function initTheme(): () => void {
 
   if (!initialized) {
     initialized = true;
-    void refresh(true);
+    // 窗口冷启动阶段由 Rust 侧 init_windows 统一应用初始 DWM 材质，此处免发重复 IPC
+    void refresh(false);
   }
 
   const mq = typeof window !== "undefined" && window.matchMedia
@@ -299,10 +297,12 @@ export async function setThemePreference(pref: ThemePreference): Promise<Resolve
   return next;
 }
 
-/** 在深色与浅色之间一键切换（直观服务顶栏开关按钮） */
+/** 在深色与浅色之间一键切换；切回与系统一致的明暗时自动恢复跟随系统（auto） */
 export async function toggleTheme(): Promise<ResolvedTheme> {
-  const next: ThemePreference = currentResolved === "dark" ? "light" : "dark";
-  return setThemePreference(next);
+  const target: ResolvedTheme = currentResolved === "dark" ? "light" : "dark";
+  const systemTheme = await resolveAutoTheme();
+  const nextPref: ThemePreference = target === systemTheme ? "auto" : target;
+  return setThemePreference(nextPref);
 }
 
 /** 订阅当前生效主题与偏好 */

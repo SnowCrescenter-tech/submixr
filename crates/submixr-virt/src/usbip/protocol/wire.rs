@@ -1,9 +1,9 @@
 //! USB/IP 线协议报文结构与内存编解码辅助。
 
 use super::constants::{
-    BASIC_HEADER_SIZE, BUSID_SIZE, DEVICE_INFO_SIZE, DEVICE_LIST_ENTRY_SIZE, INTERFACE_CLASSES,
-    ISO_PACKET_SIZE, MAX_TRANSFER_LENGTH, NO_ISO_PACKETS, OP_HEADER_SIZE, OP_REP_DEVLIST,
-    OP_REP_IMPORT, PATH_SIZE, PROTOCOL_VERSION, STATUS_OK, SUBMIT_BODY_SIZE,
+    BASIC_HEADER_SIZE, BUSID_SIZE, DEVICE_INFO_SIZE, DEVICE_LIST_ENTRY_SIZE, DIRECTION_IN,
+    INTERFACE_CLASSES, ISO_PACKET_SIZE, MAX_TRANSFER_LENGTH, NO_ISO_PACKETS, OP_HEADER_SIZE,
+    OP_REP_DEVLIST, OP_REP_IMPORT, PATH_SIZE, PROTOCOL_VERSION, STATUS_OK, SUBMIT_BODY_SIZE,
 };
 use super::error::{protocol_error, UsbIpError};
 
@@ -107,6 +107,15 @@ pub struct BasicHeader {
 }
 
 impl BasicHeader {
+    /// 接收和分发必须使用相同的方向，兼容只在端点地址中标记 IN 的主机。
+    pub(crate) fn effective_direction(&self) -> u32 {
+        if self.ep & 0x80 != 0 {
+            DIRECTION_IN
+        } else {
+            self.direction
+        }
+    }
+
     /// 构造回复用的 BasicHeader（强制把 `devid`/`direction`/`ep` 置 0）。
     pub fn reply(command: u32, sequence: u32) -> Self {
         Self {
@@ -360,7 +369,7 @@ pub fn encode_device_info(info: &DeviceInfo) -> Vec<u8> {
     buffer
 }
 
-/// 编码 DEVLIST 回包：`OpHeader` + 设备数量 + 每设备（312 + 3 * 4 字节）。
+/// 每个设备的接口记录长度必须与配置一致，否则后续设备会被错位解析。
 pub fn encode_devlist_reply(devices: &[DeviceInfo]) -> Vec<u8> {
     let mut frame =
         Vec::with_capacity(OP_HEADER_SIZE + 4 + devices.len() * DEVICE_LIST_ENTRY_SIZE);
@@ -368,13 +377,9 @@ pub fn encode_devlist_reply(devices: &[DeviceInfo]) -> Vec<u8> {
     put_u32(&mut frame, devices.len() as u32);
     for device in devices {
         frame.extend_from_slice(&encode_device_info(device));
-        for interface in INTERFACE_CLASSES {
+        for interface in INTERFACE_CLASSES.into_iter().take(usize::from(device.num_interfaces)) {
             frame.extend_from_slice(&interface);
         }
-        debug_assert_eq!(
-            frame.len() % DEVICE_LIST_ENTRY_SIZE,
-            (OP_HEADER_SIZE + 4) % DEVICE_LIST_ENTRY_SIZE
-        );
     }
     frame
 }

@@ -3,6 +3,11 @@
 @import "./styles/controls.css";
 @import "./styles/installer.css";
 
+/* 覆写 Tailwind v4 默认等宽字体栈，确保日志与诊断区在 Windows 下中文不回退为宋体 */
+@theme {
+  --font-mono: "Cascadia Mono", "Consolas", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+
 /*
  * 全局基础样式与排版规则。
  *
@@ -23,13 +28,17 @@ body {
   overscroll-behavior: none;
 
   font-family: var(--font-sans);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   font-optical-sizing: auto;
   color: var(--text-primary);
   letter-spacing: var(--tracking-normal);
   line-height: var(--leading-normal);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+:root[data-native-frame="false"]:not([data-audit="true"]),
+:root[data-native-frame="false"]:not([data-audit="true"]) body {
+  background: transparent;
 }
 
 :root[data-audit="true"] {
@@ -42,20 +51,45 @@ body {
   width: 100%;
 }
 
-/* 细滚动条 */
+/* 极细悬浮滚动条：WebKit/WebView2 保留闲置透明淡入，其他引擎回退标准 scrollbar-width/color */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
 ::-webkit-scrollbar {
   width: 5px;
   height: 5px;
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb);
+  border: 1px solid transparent;
+  background-clip: content-box;
+  background-color: var(--scrollbar-thumb-idle);
   border-radius: var(--radius-pill);
+  transition: background-color var(--dur-fast) var(--ease-out-expo);
+}
+*:hover::-webkit-scrollbar-thumb,
+.is-scrolling::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--scrollbar-thumb-hover);
+  background-color: var(--scrollbar-thumb-hover);
+}
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--color-accent);
 }
 
 /* 原生 range 复位 */
@@ -64,44 +98,37 @@ input[type="range"] {
   appearance: none;
 }
 
-/* 状态兼容语义类 */
-.is-on {
-  color: var(--color-success-text);
-  background-color: var(--color-success-soft);
-}
-
-.is-done {
-  background-color: var(--color-accent);
-}
-
-/* 结构化提示条配色（全部走 token 层） */
-.notice-warn {
-  border-color: var(--border-warn);
-  background-color: var(--color-warning-soft);
-}
-.notice-ok {
-  border-color: var(--border-success);
-  background-color: var(--color-success-soft);
-}
-.notice-info {
-  border-color: var(--border-info);
-  background-color: var(--color-info-soft);
-}
-.notice-danger {
-  border-color: var(--border-danger);
-  background-color: var(--color-danger-soft);
-}
-.notice-warn-text {
-  color: var(--color-warning-text);
-}
-.notice-ok-text {
-  color: var(--color-success-text);
-}
-.notice-info-text {
-  color: var(--color-info-text);
-}
-.notice-danger-text {
-  color: var(--color-danger-text);
+/* 归入 @layer components 确保 installer.css 中更高特异性的 .wiz-surface.notice-* 高遮蔽实底生效 */
+@layer components {
+  /* 结构化提示条配色（全部走 token 层，自带 1px 轮廓线保障浅色底清晰边界） */
+  .notice-warn {
+    border: 1px solid var(--border-warn);
+    background-color: var(--color-warning-soft);
+  }
+  .notice-ok {
+    border: 1px solid var(--border-success);
+    background-color: var(--color-success-soft);
+  }
+  .notice-info {
+    border: 1px solid var(--border-info);
+    background-color: var(--color-info-soft);
+  }
+  .notice-danger {
+    border: 1px solid var(--border-danger);
+    background-color: var(--color-danger-soft);
+  }
+  .notice-warn-text {
+    color: var(--color-warning-text);
+  }
+  .notice-ok-text {
+    color: var(--color-success-text);
+  }
+  .notice-info-text {
+    color: var(--color-info-text);
+  }
+  .notice-danger-text {
+    color: var(--color-danger-text);
+  }
 }
 
 /* 数值区强制等宽防抖 */
@@ -109,44 +136,109 @@ input[type="range"] {
   font-variant-numeric: tabular-nums;
 }
 
-/* 滚动边缘渐隐（Apple §12：用柔隐渐变替代生硬 1px 分割线） */
-.scroll-fade-bottom {
-  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
+/* 滚动容器顶部与底部克制边缘渐隐提示（轻薄不糊化控件，滚至尽头自动隐藏） */
+.scroll-fade-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 5px;
+  height: 16px;
+  z-index: 15;
+  opacity: 0;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--scroll-fade-bg, var(--surface-window)) 92%, transparent) 0%,
+    transparent 100%
+  );
+  transition: opacity var(--dur-fast) var(--ease-out-expo);
 }
 
-/* 无障碍：减弱动态效果 */
+.scroll-fade-bottom-edge {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 5px;
+  height: 18px;
+  z-index: 15;
+  opacity: 0;
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--scroll-fade-bg, var(--surface-window)) 92%, transparent) 0%,
+    transparent 100%
+  );
+  transition: opacity var(--dur-fast) var(--ease-out-expo);
+}
+
+.scroll-fade-top.is-visible,
+.scroll-fade-bottom-edge.is-visible {
+  opacity: 1;
+}
+
+/* 无障碍：减弱动态效果（禁用位移/缩放与循环动画，保留克制的透明与色彩过渡避免闪烁） */
 @media (prefers-reduced-motion: reduce) {
+  html,
+  body,
+  .scroll-fade-viewport {
+    scroll-behavior: auto !important;
+  }
+
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    scroll-behavior: auto !important;
   }
 
   .app-shell,
-  .drawer,
-  .profile-menu,
-  .app-card {
-    transition-property: opacity, background-color, color, border-color !important;
-    transition-duration: 150ms !important;
-    transition-timing-function: ease !important;
+  .app-pill,
+  .app-tile {
     transform: none !important;
   }
 }
 
-/* 无障碍：减弱透明效果（媒体查询 + 属性双驱动） */
-@media (prefers-reduced-transparency: reduce) {
-  .app-shell {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    background-image: none !important;
+/* 原生对话框共用防穿透与现代渐进显隐过渡（@starting-style + allow-discrete） */
+dialog {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: var(--dialog-scrim);
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-out-expo),
+    display var(--dur-fast) allow-discrete,
+    overlay var(--dur-fast) allow-discrete;
+}
+
+dialog[open]::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  dialog[open]::backdrop {
+    opacity: 0;
   }
 }
 
-:root[data-reduced-transparency="true"] .app-shell {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  background-image: none !important;
+@media (prefers-contrast: more) {
+  .app-shell :is(.card, .btn, .seg-ctrl, .app-pill, .app-tile) {
+    border-color: var(--text-secondary);
+  }
+}
+
+@media (forced-colors: active) {
+  .app-shell :is(button, input, [tabindex]):focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px;
+  }
+
+  .app-shell :is([aria-pressed="true"], [aria-checked="true"], .seg-btn-active) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .app-shell :disabled {
+    color: GrayText !important;
+    opacity: 1;
+  }
 }

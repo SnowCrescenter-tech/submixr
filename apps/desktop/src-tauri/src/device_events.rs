@@ -50,18 +50,18 @@
 //!   接口只活在本线程内。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use windows::core::{implement, PCWSTR};
 use windows::Win32::Media::Audio::{
-    eCapture, eRender, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
-    MMDeviceEnumerator,
+    eCapture, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDeviceEnumerator,
+    IMMNotificationClient, MMDeviceEnumerator,
 };
 // `#[implement]` 生成的 `Xxx_Impl` trait 需要显式带入作用域才能写 impl 块
 use windows::Win32::Media::Audio::IMMNotificationClient_Impl;
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+
+use crate::platform::com::ComGuard;
 
 /// 设备事件的种类（业务语义，不是 COM 枚举的照搬）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +109,7 @@ impl DeviceEvent {
 /// 用 `AtomicU64` 计数单调递增，引擎记录自己上次处理到哪个号：
 /// 号变了 = 有新事件。这样：
 ///
-/// * 回调侧零分配、零加锁（只做 `fetch_add`）
+/// * 回调侧递增序号，非阻塞投递合并通知
 /// * 多个事件在引擎没来得及处理时**合并**成一次（正是想要的：
 ///   插一排设备不该触发八轮重建）
 /// * 不会丢"还有事件没处理"这个事实
@@ -122,9 +122,19 @@ pub struct DeviceEventSignal {
     state_changed: AtomicU64,
     removed: AtomicU64,
     default_changed: AtomicU64,
+    /// 渲染方向默认设备变更序号，供蓝牙接收器复核音频连接。
+    default_render_changed: AtomicU64,
+    /// 最近一次记录的默认播放端点 ID（用于去重冗余回调，避免未真正切换设备时误拆蓝牙流）。
+    last_default_render_id: Mutex<String>,
+    extra_wake: crate::runtime_util::RouteWake,
 }
 
 impl DeviceEventSignal {
+    /// 绑定外部共享唤醒器（例如 `submixr-route-watcher` 的多源等待器）。
+    pub fn bind_extra_wake(&self, tx: std::sync::mpsc::SyncSender<()>) {
+        self.extra_wake.bind(tx);
+    }
+
     /// 投递一个事件（**在 COM 回调里调用，必须极轻**）。
     fn post(&self, ev: DeviceEvent) {
         self.seq.fetch_add(1, Ordering::Release);
@@ -135,12 +145,37 @@ impl DeviceEventSignal {
             DeviceEvent::DefaultChanged => &self.default_changed,
         };
         ctr.fetch_add(1, Ordering::Relaxed);
+        self.extra_wake.notify();
     }
 
     /// 当前事件序号（引擎用来判断"上次之后有没有新事件"）。
     #[must_use]
     pub fn seq(&self) -> u64 {
         self.seq.load(Ordering::Acquire)
+    }
+
+    /// 仅当默认播放端点 ID 真正发生变化时推进 `default_render_changed`，过滤重复与无效回调。
+    pub(crate) fn note_default_render_endpoint(&self, endpoint_id: &str) -> bool {
+        let trimmed = endpoint_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut last = self
+            .last_default_render_id
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if last.eq_ignore_ascii_case(trimmed) {
+            return false;
+        }
+        *last = trimmed.to_string();
+        self.default_render_changed.fetch_add(1, Ordering::Release);
+        true
+    }
+
+    /// 播放方向默认设备变更序号（供蓝牙接收器检测系统默认播放输出切换）。
+    #[must_use]
+    pub fn default_render_seq(&self) -> u64 {
+        self.default_render_changed.load(Ordering::Acquire)
     }
 
     /// 细分快照（诊断用）。
@@ -190,12 +225,17 @@ impl IMMNotificationClient_Impl for DeviceEventSink_Impl {
     fn OnDefaultDeviceChanged(
         &self,
         flow: EDataFlow,
-        _role: ERole,
-        _pwstrdefaultdeviceid: &PCWSTR,
+        role: ERole,
+        pwstrdefaultdeviceid: &PCWSTR,
     ) -> windows::core::Result<()> {
-        // 只关心渲染方向的默认变化 —— 采集方向默认变了不影响我们的分路。
-        // 但**不计忽略的事件**：万一将来麦克风链路要靠它，这里已经接好了。
+        // 仅在渲染方向的主媒体/控制台角色（eConsole / eMultimedia）且端点 ID 实际变化时
+        // 通知蓝牙接收器复核状态，过滤通信角色和重复回调。
         let _ = flow == eRender || flow == eCapture;
+        if flow == eRender && (role == eConsole || role == eMultimedia) && !pwstrdefaultdeviceid.is_null() {
+            if let Ok(id) = unsafe { pwstrdefaultdeviceid.to_string() } {
+                self.signal.note_default_render_endpoint(&id);
+            }
+        }
         self.signal.post(DeviceEvent::DefaultChanged);
         Ok(())
     }
@@ -214,6 +254,7 @@ impl IMMNotificationClient_Impl for DeviceEventSink_Impl {
 /// 监听线程句柄。
 pub struct DeviceEventListener {
     stop: Arc<AtomicBool>,
+    stop_wake: Arc<(Mutex<bool>, Condvar)>,
     signal: Arc<DeviceEventSignal>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -226,15 +267,17 @@ impl DeviceEventListener {
     /// 而不是让整个音频引擎起不来。
     pub fn spawn() -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
+        let stop_wake = Arc::new((Mutex::new(false), Condvar::new()));
         let signal = Arc::new(DeviceEventSignal::default());
         let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
 
         let stop_thread = Arc::clone(&stop);
+        let stop_wake_thread = Arc::clone(&stop_wake);
         let signal_thread = Arc::clone(&signal);
         let handle = std::thread::Builder::new()
             .name("submixr-device-events".into())
             .spawn(move || {
-                run_listener(stop_thread, signal_thread, tx);
+                run_listener(stop_thread, stop_wake_thread, signal_thread, tx);
             })
             .map_err(|e| format!("启动设备事件线程失败：{e}"))?;
 
@@ -242,15 +285,20 @@ impl DeviceEventListener {
         match rx.recv_timeout(std::time::Duration::from_secs(5)) {
             Ok(Ok(())) => Ok(Self {
                 stop,
+                stop_wake,
                 signal,
                 handle: Some(handle),
             }),
             Ok(Err(e)) => {
                 stop.store(true, Ordering::Release);
+                *stop_wake.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                stop_wake.1.notify_all();
                 Err(e)
             }
             Err(_) => {
                 stop.store(true, Ordering::Release);
+                *stop_wake.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                stop_wake.1.notify_all();
                 Err("设备事件监听注册超时（5s）".into())
             }
         }
@@ -265,8 +313,9 @@ impl DeviceEventListener {
     /// 停止监听并 join。
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        *self.stop_wake.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.stop_wake.1.notify_all();
         if let Some(h) = self.handle.take() {
-            // 线程在轮询 stop 时用的是 50ms 粒度，join 不会久等
             let _ = h.join();
         }
     }
@@ -281,39 +330,21 @@ impl Drop for DeviceEventListener {
 /// 监听线程主体（COM 单元生命周期都在这里）。
 fn run_listener(
     stop: Arc<AtomicBool>,
+    stop_wake: Arc<(Mutex<bool>, Condvar)>,
     signal: Arc<DeviceEventSignal>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
     // SAFETY: 本线程独占自己的 COM 单元；所有 COM 接口都只在此线程内使用，
     // 不跨线程传递（`DeviceEventSink` 不是 Send，也不离开这个函数）。
     unsafe {
-        // 注意：windows 0.62 的 `CoInitializeEx` 返回 `HRESULT`（不是 `Result`），
-        // 要用 `.ok()` 才能拿到 Result。``S_FALSE``（已初始化过）也是成功。
-        match CoInitializeEx(None, COINIT_MULTITHREADED).ok() {
-            Ok(()) => {}
-            Err(e) => {
-                // RPC_E_CHANGED_MODE（0x8001_0106）= 本线程已是别的单元模型。
-                // 这不是失败：说明宿主已经初始化过 COM，我们照常注册即可。
-                const RPC_E_CHANGED_MODE: i32 = 0x8001_0106u32 as i32;
-                if e.code().0 != RPC_E_CHANGED_MODE {
-                    let msg = format!("CoInitializeEx 失败：{e}");
-                    crate::debug_log::error("events", &msg);
-                    let _ = ready.send(Err(msg));
-                    return;
-                }
-                eprintln!(
-                    "[events] 本线程已是其他 COM 单元模型（RPC_E_CHANGED_MODE），继续注册"
-                );
-                crate::debug_log::debug("events", "设备事件监听线程已处于其他 COM 单元模型，继续注册");
-            }
-        }
+        // 先创建守卫，确保正常退出和注册失败时都先释放回调与枚举器，再反初始化 COM。
+        let _com = ComGuard::new_mta();
 
         let enumerator: IMMDeviceEnumerator =
             match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
                 Ok(e) => e,
                 Err(e) => {
                     let _ = ready.send(Err(format!("创建 MMDeviceEnumerator 失败：{e}")));
-                    CoUninitialize();
                     return;
                 }
             };
@@ -324,29 +355,22 @@ fn run_listener(
 
         if let Err(e) = enumerator.RegisterEndpointNotificationCallback(&sink) {
             let _ = ready.send(Err(format!("注册设备通知回调失败：{e}")));
-            CoUninitialize();
             return;
         }
 
         // 注册成功 → 告诉调用方可以继续
         let _ = ready.send(Ok(()));
 
-        // 阻塞等待停止信号。
-        //
-        // # 为什么这里必须"阻塞"而不是跑个循环
-        //
-        // 回调由系统投递到本线程的 COM 单元。MULTITHREADED 单元的回调
-        // 可能来自 RPC 线程池，所以严格说本线程即使空转也不影响回调送达。
-        // 但**必须保持 COM 单元存活**，否则 `sink` 的引用计数与单元绑定会失效。
-        //
-        // 用带超时的 `recv` 而不是 `park()`：停止信号是 `AtomicBool`，
-        // 没有对应的 condvar；50ms 粒度的等待让 stop() 不必等太久。
-        while !stop.load(Ordering::Acquire) {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        // 真正零轮询阻塞等待停止信号（稳态 0 Hz 唤醒）。
+        let guard = stop_wake.0.lock().unwrap_or_else(|p| p.into_inner());
+        drop(
+            stop_wake
+                .1
+                .wait_while(guard, |stopped| !*stopped && !stop.load(Ordering::Acquire))
+                .unwrap_or_else(|p| p.into_inner()),
+        );
 
         let _ = enumerator.UnregisterEndpointNotificationCallback(&sink);
-        CoUninitialize();
     }
 }
 
@@ -423,5 +447,19 @@ mod tests {
         );
         // 而引擎的判断是"有没有变化"，这里非零 → 只重连一次
         assert!(s.seq() != seen);
+    }
+
+    /// 相同默认播放端点 ID 的重复回调应被去重，仅在真正切换端点时推进序号。
+    #[test]
+    fn default_render_endpoint_deduplicates_identical_callbacks() {
+        let s = DeviceEventSignal::default();
+        assert_eq!(s.default_render_seq(), 0);
+        assert!(!s.note_default_render_endpoint("   "));
+        assert!(s.note_default_render_endpoint("{0.0.0.00000000}.{AAA}"));
+        assert_eq!(s.default_render_seq(), 1);
+        assert!(!s.note_default_render_endpoint("{0.0.0.00000000}.{aaa}"));
+        assert_eq!(s.default_render_seq(), 1);
+        assert!(s.note_default_render_endpoint("{0.0.0.00000000}.{BBB}"));
+        assert_eq!(s.default_render_seq(), 2);
     }
 }

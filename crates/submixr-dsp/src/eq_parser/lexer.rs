@@ -204,7 +204,7 @@ fn take_number(tokens: &[&str]) -> Option<(f64, usize)> {
     let first = tokens.first()?;
     // 常见情况：数值单独一个 token
     if let Ok(v) = first.parse::<f64>() {
-        return Some((v, 1));
+        return v.is_finite().then_some((v, 1));
     }
     // 少数情况："62Hz" 粘在一起
     let numeric: String = first
@@ -214,12 +214,14 @@ fn take_number(tokens: &[&str]) -> Option<(f64, usize)> {
     if numeric.is_empty() {
         return None;
     }
-    numeric.parse::<f64>().ok().map(|v| (v, 1))
+    let v = numeric.parse::<f64>().ok()?;
+    v.is_finite().then_some((v, 1))
 }
 
 /// 解析 `Preamp:` 后面的 dB 值。
 fn parse_db_value(rest: &str) -> Option<f32> {
     let tokens: Vec<&str> = rest.split_whitespace().collect();
     let (v, _) = take_number(&tokens)?;
-    Some(v as f32)
+    let db = v as f32;
+    db.is_finite().then_some(db)
 }

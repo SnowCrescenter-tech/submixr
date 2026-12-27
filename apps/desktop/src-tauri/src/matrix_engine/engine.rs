@@ -12,7 +12,7 @@ use submixr_audio::registry::DeviceRegistry;
 use crate::audio_common::{format_is_supported_for_render, is_target_endpoint};
 use crate::runtime_util::lock_unpoison;
 
-use super::dto::{cap_samples_for_ms, MatrixPhysicalOutDto, MatrixPlan, MatrixStatusDto, PullerCmd};
+use super::dto::{MatrixPhysicalOutDto, MatrixPlan, MatrixStatusDto, PullerCmd};
 use super::monitor::{run_monitor_loop, MatrixInner};
 use super::puller::run_puller_loop;
 use super::runtime::{read_branch_state, PhysOutRuntime};
@@ -21,7 +21,9 @@ use super::runtime::{read_branch_state, PhysOutRuntime};
 pub struct MatrixEngine {
     inner: Arc<Mutex<MatrixInner>>,
     stop: Arc<AtomicBool>,
+    outputs_active: Arc<AtomicBool>,
     wake: Arc<(Mutex<()>, Condvar)>,
+    failure_wake: Arc<crate::runtime_util::RouteWake>,
     puller_tx: Mutex<Option<mpsc::Sender<PullerCmd>>>,
     puller: Mutex<Option<JoinHandle<()>>>,
     monitor: Mutex<Option<JoinHandle<()>>>,
@@ -45,49 +47,84 @@ impl MatrixEngine {
                 outputs: BTreeMap::new(),
             })),
             stop: Arc::new(AtomicBool::new(false)),
+            outputs_active: Arc::new(AtomicBool::new(false)),
             wake: Arc::new((Mutex::new(()), Condvar::new())),
+            failure_wake: Arc::default(),
             puller_tx: Mutex::new(None),
             puller: Mutex::new(None),
             monitor: Mutex::new(None),
         }
     }
 
+    /// 绑定物理输出分支失败时的外部唤醒器（供事件驱动监视器进入 5s 兜底自愈周期）。
+    pub fn bind_failure_wake(&self, tx: mpsc::SyncSender<()>) {
+        self.failure_wake.bind(tx);
+    }
+
     /// 绑定虚拟设备注册表并启动后台 Puller 与 PI 监控线程（幂等）。
     pub fn start_with_registry(&self, registry: Arc<DeviceRegistry>, buffer_ms: u32) {
-        let (plan_snap, max_samples) = {
+        let plan_snap = {
             let mut g = self.lock_inner();
             g.registry = Some(Arc::clone(&registry));
             g.buffer_ms = buffer_ms.clamp(80, 400);
-            (g.plan.clone(), cap_samples_for_ms(g.buffer_ms))
+            g.plan.clone()
         };
         self.stop.store(false, Ordering::Release);
         if let Some(tx) = self.ensure_threads() {
             let _ = tx.send(PullerCmd::SyncPlan {
                 registry: Some(registry),
                 plan: plan_snap,
-                max_samples,
             });
         }
-        self.wake.1.notify_all();
+        self.notify_monitor();
     }
 
-    /// 运行期更新目标缓冲延迟（对后续新建或重连通道立即生效，并调整现存队列上限）。
+    /// 运行期更新目标缓冲延迟（同步重建现存物理分支 `rtrb` 队列与 Puller 容量上限）。
     pub fn set_buffer_ms(&self, buffer_ms: u32) {
-        let (reg, plan, max_samples) = {
+        let clamped = buffer_ms.clamp(80, 400);
+        let (reg, plan, old_outputs) = {
             let mut g = self.lock_inner();
-            g.buffer_ms = buffer_ms.clamp(80, 400);
-            (
-                g.registry.clone(),
-                g.plan.clone(),
-                cap_samples_for_ms(g.buffer_ms),
-            )
+            let changed = g.buffer_ms != clamped;
+            g.buffer_ms = clamped;
+            let old = if changed && !g.outputs.is_empty() {
+                std::mem::take(&mut g.outputs)
+            } else {
+                BTreeMap::new()
+            };
+            (g.registry.clone(), g.plan.clone(), old)
         };
+
+        if !old_outputs.is_empty() {
+            let mut rebuilt = Vec::with_capacity(old_outputs.len());
+            for (ep_id, mut rt) in old_outputs {
+                match rt.rebuild_with_buffer_ms(clamped) {
+                    Ok(next_rt) => rebuilt.push((ep_id, next_rt)),
+                    Err(e) => {
+                        crate::debug_log::warn(
+                            "matrix",
+                            format!("切换缓冲档位重建分支「{}」失败：{e}", rt.label),
+                        );
+                    }
+                }
+            }
+            if !rebuilt.is_empty() {
+                let mut g = self.lock_inner();
+                for (ep_id, mut next_rt) in rebuilt {
+                    if let Some(feeds) = g.plan.get(&ep_id) {
+                        next_rt.feed_count = feeds.len();
+                        g.outputs.entry(ep_id).or_insert(next_rt);
+                    } else {
+                        next_rt.stop();
+                    }
+                }
+            }
+        }
+
         if let Ok(slot) = self.puller_tx.lock() {
             if let Some(tx) = slot.as_ref() {
                 let _ = tx.send(PullerCmd::SyncPlan {
                     registry: reg,
                     plan,
-                    max_samples,
                 });
             }
         }
@@ -199,6 +236,7 @@ impl MatrixEngine {
                 buffer_ms,
                 feed_count,
                 cmd_tx.clone(),
+                Arc::clone(&self.failure_wake),
             ) {
                 Ok(rt) => {
                     crate::debug_log::info(
@@ -228,12 +266,31 @@ impl MatrixEngine {
             }
         }
 
+        let active_now = {
+            let g = self.lock_inner();
+            !g.outputs.is_empty()
+        };
+        self.outputs_active.store(active_now, Ordering::Release);
+
         let _ = cmd_tx.send(PullerCmd::SyncPlan {
             registry: reg_opt,
             plan,
-            max_samples: cap_samples_for_ms(buffer_ms),
         });
+        self.notify_monitor();
+    }
+
+    fn notify_monitor(&self) {
+        // 与监控线程检查停止和输出标记的临界区同步，避免空闲关机时丢失唤醒。
+        let _guard = lock_unpoison(&self.wake.0);
         self.wake.1.notify_all();
+    }
+
+    /// 重试判断只需检查分支状态，避免构造完整状态快照。
+    pub fn has_failed_outputs(&self) -> bool {
+        self.lock_inner()
+            .outputs
+            .values()
+            .any(|rt| lock_unpoison(&rt.state).is_failed())
     }
 
     /// 快照当前矩阵引擎状态。
@@ -274,7 +331,8 @@ impl MatrixEngine {
     /// 停止全部后台线程与渲染输出。
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
-        self.wake.1.notify_all();
+        self.outputs_active.store(false, Ordering::Release);
+        self.notify_monitor();
         if let Ok(mut tx_slot) = self.puller_tx.lock() {
             if let Some(tx) = tx_slot.take() {
                 let _ = tx.send(PullerCmd::Shutdown);
@@ -309,9 +367,10 @@ impl MatrixEngine {
             if pull_slot.is_none() || tx_slot.is_none() {
                 let (sender, receiver) = mpsc::channel();
                 let stop = Arc::clone(&self.stop);
+                let wake_tx = sender.clone();
                 *pull_slot = std::thread::Builder::new()
                     .name("submixr-matrix-puller".into())
-                    .spawn(move || run_puller_loop(receiver, stop))
+                    .spawn(move || run_puller_loop(receiver, wake_tx, stop))
                     .ok();
                 *tx_slot = Some(sender.clone());
                 Some(sender)
@@ -324,10 +383,11 @@ impl MatrixEngine {
             if m.is_none() {
                 let inner = Arc::clone(&self.inner);
                 let stop = Arc::clone(&self.stop);
+                let outputs_active = Arc::clone(&self.outputs_active);
                 let wake = Arc::clone(&self.wake);
                 *m = std::thread::Builder::new()
                     .name("submixr-matrix-monitor".into())
-                    .spawn(move || run_monitor_loop(inner, stop, wake))
+                    .spawn(move || run_monitor_loop(inner, stop, outputs_active, wake))
                     .ok();
             }
         }

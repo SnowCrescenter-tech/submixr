@@ -33,6 +33,7 @@
 mod branch;
 mod engine;
 mod puller;
+mod resampler;
 mod source;
 mod stats;
 #[cfg(test)]

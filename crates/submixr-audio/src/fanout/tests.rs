@@ -58,6 +58,55 @@ fn engine_requires_at_least_one_target() {
 }
 
 #[test]
+fn incompatible_target_leaves_every_branch_writable() {
+    let mut incompatible = fmt16();
+    incompatible.sample_rate = 44_100;
+    let targets = vec![
+        TargetSpec::new("a", fmt16()),
+        TargetSpec::new("b", incompatible),
+    ];
+    let mut engine = FanoutEngine::new(FakeSource::new(fmt16()), targets).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            engine.start(),
+            Err(AudioError::UnsupportedFormat(_))
+        ));
+        for branch in engine.branches_mut() {
+            assert_eq!(branch.write(&[0; 4]), 4, "格式校验失败不应丢失生产者");
+        }
+    }
+}
+
+#[test]
+fn mixed_targets_receive_exact_pcm_in_branch_order() {
+    let mut fmt24 = fmt16();
+    fmt24.bits = crate::format::SampleBits::Int24;
+    let float = AudioFormat::float32_stereo();
+    let formats = [float, fmt16(), fmt24, float];
+    let targets = formats.map(|f| TargetSpec::new("设备", f)).to_vec();
+    let pcm: Vec<u8> = [i16::MIN, i16::MAX, 0, 16_384]
+        .into_iter()
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    let mut src = FakeSource::new(fmt16());
+    src.feed(&pcm);
+    let mut engine = FanoutEngine::new(src, targets).unwrap();
+    engine.start().unwrap();
+    engine.stop();
+    for (branch, format) in engine.branches_mut().iter_mut().zip(formats) {
+        let mut expected = vec![0; 2 * format.frame_bytes()];
+        crate::format::PcmConverter::new(fmt16(), format)
+            .unwrap()
+            .convert(&pcm, &mut expected);
+        let mut consumer = branch.take_consumer().unwrap();
+        assert_eq!(consumer.slots(), expected.len());
+        for byte in expected {
+            assert_eq!(consumer.pop().unwrap(), byte);
+        }
+    }
+}
+
+#[test]
 fn branch_buffer_is_frame_aligned() {
     let b = FanoutBranch::new("dev", fmt16(), 1001);
     assert_eq!(b.capacity_bytes(), 1000, "容量必须对齐到整帧（4 字节）");
@@ -336,6 +385,93 @@ fn fractional_frames_are_not_lost() {
 }
 
 #[test]
+fn restart_keeps_partial_input_and_reports_live_backlog() {
+    use std::sync::{Arc, Mutex};
+    let data = Arc::new(Mutex::new(FakeSource::new(fmt16())));
+    let source = SharedSource::new(
+        data.clone(),
+        fmt16(),
+        FakeSource::read,
+        FakeSource::buffered,
+        FakeSource::is_active,
+    );
+    let target = TargetSpec::new("输出", fmt16()).with_capacity(fmt16().bytes_for_ms(80));
+    let mut engine = FanoutEngine::new(source, vec![target]).unwrap();
+    data.lock().unwrap().feed(&[1, 2]);
+    engine.start().unwrap();
+    engine.stop();
+    assert_eq!(engine.stats().source_bytes_read, 2);
+    {
+        let mut src = data.lock().unwrap();
+        src.feed(&[3, 4]);
+        src.feed(&vec![5; fmt16().bytes_for_ms(1000)]);
+    }
+    engine.start().unwrap();
+    assert!(engine.stats().source_buffered > 0);
+    engine.stop();
+    assert_eq!(engine.source_buffered(), data.lock().unwrap().buffered());
+    let mut reader = engine.branches_mut()[0].take_consumer().unwrap();
+    for expected in 1..=4 {
+        assert_eq!(reader.pop().unwrap(), expected);
+    }
+}
+
+#[test]
+fn startup_limits_prefill_to_smallest_branch() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let f32_format = AudioFormat::float32_stereo();
+    let targets = vec![
+        TargetSpec::new("短缓冲", f32_format).with_capacity(f32_format.bytes_for_ms(80)),
+        TargetSpec::new("长缓冲", fmt16()).with_capacity(fmt16().bytes_for_ms(250)),
+    ];
+    let mut source = FakeSource::new(fmt16());
+    let mut engine = FanoutEngine::new(FakeSource::new(fmt16()), targets).unwrap();
+    let mut state = engine.prepare_puller().unwrap();
+    let bytes = AtomicU64::new(0);
+    source.feed(&vec![1; fmt16().bytes_for_ms(200)]);
+    state.prime(&mut source, &bytes);
+    let stats = engine.stats();
+    eprintln!(
+        "预灌读取 {} 字节，剩余 {} 字节，短分支上溢 {} 次",
+        bytes.load(Ordering::Relaxed),
+        source.buffered(),
+        stats.branches[0].overflows
+    );
+    assert_eq!(stats.branches[0].overflows, 0);
+    assert_eq!(
+        bytes.load(Ordering::Relaxed) as usize,
+        fmt16().bytes_for_ms(60)
+    );
+    assert_eq!(source.buffered(), fmt16().bytes_for_ms(140));
+    assert_eq!(engine.branches()[0].buffered(), f32_format.bytes_for_ms(60));
+    assert_eq!(engine.branches()[1].buffered(), fmt16().bytes_for_ms(60));
+    state.prime(&mut source, &bytes);
+    assert_eq!(source.buffered(), fmt16().bytes_for_ms(140));
+}
+
+#[test]
+fn startup_reassembles_split_stereo_frame() {
+    let mut src = FakeSource::new(fmt16());
+    let mut engine = FanoutEngine::new(
+        FakeSource::new(fmt16()),
+        vec![TargetSpec::new("分帧", fmt16())],
+    )
+    .unwrap();
+    let mut reader = engine.branches_mut()[0].take_consumer().unwrap();
+    let mut state = engine.prepare_puller().unwrap();
+    let bytes = std::sync::atomic::AtomicU64::new(0);
+    src.feed(&[1, 2, 3, 4, 5, 6]);
+    state.prime(&mut src, &bytes);
+    src.feed(&[7, 8, 9, 10, 11, 12]);
+    state.prime(&mut src, &bytes);
+    assert_eq!(reader.slots(), 12);
+    for expected in 1..=12 {
+        assert_eq!(reader.pop().unwrap(), expected);
+    }
+}
+
+#[test]
 fn prime_fills_branches_before_start() {
     let targets = vec![
         TargetSpec::new("a", fmt16()).with_capacity(19_200),
@@ -371,6 +507,7 @@ fn branch_ratio_is_applied_to_supply() {
     assert!((engine.branch_ratio(0) - 1.0).abs() < 1e-9, "初始应为 1.0");
 
     engine.set_branch_ratio(0, 1.004).unwrap();
+    assert!(engine.set_branch_ratio(0, f64::NAN).is_err());
     assert!((engine.branch_ratio(0) - 1.004).abs() < 1e-5);
 
     engine.set_branch_ratio(0, 5.0).unwrap();
@@ -392,6 +529,61 @@ fn per_branch_ratio_is_independent() {
 
     assert!((engine.branch_ratio(0) - 1.004).abs() < 1e-5);
     assert!((engine.branch_ratio(1) - 0.996).abs() < 1e-5);
+}
+
+#[test]
+fn opposite_clocks_keep_both_rings_stable() {
+    // 固定上游每 2ms 一块，两个 48kHz 设备分别快、慢 1000ppm。
+    // 用真实分发和环形缓冲模拟 180 秒，不依赖线程调度或声卡。
+    let format = AudioFormat::float32_stereo();
+    let frame = format.frame_bytes();
+    let targets = ["快", "慢"].map(|name| TargetSpec::new(name, format));
+    let mut engine = FanoutEngine::new(FakeSource::new(fmt16()), targets.into()).unwrap();
+    let mut readers: Vec<_> = engine
+        .branches_mut()
+        .iter_mut()
+        .map(|b| b.take_consumer().unwrap())
+        .collect();
+    let mut state = engine.prepare_puller().unwrap();
+    let mut drift = crate::DriftCompensator::new(2);
+    let mut underflows = [0; 2];
+    let mut drained = [0; 2];
+    let mut min_fill = [1.0f32; 2];
+    let mut max_fill = [0.0f32; 2];
+    state.dispatch_to_branches(fmt16().bytes_for_ms(BRANCH_BUFFER_MS / 2));
+    for tick in 1..=90_000u64 {
+        state.dispatch_to_branches(fmt16().bytes_for_ms(2));
+        for (i, speed) in [1001, 999].into_iter().enumerate() {
+            let total = tick * 96 * speed / 1000;
+            let want = (total - drained[i]) as usize * frame;
+            drained[i] = total;
+            let available = readers[i].slots().min(want);
+            if available < want {
+                underflows[i] += 1;
+            }
+            readers[i].read_chunk(available).unwrap().commit_all();
+        }
+        if tick % 100 == 0 {
+            for (i, fill) in engine.fill_ratios().into_iter().enumerate() {
+                min_fill[i] = min_fill[i].min(fill);
+                max_fill[i] = max_fill[i].max(fill);
+                drift.observe(i, fill);
+                engine.set_branch_ratio(i, drift.target_ratio(i)).unwrap();
+            }
+        }
+    }
+    let stats = engine.stats();
+    let overflows = [0, 1].map(|i| stats.branches[i].overflows);
+    let error = [0, 1]
+        .map(|i| stats.branches[i].written_bytes as i64 / frame as i64 - 6000 - drained[i] as i64);
+    eprintln!(
+        "水位 {min_fill:?} 至 {max_fill:?}，下溢 {underflows:?}，上溢 {overflows:?}，供需差（帧）{error:?}"
+    );
+    assert_eq!(underflows, [0, 0]);
+    assert_eq!(overflows, [0, 0]);
+    assert!(min_fill.iter().all(|&v| v >= 0.4));
+    assert!(max_fill.iter().all(|&v| v <= 0.6));
+    assert!(error.iter().all(|v| v.abs() < 1200));
 }
 
 #[test]

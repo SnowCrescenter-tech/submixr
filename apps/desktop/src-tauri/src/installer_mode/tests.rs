@@ -162,3 +162,40 @@ fn decode_console_preserves_utf8_and_gbk_bytes_without_dropping() {
     assert_eq!(lines.len(), 2, "遇到非 UTF-8 行后不得终止后续管道行读取");
     assert_eq!(lines[1], "next_line");
 }
+
+#[test]
+fn usb_boot_details_formatter_extracts_clean_summary_without_ascii_dividers() {
+    let raw_ok = "\
+========================================
+ Submixr 安装前置检查：USB 启动检测
+========================================
+
+诊断明细：
+  PortableOperatingSystem = 1  [仅旁证，不参与判定]
+  SystemDrive = C:
+  Model         = WD_BLACK SN7100 1TB
+  InterfaceType = SCSI
+  BusType (Get-Disk) = NVMe
+
+结论：非 USB 启动，可以安装
+说明：系统盘 WD_BLACK SN7100 1TB（SCSI / Fixed hard disk media）不是 USB 设备";
+
+    let details = super::ps_runner::format_usb_boot_details("ok", raw_ok);
+    assert_eq!(details[0], "系统盘检测：NVMe 本地磁盘（校验通过）");
+    assert!(details.iter().all(|l| !l.contains("====")));
+    assert!(details.iter().any(|l| l.contains("WD_BLACK SN7100 1TB")));
+
+    let raw_usb = "\
+========================================
+  BusType (Get-Disk) = USB
+结论：检测到 USB 启动（拒绝安装）
+原因：检测到系统运行在 USB 设备上：系统盘 BusType=USB";
+    let usb_details = super::ps_runner::format_usb_boot_details("usb_boot", raw_usb);
+    assert!(usb_details[0].contains("USB"));
+    assert!(usb_details.iter().all(|l| !l.contains("====")));
+
+    let raw_unknown = "原因：WMI 无法查询 C:，无法判断是否为 USB 启动";
+    let unk_details = super::ps_runner::format_usb_boot_details("unknown", raw_unknown);
+    assert!(unk_details[0].contains("无法确认系统盘总线类型"));
+    assert!(unk_details.iter().any(|l| l.contains("WMI 无法查询")));
+}

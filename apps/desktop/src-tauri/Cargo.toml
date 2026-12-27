@@ -1,6 +1,6 @@
 [package]
 name = "submixr-desktop"
-version = "0.2.1"
+version = "0.4.0"
 description = "Submixr 桌面端（托盘常驻 + 浮窗 + 路由抽屉）"
 license = "GPL-3.0-only"
 edition = "2021"
@@ -14,6 +14,7 @@ build = "build.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+cc = "1"
 
 [dependencies]
 # ---- Tauri ----
@@ -73,8 +74,17 @@ windows = { version = "0.61", features = [
     "Win32_System_SystemInformation",
     "Win32_UI_Controls",
     "Win32_Globalization",
+    # 蓝牙虚拟耳机（A2DP Sink / 设备枚举 / 无线电状态 / Win32 蓝牙可见性）
+    "Foundation",
+    "Foundation_Collections",
+    "Devices_Enumeration",
+    "Devices_Bluetooth",
+    "Devices_Radios",
+    "Media_Audio",
+    "Win32_Devices_Bluetooth",
 ] }
 windows-core = "0.61"
+windows-future = "0.2"
 
 # ---- 仓库内部 crate ----
 # 路径基准是 src-tauri/ 本身：apps/desktop/src-tauri → ../../../crates

@@ -1,5 +1,6 @@
-/* 安装 / 卸载向导共用表面、进度条与步骤圆点样式（无额外 backdrop-filter）。 */
+/* 安装 / 卸载向导共用表面、进度条与步骤圆点样式（置于 @layer components，无额外 backdrop-filter）。 */
 
+@layer components {
 .wiz-hero-title {
   font-size: 22px;
   font-weight: 700;
@@ -9,17 +10,30 @@
 }
 
 .wiz-surface {
-  border: 1px solid transparent;
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--installer-border);
+  border-radius: var(--radius-card);
   background: var(--installer-surface);
   box-shadow: var(--installer-shadow);
-  transition: background-color var(--dur-theme) var(--ease-apple);
 }
 .wiz-surface.notice-warn {
-  background-color: var(--color-warning-soft);
+  border-color: var(--border-warn);
+  background-color: color-mix(in srgb, var(--color-warning) 10%, var(--installer-surface));
 }
 .wiz-surface.notice-danger {
-  background-color: var(--color-danger-soft);
+  border-color: var(--border-danger);
+  background-color: color-mix(in srgb, var(--color-danger) 10%, var(--installer-surface));
+}
+:root[data-theme="light"] .wiz-surface.notice-warn {
+  background-color: color-mix(in srgb, var(--color-warning) 8%, var(--installer-surface));
+}
+:root[data-theme="light"] .wiz-surface.notice-danger {
+  background-color: color-mix(in srgb, var(--color-danger) 8%, var(--installer-surface));
+}
+
+/* 安装/卸载日志异常行语义红色高亮 */
+.wiz-log-error {
+  color: var(--color-danger-text);
+  font-weight: 500;
 }
 
 .wiz-soft-box {
@@ -52,10 +66,13 @@
   background: var(--control-range-track);
 }
 .progress-fill {
+  width: 100%;
   height: 100%;
   border-radius: var(--radius-pill);
+  transform-origin: left center;
   background: linear-gradient(90deg, var(--color-accent-grad-from), var(--color-accent-grad-mid));
-  transition: width 220ms var(--ease-apple);
+  transition: transform 220ms var(--ease-apple);
+}
 }
 
 @media (prefers-contrast: more) {

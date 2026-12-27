@@ -463,9 +463,9 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-/// 起一个规则引擎线程（事件驱动）。
+/// 起一个规则引擎线程（纯事件驱动：0 规则且无活跃 Ducking 时完全阻塞 0 Hz）。
 ///
-/// 返回 `(停止标志, 线程句柄)`。停止后线程会 `teardown()` 恢复状态。
+/// 返回线程句柄。停止后线程会 `teardown()` 恢复状态。
 pub fn spawn_runtime(
     runtime: Arc<RuleRuntime>,
     sessions: SessionHandle,
@@ -483,54 +483,52 @@ pub fn spawn_runtime(
         let mut last_check = Instant::now();
 
         while !stop.load(Ordering::Acquire) {
-            // 事件驱动：只在有事件时干活
-            match reg.rx.try_recv() {
+            let active_rules = runtime.rule_count() > 0 || runtime.active_ducking_count() > 0;
+            if !active_rules {
+                // 无任何自动化规则且无活跃 Ducking 时完全阻塞，绝不 20Hz 空转或唤醒会话线程
+                match reg.rx.recv() {
+                    Ok(ev) => {
+                        if stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        if runtime.rule_count() > 0 || runtime.active_ducking_count() > 0 {
+                            let exe = exe_name_for_pid(ev.pid());
+                            let logs = runtime.on_event(&ev, exe.as_deref(), &sessions);
+                            for line in logs {
+                                eprintln!("[rules] {line}");
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+                continue;
+            }
+
+            match reg.rx.recv_timeout(Duration::from_secs(1)) {
                 Ok(ev) => {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
                     let exe = exe_name_for_pid(ev.pid());
                     let logs = runtime.on_event(&ev, exe.as_deref(), &sessions);
                     for line in logs {
                         eprintln!("[rules] {line}");
                     }
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    // 没有事件：小睡，避免忙等。
-                    // 注意这不是"轮询业务状态"，只是等事件队列，开销可忽略。
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
 
-            // 兜底：每 5 秒检查一次「Ducking 已经压了很久但触发者早没了」
-            //
-            // # 为什么需要这个
-            //
-            // PlaybackStop 事件**不一定都到**：
-            // 应用崩溃、被强杀、或者用户在播放中拔掉设备，都可能不发 Stop。
-            // 那就永远等不到恢复 → 用户的音乐被永久压在 30%。
-            //
-            // 兜底检查：每秒一次。
-            //
-            // 1 秒是「触发者停止发声 → 恢复」的可感知延迟上限：
-            // 再慢用户会觉得"停了还在压着"，再快则无谓增加快照拷贝。
-            // 注意这不是"轮询业务状态"，只是读一个已在内存的快照。
             if last_check.elapsed() >= Duration::from_secs(1) {
                 last_check = Instant::now();
 
-                // 无任何自动化规则且当前无活跃 Ducking 时跳过主动枚举，避免击穿 30s 省电降频
                 if runtime.rule_count() == 0 && runtime.active_ducking_count() == 0 {
                     continue;
                 }
 
-                // 主动刷新快照：常驻态会话线程 30s 才刷一次，
-                // 而规则需要在秒级响应。这里每秒请求一次刷新
-                // （刷新本身是给会话线程发命令，不阻塞本线程）。
                 sessions.refresh();
-
-                // ① 该触发但事件没来 → 主动检测触发（M7 实测事件会丢）
                 runtime.check_should_trigger(&sessions);
-                // ② 触发者已停止发声 → 立即恢复（主兜底，1 秒级响应）
                 runtime.check_trigger_gone(&sessions);
-                // ③ 持续过久 → 强制恢复（最后一道防线，10 分钟）
                 runtime.expire_stale_ducking(&sessions);
             }
         }

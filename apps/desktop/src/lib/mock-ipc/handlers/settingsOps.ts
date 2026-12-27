@@ -6,15 +6,17 @@ import type {
   DebugLogLevel,
   DriverHealth,
   MatrixStatus,
+  RunningProcess,
   VirtualAudioStatus,
 } from "../../api/types";
+import desktopPkg from "../../../../package.json";
 import { MOCK_PHYS_DEVICES, PHYS_A_ID, PHYS_B_ID, PHYS_C_ID } from "../fixtures/devices";
 import { mockStore, UNHANDLED } from "../state";
 
 export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown>): unknown {
   switch (cmd) {
     case "get_app_version":
-      return "0.2.0";
+      return desktopPkg.version;
     case "get_app_settings":
       return { ...mockStore.settings };
     case "set_apps_view_mode":
@@ -28,6 +30,25 @@ export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown
         Math.min(12, Number(args?.virtualCableCount ?? 4)),
       );
       return { ...mockStore.settings };
+    case "set_experimental_bt_sink": {
+      const enabled = Boolean(args?.enabled);
+      mockStore.settings.experimental_bt_sink = enabled;
+      if (!enabled) {
+        mockStore.settings.bt_sink_enabled = false;
+        mockStore.btSink = {
+          ...mockStore.btSink,
+          active: false,
+          overall_state: "inactive",
+          connected_device_id: null,
+          connected_device_name: null,
+        };
+      }
+      return { ...mockStore.settings };
+    }
+    case "set_experimental_audio_devices": {
+      mockStore.settings.experimental_audio_devices = Boolean(args?.enabled);
+      return { ...mockStore.settings };
+    }
     case "get_window_frame_info":
     case "sync_window_backdrop":
       return { ...mockStore.frameInfo };
@@ -85,7 +106,7 @@ export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown
             devnode_available: true,
             summary: "虚拟音频组件未完成安装",
             detail:
-              "driver_files_present=true, service_registered=false, filter_service_registered=true, installer_flag=Some(true)（仅驱动包暂存在 DriverStore，尚未注册内核服务并创建虚拟设备节点）",
+              "driver_files_present=true, service_registered=false, filter_service_registered=true, 安装标记=已记录（仅驱动包暂存在 DriverStore，尚未注册内核服务并创建虚拟设备节点）",
             repairable: true,
           } satisfies DriverHealth)
         : ({
@@ -135,6 +156,15 @@ export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown
           : mockStore.settings.buffer_profile === "stable"
             ? 250
             : 140;
+      if (mockStore.mockUdeMissingScenario) {
+        return {
+          running: false,
+          buffer_ms: bufferMs,
+          total_cables: mockStore.settings.virtual_cable_count,
+          active_cables: 0,
+          outputs: [],
+        } satisfies MatrixStatus;
+      }
       const activeCables = new Set(
         mockStore.apps.map((a) => a.assigned_cable).filter((c) => c !== null),
       ).size;
@@ -174,6 +204,9 @@ export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown
     case "set_hotkeys": {
       const micMute = String(args?.micMute ?? "").trim();
       const outMute = String(args?.outMute ?? "").trim();
+      if (micMute && outMute && micMute.toLowerCase() === outMute.toLowerCase()) {
+        throw new Error("麦克风静音与主输出静音不能设置为相同的快捷键");
+      }
       mockStore.settings.hotkey_mic_mute = micMute;
       mockStore.settings.hotkey_out_mute = outMute;
       mockStore.hotkeys = {
@@ -186,6 +219,8 @@ export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown
       };
       return { ...mockStore.hotkeys };
     }
+    case "set_hotkeys_suspended":
+      return undefined;
     case "get_virtual_audio_status":
       return mockStore.mockUdeMissingScenario
         ? ({
@@ -194,7 +229,7 @@ export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown
             message:
               "虚拟音频组件尚未完成安装，单设备切换、应用音量与均衡器不受影响。请点击「一键修复」或重新运行安装程序启用多设备支持。",
             detail:
-              "driver_files_present=true, service_registered=false, filter_service_registered=true, installer_flag=Some(true)（仅驱动包暂存在 DriverStore，尚未注册内核服务并创建虚拟设备节点）",
+              "driver_files_present=true, service_registered=false, filter_service_registered=true, 安装标记=已记录（仅驱动包暂存在 DriverStore，尚未注册内核服务并创建虚拟设备节点）",
             repairable: true,
             cable_count: 0,
             max_cables: mockStore.settings.virtual_cable_count,
@@ -212,6 +247,109 @@ export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown
             dynamic_mode: true,
             port: 3240,
           } satisfies VirtualAudioStatus);
+    case "add_blacklisted_app": {
+      const raw = String(args?.exeName ?? "").trim();
+      const base = (raw.split(/[\\/]/).pop() ?? raw).trim().toLowerCase();
+      if (!base) throw new Error("请输入有效的应用可执行文件名");
+      if (base === "submixr.exe" || base === "submixr-desktop.exe") {
+        throw new Error("不能将 Submixr 自身加入黑名单");
+      }
+      if (mockStore.settings.blacklisted_apps.includes(base)) throw new Error("该应用已在黑名单中");
+      const matched = mockStore.apps.find((a) => a.exe_name.toLowerCase() === base);
+      if (matched?.desired.length && !args?.confirmed) return null;
+      const id = mockStore.nextHideId++;
+      mockStore.hidden.set(base, {
+        id,
+        route: matched && structuredClone({
+          desired: matched.desired,
+          assigned_cable: matched.assigned_cable,
+          strategy: matched.strategy,
+        }),
+      });
+      mockStore.settings.blacklisted_apps = [...mockStore.settings.blacklisted_apps, base];
+      if (matched) {
+        matched.desired = [];
+        matched.assigned_cable = null;
+      }
+      return { settings: { ...mockStore.settings }, undo_id: id };
+    }
+    case "remove_blacklisted_app": {
+      const raw = String(args?.exeName ?? "").trim();
+      const base = (raw.split(/[\\/]/).pop() ?? raw).trim().toLowerCase();
+      if (args?.undoId != null) {
+        const saved = mockStore.hidden.get(base);
+        const app = mockStore.apps.find((a) => a.exe_name.toLowerCase() === base);
+        if (!saved || saved.id !== args.undoId || app?.desired.length) {
+          throw new Error("撤销已失效，路由或黑名单已更改");
+        }
+        if (app && saved.route) Object.assign(app, saved.route);
+      }
+      mockStore.hidden.delete(base);
+      mockStore.settings.blacklisted_apps = mockStore.settings.blacklisted_apps.filter(
+        (x) => x.toLowerCase() !== base,
+      );
+      return { ...mockStore.settings };
+    }
+    case "clear_blacklisted_apps":
+      mockStore.hidden.clear();
+      mockStore.settings.blacklisted_apps = [];
+      return { ...mockStore.settings };
+    case "list_running_process_names": {
+      const bl = new Set(mockStore.settings.blacklisted_apps.map((x) => x.toLowerCase()));
+      const candidates = [
+        ...mockStore.apps.map((a) => a.exe_name),
+        "NahimicSvc64.exe",
+        "RtkAudUService64.exe",
+        "WavesSvc64.exe",
+      ];
+      const uniq = Array.from(new Set(candidates)).filter((n) => !bl.has(n.toLowerCase()));
+      return uniq.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    }
+    case "list_running_processes": {
+      const bl = new Set(mockStore.settings.blacklisted_apps.map((x) => x.toLowerCase()));
+      const byKey = new Map<string, RunningProcess>();
+      for (const a of mockStore.apps) {
+        const key = a.exe_name.toLowerCase();
+        if (bl.has(key)) continue;
+        byKey.set(key, {
+          exe_name: a.exe_name,
+          display_name: a.display_name,
+          icon_data_url: a.icon_data_url,
+          is_audio_active: a.active,
+        });
+      }
+      const systemServices: RunningProcess[] = [
+        {
+          exe_name: "NahimicSvc64.exe",
+          display_name: "NahimicSvc64",
+          icon_data_url: null,
+          is_audio_active: false,
+        },
+        {
+          exe_name: "RtkAudUService64.exe",
+          display_name: "Realtek Audio Universal Service",
+          icon_data_url: null,
+          is_audio_active: false,
+        },
+        {
+          exe_name: "WavesSvc64.exe",
+          display_name: "WavesSvc64",
+          icon_data_url: null,
+          is_audio_active: false,
+        },
+      ];
+      for (const svc of systemServices) {
+        const key = svc.exe_name.toLowerCase();
+        if (!bl.has(key) && !byKey.has(key)) {
+          byKey.set(key, svc);
+        }
+      }
+      return Array.from(byKey.values()).sort(
+        (a, b) =>
+          Number(b.is_audio_active) - Number(a.is_audio_active) ||
+          a.display_name.toLowerCase().localeCompare(b.display_name.toLowerCase()),
+      );
+    }
     default:
       return UNHANDLED;
   }

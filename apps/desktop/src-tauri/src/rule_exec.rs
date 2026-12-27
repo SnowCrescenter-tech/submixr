@@ -1,18 +1,13 @@
-//! 规则动作执行器（M7-D）。
+//! 规则动作执行器。
 //!
 //! # 为什么需要单独一个模块
 //!
-//! M4 的 `rules.rs` 只做**匹配**（`RuleEngine::match_event` 返回 `Vec<RuleMatch>`），
-//! M6 验证了「通知 → 匹配」链路能跑通。但 `RuleMatch` 里的 `RuleAction`
-//! **从来没有被执行过** —— 它只是一个 `enum`。
+//! `rules.rs` 负责事件与规则匹配（`RuleEngine::match_event` 返回 `Vec<RuleMatch>`），
+//! 本模块负责把 `RuleAction` 真正落到 WASAPI / 注册表 / 配方系统上。
 //!
-//! 本模块补上最后一环：把 `RuleAction` 真正落到 WASAPI / 注册表 / 配方系统上。
+//! # 核心设计：每个动作都必须**可读回**
 //!
-//! # ★ 核心设计：每个动作都必须**可读回**
-//!
-//! M6 的教训：**日志说"执行了" ≠ 真的执行了**。
-//! （M6 第一版只注册默认渲染端点，日志一行不报，但 23 秒 0 事件。）
-//!
+//! 仅记录「调用了 API」无法证明系统状态真正生效，
 //! 因此本模块的每个 `execute` 都返回一个 [`ActionOutcome`]，
 //! 里面带**执行后重新读回来的实际值**，而不是「我调用了 API」。
 //!
@@ -24,7 +19,7 @@
 //!     ↓ 与目标比对，记录误差
 //! ```
 //!
-//! # 铁律 13：切设备只影响新会话
+//! # 平台行为说明：切设备只影响新会话
 //!
 //! `SetPersistedDefaultAudioEndpoint` 写的是**持久化偏好**，
 //! 已在播放的流不会迁移。所以：
@@ -50,7 +45,7 @@ pub struct ActionOutcome {
     pub before: Option<String>,
     /// 是否立即生效。
     ///
-    /// `false` 只出现在「切设备」—— 铁律 13：只影响新会话。
+    /// `false` 只出现在「切设备」—— 平台持久化偏好仅影响新会话。
     pub takes_effect_immediately: bool,
     /// 失败原因 / 需要提示用户的事项。
     pub note: Option<String>,
@@ -293,13 +288,13 @@ impl<'a> RuleActionExecutor<'a> {
 
     /// 切换某进程的持久化输出设备。
     ///
-    /// # 铁律 13
+    /// # 平台边界说明
     ///
     /// `SetPersistedDefaultAudioEndpoint` **不会迁移已在播放的流**，
     /// 只影响新会话。所以本动作 `takes_effect_immediately = false`，
     /// `note` 里必须带上「重启应用后生效」的提示。
     ///
-    /// # ★ 读回通道：注册表，不是 `GetPersistedDefaultAudioEndpoint`
+    /// # 读回通道：注册表，不是 `GetPersistedDefaultAudioEndpoint`
     ///
     /// `IAudioPolicyConfigFactory::GetPersistedDefaultAudioEndpoint`
     /// **返回 S_OK 但根本不填 out 参数**（上游维护者明确说明，`policy.rs`
@@ -356,7 +351,7 @@ impl<'a> RuleActionExecutor<'a> {
                 }
 
                 outcome.note = Some(
-                    "铁律 13：只影响新会话。正在播放的声音不会迁移，\
+                    "仅影响新会话。正在播放的声音不会迁移，\
                      需要重启该应用后生效"
                         .into(),
                 );
@@ -366,7 +361,7 @@ impl<'a> RuleActionExecutor<'a> {
         }
     }
 
-    /// 把某进程路由到指定设备（M4 通路 B）。
+    /// 把某进程路由到指定设备。
     pub fn route_app(&self, pid: u32, endpoint_id: &str) -> ActionOutcome {
         let before = crate::policy::get_persisted_endpoint(pid).ok().flatten();
 
@@ -383,7 +378,7 @@ impl<'a> RuleActionExecutor<'a> {
                 if let Some(o) = observed {
                     outcome = outcome.with_observed(short_endpoint(&o));
                 }
-                outcome.note = Some("铁律 13：只影响新会话".into());
+                outcome.note = Some("仅影响新会话".into());
                 outcome
             }
             Err(e) => ActionOutcome::fail("定向路由", e),
@@ -434,19 +429,19 @@ impl<'a> RuleActionExecutor<'a> {
 ///
 /// 注册表里存的是 **NT 设备路径**格式：
 /// ```text
-/// \Device\HarddiskVolume8\Submixr\apps\...\submixr-desktop.exe
+/// \Device\HarddiskVolume3\Apps\Submixr\submixr-desktop.exe
 /// ```
 /// 而 `QueryFullProcessImageNameW` 返回 **盘符** 格式：
 /// ```text
-/// E:\Submixr\apps\...\submixr-desktop.exe
+/// D:\Apps\Submixr\submixr-desktop.exe
 /// ```
 ///
 /// 两者的共同部分是**从卷根开始的子路径**：
-/// `\Submixr\apps\...\submixr-desktop.exe`
+/// `\Apps\Submixr\submixr-desktop.exe`
 ///
 /// 所以判据是：取盘符路径里第一个 `\` 之后的部分，
 /// 看注册表路径是否以它结尾。这不依赖卷号映射
-/// （不需要 QueryDosDevice 把 HarddiskVolume8 映射回 E:）。
+/// （不需要 QueryDosDevice 把 HarddiskVolume3 映射回 D:）。
 fn same_exe_path(registry_path: &str, dos_path: &str) -> bool {
     let reg = registry_path.to_ascii_lowercase();
     let dos = dos_path.to_ascii_lowercase();
@@ -683,7 +678,7 @@ mod tests {
     #[test]
     fn switch_device_marked_not_immediate() {
         let o = ActionOutcome::ok("切设备").not_immediate();
-        assert!(!o.takes_effect_immediately, "切设备必须标记为不立即生效（铁律 13）");
+        assert!(!o.takes_effect_immediately, "切设备必须标记为不立即生效（仅影响新会话）");
     }
 
     #[test]
@@ -715,9 +710,9 @@ mod tests {
 
     #[test]
     fn same_exe_path_handles_nt_vs_dos_form() {
-        // 实测真实值：注册表存 NT 设备路径，pid 查询返回盘符路径
-        let registry = r"\Device\HarddiskVolume8\Submixr\apps\desktop\src-tauri\target\release\submixr-desktop.exe";
-        let dos = r"E:\Submixr\apps\desktop\src-tauri\target\release\submixr-desktop.exe";
+        // 注册表存 NT 设备路径，pid 查询返回盘符路径
+        let registry = r"\Device\HarddiskVolume3\Apps\Submixr\submixr-desktop.exe";
+        let dos = r"D:\Apps\Submixr\submixr-desktop.exe";
 
         assert!(
             same_exe_path(registry, dos),
@@ -727,8 +722,8 @@ mod tests {
 
     #[test]
     fn same_exe_path_rejects_different_files() {
-        let registry = r"\Device\HarddiskVolume8\Submixr\a.exe";
-        let dos = r"E:\Submixr\b.exe";
+        let registry = r"\Device\HarddiskVolume3\Apps\Submixr\a.exe";
+        let dos = r"D:\Apps\Submixr\b.exe";
         assert!(!same_exe_path(registry, dos), "不同文件不能误判为相同");
     }
 

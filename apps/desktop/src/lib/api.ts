@@ -10,6 +10,7 @@ export {
   wheelStep,
 } from "./api/transport";
 
+import { bluetoothSinkApi } from "./api/domains/bluetoothSink";
 import { dspProfilesApi } from "./api/domains/dspProfiles";
 import { installerApi, onboardingApi } from "./api/domains/onboardingInstaller";
 import { routingApi } from "./api/domains/routing";
@@ -23,6 +24,7 @@ export const api = {
   ...routingApi,
   ...settingsOpsApi,
   ...dspProfilesApi,
+  ...bluetoothSinkApi,
   ...onboardingApi,
   ...installerApi,
 };

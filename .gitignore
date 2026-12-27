@@ -7,11 +7,18 @@
 # 刻意与 dist/ 分开：dist/ 是出包时被 tauri-build 嵌进 exe 的那份，
 # CI 不该去改写它。
 /apps/desktop/dist-ci/
+/apps/desktop/dist-ui-audit/
 /apps/desktop/dist_probe/
 /apps/desktop/node_modules/
 
 # ---- 本地工具与私有隔离目录 ----
 /.agents/
+/private/
+/plans/
+/snapshots/
+/feasibility/
+/20??????UI改/
+/docs/后端性能计划.md
 /build/
 /_vbaudio_uninstall_snapshot/
 
@@ -37,6 +44,11 @@ Thumbs.db
 desktop.ini
 .DS_Store
 
+# Python 界面审计工具的本地字节码缓存
+__pycache__/
+*.pyc
+*.pyo
+
 # ---- Rust ----
 *.pdb
 *.rlib
@@ -45,3 +57,5 @@ desktop.ini
 # ---- 本地环境 ----
 .env
 .env.local
+.env.*
+!.env.example

@@ -1,7 +1,7 @@
 //! 窗口状态机常量、浮窗可见态定义与跨线程共享状态管理。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::runtime_util::lock_unpoison;
@@ -12,8 +12,8 @@ pub const POPOVER_WIDTH: f64 = 380.0;
 pub const EXPANDED_WIDTH: f64 = 720.0;
 /// 抽屉展开动画时长（180 ms）。
 pub const EXPAND_DURATION_MS: u64 = 180;
-/// 浮窗高度下限（支持紧致收缩贴合双设备卡片，杜绝底部留白）。
-pub const HEIGHT_MIN: f64 = 240.0;
+/// 浮窗高度下限（支持紧致收缩贴合单设备或双设备卡片，杜绝底部留白）。
+pub const HEIGHT_MIN: f64 = 200.0;
 /// 浮窗高度上限。
 pub const HEIGHT_MAX: f64 = 560.0;
 
@@ -51,6 +51,10 @@ pub struct WindowManager {
     pub(super) auto_hide_on_blur: AtomicBool,
     pub(super) last_popover_show_at: Mutex<Option<Instant>>,
     pub(super) last_blur_hide_at: Mutex<Option<Instant>>,
+    pub(super) tray_menu_visible: AtomicBool,
+    pub(super) last_tray_menu_show_at: Mutex<Option<Instant>>,
+    pub(super) last_tray_menu_rect: Mutex<Option<(i32, i32, i32, i32)>>,
+    pub(super) vis_wake: (Mutex<()>, Condvar),
 }
 
 impl WindowManager {
@@ -70,7 +74,32 @@ impl WindowManager {
             auto_hide_on_blur: AtomicBool::new(true),
             last_popover_show_at: Mutex::new(None),
             last_blur_hide_at: Mutex::new(None),
+            tray_menu_visible: AtomicBool::new(false),
+            last_tray_menu_show_at: Mutex::new(None),
+            last_tray_menu_rect: Mutex::new(None),
+            vis_wake: (Mutex::new(()), Condvar::new()),
         }
+    }
+
+    /// 通知可见性等待者（托盘浮窗或工作主窗口弹出时触发）。
+    pub fn notify_visibility(&self) {
+        // 等待者检查可见性与进入休眠之间不能丢失唯一一次显示通知。
+        let _guard = lock_unpoison(&self.vis_wake.0);
+        self.vis_wake.1.notify_all();
+    }
+
+    /// 若全部窗口均隐藏，则零轮询阻塞直至任意窗口变为可见。
+    pub fn wait_until_visible(&self) {
+        if self.any_visible() {
+            return;
+        }
+        let guard = self.vis_wake.0.lock().unwrap_or_else(|p| p.into_inner());
+        drop(
+            self.vis_wake
+                .1
+                .wait_while(guard, |_| !self.any_visible())
+                .unwrap_or_else(|p| p.into_inner()),
+        );
     }
 
     /// 设置托盘浮窗失焦时是否自动隐藏（自动化验收与截图模式需关闭）。
@@ -91,13 +120,46 @@ impl WindowManager {
         false
     }
 
-    /// 记录待切换的工作区页签，供工作窗挂载后拉取兜底。
-    pub fn set_workspace_tab(&self, tab: &str) {
-        let safe = if tab == "settings" { "settings" } else { "apps" };
-        *lock_unpoison(&self.pending_workspace_tab) = safe.to_string();
+    /// 规范化工作区主页签标识（仅允许 `"apps"` | `"devices"` | `"bluetooth"` | `"settings"`）。
+    pub fn normalize_workspace_tab(tab: &str) -> &'static str {
+        let base = tab.split(':').next().unwrap_or(tab);
+        match base {
+            "settings" => "settings",
+            "bluetooth" => "bluetooth",
+            "devices" => "devices",
+            _ => "apps",
+        }
     }
 
-    /// 读取当前待展示的工作区页签（`"apps"` | `"settings"`）。
+    /// 规范化完整工作区路由（支持 `"settings:general|denoise|engine|appearance"` 与 `"apps:<exe>"`）。
+    pub fn normalize_workspace_route(raw: &str) -> String {
+        let trimmed = raw.trim();
+        if let Some(section) = trimmed.strip_prefix("settings:") {
+            return match section {
+                "general" | "denoise" | "engine" | "appearance" => format!("settings:{section}"),
+                _ => "settings".to_string(),
+            };
+        }
+        if let Some(exe) = trimmed.strip_prefix("apps:") {
+            let clean = exe.trim();
+            let valid = !clean.is_empty()
+                && clean.len() <= 128
+                && !clean.chars().any(|c| c.is_control() || matches!(c, '\'' | '"' | '\\' | '<' | '>'));
+            if valid {
+                return format!("apps:{clean}");
+            }
+            return "apps".to_string();
+        }
+        Self::normalize_workspace_tab(trimmed).to_string()
+    }
+
+    /// 记录待切换的工作区路由，供工作窗挂载后拉取兜底。
+    pub fn set_workspace_tab(&self, tab: &str) {
+        let safe = Self::normalize_workspace_route(tab);
+        *lock_unpoison(&self.pending_workspace_tab) = safe;
+    }
+
+    /// 读取当前待展示的工作区页签（`"apps"` | `"devices"` | `"bluetooth"` | `"settings"`）。
     pub fn workspace_tab(&self) -> String {
         lock_unpoison(&self.pending_workspace_tab).clone()
     }
@@ -105,6 +167,11 @@ impl WindowManager {
     /// 工作主窗口当前是否可见。
     pub fn is_workspace_visible(&self) -> bool {
         self.workspace_visible.load(Ordering::SeqCst)
+    }
+
+    /// 自定义托盘右键菜单当前是否可见。
+    pub fn is_tray_menu_visible(&self) -> bool {
+        self.tray_menu_visible.load(Ordering::SeqCst)
     }
 
     /// 任一主窗（托盘浮窗或独立工作窗）当前是否可见。

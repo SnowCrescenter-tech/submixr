@@ -1,7 +1,7 @@
 # Submixr CI 门禁（Windows / GitHub Actions）
 #
-# 本地等价入口：`pwsh -File scripts/ci.ps1`（5 项门禁，逐项计时 + 汇总）。
-# 本 workflow 的步骤顺序与那 5 项**一一对应**，唯一差异是 CI 上每一步是独立
+# 本地等价入口：`pwsh -File scripts/ci.ps1`（6 项门禁，逐项计时 + 汇总）。
+# 本 workflow 的步骤顺序与那 6 项**一一对应**，唯一差异是 CI 上每一步是独立
 # job/step，失败会立即截断（本地脚本是"失败继续跑、最后汇总"）。
 # 详细说明见 docs/CI与构建指南.md。
 #
@@ -15,10 +15,8 @@
 #   1. 桌面端 test profile 已经会把 tauri 的编译期资源（tauri-codegen 嵌入 dist/、
 #      build.rs 走 tauri_build::build()）全部跑一遍，`cargo test --release` 相比
 #      `cargo build --release` 只多链接一个测试二进制，覆盖率等价而墙钟时间更短。
-#   2. 端到端 `tauri build`（出 NSIS 安装包）在 CI 上不可行也不必要：
-#      它需要 NSIS + 驱动二进制（installer/driver/*.sys|.cat|.inf 非公开产物），
-#      且整套安装/卸载验证需要真实声卡与管理员权限，属"真机交付"，不属于门禁。
-#      出包由 installer/build-installer.ps1 在真机上完成。
+#   2. 端到端安装包构建与装卸验证依赖 NSIS 及真机声卡/管理员权限环境，
+#      属于本地发布前验收，统一由 installer/build-installer.ps1 在本地完成。
 #   3. 因此这里用 `cargo test --release` 而不是 `cargo build`。若将来要加打包校验，
 #      应另开 workflow 并跑自托管 runner。
 #
@@ -194,3 +192,16 @@ jobs:
         # 在该目录下运行会自动向上发现仓库根的 deny.toml，
         # 其中 exceptions 已为 submixr-desktop 授权 GPL-3.0-only
         run: cargo deny check licenses
+
+  # ---------------------------------------------------------------------------
+  # [6/6] 脚本卫生与版本清单一致性
+  # ---------------------------------------------------------------------------
+  script-hygiene:
+    name: 脚本卫生与版本一致性
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 运行脚本编码与版本同步检查
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/check-script-hygiene.ps1

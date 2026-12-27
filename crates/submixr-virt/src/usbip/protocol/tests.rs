@@ -167,6 +167,39 @@ fn ret_submit_layout() {
 }
 
 #[test]
+fn ret_submit_reuses_buffer_across_capture_playback_and_cancel() {
+    let mut capture = iso_request(42, 0x82, DIRECTION_IN, 10, 192);
+    let mut playback = iso_request(43, 1, DIRECTION_OUT, 10, 192);
+    let mut cancelled = iso_request(44, 0x82, DIRECTION_IN, 1, 192);
+    let data = [0xA5; 1920];
+    mark_iso_packets(&mut capture.packets, data.len());
+    mark_iso_packets(&mut playback.packets, data.len());
+    mark_iso_error(&mut cancelled.packets, STATUS_CONN_RESET);
+    let mut frame = Vec::with_capacity(RET_HEADER_SIZE + data.len() + 10 * ISO_PACKET_SIZE);
+    let allocation = (frame.as_ptr(), frame.capacity());
+
+    for (request, status, payload, errors) in [
+        (&capture, STATUS_OK, data.as_slice(), 0),
+        (&playback, STATUS_OK, &[][..], 0),
+        (&cancelled, STATUS_CONN_RESET, data.as_slice(), 1),
+        (&capture, STATUS_OK, data.as_slice(), 0),
+    ] {
+        let expected = encode_ret_submit(request, status, 1920, payload, &request.packets, errors);
+        encode_ret_submit_into(
+            &mut frame,
+            request,
+            status,
+            1920,
+            payload,
+            &request.packets,
+            errors,
+        );
+        assert_eq!(frame, expected);
+        assert_eq!((frame.as_ptr(), frame.capacity()), allocation);
+    }
+}
+
+#[test]
 fn ret_submit_zero_ids() {
     let request = iso_request(9, 0x82, DIRECTION_IN, 2, 192);
     assert_eq!(request.header.devid, 1);
@@ -318,6 +351,47 @@ fn unlink_reply() {
     let mut buffer = Vec::new();
     write_ret_unlink(&mut buffer, &request, STATUS_CONN_RESET).expect("写出 RET_UNLINK");
     assert_eq!(buffer, frame);
+}
+
+#[test]
+fn submit_with_in_endpoint_bit_preserves_next_header() {
+    // 兼容只在端点地址标记 IN 的主机，读取时不能把描述符或后续命令当作 OUT 数据。
+    let request = iso_request(42, 0x82, DIRECTION_OUT, 2, 192);
+    let mut raw = request.body.encode().to_vec();
+    for packet in &request.packets {
+        raw.extend_from_slice(&packet.encode());
+    }
+    let next = BasicHeader {
+        command: CMD_UNLINK,
+        sequence: 43,
+        ..Default::default()
+    };
+    raw.extend_from_slice(&next.encode());
+    let mut cursor = raw.as_slice();
+    let parsed = read_submit(&mut cursor, request.header).expect("读取录音请求");
+    assert!(parsed.out.is_empty());
+    assert_eq!(parsed.packets, request.packets);
+    assert_eq!(read_basic_header(&mut cursor).expect("读取后续命令"), next);
+}
+
+#[test]
+fn iso_packets_decode_multiple_batches_and_reject_truncation() {
+    let request = iso_request(7, 0x82, DIRECTION_IN, 65, 192);
+    let mut raw = Vec::new();
+    for packet in &request.packets {
+        raw.extend_from_slice(&packet.encode());
+    }
+    let mut cursor = raw.as_slice();
+    assert_eq!(
+        read_iso_packets(&mut cursor, 65).expect("解析多批描述符"),
+        request.packets
+    );
+    assert!(cursor.is_empty());
+    raw.pop();
+    assert!(matches!(
+        read_iso_packets(&mut raw.as_slice(), 65),
+        Err(UsbIpError::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof
+    ));
 }
 
 #[test]

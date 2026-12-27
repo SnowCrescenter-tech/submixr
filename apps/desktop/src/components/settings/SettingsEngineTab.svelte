@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platform } from "../../lib/platform";
   /**
    * 设置中心 · 性能与通道选项卡（缓冲延迟、通道上限、虚拟驱动健康及技术详情）。
    */
@@ -10,6 +11,7 @@
     VirtualAudioStatus,
   } from "../../lib/api";
   import { summarizeDriverStatus } from "../../lib/domain/driverHealth";
+  import { toast } from "../../lib/toast";
   import SelectMenu from "../SelectMenu.svelte";
   import type { SelectOption } from "../SelectMenu.svelte";
   import AlertBanner from "../common/AlertBanner.svelte";
@@ -48,6 +50,8 @@
   let engineBusy = $state(false);
   let virtBusy = $state(false);
   let virtActionMsg = $state<{ kind: BannerKind; text: string } | null>(null);
+  let detailCopied = $state(false);
+  let copiedTimer: number | undefined;
 
   const CABLE_OPTIONS: SelectOption[] = Array.from({ length: 11 }, (_, i) => {
     const count = i + 2;
@@ -70,26 +74,41 @@
   ];
 
   const driverSummary = $derived(summarizeDriverStatus(virtualStatus, driverHealth));
+  // 驱动未就绪时屏蔽旧通道数据，防止异常态下误展示活跃多设备通路
+  const driverReady = $derived(Boolean(driverSummary.healthy && virtualStatus?.available));
   const failedOutputs = $derived(
-    (matrixStatus?.outputs ?? []).filter((out) => out.state === "failed"),
+    driverReady ? (matrixStatus?.outputs ?? []).filter((out) => out.state === "failed") : [],
   );
+  const diagDetailText = $derived.by(() => {
+    if (virtualStatus && !virtualStatus.available && virtualStatus.detail) {
+      return virtualStatus.detail;
+    }
+    if (driverHealth && !driverHealth.healthy && driverHealth.detail) {
+      return driverHealth.detail;
+    }
+    return null;
+  });
+
+  $effect(() => {
+    return () => {
+      if (copiedTimer !== undefined) {
+        window.clearTimeout(copiedTimer);
+      }
+    };
+  });
 
   async function saveEngineConfig(
     bufferProfile: AppSettings["buffer_profile"],
     cableCount: number,
   ) {
+    if (engineBusy) return;
     engineBusy = true;
     onClearNotice();
     try {
       const next = await api.setEngineSettings(bufferProfile, cableCount);
       onSettingsUpdated(next);
       onRefreshEngine();
-      onNotify(
-        "ok",
-        cableCount !== settings.virtual_cable_count
-          ? `多设备通道上限已更新为 ${cableCount} 条`
-          : `缓冲策略已更新为 ${next.buffer_profile === "low" ? 80 : next.buffer_profile === "stable" ? 250 : 140} ms`,
-      );
+      // 常规配置切换静默生效，由选中态与下拉文本直接反馈，不弹出冗余成功横幅
     } catch (e) {
       onNotify("danger", String(e));
     } finally {
@@ -98,6 +117,7 @@
   }
 
   async function handleRestartEngine() {
+    if (engineBusy) return;
     engineBusy = true;
     onClearNotice();
     try {
@@ -112,6 +132,7 @@
   }
 
   async function handleRetryFailed() {
+    if (engineBusy) return;
     engineBusy = true;
     onClearNotice();
     try {
@@ -170,6 +191,22 @@
       virtBusy = false;
     }
   }
+
+  async function copyDriverDetail() {
+    if (!diagDetailText) return;
+    try {
+      await navigator.clipboard.writeText(diagDetailText);
+      detailCopied = true;
+      if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
+      copiedTimer = window.setTimeout(() => {
+        detailCopied = false;
+        copiedTimer = undefined;
+      }, 1800);
+      toast.ok("已复制技术诊断详情");
+    } catch {
+      toast.error("复制失败，请手动选中文本复制");
+    }
+  }
 </script>
 
 <div class="flex flex-col gap-3" data-testid="settings-engine-view">
@@ -179,12 +216,13 @@
       缓冲延迟
     </h3>
 
-    <div class="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+    <div class="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3" role="group" aria-label="缓冲延迟档位">
       {#each BUFFER_PROFILES as bp (bp.id)}
         <button
           type="button"
           class="option-card"
           class:option-card-active={settings.buffer_profile === bp.id}
+          aria-pressed={settings.buffer_profile === bp.id}
           disabled={engineBusy}
           onclick={() => saveEngineConfig(bp.id, settings.virtual_cable_count)}
         >
@@ -204,6 +242,7 @@
     </div>
   </section>
 
+  {#if platform.driverTools}
   <!-- 多设备通道上限 -->
   <section class="card flex flex-wrap items-center justify-between gap-3 p-4">
     <div class="flex flex-col gap-1">
@@ -211,10 +250,12 @@
         <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
           多设备通道上限
         </h3>
-        {#if matrixStatus}
+        {#if driverReady && matrixStatus}
           <span class="tnum chip chip-neutral">
             已用 {matrixStatus.active_cables} / {settings.virtual_cable_count} 路
           </span>
+        {:else if !driverReady}
+          <span class="chip chip-neutral">驱动未就绪</span>
         {/if}
       </div>
       <p class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
@@ -317,20 +358,23 @@
       </div>
     {/if}
 
+    <!-- 同级操作统一采用 btn-secondary btn-sm，保持圆角与高度严格一致 -->
     <div class="mt-3 flex flex-wrap items-center gap-2">
       <button
         type="button"
-        class="disclosure-btn"
+        class="btn btn-secondary btn-sm"
         aria-expanded={showDriverDetails}
         data-testid="btn-toggle-driver-details"
         onclick={() => (showDriverDetails = !showDriverDetails)}
       >
-        <UiIcon name={showDriverDetails ? "chevron-up" : "chevron-down"} size={12} />
+        <span class="inline-flex transition-transform duration-150" style:transform={showDriverDetails ? "rotate(180deg)" : "rotate(0deg)"}>
+          <UiIcon name="chevron-down" size={12} />
+        </span>
         <span>{showDriverDetails ? "收起技术详情" : "技术详情"}</span>
       </button>
       <button
         type="button"
-        class="disclosure-btn"
+        class="btn btn-secondary btn-sm"
         disabled={debugBusy}
         data-testid="btn-export-driver-diag"
         onclick={onExportDiagReport}
@@ -378,24 +422,39 @@
           </div>
         {/if}
 
-        {#if (virtualStatus && !virtualStatus.available && virtualStatus.detail) || (driverHealth && !driverHealth.healthy && driverHealth.detail)}
+        {#if diagDetailText}
           <div
-            class="rounded-lg px-3 py-2 font-mono text-[length:var(--text-2xs)] whitespace-pre-wrap break-all"
-            style:background="var(--surface-inset)"
+            class="surface-well relative rounded-lg px-3 py-2 pr-16 font-mono text-[length:var(--text-2xs)] leading-relaxed whitespace-pre-wrap break-all select-text"
             style:color="var(--text-secondary)"
             data-testid="driver-health-detail"
           >
-            {virtualStatus?.detail ?? driverHealth?.detail}
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs absolute top-1.5 right-1.5"
+              aria-label="复制技术诊断详情"
+              data-testid="btn-copy-driver-detail"
+              onclick={copyDriverDetail}
+            >
+              <UiIcon name={detailCopied ? "check" : "copy"} size={11} />
+              <span>{detailCopied ? "已复制" : "复制"}</span>
+            </button>
+            {diagDetailText}
           </div>
         {/if}
 
-        {#if matrixStatus && matrixStatus.outputs.length > 0}
+        {#if !driverReady}
+          <div
+            class="surface-well flex items-center gap-2 rounded-lg px-3 py-2 text-[length:var(--text-2xs)]"
+            style:color="var(--text-tertiary)"
+            data-testid="driver-inactive-routes-hint"
+          >
+            <UiIcon name="info" size={12} class="shrink-0" />
+            <span>虚拟驱动未启动，暂无活跃多设备通路</span>
+          </div>
+        {:else if matrixStatus && matrixStatus.outputs.length > 0}
           <div class="flex flex-col gap-1.5">
             {#each matrixStatus.outputs as out (out.endpoint_id)}
-              <div
-                class="flex items-center justify-between gap-2 rounded-lg px-3 py-2"
-                style:background="var(--surface-inset)"
-              >
+              <div class="surface-well flex items-center justify-between gap-2 rounded-lg px-3 py-2">
                 <div class="min-w-0">
                   <div class="truncate text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
                     {out.label}
@@ -428,4 +487,7 @@
       </div>
     {/if}
   </section>
+  {:else}
+    <p class="text-[length:var(--text-xs)]" style:color="var(--text-secondary)">当前平台由系统管理音频通道。</p>
+  {/if}
 </div>

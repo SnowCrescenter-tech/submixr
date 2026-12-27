@@ -7,10 +7,10 @@ use tauri::{Emitter, Manager};
 
 use super::geometry::{clamp_window_to_work_area, compute_workspace_centered};
 use super::popover::hide_popover;
-use super::state::PopoverState;
+use super::state::{PopoverState, WindowManager};
 use super::webview_raf::{install_workspace_animation, resume_webview, suspend_webview};
 
-/// 打开并激活独立工作窗口（`tab`: `"apps"` | `"settings"`），按工作区安全界限居中防溢出。
+/// 打开并激活独立工作窗口（`tab`: `"apps"` | `"devices"` | `"bluetooth"` | `"settings"`），按工作区安全界限居中防溢出。
 pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     let st = app.state::<Arc<crate::state::AppState>>();
     let wm = st.wm.clone();
@@ -19,8 +19,16 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     };
     install_workspace_animation(&w, &wm);
 
-    let safe_tab = if tab == "settings" { "settings" } else { "apps" };
-    wm.set_workspace_tab(safe_tab);
+    let mut safe_route = WindowManager::normalize_workspace_route(tab);
+    let safe_base = WindowManager::normalize_workspace_tab(&safe_route);
+    let (exp_bt, exp_devices) = {
+        let cfg = crate::runtime_util::lock_unpoison(&st.settings);
+        (cfg.experimental_bt_sink, cfg.experimental_audio_devices)
+    };
+    if (safe_base == "bluetooth" && !exp_bt) || (safe_base == "devices" && !exp_devices) {
+        safe_route = "apps".to_string();
+    }
+    wm.set_workspace_tab(&safe_route);
 
     let first_open = !wm.workspace_positioned.load(Ordering::SeqCst);
     let monitor = if first_open {
@@ -75,13 +83,15 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     let _ = w.set_focus();
     resume_webview(&w);
 
-    let _ = app.emit_to("workspace", "workspace-tab", safe_tab);
+    let _ = app.emit_to("workspace", "workspace-tab", safe_route.as_str());
+    let js_route = serde_json::to_string(&safe_route).unwrap_or_else(|_| "\"apps\"".to_string());
     let _ = w.eval(format!(
-        "window.__pendingWorkspaceTab='{safe_tab}';\
-         if(window.__setWorkspaceTab){{window.__setWorkspaceTab('{safe_tab}');}}"
+        "window.__pendingWorkspaceTab={js_route};\
+         if(window.__setWorkspaceTab){{window.__setWorkspaceTab({js_route});}}"
     ));
 
     wm.workspace_visible.store(true, Ordering::SeqCst);
+    wm.notify_visibility();
     st.sessions.set_fast_poll(true);
 
     if wm.state() != PopoverState::Hidden {
@@ -132,6 +142,7 @@ pub fn resume_workspace_on_restore(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("workspace") {
         resume_webview(&w);
     }
+    wm.notify_visibility();
     st.sessions.set_fast_poll(true);
 }
 

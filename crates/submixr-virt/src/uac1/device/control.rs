@@ -1,16 +1,16 @@
 //! UAC1 控制传输分发与状态重置实现。
 
 use super::super::descriptors::{
-    self, EP_CAPTURE_IN, EP_PLAYBACK_OUT, INTERFACE_AUDIO_CONTROL, INTERFACE_STREAMING_CAPTURE,
-    INTERFACE_STREAMING_PLAYBACK, SAMPLE_RATE_48K,
+    self, EP_CAPTURE_IN, EP_PLAYBACK_OUT, INTERFACE_AUDIO_CONTROL, INTERFACE_STREAMING_PLAYBACK,
+    SAMPLE_RATE_48K,
 };
 use super::setup::{
     ok, rate_bytes, stall, AUDIO_GET_CUR, AUDIO_GET_MAX, AUDIO_GET_MIN, AUDIO_GET_RES,
     AUDIO_SET_CUR, FRAME_BYTES, RECIPIENT_ENDPOINT, RECIPIENT_INTERFACE, REQUEST_CLEAR_FEATURE,
     REQUEST_GET_CONFIGURATION, REQUEST_GET_DESCRIPTOR, REQUEST_GET_INTERFACE, REQUEST_GET_STATUS,
-    REQUEST_SET_ADDRESS, REQUEST_SET_CONFIGURATION, REQUEST_SET_DESCRIPTOR,
-    REQUEST_SET_INTERFACE, REQUEST_SET_FEATURE, REQUEST_SYNCH_FRAME, SELECTOR_MUTE,
-    SELECTOR_SAMPLING_FREQ, SELECTOR_VOLUME, VOLUME_MAX_Q8, VOLUME_MIN_Q8, VOLUME_STEP_Q8,
+    REQUEST_SET_ADDRESS, REQUEST_SET_CONFIGURATION, REQUEST_SET_DESCRIPTOR, REQUEST_SET_FEATURE,
+    REQUEST_SET_INTERFACE, REQUEST_SYNCH_FRAME, SELECTOR_MUTE, SELECTOR_SAMPLING_FREQ,
+    SELECTOR_VOLUME, VOLUME_MAX_Q8, VOLUME_MIN_Q8, VOLUME_STEP_Q8,
 };
 use super::{Device, SetupPacket};
 
@@ -28,11 +28,13 @@ impl Device {
 
         let recipient = setup.recipient();
         let selector = setup.value_high();
+        let direction = self.descriptors.direction;
 
         // UAC1 端点采样率控制（EP 0x01 播放 OUT / 0x82 录音 IN）
         if recipient == RECIPIENT_ENDPOINT
             && selector == SELECTOR_SAMPLING_FREQ
-            && (setup.index == EP_PLAYBACK_OUT as u16 || setup.index == EP_CAPTURE_IN as u16)
+            && ((direction.playback() && setup.index == EP_PLAYBACK_OUT as u16)
+                || (direction.capture() && setup.index == EP_CAPTURE_IN as u16))
         {
             return self.handle_sampling_rate(setup, out);
         }
@@ -40,8 +42,10 @@ impl Device {
         // UAC1 Feature Unit 静音/音量（AudioControl 接口上的实体 2 与实体 5）
         if recipient == RECIPIENT_INTERFACE
             && setup.index_low() == INTERFACE_AUDIO_CONTROL
-            && (setup.index_high() == descriptors::ENTITY_PLAYBACK_FEATURE_UNIT
-                || setup.index_high() == descriptors::ENTITY_CAPTURE_FEATURE_UNIT)
+            && ((direction.playback()
+                && setup.index_high() == descriptors::ENTITY_PLAYBACK_FEATURE_UNIT)
+                || (direction.capture()
+                    && setup.index_high() == descriptors::ENTITY_CAPTURE_FEATURE_UNIT))
         {
             return self.handle_feature_unit(setup, out);
         }
@@ -72,9 +76,7 @@ impl Device {
                 if setup.value > 1 {
                     return stall();
                 }
-                self.configuration = setup.value_low();
-                self.alt_setting = [0; 3];
-                self.reset_audio_state();
+                self.set_configured(setup.value == 1);
                 ok()
             }
 
@@ -86,10 +88,11 @@ impl Device {
             REQUEST_SET_INTERFACE => {
                 let interface = setup.index_low();
                 let alt = setup.value_low();
+                let direction = self.descriptors.direction;
 
                 if self.configuration != 1
                     || setup.value > 1
-                    || interface > INTERFACE_STREAMING_CAPTURE
+                    || interface >= direction.interface_count()
                     || (interface == INTERFACE_AUDIO_CONTROL && alt != 0)
                 {
                     return stall();
@@ -97,12 +100,16 @@ impl Device {
 
                 self.alt_setting[interface as usize] = alt;
                 // 切回零带宽时仅清空对应方向缓冲，避免开关虚拟麦克风影响正在运行的播放流
-                if alt == 0 {
-                    match interface {
-                        INTERFACE_STREAMING_PLAYBACK => self.reset_playback_state(),
-                        INTERFACE_STREAMING_CAPTURE => self.reset_capture_state(),
-                        _ => {}
+                if direction.capture() && interface == direction.capture_interface() {
+                    if alt == 0 {
+                        self.reset_capture_state();
+                    } else {
+                        // 录音线程按设备锁、条件变量锁顺序等待，激活信号与入睡操作互斥。
+                        let _guard = self.capture_wake.0.lock().unwrap_or_else(|p| p.into_inner());
+                        self.capture_wake.1.notify_all();
                     }
+                } else if interface == INTERFACE_STREAMING_PLAYBACK && alt == 0 {
+                    self.reset_playback_state();
                 }
                 ok()
             }
@@ -135,8 +142,7 @@ impl Device {
                 if out.len() < 3 {
                     return stall();
                 }
-                let rate =
-                    u32::from(out[0]) | (u32::from(out[1]) << 8) | (u32::from(out[2]) << 16);
+                let rate = u32::from(out[0]) | (u32::from(out[1]) << 8) | (u32::from(out[2]) << 16);
                 if rate != SAMPLE_RATE_48K {
                     // 描述符仅声明 48000 Hz 单一离散速率，其他速率必须 STALL
                     return stall();
@@ -146,13 +152,13 @@ impl Device {
             }
             AUDIO_GET_CUR => {
                 let rate = self.sample_rate;
-                self.fill_with(setup, 3, move |_, buf| buf.copy_from_slice(&rate_bytes(rate)))
-            }
-            AUDIO_GET_MIN | AUDIO_GET_MAX => {
-                self.fill_with(setup, 3, |_, buf| {
-                    buf.copy_from_slice(&rate_bytes(SAMPLE_RATE_48K))
+                self.fill_with(setup, 3, move |_, buf| {
+                    buf.copy_from_slice(&rate_bytes(rate))
                 })
             }
+            AUDIO_GET_MIN | AUDIO_GET_MAX => self.fill_with(setup, 3, |_, buf| {
+                buf.copy_from_slice(&rate_bytes(SAMPLE_RATE_48K))
+            }),
             AUDIO_GET_RES => self.fill_with(setup, 3, |_, buf| buf.copy_from_slice(&rate_bytes(1))),
             _ => stall(),
         }
@@ -184,7 +190,9 @@ impl Device {
                 }
                 AUDIO_GET_CUR => {
                     let v = self.volume_q8;
-                    self.fill_with(setup, 2, move |_, buf| buf.copy_from_slice(&v.to_le_bytes()))
+                    self.fill_with(setup, 2, move |_, buf| {
+                        buf.copy_from_slice(&v.to_le_bytes())
+                    })
                 }
                 AUDIO_GET_MIN => self.fill_with(setup, 2, |_, buf| {
                     buf.copy_from_slice(&VOLUME_MIN_Q8.to_le_bytes())
@@ -227,8 +235,10 @@ impl Device {
         self.capture_has_frame = false;
     }
 
-    /// 清空双向音频数据流状态（仅在整机重新配置时使用）。
-    pub(super) fn reset_audio_state(&mut self) {
+    /// 重新配置和主机断开时都应关闭流接口，避免下一连接收到上一连接的残留音频。
+    pub(crate) fn set_configured(&mut self, configured: bool) {
+        self.configuration = u8::from(configured);
+        self.alt_setting = [0; 3];
         self.reset_playback_state();
         self.reset_capture_state();
     }

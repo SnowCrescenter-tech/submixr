@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream as ClientStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -103,6 +103,7 @@ fn read_reply(stream: &mut ClientStream, request_direction: u32) -> Reply {
 
 struct TestServer {
     address: SocketAddr,
+    server: Arc<Server>,
     shutdown: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -122,6 +123,10 @@ impl TestServer {
             max_iso_inflight: DEFAULT_MAX_ISO_INFLIGHT,
             verbose: false,
         };
+        Self::start_config(config)
+    }
+
+    fn start_config(config: ServerConfig) -> Self {
         let server = Arc::new(Server::new(config).expect("构造服务端"));
         let address = server.bind().expect("绑定端口");
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -132,6 +137,7 @@ impl TestServer {
         });
         Self {
             address,
+            server,
             shutdown,
             thread: Some(thread),
         }
@@ -149,7 +155,7 @@ impl TestServer {
 
 impl Drop for TestServer {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        self.server.wake_shutdown(&self.shutdown);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -451,6 +457,50 @@ fn integration_double_import_is_rejected() {
 }
 
 #[test]
+fn integration_disconnect_resets_active_streams_before_reimport() {
+    let device = Arc::new(Mutex::new(Device::new(1, 40).expect("创建设备")));
+    let server = TestServer::start_with(vec![device.clone()]);
+    let mut first = import_device(&server, "1-1");
+    for (seq, setup) in [
+        (1, [0, 9, 1, 0, 0, 0, 0, 0]),
+        (2, [1, 11, 1, 0, 1, 0, 0, 0]),
+        (3, [1, 11, 1, 0, 2, 0, 0, 0]),
+    ] {
+        let reply = control_roundtrip(&mut first, seq, setup, DIRECTION_OUT, 0, &[]);
+        assert_eq!(reply.status, STATUS_OK);
+    }
+    {
+        let mut dev = device.lock().unwrap();
+        dev.write_playback(&[1; 192]);
+        dev.write_capture_data(&[2; 192]);
+        assert_eq!(
+            (dev.playback_buffered(), dev.capture_buffered()),
+            (192, 192)
+        );
+    }
+
+    // 主机未发送停流控制包就断开，读到 EOF 时服务端应已完成清理。
+    first.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(first.read(&mut [0]).unwrap(), 0);
+    {
+        let dev = device.lock().unwrap();
+        assert!(!dev.playback_active() && !dev.capture_active());
+        assert_eq!((dev.playback_buffered(), dev.capture_buffered()), (0, 0));
+    }
+
+    let mut next = import_device(&server, "1-1");
+    let reply = control_roundtrip(
+        &mut next,
+        4,
+        [0x80, 8, 0, 0, 0, 0, 1, 0],
+        DIRECTION_IN,
+        1,
+        &[],
+    );
+    assert_eq!(reply.data, [0], "新连接应从未配置状态开始");
+}
+
+#[test]
 fn integration_unsupported_op_disconnects() {
     let server = TestServer::start(1);
     let mut stream = server.connect();
@@ -690,6 +740,77 @@ fn integration_iso_pacing_is_per_endpoint() {
 }
 
 #[test]
+fn integration_iso_inflight_limit_applies_across_endpoints() {
+    let mut config = ServerConfig::from_owned_devices(vec![Device::new(1, 40).expect("创建设备")])
+        .with_port(0);
+    config.max_iso_inflight = 1;
+    let server = TestServer::start_config(config);
+    let mut stream = import_device(&server, "1-1");
+
+    // 第二个端点虽先到期，但并发上限为 1 时必须等待首条回复发出。
+    let mut batch = iso_submit(54, ENDPOINT_PLAYBACK, DIRECTION_OUT, 100, 192, 19200);
+    batch.extend_from_slice(&iso_submit(55, 0x82, DIRECTION_IN, 1, 192, 0));
+    stream.write_all(&batch).expect("提交双端点请求");
+    assert_eq!(read_reply(&mut stream, DIRECTION_OUT).header.sequence, 54);
+    assert_eq!(read_reply(&mut stream, DIRECTION_IN).header.sequence, 55);
+}
+
+#[test]
+fn integration_unlink_releases_full_queue_before_unrelated_deadlines() {
+    let mut config =
+        ServerConfig::from_owned_devices(vec![Device::new(1, 40).expect("创建设备")]).with_port(0);
+    config.max_iso_inflight = 2;
+    let server = TestServer::start_config(config);
+    let mut stream = import_device(&server, "1-1");
+
+    // 录音占满两个名额，取消队尾后，另一端点不应等到首个长录音完成。
+    let mut batch = iso_submit(1, 0x82, DIRECTION_IN, 200, 192, 0);
+    batch.extend(iso_submit(2, 0x82, DIRECTION_IN, 10, 192, 0));
+    let unlink = BasicHeader {
+        command: CMD_UNLINK,
+        sequence: 3,
+        devid: 1,
+        direction: 0,
+        ep: 0,
+    };
+    batch.extend(unlink.encode());
+    batch.extend(2u32.to_be_bytes());
+    batch.extend([0; 24]);
+    batch.extend(iso_submit(
+        4,
+        ENDPOINT_PLAYBACK,
+        DIRECTION_OUT,
+        10,
+        192,
+        1920,
+    ));
+    stream
+        .write_all(&batch)
+        .expect("提交满队列后取消并恢复播放");
+
+    let mut replies = [
+        read_reply(&mut stream, DIRECTION_IN),
+        read_reply(&mut stream, DIRECTION_IN),
+    ];
+    replies.sort_by_key(|reply| reply.header.sequence);
+    assert_eq!(replies[0].header.sequence, 2, "已取消的请求应先完成");
+    assert_eq!(replies[0].header.command, RET_SUBMIT);
+    assert_eq!(replies[1].header.sequence, 3);
+    assert_eq!(replies[1].header.command, RET_UNLINK);
+    assert!(replies
+        .iter()
+        .all(|reply| reply.status == STATUS_CONN_RESET));
+
+    let playback = read_reply(&mut stream, DIRECTION_OUT);
+    assert_eq!(playback.header.sequence, 4);
+    assert_eq!(playback.status, STATUS_OK);
+    let capture = read_reply(&mut stream, DIRECTION_IN);
+    assert_eq!(capture.header.sequence, 1);
+    assert_eq!(capture.status, STATUS_OK);
+    assert_eq!(capture.actual_length, 200 * 192);
+}
+
+#[test]
 fn integration_early_iso_packet_is_tolerated() {
     let server = TestServer::start(1);
     let mut stream = import_device(&server, "1-1");
@@ -781,6 +902,21 @@ fn integration_unlink() {
     assert_eq!(cancelled_reply.packets.len(), 200);
     assert!(cancelled_reply.packets.iter().all(|packet| packet.status == STATUS_CONN_RESET));
     assert!(cancelled_reply.packets.iter().all(|packet| packet.actual_length == 0));
+
+    // 复用同一连接恢复录音，不应继续等被取消的 200 ms 预约到期。
+    let resumed_at = Instant::now();
+    stream
+        .write_all(&iso_submit(83, 2, DIRECTION_IN, 10, 192, 0))
+        .expect("重新提交录音请求");
+    let resumed = read_reply(&mut stream, DIRECTION_IN);
+    let elapsed = resumed_at.elapsed();
+    assert_eq!(resumed.header.sequence, 83);
+    assert_eq!(resumed.status, STATUS_OK);
+    assert_eq!(resumed.actual_length, 1920);
+    assert!(
+        elapsed < Duration::from_millis(150),
+        "恢复录音耗时 {elapsed:?}"
+    );
 
     let alive = control_roundtrip(
         &mut stream,

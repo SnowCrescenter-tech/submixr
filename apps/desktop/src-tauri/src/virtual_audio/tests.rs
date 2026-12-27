@@ -5,10 +5,66 @@ use std::time::{Duration, Instant};
 
 use submixr_audio::registry::DeviceRegistry;
 
-use super::pool_manager::wait_port_ready;
 use super::reconcile::compute_cable_reconcile;
-use super::status::{VirtualAudioStatus, DEFAULT_CABLE_COUNT, DEFAULT_PORT};
+use super::status::{set_status, StartupSignal, VirtualAudioStatus, DEFAULT_CABLE_COUNT, DEFAULT_PORT};
 use super::usbip_cli::{fatal_loader_exit_reason, parse_attached_port, parse_usbip_port_map};
+
+#[test]
+fn mic_lifetime_is_independent_of_playback_and_idle_grace() {
+    use super::reconcile::DynamicPoolState;
+    use super::subsystem::MicrophoneLease;
+    use std::sync::{Arc, Condvar, Mutex};
+
+    let pool = Arc::new((Mutex::new(DynamicPoolState {
+        pool_capacity: 4,
+        desired_cables: BTreeSet::from([0]),
+        ..Default::default()
+    }), Condvar::new()));
+    let demand = || pool.0.lock().unwrap().desired_cables.clone();
+    let first = MicrophoneLease::acquire(&pool);
+    assert_eq!(demand(), BTreeSet::from([0]));
+    first.publish();
+    assert_eq!(demand(), BTreeSet::from([0, 4]));
+    let next = MicrophoneLease::acquire(&pool);
+    drop(first);
+    assert_eq!(demand(), BTreeSet::from([0, 4]));
+    next.publish();
+    {
+        let mut state = pool.0.lock().unwrap();
+        state.desired_cables = state.playback_demand(BTreeSet::from([2]));
+    }
+    assert_eq!(demand(), BTreeSet::from([0, 2, 4]));
+    drop(next);
+    assert_eq!(demand(), BTreeSet::from([0, 2]));
+    let mut state = pool.0.lock().unwrap();
+    assert_eq!(state.playback_demand(BTreeSet::from([4])), BTreeSet::from([0]));
+    state.pending_detach.insert(3, Instant::now());
+    state.pending_detach.insert(4, Instant::now());
+    let mut detached = Vec::new();
+    state.detach_idle_mic(&mut detached);
+    assert_eq!(detached, vec![4]);
+    assert!(state.pending_detach.contains_key(&3));
+}
+
+#[test]
+fn idle_pool_waits_until_deadline_and_only_retries_transient_failures() {
+    let now = Instant::now();
+    let mut pool = super::reconcile::DynamicPoolState {
+        pool_capacity: 4,
+        desired_cables: BTreeSet::from([0]),
+        attached_cables: BTreeSet::from([0]),
+        ..Default::default()
+    };
+    assert_eq!(pool.next_wake(now, false), None);
+    pool.attached_cables.insert(1);
+    pool.pending_detach.insert(1, now);
+    assert_eq!(pool.next_wake(now, false), Some(now + Duration::from_secs(15)));
+    pool.desired_cables.insert(2);
+    assert_eq!(pool.next_wake(now, false), Some(now + Duration::from_secs(5)));
+    assert_eq!(pool.next_wake(now, true), Some(now + Duration::from_secs(15)));
+    pool.pending_detach.clear();
+    assert_eq!(pool.next_wake(now, true), Some(now + Duration::from_secs(5)));
+}
 
 #[test]
 fn status_availability() {
@@ -112,16 +168,22 @@ fn cable_count_default_is_four() {
 }
 
 #[test]
-fn wait_port_ready_times_out_on_closed_port() {
-    // 用一个几乎不可能有服务的端口，验证超时逻辑（不能死等）
-    let start = Instant::now();
-    let r = wait_port_ready(1, Duration::from_millis(300));
-    assert!(!r, "关闭的端口不该返回 ready");
-    assert!(
-        start.elapsed() < Duration::from_secs(2),
-        "超时必须生效，实际等了 {:?}",
-        start.elapsed()
-    );
+fn startup_signal_keeps_early_events_and_times_out_while_starting() {
+    let signal = StartupSignal::new();
+    assert_eq!(signal.wait(Duration::ZERO), VirtualAudioStatus::Starting);
+    set_status(&signal, VirtualAudioStatus::DriverMissing);
+    assert!(signal.wait(Duration::ZERO).is_failure());
+}
+
+#[test]
+fn startup_signal_wakes_for_ready() {
+    let signal = std::sync::Arc::new(StartupSignal::new());
+    let publisher = signal.clone();
+    let handle = std::thread::spawn(move || {
+        set_status(&publisher, VirtualAudioStatus::Ready { cables: 1, port: DEFAULT_PORT });
+    });
+    assert!(signal.wait(Duration::from_secs(2)).is_available());
+    handle.join().unwrap();
 }
 
 #[test]

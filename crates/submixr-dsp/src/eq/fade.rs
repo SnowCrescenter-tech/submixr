@@ -73,11 +73,19 @@ impl BandRuntime {
         // 旧系数接替当前状态（保持连续性）
         self.old_coeffs = self.coeffs;
         self.old_state = self.state;
+        if self.can_bypass() {
+            // 直通期间没有更新历史，重新启用时不能让过期样本参与反馈。
+            self.state.reset();
+        }
         self.coeffs = new;
         self.fade = FadeState {
             done: 0,
             total: fade_frames,
         };
+    }
+
+    pub(super) fn can_bypass(&self) -> bool {
+        self.coeffs == BiquadCoeffs::PASSTHROUGH && !self.fade.is_active()
     }
 
     /// 处理一个样本。

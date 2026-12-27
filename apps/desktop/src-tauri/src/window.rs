@@ -14,6 +14,7 @@ mod frameless;
 mod geometry;
 mod popover;
 mod state;
+mod tray_menu;
 mod webview_raf;
 mod workspace;
 
@@ -21,8 +22,8 @@ mod workspace;
 mod tests;
 
 pub use dwm_backdrop::{
-    apply_window_backdrop, current_frame_info, refresh_window_corners, BackdropKind,
-    WindowFrameInfoDto,
+    apply_window_backdrop, current_frame_info, needs_software_rounded_window,
+    refresh_window_corners, windows_build_number, BackdropKind, WindowFrameInfoDto,
 };
 pub use frameless::{install_frameless_chrome_guard, WindowRole};
 pub use geometry::{
@@ -34,7 +35,8 @@ pub use popover::{
     set_content_height, set_popover_height, show_popover, toggle_drawer,
 };
 pub use state::{PopoverState, WindowManager, HEIGHT_MAX, HEIGHT_MIN};
-pub use webview_raf::{install_animation, install_workspace_animation};
+pub use tray_menu::{handle_tray_menu_blur, hide_tray_menu, set_tray_menu_height, show_tray_menu};
+pub use webview_raf::{install_animation, install_workspace_animation, suspend_webview};
 pub use workspace::{
     hide_workspace, minimize_workspace, open_workspace, resume_workspace_on_restore,
     suspend_workspace_on_minimize,

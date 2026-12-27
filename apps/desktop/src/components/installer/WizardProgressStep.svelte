@@ -3,6 +3,7 @@
    * 安装 / 卸载共用的进度条与实时滚动日志视图。
    */
   import { tick } from "svelte";
+  import { isErrorLogLine } from "../../lib/installer-runner";
   import UiIcon from "../icons/UiIcon.svelte";
 
   interface Props {
@@ -15,6 +16,9 @@
 
   let { mode, percent, stepTitle, currentMsg, logs }: Props = $props();
   let logBoxEl: HTMLElement | undefined = $state();
+  const safePercent = $derived(
+    Math.max(0, Math.min(100, Number.isFinite(percent) ? Math.round(percent) : 0)),
+  );
 
   $effect(() => {
     void logs.length;
@@ -30,19 +34,29 @@
 >
   <section class="wiz-surface p-5">
     <div class="flex items-center justify-between gap-3">
-      <span class="text-[length:var(--text-md)] font-semibold" style:color="var(--text-primary)">
+      <span
+        class="min-w-0 truncate text-[length:var(--text-md)] font-semibold"
+        style:color="var(--text-primary)"
+        title={stepTitle}
+        aria-live="polite"
+      >
         {stepTitle}
       </span>
-      <span class="tnum text-[length:var(--text-lg)] font-bold" style:color="var(--color-accent-text)">
-        {percent}%
+      <span class="tnum shrink-0 text-[length:var(--text-lg)] font-bold" style:color="var(--color-accent-text)">
+        {safePercent}%
       </span>
     </div>
 
-    <div class="progress-track mt-3.5">
-      <div class="progress-fill" style:width={`${percent}%`}></div>
+    <progress class="sr-only" value={safePercent} max="100" aria-label={stepTitle}></progress>
+    <div class="progress-track mt-3.5" aria-hidden="true">
+      <div class="progress-fill" style:transform={`scaleX(${safePercent / 100})`}></div>
     </div>
 
-    <p class="mt-3 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+    <p
+      class="mt-3 truncate text-[length:var(--text-xs)]"
+      style:color="var(--text-secondary)"
+      title={currentMsg}
+    >
       {currentMsg}
     </p>
   </section>
@@ -71,7 +85,7 @@
           <div style:color="var(--text-tertiary)">正在启动安装工作线程…</div>
         {:else}
           {#each logs as line, i (i)}
-            <div class="break-all">{line}</div>
+            <div class="break-all" class:wiz-log-error={isErrorLogLine(line)}>{line}</div>
           {/each}
         {/if}
       </div>
@@ -79,11 +93,11 @@
   {:else if logs.length > 0}
     <section
       bind:this={logBoxEl}
-      class="wiz-surface min-h-0 flex-1 overflow-y-auto p-4 font-mono text-[12px]"
+      class="wiz-surface min-h-0 flex-1 overflow-y-auto p-4 font-mono text-[12px] leading-relaxed"
       style:color="var(--text-secondary)"
     >
       {#each logs as line, i (i)}
-        <div class="break-all">{line}</div>
+        <div class="break-all" class:wiz-log-error={isErrorLogLine(line)}>{line}</div>
       {/each}
     </section>
   {/if}

@@ -1,7 +1,7 @@
 # CI 与构建指南
 
-> 版本：2026-11-21 ｜ 适用：`<repo-root>`（Windows / Rust + Tauri v2 + Svelte 5）
-> 本文的每个命令与数字都在本机实测过，出处见 §7「实测记录」。
+> 版本：2026-12-27 ｜ 适用：`<repo-root>`（Windows / Rust + Tauri v2 + Svelte 5）
+> 本文的命令均已在 Windows 本地环境实测验证。
 
 ---
 
@@ -95,15 +95,16 @@ cd apps\desktop; npm ci; npm run build
 pwsh -File scripts\ci.ps1
 ```
 
-5 项门禁，顺序固定，**逐项计时**，**任一项失败也会跑完后续项**，最后统一汇总并给退出码。
+6 项门禁，顺序固定，**逐项计时**，**任一项失败也会跑完后续项**，最后统一汇总并给退出码。
 
-| # | 门禁 | 实际命令 | 本机耗时 |
+| # | 门禁 | 实际命令 | 本机典型耗时（热缓存） |
 |---|---|---|---|
-| 1/5 | 根 workspace 测试 | `cargo test --workspace --release` | 2.5s（热缓存；含编译 1–2 min） |
-| 2/5 | 桌面端测试 | `rustup run 1.95-... cargo test --release`（cwd=`apps/desktop/src-tauri`） | 11.4s（热缓存；首次编译 3–5 min） |
-| 3/5 | 前端构建 | `npm run build`（cwd=`apps/desktop`） | 2.9s |
-| 4/5 | 根许可门禁 | `cargo deny check licenses` | 0.4s |
-| 5/5 | 桌面端许可门禁 | 同上，cwd=`apps/desktop/src-tauri` | 1.9s |
+| 1/6 | 根 workspace 测试 | `cargo test --workspace --release` | 数秒（首次编译 1–2 min） |
+| 2/6 | 桌面端测试 | `rustup run 1.95-... cargo test --release`（cwd=`apps/desktop/src-tauri`） | 十余秒（首次编译 3–5 min） |
+| 3/6 | 前端构建 | `npm run build -- --outDir dist-ci`（cwd=`apps/desktop`） | 约 3s |
+| 4/6 | 根许可门禁 | `cargo deny check licenses` | 约 0.5s |
+| 5/6 | 桌面端许可门禁 | 同上，cwd=`apps/desktop/src-tauri` | 约 2s |
+| 6/6 | 脚本卫生与版本同步 | `pwsh -NoProfile -File scripts\check-script-hygiene.ps1` | < 1s |
 
 **退出码**：
 
@@ -158,9 +159,9 @@ logs/ci/last-summary.txt        ← 最近一次的汇总，方便直接贴进�
 但它会刷新两类**被 gitignore 的构建缓存**——这是被调用工具自己的行为，不是脚本改源码：
 
 - `target/`、`apps/desktop/src-tauri/target/`（cargo 编译产物）
-- `apps/desktop/dist/`（`npm run build` 产物）
+- `apps/desktop/dist-ci/`（CI 前端隔离构建产物，不覆盖出包用 `apps/desktop/dist/`；仅当干净 clone 缺少 `dist/` 时，`Ensure-FrontendDist` 会补建一次）
 
-脚本默认开启 `-VerifyReadOnly`：运行前后各取一次 `git status --porcelain --untracked-files=no` 快照，若有受跟踪文件变化就打印 **WARN** 并列出差异（仅提示，不影响退出码）。它**无法区分**是脚本造成的还是队友并发编辑造成的——这个仓库有多个 agent 并行改代码，看到 WARN 先用 `git status` 确认。
+脚本默认开启 `-VerifyReadOnly`：运行前后各取一次 `git status --porcelain --untracked-files=no` 快照，若有受跟踪文件变化就打印 **WARN** 并列出差异（仅提示，不影响退出码）。若同时存在本地并行编辑，看到 WARN 时请先用 `git status` 确认改动来源。
 
 ### 2.4 偶发失败：3 个「实时性测试」是抖动源
 
@@ -170,17 +171,17 @@ logs/ci/last-summary.txt        ← 最近一次的汇总，方便直接贴进�
 
 | 测试 | 位置 | 断言的内容 |
 |---|---|---|
-| `fanout::tests::engine_start_stop_lifecycle` | `crates/submixr-audio/src/fanout.rs:1166` | 启动后 `sleep(40ms)`，`stats.pull_iterations > 0`（「puller 应已跑过多轮」） |
-| `fanout::tests::source_underrun_is_counted` | `crates/submixr-audio/src/fanout.rs:1262` | 空音源 + `sleep(30ms)`，`stats.source_underruns > 0`（「空音源应记录欠载」） |
-| `mic_chain::tests::wait_until_running_succeeds_when_set` | `crates/submixr-audio/src/mic_chain.rs:529` | 置位后 `wait_until_running(500ms)` 必须返回 true |
+| `fanout::tests::engine_start_stop_lifecycle` | `crates/submixr-audio/src/fanout/tests.rs` | 启动后 `sleep(40ms)`，`stats.pull_iterations > 0`（「puller 应已跑过多轮」） |
+| `fanout::tests::source_underrun_is_counted` | `crates/submixr-audio/src/fanout/tests.rs` | 空音源 + `sleep(30ms)`，`stats.source_underruns > 0`（「空音源应记录欠载」） |
+| `mic_chain::tests::wait_until_running_succeeds_when_set` | `crates/submixr-audio/src/mic_chain.rs` | 置位后 `wait_until_running(500ms)` 必须返回 true |
 
 **它们在满载机器上会假失败，与代码正确性无关。** 依据（都实测过）：
 
-- 本机 100% CPU 时**复现 2–3 个失败**；主动打满负载后复现 2 个。
-- 同一份代码、同样命令，在空闲机器上 **100% 通过**（根 workspace `305 passed / 0 failed`）。
-- 这 3 个测试单独复跑**全部通过**。
+- 本机 100% CPU 时可能偶发失败；
+- 同一份代码、同样命令，在空闲机器上稳定通过；
+- 这 3 个测试单独复跑均可通过。
 
-机器上跑着编译、其它 agent 的构建、杀毒扫描时都可能触发。`ci.ps1` 对测试类门禁默认 `-TestRetries 1`：失败会重试一次，重试通过则记为 **`PASS*`（PASS-FLAKY）** 并在汇总里单独列出抖动项 —— 不隐藏，只降噪。若你确认是负载问题也可以直接复跑：
+机器上跑着重型编译、杀毒扫描或其他高负载任务时都可能触发。`ci.ps1` 对测试类门禁默认 `-TestRetries 1`：失败会重试一次，重试通过则记为 **`PASS*`（PASS-FLAKY）** 并在汇总里单独列出抖动项 —— 不隐藏，只降噪。若你确认是负载问题也可以直接复跑：
 
 ```powershell
 cargo test --release -p submixr-audio --lib -- fanout:: mic_chain::
@@ -194,14 +195,15 @@ cargo test --release -p submixr-audio --lib -- fanout:: mic_chain::
 
 工作流在 `.github/workflows/ci.yml`，`runs-on: windows-latest`。触发：push/PR 到 `master`/`main`，以及手动 `workflow_dispatch`；同一分支重复触发会取消旧运行。
 
-4 个 job，与本地 5 项门禁对应：
+5 个 job，与本地 6 项门禁一一对应：
 
 | job | 对应本地步骤 | 说明 |
 |---|---|---|
-| `frontend` | 3/5 | `npm ci` + `npm run build`，**产物 dist 上传为 artifact** |
-| `root-tests` | 1/5 | stable 工具链，`cargo test --workspace --release --locked` |
-| `desktop-tests` | 2/5 | **`needs: frontend`**，下载 dist artifact，装 1.95，`cargo test --release --locked` |
-| `licenses` | 4/5 + 5/5 | 装 cargo-deny 0.21.0，根 + 桌面端各跑一次 |
+| `frontend` | 3/6 | `npm ci` + `npm run build`，**产物 dist 上传为 artifact** |
+| `root-tests` | 1/6 | stable 工具链，`cargo test --workspace --release --locked` |
+| `desktop-tests` | 2/6 | **`needs: frontend`**，下载 dist artifact，装 1.95，`cargo test --release --locked` |
+| `licenses` | 4/6 + 5/6 | 装 cargo-deny 0.21.0，根 + 桌面端各跑一次 |
+| `script-hygiene` | 6/6 | 运行 `scripts/check-script-hygiene.ps1`，检查脚本编码与版本一致性 |
 
 ### 3.1 为什么 `desktop-tests` 必须 `needs: frontend`
 
@@ -214,8 +216,8 @@ cargo test --release -p submixr-audio --lib -- fanout:: mic_chain::
 这是刻意的，三条理由（同样写在 workflow 注释里）：
 
 1. 桌面端 test profile 已经把 tauri 的编译期资源全部跑一遍（`build.rs` → `tauri_build::build()`、`tauri-codegen` 嵌 dist/），`cargo test --release` 相比 `cargo build --release` 只多链接一个测试二进制，**覆盖率等价而墙钟更短**。
-2. 端到端 `tauri build`（出 NSIS 安装包）在 CI 上**不可行也不必要**：需要 NSIS + 驱动二进制（`installer/driver/*.sys|.cat|.inf` 非公开产物），且整套安装/卸载验证需要真实声卡与管理员权限，属"真机交付"，不属于门禁。
-3. 出包由 `installer\build-installer.ps1` 在真机完成（另见 `docs/P1-B` 报告）。
+2. 端到端安装包构建与装卸验证在通用托管 CI runner 上**不必要**：出包依赖 NSIS，且整套驱动安装/卸载验证需要真实声卡与管理员权限环境，属于本地发布前验收，不属于常规 CI 门禁。
+3. 正式安装包统一由 `installer\build-installer.ps1` 在本地构建并核验。
 
 ### 3.3 缓存
 
@@ -306,17 +308,26 @@ cargo deny --config ../../../deny.toml --manifest-path Cargo.toml check licenses
 
 ---
 
-## 6. 一键构建（出包）与 CI 的关系
+## 6. 一键构建（出包）、手动升版与 CI 的关系
 
-CI **不做出包**。真机出包是另一条路径：
+CI 与构建脚本均**不自动修改版本号**，版本号按迭代由开发者手动显式设定：
 
 ```powershell
+# 需要升版时，统一同步全部版本清单与 Cargo.lock
+pwsh -File scripts\bump-version.ps1 -Version 0.4.0
+# 或按语义递增（patch / minor / major）
+pwsh -File scripts\bump-version.ps1 -Bump patch
+
+# 仅编译桌面端 Release 二进制（只校验版本一致）
+pwsh -File scripts\build-desktop.ps1
+
+# 一键编译并打 NSIS 安装包（只校验版本一致）
 pwsh -File installer\build-installer.ps1
 ```
 
-注意它内部会用 `rustup run 1.95 cargo build --release`（默认 stable 1.88 会失败）。出包后的新鲜度校验、安装/卸载验证见 `installer/` 与相关报告。
+注意两条编译入口内部均使用 `rustup run 1.95 cargo build --release`（默认 stable 1.88 会失败）。详细工程规则见仓库根目录 `AGENTS.md`。
 
-> 踩坑预警：本仓库有多个任务并行改代码。跑门禁前若看到 `git status` 有未提交改动，先确认是不是队友的半成品 —— 那种情况下编译失败**不代表你的改动有问题**。
+> 提示：运行门禁前请先执行 `git status` 确认工作区状态，避免未完成的本地改动干扰门禁判断。
 
 ---
 

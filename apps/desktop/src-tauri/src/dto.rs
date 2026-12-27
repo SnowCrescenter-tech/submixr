@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::ipc::TelemetryStats;
 use crate::state::{DspSettings, OnboardingStep};
+use crate::wireless_battery::WirelessBatteryDto;
 
 /// DSP 设置的前端镜像（serde）。
 #[derive(Debug, Clone, Serialize)]
@@ -84,7 +85,10 @@ pub struct AppTargetStatusDto {
     pub label: String,
     /// 独立输出音量 0.0..=1.0
     pub gain: f32,
-    /// 独立延迟补偿 -100..=100 ms
+    pub muted: bool,
+    /// 托盘按实际输出链路填写，镜像主设备和原生直出只支持会话音量。
+    pub independent: bool,
+    /// 独立延迟补偿 -150..=150 ms
     pub delay_ms: i32,
     /// 当前是否在线
     pub online: bool,
@@ -95,6 +99,10 @@ pub struct AppTargetStatusDto {
 /// 一个渲染用的应用行（应用声音设置列表 / 网格 / 详情页通用）。
 #[derive(Debug, Clone, Serialize)]
 pub struct AppRow {
+    /// 蓝牙接收仅控制独立会话，不通过宿主程序配置路由。
+    pub is_bluetooth: bool,
+    /// 同名手机重连时，音量控制只绑定到当前已识别的音源。
+    pub bluetooth_device_id: Option<String>,
     /// 服务端稳定 hash（控音量用）
     pub hash: u32,
     /// exe 名
@@ -127,8 +135,16 @@ pub struct AppRow {
     pub multi_out: bool,
     /// `"default"` | `"single"` | `"multi"` | `"fallback"`
     pub route_mode: String,
+    /// 多设备输出策略：`"virtual_cable"` | `"loopback_mirror"`
+    pub multi_out_strategy: String,
     /// 占用的虚拟线缆索引（`None` = 未占虚拟线缆）
     pub assigned_cable: Option<usize>,
+    /// 该应用当前实际发声的物理渲染端点 ID（由会话枚举获取）
+    pub active_render_endpoint_id: Option<String>,
+    /// 当前拷贝镜像实际激活的后端：`"process_loopback"` | `"device_loopback"` | `None`
+    pub loopback_backend: Option<String>,
+    /// 本机 Windows 版本是否支持进程级精准环回（Build >= 20348）
+    pub process_loopback_supported: bool,
     /// 当前在线输出设备名称列表
     pub active_labels: Vec<String>,
     /// 当前已断开的期望设备名称列表
@@ -141,8 +157,27 @@ pub struct AppRow {
     pub degraded: bool,
     /// 状态提示文案
     pub notice: Option<String>,
+    /// 虚拟音频驱动当前是否就绪可用（用于前端准确区分单选拦截与多路等待驱动态）
+    #[serde(default)]
+    pub driver_ready: bool,
+    /// 当前是否处于“已配置虚拟线缆多路，但等待虚拟音频驱动就绪”的状态
+    #[serde(default)]
+    pub waiting_driver: bool,
     /// 兼容字段：每个分路的增益
     pub branch_gains: Vec<BranchGain>,
+}
+
+/// 当前运行中的进程详情（供黑名单选择器展示图标、友好名与音频活跃状态）。
+#[derive(Debug, Clone, Serialize)]
+pub struct RunningProcessDto {
+    /// 可执行文件名（如 `chrome.exe`、`NahimicSvc64.exe`）
+    pub exe_name: String,
+    /// 面向用户的友好软件名（优先 Win32 PE 元数据，失败回退去 `.exe` 后缀）
+    pub display_name: String,
+    /// 提取并缓存的 32x32 PNG 图标 DataURL（无权读取系统受保护进程路径时为 `None`）
+    pub icon_data_url: Option<String>,
+    /// 当前是否正在系统音频会话中活跃发声
+    pub is_audio_active: bool,
 }
 
 /// 物理输出/输入端点条目（已排除 Submixr 自有虚拟设备）。
@@ -153,6 +188,61 @@ pub struct PhysicalDeviceDto {
     pub format: String,
     pub container_id: String,
     pub is_default: bool,
+}
+
+/// 托盘左键浮窗中的单个活跃输出设备分组（设备主控 + 归属其下的应用列表）。
+#[derive(Debug, Clone, Serialize)]
+pub struct PopoverDeviceGroupDto {
+    pub endpoint_id: String,
+    pub friendly_name: String,
+    pub is_default: bool,
+    pub volume: f32,
+    pub muted: bool,
+    pub apps: Vec<AppRow>,
+}
+
+/// 托盘左键浮窗一次性聚合快照（活跃输出设备分组 + 下挂应用 + 底部极简闭麦状态）。
+#[derive(Debug, Clone, Serialize)]
+pub struct PopoverMixerSnapshotDto {
+    /// 蓝牙实际输出不在物理设备列表中时，仍在蓝牙卡片中提供会话级调音。
+    pub ungrouped_bluetooth: Option<AppRow>,
+    pub default_output_id: Option<String>,
+    pub all_outputs: Vec<PhysicalDeviceDto>,
+    pub device_groups: Vec<PopoverDeviceGroupDto>,
+    pub default_input_id: Option<String>,
+    pub default_input_name: Option<String>,
+    pub default_input_muted: bool,
+    pub total_app_count: usize,
+    pub custom_app_count: usize,
+}
+
+/// 实验性“音频设备管理”页面单台设备完整快照。
+#[derive(Debug, Clone, Serialize)]
+pub struct ManagedAudioDeviceDto {
+    pub endpoint_id: String,
+    /// `"render"` | `"capture"`
+    pub flow: String,
+    pub friendly_name: String,
+    pub device_desc: String,
+    pub container_id: String,
+    /// `"active"` | `"disabled"` | `"unplugged"`
+    pub state: String,
+    pub format: String,
+    pub volume: f32,
+    pub muted: bool,
+    pub is_default: bool,
+    pub is_default_comm: bool,
+    pub battery: Option<WirelessBatteryDto>,
+}
+
+/// 实验性“音频设备管理”页面枚举响应（含音频端点与未匹配到的其余无线外设电量）。
+#[derive(Debug, Clone, Serialize)]
+pub struct ManagedAudioDevicesResponse {
+    pub flow: String,
+    pub devices: Vec<ManagedAudioDeviceDto>,
+    pub other_batteries: Vec<WirelessBatteryDto>,
+    pub battery_updated_at_ms: u64,
+    pub policy_config_available: bool,
 }
 
 /// 一个分路的增益。

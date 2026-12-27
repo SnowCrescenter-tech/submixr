@@ -1,6 +1,5 @@
 //! 桌面端全局共享状态 `AppState`、引导状态机及 DSP 运行期设置。
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -12,14 +11,17 @@ use crate::app_routing;
 use crate::app_settings;
 use crate::art_tokens;
 use crate::audio_engine;
+use crate::bluetooth_sink;
 use crate::hotkeys;
 use crate::ipc::Telemetry;
 use crate::matrix_engine;
+use crate::mirror_engine;
 use crate::router::Router;
 use crate::runtime_util::lock_unpoison;
 use crate::session::SessionHandle;
 use crate::virtual_audio;
 use crate::window::WindowManager;
+use crate::wireless_battery;
 
 /// 首次配置流程的步骤（PRD §10.1「首次配置耗时 <= 60 秒」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -177,26 +179,33 @@ pub struct AppState {
     pub dsp: Mutex<DspSettings>,
     /// 虚拟音频子系统（USB/IP 服务端 + 动态挂载池）。
     pub virt_audio: Mutex<Option<virtual_audio::VirtualAudioSubsystem>>,
+    pub registrations: Arc<virtual_audio::RegistrationWatch>,
+    /// 蓝牙音频接收子系统（Windows 原生 A2DP Sink + 可选 CoD 伪装）。
+    pub bt_sink: Arc<bluetooth_sink::BluetoothSinkManager>,
+    /// 无线外设电量监测（低频缓存 + 惰性按需采样，避免干扰高回报率外设）。
+    pub wireless_battery: Arc<wireless_battery::WirelessBatteryManager>,
     /// 兼容数据面与虚拟麦克风链路宿主。
     pub audio_engine: Arc<audio_engine::AudioEngine>,
     /// N×M 多线缆矩阵混音数据面。
     pub matrix_engine: Arc<matrix_engine::MatrixEngine>,
+    /// 拷贝镜像引擎（Process Loopback / Device Loopback，兼容设备池锁死应用）。
+    pub mirror_engine: Arc<mirror_engine::MirrorEngine>,
     /// Per-App 独立多设备路由表与线缆池状态机。
     pub app_routes: Mutex<app_routing::AppRouteManager>,
     /// 持久化设置（引导状态 / 视图模式 / 缓冲延迟 / 高级降噪）。
     pub settings: Mutex<app_settings::AppSettings>,
     /// 已绑定应用的真实 `.exe` 图标缓存。
     pub icon_cache: app_icon::IconCache,
-    /// 最近一次对某 pid 下发的 Windows 默认端点（None = 跟随系统默认）。
-    pub last_applied_bindings: Mutex<HashMap<u32, Option<String>>>,
+    /// 已成功提交的进程端点及失败退避状态，写入由协调锁串行化。
+    pub last_applied_bindings: Mutex<crate::policy::BindingCache>,
     /// 当前物理系统默认输出设备 ID 缓存。
     pub default_render_cache: Mutex<Option<String>>,
     /// 主输出当前静音标志（用于驱动系统托盘 Muted 状态）。
     pub default_out_muted: AtomicBool,
     /// 系统托盘句柄。
     pub tray_icon: Mutex<Option<tauri::tray::TrayIcon>>,
-    /// 托盘图标状态缓存，仅在 `(TrayState, TaskbarTheme)` 变化时刷新。
-    pub tray_cache: Mutex<Option<(art_tokens::TrayState, art_tokens::TaskbarTheme)>>,
+    /// 托盘图标状态缓存，仅在 `(TrayState, TaskbarTheme, tooltip)` 变化时刷新。
+    pub tray_cache: Mutex<Option<(art_tokens::TrayState, art_tokens::TaskbarTheme, String)>>,
     /// 全局静音快捷键管理器。
     pub hotkey_mgr: hotkeys::HotkeyManager,
     /// 串行化多设备路由规划与策略下发，防止并发更新覆盖 `last_applied_bindings`。

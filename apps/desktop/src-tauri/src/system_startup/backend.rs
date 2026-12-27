@@ -3,6 +3,7 @@
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Mutex;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -24,8 +25,16 @@ pub const SUBMIXR_TASK_NAME: &str = "SubmixrAutoStart";
 const RUN_REG_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE_NAME: &str = "Submixr";
 
-/// 查询 `\SubmixrAutoStart` 计划任务是否存在及配置参数。
-pub(super) fn query_scheduled_task() -> Option<TaskXmlInfo> {
+/// 进程级计划任务查询缓存（避免每次打开设置页重复拉起 `schtasks.exe` 子进程；写/删/提权操作自动失效）。
+static SCHEDULED_TASK_CACHE: Mutex<Option<Option<TaskXmlInfo>>> = Mutex::new(None);
+
+fn invalidate_scheduled_task_cache() {
+    if let Ok(mut guard) = SCHEDULED_TASK_CACHE.lock() {
+        *guard = None;
+    }
+}
+
+fn query_scheduled_task_uncached() -> Option<TaskXmlInfo> {
     let out = Command::new("schtasks.exe")
         .args(["/Query", "/TN", SUBMIXR_TASK_NAME, "/XML"])
         .creation_flags(CREATE_NO_WINDOW)
@@ -36,6 +45,20 @@ pub(super) fn query_scheduled_task() -> Option<TaskXmlInfo> {
     }
     let xml = decode_schtasks_output(&out.stdout);
     Some(parse_task_xml(&xml))
+}
+
+/// 查询 `\SubmixrAutoStart` 计划任务是否存在及配置参数（带内存缓存，写入或删除时自动失效）。
+pub(super) fn query_scheduled_task() -> Option<TaskXmlInfo> {
+    if let Ok(guard) = SCHEDULED_TASK_CACHE.lock() {
+        if let Some(ref cached) = *guard {
+            return cached.clone();
+        }
+    }
+    let info = query_scheduled_task_uncached();
+    if let Ok(mut guard) = SCHEDULED_TASK_CACHE.lock() {
+        *guard = Some(info.clone());
+    }
+    info
 }
 
 /// 检查 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Submixr` 是否存在非空项。
@@ -116,6 +139,7 @@ pub(super) fn create_scheduled_task_direct(
         .creation_flags(CREATE_NO_WINDOW)
         .output();
     let _ = std::fs::remove_file(&tmp);
+    invalidate_scheduled_task_cache();
     match out {
         Ok(o) if o.status.success() => Ok(()),
         Ok(o) => {
@@ -142,7 +166,8 @@ pub(super) fn delete_scheduled_task_direct() -> Result<(), String> {
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("无法执行 schtasks /Delete：{e}"))?;
-    if out.status.success() || query_scheduled_task().is_none() {
+    invalidate_scheduled_task_cache();
+    if out.status.success() || query_scheduled_task_uncached().is_none() {
         return Ok(());
     }
     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -182,6 +207,7 @@ pub(super) fn run_elevated_startup_helper(
         "已取消管理员授权，未更改启动设置",
         "等待管理员配置任务完成超时",
     )?;
+    invalidate_scheduled_task_cache();
     if exit_code != 0 {
         crate::debug_log::error(
             "startup",

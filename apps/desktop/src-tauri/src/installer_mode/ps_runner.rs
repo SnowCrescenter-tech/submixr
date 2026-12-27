@@ -107,8 +107,124 @@ pub(super) fn run_powershell_streaming(
     Ok((final_code, summary))
 }
 
+/// 从 `UsbBootGuard.ps1` 原始控制台输出中提取字段并格式化为干净可读的中文磁盘摘要，
+/// 彻底剔除 `========` 分隔线与冗余横幅文本。
+#[must_use]
+pub(crate) fn format_usb_boot_details(status: &str, raw_output: &str) -> Vec<String> {
+    let mut bus_type: Option<String> = None;
+    let mut interface_type: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut reason: Option<String> = None;
+    let mut fallback_lines: Vec<String> = Vec::new();
+
+    for raw in raw_output.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // 过滤纯分隔线（如 ========、--------）及脚手架标题
+        if line.chars().all(|c| matches!(c, '=' | '-' | '_' | '*' | '─' | '═')) {
+            continue;
+        }
+        if line.contains("Submixr 安装前置检查")
+            || line == "诊断明细："
+            || line.starts_with("结论：")
+            || line.starts_with("说明：")
+            || line.starts_with("出于安全考虑")
+            || line.starts_with("检测失败时保守处理")
+        {
+            continue;
+        }
+
+        if let Some(val) = extract_kv_value(line, "BusType (Get-Disk)")
+            .or_else(|| extract_kv_value(line, "BusType"))
+        {
+            if !val.starts_with('<') && !val.is_empty() {
+                bus_type = Some(val);
+            }
+            continue;
+        }
+        if let Some(val) = extract_kv_value(line, "InterfaceType") {
+            if !val.starts_with('<') && !val.is_empty() {
+                interface_type = Some(val);
+            }
+            continue;
+        }
+        if let Some(val) = extract_kv_value(line, "Model") {
+            if !val.is_empty() {
+                model = Some(val);
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("原因：") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                reason = Some(trimmed.to_string());
+            }
+            continue;
+        }
+        // 过滤普通技术键值行，仅保留异常报错文本作为 unknown 兜底
+        if !line.contains('=') {
+            fallback_lines.push(line.to_string());
+        }
+    }
+
+    let mut out = Vec::new();
+    match status {
+        "ok" => {
+            let bus_label = bus_type
+                .as_deref()
+                .or(interface_type.as_deref())
+                .unwrap_or("内置");
+            out.push(format!("系统盘检测：{bus_label} 本地磁盘（校验通过）"));
+            if let Some(m) = model {
+                out.push(format!("系统盘型号：{m}"));
+            }
+        }
+        "usb_boot" => {
+            let bus_label = bus_type
+                .as_deref()
+                .or(interface_type.as_deref())
+                .unwrap_or("USB");
+            out.push(format!(
+                "系统盘检测：{bus_label} 外置介质（已禁用虚拟驱动，仅支持基础版）"
+            ));
+            if let Some(r) = reason {
+                out.push(r);
+            }
+        }
+        _ => {
+            out.push("系统盘检测：无法确认系统盘总线类型（仅支持安装基础版）".to_string());
+            if let Some(r) = reason {
+                out.push(r);
+            } else if let Some(first_err) = fallback_lines.into_iter().next() {
+                out.push(first_err);
+            }
+        }
+    }
+    out
+}
+
+fn extract_kv_value(line: &str, key: &str) -> Option<String> {
+    // 兼容 `BusType (Get-Disk) = NVMe` 与 `SystemDisk: BusType=NVMe, IsSystem=True` 两种格式
+    if let Some((lhs, rhs)) = line.split_once('=') {
+        if lhs.trim().eq_ignore_ascii_case(key) {
+            return Some(rhs.trim().to_string());
+        }
+    }
+    let needle = format!("{key}=");
+    if let Some(idx) = line.find(&needle) {
+        let rest = &line[idx + needle.len()..];
+        let val = rest.split([',', ';', ')']).next().unwrap_or(rest).trim();
+        if !val.is_empty() {
+            return Some(val.to_string());
+        }
+    }
+    None
+}
+
 /// 执行 `UsbBootGuard.ps1` 检查当前系统是否从 USB/Windows To Go 介质启动。
-pub(super) fn run_usb_boot_guard_script(script_path: &Path) -> UsbBootCheckDto {
+pub fn run_usb_boot_guard_script(script_path: &Path) -> UsbBootCheckDto {
     let out = Command::new(resolve_64bit_powershell())
         .args([
             "-NoProfile",
@@ -128,23 +244,21 @@ pub(super) fn run_usb_boot_guard_script(script_path: &Path) -> UsbBootCheckDto {
                 String::from_utf8_lossy(&o.stdout),
                 String::from_utf8_lossy(&o.stderr)
             );
-            let details: Vec<String> = combined
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect();
             let (status, summary) = match code {
-                0 => ("ok", "系统磁盘检测通过（非 USB/Windows To Go 启动），可安全安装虚拟音频驱动。"),
+                0 => (
+                    "ok",
+                    "系统磁盘检测通过（非 USB / Windows To Go 启动），可安全安装虚拟音频驱动。",
+                ),
                 1 => (
                     "usb_boot",
-                    "检测到当前 Windows 从 USB 介质启动：usbip-win2 已知会导致 USB 启动系统无法开机，已阻止本次安装。",
+                    "检测到当前 Windows 从 USB 介质启动：为防止触发系统启动故障，已禁用虚拟音频驱动，仅支持安装基础版。",
                 ),
                 _ => (
                     "unknown",
-                    "无法可靠确认当前是否从内置硬盘启动：为避免触发驱动启动故障，已保守阻止安装。",
+                    "无法可靠确认当前系统盘类型：出于安全原则已禁用虚拟音频驱动，仅支持安装基础版。",
                 ),
             };
+            let details = format_usb_boot_details(status, &combined);
             UsbBootCheckDto {
                 status: status.into(),
                 exit_code: code,
@@ -155,8 +269,8 @@ pub(super) fn run_usb_boot_guard_script(script_path: &Path) -> UsbBootCheckDto {
         Err(e) => UsbBootCheckDto {
             status: "unknown".into(),
             exit_code: 2,
-            summary: format!("无法启动 PowerShell 执行 USB 启动安全检查：{e}"),
-            details: Vec::new(),
+            summary: format!("无法启动 PowerShell 执行系统盘类型检查（仅支持安装基础版）：{e}"),
+            details: vec!["系统盘检测：无法启动检测脚本（仅支持安装基础版）".to_string()],
         },
     }
 }

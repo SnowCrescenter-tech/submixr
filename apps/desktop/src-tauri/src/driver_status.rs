@@ -12,7 +12,8 @@
 //! 本模块使用纯 Win32 API 对这几层依赖执行毫秒级结构化自检，杜绝误判「已就绪」。
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -40,6 +41,22 @@ const REQUIRED_VC_DLLS: &[&str] = &[
 ];
 
 static CACHED: OnceLock<bool> = OnceLock::new();
+static REPAIR_PAYLOAD_CACHE: OnceLock<Option<(PathBuf, PathBuf)>> = OnceLock::new();
+static HEALTH_CACHE: Mutex<Option<(Instant, DriverHealthDto)>> = Mutex::new(None);
+static LAST_LOGGED_SIG: Mutex<Option<(String, bool, Option<u32>, Option<String>)>> =
+    Mutex::new(None);
+
+/// 驱动健康自检短时缓存 TTL（避免高频 UI 刷新重复加载 VC++ DLL / 扫描 DriverStore / 刷屏日志）。
+const HEALTH_CACHE_TTL: Duration = Duration::from_secs(45);
+
+/// 将注册表安装标记转换为人类可读的中文描述（避免向 UI 泄漏 Rust Debug 格式）。
+fn format_installer_flag(flag: Option<bool>) -> &'static str {
+    match flag {
+        Some(true) => "已记录",
+        Some(false) => "未安装",
+        None => "未记录",
+    }
+}
 
 /// 驱动层分项健康分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +119,7 @@ pub fn detect_driver_installed() -> bool {
 
 /// 同步更新控制面板 64 位卸载注册表项中的 `USBIP_INSTALLED` 标记（仅写入，缺失父键则安全跳过）。
 pub fn write_installer_flag(installed: bool) {
+    invalidate_driver_health_cache();
     #[cfg(windows)]
     {
         use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
@@ -153,25 +171,29 @@ pub fn is_usbip_dir_complete(exe_path: &Path) -> bool {
         })
 }
 
-/// 查找完整可执行的本地驱动修复脚本及其全部 10 项驱动载荷目录 `(script_path, driver_dir)`。
+/// 查找完整可执行的本地驱动修复脚本及其全部 10 项驱动载荷目录 `(script_path, driver_dir)`（进程级缓存）。
 #[must_use]
 pub fn find_repair_driver_payload() -> Option<(PathBuf, PathBuf)> {
-    let mut dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(p) = exe.parent() {
-            dirs.push(p.join("driver"));
-        }
-    }
-    if let Ok(pf) = std::env::var("ProgramFiles") {
-        dirs.push(PathBuf::from(pf).join("Submixr").join("driver"));
-    }
-    for d in dirs {
-        let script = d.join("Install-Driver.ps1");
-        if script.is_file() && crate::driver_repair::has_full_driver_payload(&d) {
-            return Some((script, d));
-        }
-    }
-    None
+    REPAIR_PAYLOAD_CACHE
+        .get_or_init(|| {
+            let mut dirs = Vec::new();
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(p) = exe.parent() {
+                    dirs.push(p.join("driver"));
+                }
+            }
+            if let Ok(pf) = std::env::var("ProgramFiles") {
+                dirs.push(PathBuf::from(pf).join("Submixr").join("driver"));
+            }
+            for d in dirs {
+                let script = d.join("Install-Driver.ps1");
+                if script.is_file() && crate::driver_repair::has_full_driver_payload(&d) {
+                    return Some((script, d));
+                }
+            }
+            None
+        })
+        .clone()
 }
 
 /// 枚举当前系统中在线可用的 `usbip-win2` VHCI 设备接口符号链接路径。
@@ -342,9 +364,33 @@ pub fn classify_driver_health(
     DriverHealthState::Healthy
 }
 
-/// 执行无缓存的实时驱动全链路健康自检，并输出结构化诊断日志。
+/// 主动使驱动自检缓存失效（用于驱动修复、重试挂载后强制重测）。
+pub fn invalidate_driver_health_cache() {
+    if let Ok(mut guard) = HEALTH_CACHE.lock() {
+        *guard = None;
+    }
+}
+
+/// 执行带短时 TTL 缓存的驱动全链路健康自检，且仅在健康签名变化时落盘诊断日志。
 #[must_use]
 pub fn probe_driver_health() -> DriverHealthDto {
+    if let Ok(guard) = HEALTH_CACHE.lock() {
+        if let Some((at, ref dto)) = *guard {
+            if at.elapsed() < HEALTH_CACHE_TTL {
+                return dto.clone();
+            }
+        }
+    }
+    probe_driver_health_inner(false)
+}
+
+/// 跳过缓存执行实时驱动全链路健康自检（用于驱动修复、重试挂载与诊断报告导出）。
+#[must_use]
+pub fn probe_driver_health_fresh() -> DriverHealthDto {
+    probe_driver_health_inner(true)
+}
+
+fn probe_driver_health_inner(force_log: bool) -> DriverHealthDto {
     let installer_flag = read_installer_flag();
     let service_registered = driver_service_registered();
     let filter_service_registered = filter_service_registered();
@@ -408,7 +454,8 @@ pub fn probe_driver_health() -> DriverHealthDto {
                 (
                     "虚拟音频组件未完成安装".to_string(),
                     format!(
-                        "driver_files_present=true, service_registered=false, filter_service_registered={filter_service_registered}, installer_flag={installer_flag:?}（仅驱动包暂存在 DriverStore，尚未注册内核服务并创建虚拟设备节点{vc_hint}）"
+                        "driver_files_present=true, service_registered=false, filter_service_registered={filter_service_registered}, 安装标记={}（仅驱动包暂存在 DriverStore，尚未注册内核服务并创建虚拟设备节点{vc_hint}）",
+                        format_installer_flag(installer_flag)
                     ),
                     repair_payload_exists,
                 )
@@ -425,12 +472,16 @@ pub fn probe_driver_health() -> DriverHealthDto {
         DriverHealthState::UdeNodeMissing => (
             "虚拟音频组件需要修复".to_string(),
             format!(
-                "service_registered={service_registered}, filter_service_registered={filter_service_registered}, driver_files_present={driver_files_present}, installer_flag={installer_flag:?}，但未枚举到在线 VHCI 接口{vc_hint}"
+                "service_registered={service_registered}, filter_service_registered={filter_service_registered}, driver_files_present={driver_files_present}, 安装标记={}，但未枚举到在线 VHCI 接口{vc_hint}",
+                format_installer_flag(installer_flag)
             ),
             repair_payload_exists,
         ),
         DriverHealthState::VhciAccessDenied => {
             let is_perm_denied = vhci_open_error_code == Some(5);
+            let err_code_text = vhci_open_error_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "未知".to_string());
             (
                 if is_perm_denied {
                     "系统策略拦截了虚拟音频访问".to_string()
@@ -438,9 +489,9 @@ pub fn probe_driver_health() -> DriverHealthDto {
                     "虚拟音频接口暂时无法连接".to_string()
                 },
                 format!(
-                    "接口 {} 打开失败（Win32 错误码 {:?}{}）",
+                    "接口 {} 打开失败（Win32 错误码 {}{}）",
                     vhci_interface_path.as_deref().unwrap_or("<unknown>"),
-                    vhci_open_error_code,
+                    err_code_text,
                     if is_perm_denied { "，拒绝访问" } else { "" }
                 ),
                 !is_perm_denied && repair_payload_exists,
@@ -482,27 +533,47 @@ pub fn probe_driver_health() -> DriverHealthDto {
         repairable,
     };
 
-    let log_msg = format!(
-        "驱动自检 state={} healthy={} svc={} filter_svc={} files={} vhci_present={} vhci_ok={} err={:?} vc_ok={} tools_ok={} devnode={} ({})",
-        dto.state,
+    let sig = (
+        dto.state.clone(),
         dto.healthy,
-        dto.service_registered,
-        dto.filter_service_registered,
-        dto.driver_files_present,
-        dto.vhci_interface_present,
-        dto.vhci_accessible,
         dto.vhci_open_error_code,
-        dto.vc_runtime_ok,
-        dto.usbip_tools_complete,
-        dto.devnode_available,
-        dto.detail
+        dto.vhci_interface_path.clone(),
     );
-    if dto.healthy {
-        crate::debug_log::info("driver", log_msg);
+    let sig_changed = if let Ok(mut last) = LAST_LOGGED_SIG.lock() {
+        let changed = last.as_ref() != Some(&sig);
+        if changed {
+            *last = Some(sig);
+        }
+        changed
     } else {
-        crate::debug_log::warn("driver", log_msg);
+        true
+    };
+    if sig_changed || force_log {
+        let log_msg = format!(
+            "驱动自检 state={} healthy={} svc={} filter_svc={} files={} vhci_present={} vhci_ok={} err={:?} vc_ok={} tools_ok={} devnode={} ({})",
+            dto.state,
+            dto.healthy,
+            dto.service_registered,
+            dto.filter_service_registered,
+            dto.driver_files_present,
+            dto.vhci_interface_present,
+            dto.vhci_accessible,
+            dto.vhci_open_error_code,
+            dto.vc_runtime_ok,
+            dto.usbip_tools_complete,
+            dto.devnode_available,
+            dto.detail
+        );
+        if dto.healthy {
+            crate::debug_log::info("driver", log_msg);
+        } else {
+            crate::debug_log::warn("driver", log_msg);
+        }
     }
 
+    if let Ok(mut cache) = HEALTH_CACHE.lock() {
+        *cache = Some((Instant::now(), dto.clone()));
+    }
     dto
 }
 
@@ -523,27 +594,44 @@ fn filter_service_registered() -> bool {
     check_service_key_exists(r"SYSTEM\CurrentControlSet\Services\usbip2_filter")
 }
 
-/// 查驱动文件是否存在（含 DriverStore 路径）。
+/// 查驱动文件是否存在（含 DriverStore 路径；Windows 下直接用内核通配查询避免遍历数千项目录）。
 fn driver_file_exists() -> bool {
     if Path::new(DRIVER_CANDIDATES[0]).exists() {
         return true;
     }
 
-    let repo = Path::new(DRIVER_CANDIDATES[1]);
-    if !repo.exists() {
-        return false;
-    }
-    let Ok(entries) = std::fs::read_dir(repo) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with("usbip2_ude.inf_") {
-            return true;
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{
+            FindClose, FindFirstFileW, WIN32_FIND_DATAW,
+        };
+        let pattern = format!(r"{}\usbip2_ude.inf_*", DRIVER_CANDIDATES[1]);
+        let wide = crate::platform::win_str::to_wide(&pattern);
+        let mut data = WIN32_FIND_DATAW::default();
+        // SAFETY: 合法宽字符通配路径，查到句柄立即 FindClose。
+        unsafe {
+            if let Ok(handle) = FindFirstFileW(PCWSTR(wide.as_ptr()), &mut data) {
+                let _ = FindClose(handle);
+                return true;
+            }
         }
+        false
     }
-    false
+
+    #[cfg(not(windows))]
+    {
+        let repo = Path::new(DRIVER_CANDIDATES[1]);
+        let Ok(entries) = std::fs::read_dir(repo) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("usbip2_ude.inf_") {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// 读安装器写的注册表标记。读不到返回 `None`。

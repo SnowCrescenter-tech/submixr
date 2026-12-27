@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use tauri::Emitter;
+
 use crate::audio_engine;
 use crate::debug_log;
 use crate::dto::DspSettingsDto;
@@ -11,6 +13,8 @@ use crate::routing_coordinator::{
 };
 use crate::runtime_util::lock_unpoison;
 use crate::state::AppState;
+use crate::system_audio;
+use crate::tray::sync_tray_icon;
 
 #[tauri::command]
 pub fn get_dsp_settings(state: tauri::State<'_, Arc<AppState>>) -> DspSettingsDto {
@@ -111,6 +115,25 @@ pub async fn set_eq_enabled(
     .await
     .map_err(|e| format!("应用均衡器设置失败：{e}"))?;
     Ok(out)
+}
+
+#[tauri::command]
+pub fn set_eq_preamp(
+    state: tauri::State<'_, Arc<AppState>>,
+    preamp_db: f32,
+) -> DspSettingsDto {
+    let out = {
+        let mut s = lock_unpoison(&state.dsp);
+        s.preamp_db = if preamp_db.is_finite() {
+            preamp_db.clamp(-20.0, 20.0)
+        } else {
+            0.0
+        };
+        DspSettingsDto::from(&*s)
+    };
+    schedule_dsp_apply(&state);
+    debug_log::trace("dsp", format!("调整 EQ 预放大={:.1}dB", out.preamp_db));
+    out
 }
 
 #[tauri::command]
@@ -217,56 +240,178 @@ pub fn list_profiles() -> Vec<profiles::ProfileSummary> {
 }
 
 #[tauri::command]
-pub fn apply_profile(
+pub async fn apply_profile(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<String, String> {
-    apply_profile_impl(&state, &name)
+    let st = Arc::clone(&state);
+    let target = name.clone();
+    let report = tauri::async_runtime::spawn_blocking(move || apply_profile_impl(&st, &target))
+        .await
+        .map_err(|e| format!("应用场景方案任务失败：{e}"))??;
+    let _ = app.emit("routes-updated", ());
+    let _ = app.emit("apps-updated", ());
+    let _ = app.emit("settings-updated", ());
+    sync_tray_icon(&app);
+    Ok(report)
 }
 
-#[tauri::command]
-pub fn save_profile(
-    state: tauri::State<'_, Arc<AppState>>,
-    name: String,
+/// 同步采集当前默认设备、全部应用路由与可选 DSP 参数并保存为场景方案（供 IPC 与自检共调）。
+pub fn save_profile_impl(
+    state: &Arc<AppState>,
+    name: &str,
+    include_dsp: bool,
+    overwrite: bool,
 ) -> Result<String, String> {
-    use submixr_audio::profile::{DspConfig, MicNoiseSuppression, MultiOutConfig};
-
-    let trimmed = name.trim();
+    let trimmed = name.trim().to_string();
     if trimmed.is_empty() {
-        return Err("配方名不能为空".into());
+        return Err("场景方案名称不能为空".into());
     }
+    let eps = submixr_audio::PhysicalEndpoint::enumerate().unwrap_or_default();
+    let default_output_id = system_audio::get_default_render().filter(|id| {
+        eps.iter()
+            .any(|e| audio_engine::is_target_endpoint(e.name()) && e.device.endpoint_id == *id)
+    });
+    let default_output_name = default_output_id.as_ref().and_then(|id| {
+        eps.iter()
+            .find(|e| e.device.endpoint_id == *id)
+            .map(|e| e.device.friendly_name.clone())
+    });
 
-    let mut p = submixr_audio::profile::Profile::new(trimmed);
-    {
-        let s = lock_unpoison(&state.dsp);
-        p.dsp = DspConfig {
-            mic_noise_suppression: MicNoiseSuppression {
-                enabled: s.denoise_enabled,
-                mix_percent: s.denoise_mix,
-            },
-            device_eq: Default::default(),
-        };
-        if s.preamp_db.abs() > f32::EPSILON {
-            p.dsp.device_eq.insert(
-                "默认设备".into(),
-                submixr_audio::profile::DeviceEq {
-                    enabled: s.eq_enabled,
-                    preamp_db: s.preamp_db,
-                    filters: Vec::new(),
-                    extra: Default::default(),
-                },
-            );
+    let in_eps = submixr_audio::endpoint::enumerate_capture_endpoints().unwrap_or_default();
+    let default_input_id = system_audio::get_default_capture()
+        .filter(|id| in_eps.iter().any(|e| e.device.endpoint_id == *id));
+    let default_input_name = default_input_id.as_ref().and_then(|id| {
+        in_eps
+            .iter()
+            .find(|e| e.device.endpoint_id == *id)
+            .map(|e| e.device.friendly_name.clone())
+    });
+
+    let mut app_routes = lock_unpoison(&state.app_routes).all_routes();
+    // 补齐场景快照中各应用路由的友好软件名（优先会话 PE 元数据，防止明细裸露 .exe）
+    let session_snap = state.sessions.snapshot();
+    for route in &mut app_routes {
+        if route
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            continue;
+        }
+        let key = crate::app_routing::normalize_exe_key(&route.exe_name);
+        let exe_path = session_snap
+            .apps
+            .iter()
+            .find(|a| crate::app_routing::normalize_exe_key(&a.exe_name) == key)
+            .and_then(|a| a.exe_path.clone())
+            .or_else(|| {
+                crate::platform::process::find_pids_by_exe(&route.exe_name)
+                    .into_iter()
+                    .find_map(crate::platform::process::exe_path_for_pid)
+            });
+        let friendly = crate::platform::process::display_name_for_exe(
+            &route.exe_name,
+            exe_path.as_deref(),
+        );
+        if !friendly.is_empty() {
+            route.display_name = Some(friendly);
         }
     }
-    p.multi_out = MultiOutConfig::default();
+    let dsp = if include_dsp {
+        let s = lock_unpoison(&state.dsp);
+        Some(profiles::SceneDspSnapshot {
+            denoise_enabled: s.denoise_enabled,
+            denoise_mix: s.denoise_mix,
+            vad_threshold: s.vad_threshold,
+            max_attenuation_db: s.max_attenuation_db,
+            eq_enabled: s.eq_enabled,
+            preamp_db: s.preamp_db,
+            band_gains: s.band_gains.clone(),
+        })
+    } else {
+        None
+    };
 
-    let path = profiles::save(&p)?;
-    debug_log::info("profile", format!("保存设备配方「{trimmed}」-> {}", path.display()));
+    let scene = profiles::SceneProfile {
+        schema_version: 1,
+        name: trimmed.clone(),
+        description: String::new(),
+        default_output_id,
+        default_output_name,
+        default_input_id,
+        default_input_name,
+        apply_routes: true,
+        app_routes,
+        include_dsp,
+        dsp,
+        updated_at_epoch_ms: profiles::now_epoch_ms(),
+    };
+
+    let path = profiles::save_scene(&scene, overwrite)?;
+    debug_log::info(
+        "profile",
+        format!(
+            "保存场景方案「{trimmed}」（overwrite={overwrite}, include_dsp={include_dsp}）-> {}",
+            path.display()
+        ),
+    );
     Ok(path.display().to_string())
 }
 
 #[tauri::command]
+pub async fn save_profile(
+    state: tauri::State<'_, Arc<AppState>>,
+    name: String,
+    include_dsp: Option<bool>,
+    overwrite: Option<bool>,
+) -> Result<String, String> {
+    let inc_dsp = include_dsp.unwrap_or(true);
+    let allow_overwrite = overwrite.unwrap_or(false);
+    let st = Arc::clone(&state);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        save_profile_impl(&st, &name, inc_dsp, allow_overwrite)
+    })
+    .await
+    .map_err(|e| format!("保存场景方案失败：{e}"))?
+}
+
+#[tauri::command]
+pub fn rename_profile(old_name: String, new_name: String) -> Result<(), String> {
+    debug_log::info(
+        "profile",
+        format!("重命名场景方案：「{old_name}」->「{new_name}」"),
+    );
+    profiles::rename_scene(&old_name, &new_name)
+}
+
+#[tauri::command]
+pub fn duplicate_profile(source_name: String, new_name: Option<String>) -> Result<String, String> {
+    let created = profiles::duplicate_scene(&source_name, new_name.as_deref().unwrap_or(""))?;
+    debug_log::info(
+        "profile",
+        format!("复制场景方案：「{source_name}」->「{}」", created.name),
+    );
+    Ok(created.name)
+}
+
+#[tauri::command]
+pub fn export_profile_json(name: String) -> Result<String, String> {
+    profiles::export_scene_json(&name)
+}
+
+#[tauri::command]
+pub fn import_profile_json(json_text: String) -> Result<String, String> {
+    let created = profiles::import_scene_json(&json_text)?;
+    debug_log::info("profile", format!("导入场景方案：「{}」", created.name));
+    Ok(created.name)
+}
+
+#[tauri::command]
 pub fn delete_profile(name: String) -> Result<(), String> {
-    debug_log::info("profile", format!("删除用户设备配方「{name}」"));
+    debug_log::info("profile", format!("删除用户场景方案「{name}」"));
     profiles::delete(&name)
 }

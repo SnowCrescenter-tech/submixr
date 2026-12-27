@@ -8,32 +8,48 @@
     displayName: string;
     iconDataUrl?: string | null;
     active?: boolean;
-    size?: "sm" | "md";
+    muted?: boolean;
+    size?: "xs" | "sm" | "md";
   }
 
   let {
     displayName,
     iconDataUrl = null,
     active = false,
+    muted = false,
     size = "sm",
   }: Props = $props();
+
+  let imgFailed = $state(false);
+  $effect(() => {
+    void iconDataUrl;
+    imgFailed = false;
+  });
 </script>
 
 <div
   class="relative flex shrink-0 items-center justify-center {size === 'md'
     ? 'h-10 w-10 rounded-xl'
-    : 'h-9 w-9 rounded-full'}"
+    : size === 'xs'
+      ? 'h-6 w-6 rounded-md'
+      : 'h-9 w-9 rounded-xl'}"
   style:background="var(--surface-inset)"
+  aria-hidden="true"
 >
-  {#if iconDataUrl}
+  {#if iconDataUrl && !imgFailed}
     <img
       src={iconDataUrl}
-      alt={displayName}
-      class="{size === 'md' ? 'h-7 w-7' : 'h-6 w-6'} rounded-md object-contain"
+      alt=""
+      onerror={() => (imgFailed = true)}
+      class="{size === 'md' ? 'h-7 w-7' : size === 'xs' ? 'h-4 w-4' : 'h-6 w-6'} rounded-md object-contain"
     />
   {:else}
     <span
-      class="font-semibold {size === 'md' ? 'text-[length:var(--text-base)]' : 'text-[length:var(--text-sm)]'}"
+      class="font-semibold {size === 'md'
+        ? 'text-[length:var(--text-base)]'
+        : size === 'xs'
+          ? 'text-[length:var(--text-2xs)]'
+          : 'text-[length:var(--text-sm)]'}"
       style:color="var(--text-primary)"
     >
       {initialLetter(displayName)}
@@ -41,10 +57,10 @@
   {/if}
   {#if active}
     <span
-      class="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2"
-      style:background="var(--color-success)"
+      class="pointer-events-none absolute -bottom-0.5 -right-0.5 box-content {size === 'xs' ? 'h-1.5 w-1.5' : 'h-2 w-2'} rounded-full border-2"
+      style:background={muted ? "var(--text-disabled)" : "var(--color-success)"}
       style:border-color="var(--surface-card)"
-      title="正在输出音频"
+      title={muted ? "应用已静音" : "正在输出音频"}
     ></span>
   {/if}
 </div>

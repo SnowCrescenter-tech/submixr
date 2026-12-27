@@ -1,8 +1,9 @@
 //! Windows 进程、权限、SID 查询与 UAC 提权执行工具。
 
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -11,6 +12,9 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
     GetTokenInformation, TokenElevation, TokenUser, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+};
+use windows::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -138,6 +142,172 @@ pub fn exe_name_for_pid(pid: u32) -> Option<String> {
         .rsplit(['\\', '/'])
         .next()
         .map(|s| s.to_ascii_lowercase())
+}
+
+/// 进程级 Win32 PE 友好软件名缓存（按小写完整路径缓存，避免热路径反复触发磁盘 I/O）。
+static PE_FRIENDLY_NAME_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+
+/// 过滤 PE 版本资源中无意义的占位词与异常超长字符串，避免污染 UI 展示名。
+#[must_use]
+pub fn sanitize_pe_display_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 80 {
+        return None;
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    // 至少包含一个字母或汉字，过滤纯标点/版本号占位
+    if !trimmed.chars().any(|c| c.is_alphabetic()) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("todo:")
+        || lower.starts_with("todo ")
+        || matches!(
+            lower.as_str(),
+            "todo"
+                | "placeholder"
+                | "application"
+                | "app"
+                | "unknown"
+                | "default"
+                | "untitled"
+                | "none"
+                | "n/a"
+                | "null"
+                | "exe"
+                | "executable"
+                | "microsoft® windows® operating system"
+                | "windows operating system"
+        )
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// 从 PE 版本信息块按指定子路径查询 UTF-16 字符串值。
+unsafe fn query_version_string(buf: &[u8], sub_block: &str) -> Option<String> {
+    let sub_w = to_wide(sub_block);
+    let mut ptr: *mut c_void = std::ptr::null_mut();
+    let mut len: u32 = 0;
+    let ok = VerQueryValueW(
+        buf.as_ptr().cast(),
+        PCWSTR(sub_w.as_ptr()),
+        &mut ptr,
+        &mut len,
+    )
+    .as_bool();
+    if !ok || ptr.is_null() || len == 0 {
+        return None;
+    }
+    // 防御极端损坏资源的异常长度，避免越界拷贝
+    let max_u16 = (len as usize).min(512);
+    let slice = std::slice::from_raw_parts(ptr.cast::<u16>(), max_u16);
+    let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    let text = String::from_utf16_lossy(&slice[..nul_pos]);
+    sanitize_pe_display_name(&text)
+}
+
+/// 读取指定可执行文件的 Win32 PE 版本元数据友好软件名（优先 `FileDescription`，次选 `ProductName`）。
+fn read_pe_friendly_name(exe_path: &str) -> Option<String> {
+    let path_w = to_wide(exe_path);
+    // SAFETY: 全部 Win32 版本查询仅在已分配的 `buf` 生命周期内解引用指针，且按返回长度截断。
+    unsafe {
+        let mut handle_out: u32 = 0;
+        let size = GetFileVersionInfoSizeW(PCWSTR(path_w.as_ptr()), Some(&mut handle_out));
+        if size == 0 || size > 4 * 1024 * 1024 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        if GetFileVersionInfoW(
+            PCWSTR(path_w.as_ptr()),
+            Some(0),
+            size,
+            buf.as_mut_ptr().cast(),
+        )
+        .is_err()
+        {
+            return None;
+        }
+
+        let mut lang_cps: Vec<String> = Vec::with_capacity(6);
+        let trans_w = to_wide(r"\VarFileInfo\Translation");
+        let mut trans_ptr: *mut c_void = std::ptr::null_mut();
+        let mut trans_bytes: u32 = 0;
+        if VerQueryValueW(
+            buf.as_ptr().cast(),
+            PCWSTR(trans_w.as_ptr()),
+            &mut trans_ptr,
+            &mut trans_bytes,
+        )
+        .as_bool()
+            && !trans_ptr.is_null()
+            && trans_bytes >= 4
+        {
+            let pair_count = ((trans_bytes as usize) / 4).min(8);
+            let pairs = std::slice::from_raw_parts(trans_ptr.cast::<[u16; 2]>(), pair_count);
+            for &[lang, cp] in pairs {
+                let code = format!("{lang:04X}{cp:04X}");
+                if !lang_cps.contains(&code) {
+                    lang_cps.push(code);
+                }
+            }
+        }
+        // 回退常用简体中文 Unicode 与美式英语 Unicode/ANSI 语种代码页
+        for fallback in ["080404B0", "040904B0", "040904E4"] {
+            if !lang_cps.iter().any(|c| c.eq_ignore_ascii_case(fallback)) {
+                lang_cps.push(fallback.to_string());
+            }
+        }
+
+        for field in ["FileDescription", "ProductName"] {
+            for lc in &lang_cps {
+                let sub = format!(r"\StringFileInfo\{lc}\{field}");
+                if let Some(name) = query_version_string(&buf, &sub) {
+                    return Some(name);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// 读取并缓存可执行文件的 Win32 PE 友好软件名（失败也缓存 `None`，避免对无版本资源或受保护路径反复查盘）。
+#[must_use]
+pub fn friendly_name_for_exe_path(exe_path: &str) -> Option<String> {
+    let trimmed = exe_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let key = trimmed.to_ascii_lowercase();
+    let cache = PE_FRIENDLY_NAME_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(&key) {
+            return cached.clone();
+        }
+    }
+
+    let resolved = read_pe_friendly_name(trimmed);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, resolved.clone());
+    }
+    resolved
+}
+
+/// 根据 `exe_name` 与可选 `exe_path` 解析面向用户的友好展示名（优先 PE 友好名，回退去 `.exe` 后缀）。
+#[must_use]
+pub fn display_name_for_exe(exe_name: &str, exe_path: Option<&str>) -> String {
+    if let Some(pe_name) = exe_path.and_then(friendly_name_for_exe_path) {
+        return pe_name;
+    }
+    let trimmed = exe_name.trim();
+    if trimmed.len() > 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".exe") {
+        trimmed[..trimmed.len() - 4].to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// 遍历当前系统进程快照，收集与 `exe_name`（不区分大小写）匹配的 PID 列表。
@@ -319,5 +489,35 @@ pub fn shell_execute_runas_wait(
             }
         }
         Ok(code_u32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_pe_display_name_filters_placeholders_and_keeps_real_names() {
+        assert_eq!(sanitize_pe_display_name("  Google Chrome  ").as_deref(), Some("Google Chrome"));
+        assert_eq!(sanitize_pe_display_name("网易云音乐").as_deref(), Some("网易云音乐"));
+        assert_eq!(sanitize_pe_display_name("TODO: <File description>"), None);
+        assert_eq!(sanitize_pe_display_name("Application"), None);
+        assert_eq!(sanitize_pe_display_name("   "), None);
+        assert_eq!(sanitize_pe_display_name("1.0.0.0"), None);
+    }
+
+    #[test]
+    fn friendly_name_reads_system_binary_without_panicking() {
+        let cmd_path = std::env::var("SystemRoot")
+            .map(|r| format!(r"{r}\System32\cmd.exe"))
+            .unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".to_string());
+        if Path::new(&cmd_path).is_file() {
+            let first = friendly_name_for_exe_path(&cmd_path);
+            let second = friendly_name_for_exe_path(&cmd_path);
+            assert_eq!(first, second);
+            assert!(first.is_some(), "cmd.exe 应能读出 PE 友好描述");
+        }
+        assert_eq!(friendly_name_for_exe_path(""), None);
+        assert_eq!(display_name_for_exe("NahimicSvc64.exe", None), "NahimicSvc64");
     }
 }

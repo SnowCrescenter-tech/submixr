@@ -33,6 +33,14 @@ export interface AppSettings {
   glass_opacity: number;
   debug_logging: boolean;
   debug_log_level: DebugLogLevel;
+  blacklisted_apps: string[];
+  experimental_bt_sink: boolean;
+  experimental_audio_devices: boolean;
+  bt_sink_enabled: boolean;
+  bt_sink_auto_discover: boolean;
+  bt_sink_auto_reconnect: boolean;
+  bt_sink_last_device_id: string;
+  bt_sink_cod_preset: string;
 }
 
 export interface WindowFrameInfo {
@@ -95,6 +103,13 @@ export interface HotkeyStatus {
   out_registered: boolean;
   mic_error: string | null;
   out_error: string | null;
+}
+
+export interface RunningProcess {
+  exe_name: string;
+  display_name: string;
+  icon_data_url: string | null;
+  is_audio_active: boolean;
 }
 
 export interface MatrixPhysicalOut {

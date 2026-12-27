@@ -1,6 +1,6 @@
 //! 虚拟音频子系统状态枚举、默认池容量常量与状态辅助方法。
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use crate::driver_status::DriverHealthDto;
@@ -8,7 +8,7 @@ use crate::driver_status::DriverHealthDto;
 /// 默认逻辑线缆槽位池上限（仅未挂载状态时对 Windows 不可见）。
 pub const DEFAULT_CABLE_COUNT: usize = 4;
 
-/// 方案 B 最少常驻虚拟线缆数量：保留线缆 1 (`1-1`) 常驻，保障降噪虚拟麦始终可见且首路多设备零等待。
+/// 保留首条播放线缆，独立虚拟麦克风由录音线程按需申请。
 pub const MIN_RESIDENT_CABLES: usize = 1;
 
 /// 动态通道闲置宽限期（秒）：索引 >= 1 的扩展槽位不再被多设备规则占用后等待 15 秒再热卸载。
@@ -190,9 +190,35 @@ impl VirtualAudioStatus {
     }
 }
 
-/// 写状态（锁中毒时忽略 —— 状态显示不该让整个子系统崩掉）。
-pub(super) fn set_status(slot: &Arc<Mutex<VirtualAudioStatus>>, s: VirtualAudioStatus) {
-    if let Ok(mut g) = slot.lock() {
-        *g = s;
+/// 等待就绪或失败时不持有应用的虚拟子系统锁。
+pub(crate) struct StartupSignal {
+    status: Mutex<VirtualAudioStatus>,
+    changed: Condvar,
+}
+
+impl StartupSignal {
+    pub(super) fn new() -> Self {
+        Self {
+            status: Mutex::new(VirtualAudioStatus::Starting),
+            changed: Condvar::new(),
+        }
     }
+
+    pub(crate) fn wait(&self, timeout: Duration) -> VirtualAudioStatus {
+        let status = crate::runtime_util::lock_unpoison(&self.status);
+        let (status, _) = self
+            .changed
+            .wait_timeout_while(status, timeout, |s| matches!(s, VirtualAudioStatus::Starting))
+            .unwrap_or_else(|p| p.into_inner());
+        status.clone()
+    }
+
+    pub(super) fn snapshot(&self) -> VirtualAudioStatus {
+        crate::runtime_util::lock_unpoison(&self.status).clone()
+    }
+}
+
+pub(super) fn set_status(slot: &StartupSignal, s: VirtualAudioStatus) {
+    *crate::runtime_util::lock_unpoison(&slot.status) = s;
+    slot.changed.notify_all();
 }

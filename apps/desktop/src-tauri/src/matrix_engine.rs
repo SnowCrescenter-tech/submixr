@@ -8,13 +8,15 @@
 //! * [`monitor`]：200ms PI 漂移闭环监控与诊断日志采样
 //! * [`engine`]：[`MatrixEngine`] 生命周期管理与增量计划调度
 
-mod dsp;
+pub(crate) mod dsp;
 mod dto;
 mod engine;
 mod monitor;
 mod puller;
-mod runtime;
+pub(crate) mod runtime;
 
+#[cfg(test)]
+mod scheduling_tests;
 #[cfg(test)]
 mod tests;
 

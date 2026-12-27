@@ -107,6 +107,7 @@ pub mod endpoint;
 pub mod fanout;
 pub mod fingerprint;
 pub mod format;
+pub mod loopback;
 pub mod mic_chain;
 pub(crate) mod persist;
 pub mod profile;
@@ -124,8 +125,9 @@ pub(crate) fn lock_unpoison<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard
 
 pub use drift::{DriftCompensator, DriftLimits};
 pub use endpoint::{
-    enumerate_capture_endpoints, enumerate_render_endpoints, run_render_thread_with_info,
-    EndpointInfo, PhysicalEndpoint, RenderInitInfo, TimerResolutionGuard,
+    enumerate_capture_endpoints, enumerate_render_endpoints, run_render_thread_with_context,
+    run_render_thread_with_info, EndpointInfo, PhysicalEndpoint, RenderFillContext, RenderInitInfo,
+    TimerResolutionGuard,
 };
 pub use fanout::{
     BranchCounters, BranchStats, FanoutBranch, FanoutEngine, FanoutStats, SharedSource, SourceBuffer,

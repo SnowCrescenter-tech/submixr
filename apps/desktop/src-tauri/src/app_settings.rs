@@ -53,6 +53,18 @@ fn default_debug_log_level() -> String {
     "info".to_string()
 }
 
+fn default_bt_auto_discover() -> bool {
+    true
+}
+
+fn default_bt_auto_reconnect() -> bool {
+    true
+}
+
+fn default_bt_cod_preset() -> String {
+    "default".to_string()
+}
+
 /// 合法化日志级别串：仅允许 `error | warn | info | debug | trace`。
 #[must_use]
 pub fn normalize_debug_log_level(raw: &str) -> String {
@@ -129,6 +141,41 @@ pub struct AppSettings {
     /// 调试日志记录级别（`"error"` | `"warn"` | `"info"` | `"debug"` | `"trace"`）。
     #[serde(default = "default_debug_log_level")]
     pub debug_log_level: String,
+    /// 应用黑名单（小写可执行文件名列表，如 `["nahimicsvc64.exe"]`）。
+    #[serde(default)]
+    pub blacklisted_apps: Vec<String>,
+    /// 实验性功能：是否在界面与托盘菜单中开放“蓝牙接收（A2DP Sink）”入口。
+    #[serde(default)]
+    pub experimental_bt_sink: bool,
+    /// 实验性功能：是否在界面与托盘菜单中开放“音频设备管理”入口。
+    #[serde(default)]
+    pub experimental_audio_devices: bool,
+    /// 是否默认开启蓝牙音频接收（A2DP Sink）。
+    #[serde(default)]
+    pub bt_sink_enabled: bool,
+    /// 激活蓝牙接收时是否自动开启 120 秒可发现窗口。
+    #[serde(default = "default_bt_auto_discover")]
+    pub bt_sink_auto_discover: bool,
+    /// 激活蓝牙接收时是否自动重连上次成功连接的蓝牙设备。
+    #[serde(default = "default_bt_auto_reconnect")]
+    pub bt_sink_auto_reconnect: bool,
+    /// 最近一次成功连接的蓝牙音频源设备 ID。
+    #[serde(default)]
+    pub bt_sink_last_device_id: String,
+    /// 蓝牙设备类别（CoD）伪装预设标识。
+    #[serde(default = "default_bt_cod_preset")]
+    pub bt_sink_cod_preset: String,
+}
+
+/// 规范化黑名单应用名：剥离路径前缀、去除首尾空白并统一转为小写。
+#[must_use]
+pub fn normalize_blacklist_entry(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let file_part = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed).trim();
+    file_part.to_ascii_lowercase()
 }
 
 impl Default for AppSettings {
@@ -151,6 +198,14 @@ impl Default for AppSettings {
             glass_opacity: default_glass_opacity(),
             debug_logging: false,
             debug_log_level: default_debug_log_level(),
+            blacklisted_apps: Vec::new(),
+            experimental_bt_sink: false,
+            experimental_audio_devices: false,
+            bt_sink_enabled: false,
+            bt_sink_auto_discover: default_bt_auto_discover(),
+            bt_sink_auto_reconnect: default_bt_auto_reconnect(),
+            bt_sink_last_device_id: String::new(),
+            bt_sink_cod_preset: default_bt_cod_preset(),
         }
     }
 }
@@ -204,6 +259,35 @@ impl AppSettings {
             self.glass_opacity.clamp(MIN_GLASS_OPACITY, MAX_GLASS_OPACITY)
         };
         self.debug_log_level = normalize_debug_log_level(&self.debug_log_level);
+
+        let mut seen_bl = std::collections::HashSet::with_capacity(self.blacklisted_apps.len());
+        let mut clean_bl = Vec::with_capacity(self.blacklisted_apps.len());
+        for raw in &self.blacklisted_apps {
+            let norm = normalize_blacklist_entry(raw);
+            if !norm.is_empty()
+                && !crate::platform::process::is_current_app_process(0, Some(&norm))
+                && seen_bl.insert(norm.clone())
+            {
+                clean_bl.push(norm);
+                if clean_bl.len() >= 256 {
+                    break;
+                }
+            }
+        }
+        self.blacklisted_apps = clean_bl;
+        self.bt_sink_last_device_id = self.bt_sink_last_device_id.trim().to_string();
+        self.bt_sink_cod_preset =
+            crate::bluetooth_sink::CodProfilePreset::normalize_setting(&self.bt_sink_cod_preset);
+    }
+
+    /// 返回规范化后的黑名单可执行文件名集合（小写），供热路径快速判定。
+    #[must_use]
+    pub fn blacklist_set(&self) -> std::collections::HashSet<String> {
+        self.blacklisted_apps
+            .iter()
+            .map(|s| normalize_blacklist_entry(s))
+            .filter(|s| !s.is_empty())
+            .collect()
     }
 
     /// 把缓冲档位名映射到目标缓冲毫秒数。
@@ -297,8 +381,20 @@ mod tests {
             glass_opacity: 0.12,
             debug_logging: true,
             debug_log_level: "TRACE".into(),
+            blacklisted_apps: vec![
+                " C:\\Tools\\NahimicSvc64.EXE ".into(),
+                "nahimicsvc64.exe".into(),
+                "  ".into(),
+                "Submixr-Desktop.exe".into(),
+            ],
+            bt_sink_cod_preset: " SPEAKER ".into(),
+            bt_sink_last_device_id: "  dev-1  ".into(),
+            ..AppSettings::default()
         };
         s.sanitize();
+        assert_eq!(s.bt_sink_cod_preset, "loudspeaker");
+        assert_eq!(s.bt_sink_last_device_id, "dev-1");
+        assert_eq!(s.blacklisted_apps, vec!["nahimicsvc64.exe".to_string()]);
         assert_eq!(s.apps_view_mode, "list");
         assert_eq!(s.virtual_cable_count, MAX_CABLE_COUNT);
         assert_eq!(s.buffer_profile, "balanced");
@@ -349,5 +445,50 @@ mod tests {
         let loaded = load_settings_from(&p);
         assert_eq!(loaded, AppSettings::default());
         assert!(!loaded.onboarding_completed);
+    }
+
+    #[test]
+    fn legacy_json_without_bt_fields_defaults_safely() {
+        let legacy_json = r#"{"onboarding_completed":true,"apps_view_mode":"grid"}"#;
+        let mut parsed: AppSettings = serde_json::from_str(legacy_json).expect("应兼容旧版 JSON");
+        parsed.sanitize();
+        assert!(parsed.onboarding_completed);
+        assert!(!parsed.experimental_bt_sink);
+        assert!(!parsed.experimental_audio_devices);
+        assert!(!parsed.bt_sink_enabled);
+        assert!(parsed.bt_sink_auto_discover);
+        assert!(parsed.bt_sink_auto_reconnect);
+        assert_eq!(parsed.bt_sink_cod_preset, "default");
+    }
+
+    #[test]
+    fn roundtrip_preserves_experimental_bt_sink_flag() {
+        let dir = std::env::temp_dir().join(format!("submixr-exp-bt-{}", std::process::id()));
+        let path = dir.join("app_settings.json");
+        let mut s = AppSettings::default();
+        assert!(!s.experimental_bt_sink);
+        s.experimental_bt_sink = true;
+
+        save_settings_to(&path, &s).expect("写盘应成功");
+        let loaded = load_settings_from(&path);
+        assert!(loaded.experimental_bt_sink);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn roundtrip_preserves_experimental_audio_devices_flag() {
+        let dir =
+            std::env::temp_dir().join(format!("submixr-exp-devices-{}", std::process::id()));
+        let path = dir.join("app_settings.json");
+        let mut s = AppSettings::default();
+        assert!(!s.experimental_audio_devices);
+        s.experimental_audio_devices = true;
+
+        save_settings_to(&path, &s).expect("写盘应成功");
+        let loaded = load_settings_from(&path);
+        assert!(loaded.experimental_audio_devices);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

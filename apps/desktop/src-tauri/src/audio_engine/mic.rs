@@ -40,6 +40,11 @@ impl Default for DspParams {
 }
 
 impl DspParams {
+    /// 麦克风均衡可独立使用。降噪混度为零且没有有效均衡时无需录音。
+    pub(crate) fn needs_microphone(&self) -> bool {
+        self.denoise_mix > 0 || (self.eq_enabled && !self.band_gains.is_empty())
+    }
+
     /// 按当前参数构造 `DynamicEq`；未启用 EQ 时返回 `None`。
     pub(super) fn build_eq(&self) -> Option<submixr_dsp::eq::DynamicEq> {
         if !self.eq_enabled || self.band_gains.is_empty() {
@@ -60,9 +65,11 @@ impl DspParams {
 /// 麦克风链路运行期句柄。
 pub(super) struct MicRuntime {
     pub(super) stop: Arc<AtomicBool>,
+    pub(super) capture_wake: Arc<(std::sync::Mutex<()>, std::sync::Condvar)>,
     pub(super) handle: Option<std::thread::JoinHandle<()>>,
     pub(super) stats: Arc<MicChainStats>,
     pub(super) endpoint_id: String,
+    pub(super) endpoint_label: String,
 }
 
 /// 麦克风链路的可观测状态（给 UI 用）。
@@ -74,6 +81,8 @@ pub struct MicChainStatusDto {
     pub reason: Option<String>,
     /// 物理麦克风端点 ID。
     pub endpoint_id: String,
+    /// 物理麦克风友好名称（链路未运行时也返回当前默认物理麦，便于 UI 展示生效上下文）。
+    pub endpoint_label: String,
     /// 已捕获帧数。
     pub captured_frames: u64,
     /// 写入虚拟麦克风的字节数。

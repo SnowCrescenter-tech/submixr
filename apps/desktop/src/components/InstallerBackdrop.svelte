@@ -3,6 +3,7 @@
    * 安装 / 卸载向导专属品牌矢量动画背景（无毛玻璃，纯 GPU transform / opacity / stroke-dashoffset）。
    * 延续 Submixr 谐波分流美学：极简径向渐变光场 + 三股分流声波曲线 + 轻柔行进流光脉冲。
    */
+  import { onVisibilityChange, visible } from "../lib/ticker";
   import type { ResolvedTheme } from "../lib/theme";
 
   interface Props {
@@ -11,12 +12,16 @@
   }
 
   let { theme, active = false }: Props = $props();
+  let pageVisible = $state(visible());
+
+  $effect(() => onVisibilityChange((show) => (pageVisible = show)));
 </script>
 
 <div
   class="installer-bg-wrap"
   class:is-light={theme === "light"}
   class:is-active={active}
+  class:is-paused={!pageVisible}
   data-testid="installer-svg-backdrop"
   aria-hidden="true"
 >
@@ -41,15 +46,15 @@
 
       <linearGradient id="wiz-curve-main" x1="0%" y1="75%" x2="100%" y2="25%">
         <stop offset="0%" stop-color="#3E44E0" stop-opacity="0" />
-        <stop offset="30%" stop-color="#007AFF" stop-opacity={theme === "light" ? "0.18" : "0.26"} />
-        <stop offset="72%" stop-color="#40B0FF" stop-opacity={theme === "light" ? "0.24" : "0.34"} />
+        <stop offset="30%" stop-color="#007AFF" stop-opacity={theme === "light" ? "0.10" : "0.15"} />
+        <stop offset="72%" stop-color="#40B0FF" stop-opacity={theme === "light" ? "0.13" : "0.19"} />
         <stop offset="100%" stop-color="#40B0FF" stop-opacity="0" />
       </linearGradient>
 
       <linearGradient id="wiz-curve-sub" x1="0%" y1="65%" x2="100%" y2="85%">
         <stop offset="0%" stop-color="#5856D6" stop-opacity="0" />
-        <stop offset="35%" stop-color="#5E5CE6" stop-opacity={theme === "light" ? "0.15" : "0.22"} />
-        <stop offset="75%" stop-color="#007AFF" stop-opacity={theme === "light" ? "0.17" : "0.24"} />
+        <stop offset="35%" stop-color="#5E5CE6" stop-opacity={theme === "light" ? "0.08" : "0.13"} />
+        <stop offset="75%" stop-color="#007AFF" stop-opacity={theme === "light" ? "0.10" : "0.14"} />
         <stop offset="100%" stop-color="#007AFF" stop-opacity="0" />
       </linearGradient>
 
@@ -130,55 +135,66 @@
     height: 100%;
   }
 
+  /* 阅读与配置步骤保持静止矢量美学，仅在安装/卸载执行态启用轻柔流光，避免后台持续重绘 */
   .orb-drift-a {
     transform-origin: 576px 96px;
-    animation: wiz-orb-a 18s var(--ease-apple) infinite alternate;
   }
 
   .orb-drift-b {
     transform-origin: 128px 468px;
-    animation: wiz-orb-b 24s var(--ease-apple) infinite alternate;
+  }
+
+  .is-active .orb-drift-a {
+    animation: wiz-orb-a 16s ease-in-out infinite alternate;
+  }
+
+  .is-active .orb-drift-b {
+    animation: wiz-orb-b 22s ease-in-out infinite alternate;
   }
 
   .wave-pulse {
     stroke-dasharray: 120 820;
-    stroke-opacity: 0.48;
-    animation: wiz-flow 9s linear infinite;
+    stroke-dashoffset: 320;
+    stroke-opacity: 0.24;
   }
   .wave-pulse-2 {
     stroke-dasharray: 96 840;
-    stroke-opacity: 0.34;
-    animation-duration: 11.5s;
-    animation-delay: -3.8s;
+    stroke-dashoffset: 540;
+    stroke-opacity: 0.18;
   }
   .wave-pulse-3 {
     stroke-dasharray: 84 860;
-    stroke-opacity: 0.3;
-    animation-duration: 13s;
-    animation-delay: -6.5s;
+    stroke-dashoffset: 180;
+    stroke-opacity: 0.16;
   }
 
   .is-light .wave-pulse {
-    stroke-opacity: 0.34;
+    stroke-opacity: 0.18;
   }
   .is-light .wave-pulse-2 {
-    stroke-opacity: 0.24;
+    stroke-opacity: 0.14;
   }
   .is-light .wave-pulse-3 {
-    stroke-opacity: 0.22;
+    stroke-opacity: 0.12;
   }
 
   .is-active .wave-pulse {
     stroke-opacity: 0.72;
-    animation-duration: 4.6s;
+    animation: wiz-flow 4.6s linear infinite;
   }
   .is-active .wave-pulse-2 {
     stroke-opacity: 0.56;
-    animation-duration: 5.8s;
+    animation: wiz-flow 5.8s linear -2.1s infinite;
   }
   .is-active .wave-pulse-3 {
     stroke-opacity: 0.5;
-    animation-duration: 6.4s;
+    animation: wiz-flow 6.4s linear -3.9s infinite;
+  }
+
+  .is-paused .orb-drift-a,
+  .is-paused .orb-drift-b,
+  .is-paused .wave-pulse {
+    animation-play-state: paused;
   }
 
   @keyframes wiz-orb-a {

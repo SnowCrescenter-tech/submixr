@@ -25,7 +25,7 @@
     type ResolvedTheme,
   } from "../lib/theme";
   import InstallerBackdrop from "./InstallerBackdrop.svelte";
-  import BrandIcon from "./icons/BrandIcon.svelte";
+  import BrandMark from "./icons/BrandMark.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
   import InstallDoneStep from "./installer/InstallDoneStep.svelte";
   import InstallOptionsStep from "./installer/InstallOptionsStep.svelte";
@@ -57,6 +57,7 @@
   let installStep = $state<InstallStep>(1);
   let installDir = $state("C:\\Program Files\\Submixr");
   let installDriver = $state(true);
+  let userToggledDriver = $state(false);
   let createDesktopShortcut = $state(true);
   let riskAcknowledged = $state(false);
   let restoreBusy = $state(false);
@@ -87,16 +88,47 @@
   );
   const currentStepIndex = $derived(ctx.mode === "install" ? installStep : uninstallStep);
   const totalSteps = $derived(ctx.mode === "install" ? 4 : 3);
-  const usbBootBlocked = $derived(usbCheck !== null && usbCheck.status !== "ok");
-  const canStartInstall = $derived(
-    !usbBootBlocked &&
-      installDir.trim().length > 0 &&
-      (!installDriver || riskAcknowledged),
+  const currentStepLabel = $derived.by(() => {
+    if (ctx.mode === "install") {
+      return ["欢迎", "安装选项", "正在安装", "完成"][installStep - 1] ?? "";
+    }
+    return ["卸载选项", "正在卸载", "完成"][uninstallStep - 1] ?? "";
+  });
+  const driverRestrictedByDisk = $derived(
+    usbCheckLoading || usbCheck === null || usbCheck.status !== "ok",
   );
-  const canStartUninstall = $derived(!uninstallDriver || uninstallRiskAck);
+  const canRetryDriver = $derived(!driverRestrictedByDisk && ctx.driver_payload_available);
+  const hasInstallError = $derived(
+    ctx.mode === "install" && installStep === 4 && Boolean(progress.finishError),
+  );
+  const hasDriverRetryCta = $derived(
+    ctx.mode === "install" &&
+      installStep === 4 &&
+      !progress.finishError &&
+      Boolean(progress.finishWarning) &&
+      canRetryDriver,
+  );
+  const effectiveInstallDriver = $derived(
+    !driverRestrictedByDisk && ctx.driver_payload_available && installDriver,
+  );
+  const canStartInstall = $derived(
+    !usbCheckLoading &&
+      installDir.trim().length > 0 &&
+      (!effectiveInstallDriver || riskAcknowledged),
+  );
+  const canStartUninstall = $derived(!ctx.driver_installed || !uninstallDriver || uninstallRiskAck);
 
   $effect(() => subscribeTheme((t) => (theme = t)));
   $effect(() => subscribeBrandIcon((v) => (brandIcon = v)));
+  // 磁盘环境未通过校验时强制关闭虚拟驱动并同步清理确认勾选；重新检测通过且用户未手动改过时自动恢复默认
+  $effect(() => {
+    if (usbCheck !== null && usbCheck.status !== "ok") {
+      if (installDriver) installDriver = false;
+      if (riskAcknowledged) riskAcknowledged = false;
+    } else if (usbCheck?.status === "ok" && !userToggledDriver && installStep === 1) {
+      installDriver = ctx.driver_payload_available;
+    }
+  });
 
   function finishTransition() {
     if (ctx.mode === "install") installStep = 4;
@@ -131,6 +163,22 @@
     };
   });
 
+  async function runUsbBootCheck() {
+    usbCheckLoading = true;
+    try {
+      usbCheck = await api.installerCheckUsbBoot();
+    } catch (e) {
+      usbCheck = {
+        status: "unknown",
+        exit_code: 2,
+        summary: `无法完成系统盘类型检测，出于安全原则已禁用虚拟音频驱动，仅支持安装基础版：${String(e)}`,
+        details: ["系统盘检测：无法完成系统盘类型检测（仅支持安装基础版）"],
+      };
+    } finally {
+      usbCheckLoading = false;
+    }
+  }
+
   onMount(() => {
     const sp =
       typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
@@ -142,7 +190,14 @@
         const info = await api.installerGetContext();
         ctx = info;
         installDir = info.default_install_dir;
-        installDriver = info.driver_payload_available;
+        if (!userToggledDriver) {
+          installDriver =
+            info.driver_payload_available && (usbCheck === null || usbCheck.status === "ok");
+        }
+        if (!info.driver_installed) {
+          uninstallDriver = false;
+          uninstallRiskAck = false;
+        }
         progress = { ...progress, finalDriverInstalled: info.driver_installed };
 
         if (BROWSER_MOCK && stepParam) {
@@ -183,6 +238,29 @@
             }
           } else if (info.mode === "uninstall" && n >= 1 && n <= 3) {
             uninstallStep = n as UninstallStep;
+            if (n === 2) {
+              progress = {
+                ...progress,
+                percent: 62,
+                stepTitle: "正在移除组件与快捷方式",
+                currentMsg: "清理快捷方式、自启项与卸载注册表…",
+                logs: [
+                  "[15%] 停止运行中的 Submixr 主程序…",
+                  "[40%] 移除桌面与开始菜单快捷方式",
+                  "[62%] 清理系统卸载注册表项…",
+                ],
+              };
+            } else if (n === 3) {
+              progress = {
+                ...progress,
+                percent: 100,
+                stepTitle: "卸载完成",
+                currentMsg: uninstallDriver
+                  ? "Submixr 主程序及虚拟音频驱动已从您的电脑中安全移除。"
+                  : "Submixr 主程序已从您的电脑中安全移除。",
+                finished: true,
+              };
+            }
           }
         }
       } catch (e) {
@@ -190,21 +268,7 @@
       }
     })();
 
-    void (async () => {
-      usbCheckLoading = true;
-      try {
-        usbCheck = await api.installerCheckUsbBoot();
-      } catch (e) {
-        usbCheck = {
-          status: "unknown",
-          exit_code: 2,
-          summary: `无法完成启动盘检测：${String(e)}`,
-          details: [],
-        };
-      } finally {
-        usbCheckLoading = false;
-      }
-    })();
+    void runUsbBootCheck();
 
     return subscribeTauriEvents([
       ["installer-progress", (payload) => applyIncomingEvent(payload as InstallerProgressEvent)],
@@ -217,7 +281,7 @@
   }
 
   async function handleRestorePoint() {
-    if (restoreBusy) return;
+    if (restoreBusy || restoreResult?.ok) return;
     restoreBusy = true;
     try {
       restoreResult = await api.installerCreateRestorePoint();
@@ -226,14 +290,15 @@
     }
   }
 
-  function simulateMockProgress(target: "install" | "uninstall") {
-    buildMockProgressEvents(target, installDir, installDriver).forEach((ev, idx) => {
+  function simulateMockProgress(target: "install" | "uninstall", withDriver: boolean) {
+    buildMockProgressEvents(target, installDir, withDriver).forEach((ev, idx) => {
       window.setTimeout(() => applyIncomingEvent(ev), (idx + 1) * 260);
     });
   }
 
   async function startInstall() {
     if (!canStartInstall) return;
+    const requestedDriver = effectiveInstallDriver;
     submitError = null;
     lastProgressSeq = 0;
     progress = {
@@ -251,11 +316,11 @@
     try {
       await api.installerStartInstall({
         install_dir: installDir,
-        install_driver: installDriver,
-        risk_acknowledged: riskAcknowledged,
+        install_driver: requestedDriver,
+        risk_acknowledged: requestedDriver ? riskAcknowledged : false,
         create_desktop_shortcut: createDesktopShortcut,
       });
-      if (BROWSER_MOCK) simulateMockProgress("install");
+      if (BROWSER_MOCK) simulateMockProgress("install", requestedDriver);
     } catch (e) {
       installStep = 2;
       submitError = String(e);
@@ -263,6 +328,8 @@
   }
 
   async function retryDriverInstall() {
+    if (!canRetryDriver) return;
+    userToggledDriver = true;
     installDriver = true;
     riskAcknowledged = true;
     await startInstall();
@@ -290,7 +357,7 @@
         risk_acknowledged: uninstallRiskAck,
         purge_config: purgeConfig,
       });
-      if (BROWSER_MOCK) simulateMockProgress("uninstall");
+      if (BROWSER_MOCK) simulateMockProgress("uninstall", uninstallDriver);
     } catch (e) {
       uninstallStep = 1;
       submitError = String(e);
@@ -306,19 +373,27 @@
     data-tauri-drag-region
   >
     <div class="flex items-center gap-3" data-tauri-drag-region>
-      <BrandIcon variant={brandIcon} size={22} />
+      <BrandMark variant={brandIcon} size={22} />
       <span class="text-[length:var(--text-base)] font-semibold tracking-tight" style:color="var(--text-primary)">
         Submixr
       </span>
-      <div class="flex items-center gap-1.5 pl-1" aria-label="向导进度">
+      <ol class="m-0 flex list-none items-center gap-1.5 p-0 pl-1" aria-label="向导步骤">
         {#each Array.from({ length: totalSteps }, (_, i) => i + 1) as stepNum (stepNum)}
-          <span
-            class="wiz-step-dot"
-            class:wiz-step-done={stepNum < currentStepIndex}
-            class:wiz-step-now={stepNum === currentStepIndex}
-          ></span>
+          <li
+            class="flex items-center"
+            aria-current={stepNum === currentStepIndex ? "step" : undefined}
+          >
+            <span
+              class="wiz-step-dot"
+              class:wiz-step-done={stepNum < currentStepIndex}
+              class:wiz-step-now={stepNum === currentStepIndex}
+            ></span>
+          </li>
         {/each}
-      </div>
+        <li class="tnum ml-1 text-[length:var(--text-2xs)] font-medium" style:color="var(--text-tertiary)">
+          {currentStepIndex}/{totalSteps} {currentStepLabel}
+        </li>
+      </ol>
     </div>
 
     <div class="flex items-center gap-1">
@@ -357,12 +432,21 @@
   <main class="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-2">
     {#if ctx.mode === "install"}
       {#if installStep === 1}
-        <InstallWelcomeStep {ctx} {brandIcon} {usbCheckLoading} {usbCheck} />
+        <InstallWelcomeStep
+          {ctx}
+          {brandIcon}
+          {usbCheckLoading}
+          {usbCheck}
+          {submitError}
+          onRetryUsbCheck={runUsbBootCheck}
+        />
       {:else if installStep === 2}
         <InstallOptionsStep
           {ctx}
+          {usbCheck}
+          {driverRestrictedByDisk}
           bind:installDir
-          {installDriver}
+          installDriver={effectiveInstallDriver}
           {createDesktopShortcut}
           bind:riskAcknowledged
           {restoreBusy}
@@ -370,6 +454,8 @@
           {submitError}
           onPickFolder={pickFolder}
           onToggleDriver={() => {
+            if (driverRestrictedByDisk || !ctx.driver_payload_available) return;
+            userToggledDriver = true;
             installDriver = !installDriver;
             if (!installDriver) riskAcknowledged = false;
           }}
@@ -386,25 +472,25 @@
         />
       {:else}
         <InstallDoneStep
-          {ctx}
           {installDir}
           finishError={progress.finishError}
           finishWarning={progress.finishWarning}
           finalDriverInstalled={progress.finalDriverInstalled}
           logs={progress.logs}
-          bind:launchAfterInstall
+          {canRetryDriver}
           onOpenLogDir={() => void api.installerOpenLogDir().catch(() => {})}
-          onRetryDriverInstall={retryDriverInstall}
         />
       {/if}
     {:else if uninstallStep === 1}
       <UninstallOptionsStep
         {ctx}
+        {brandIcon}
         {uninstallDriver}
         bind:uninstallRiskAck
         {purgeConfig}
         {submitError}
         onToggleDriver={() => {
+          if (!ctx.driver_installed) return;
           uninstallDriver = !uninstallDriver;
           if (!uninstallDriver) uninstallRiskAck = false;
         }}
@@ -422,7 +508,9 @@
       <UninstallDoneStep
         finishError={progress.finishError}
         finishWarning={progress.finishWarning}
-        currentMsg={progress.currentMsg}
+        {uninstallDriver}
+        logs={progress.logs}
+        onOpenLogDir={() => void api.installerOpenLogDir().catch(() => {})}
       />
     {/if}
   </main>
@@ -437,19 +525,19 @@
           取消
         </button>
         <div class="flex items-center gap-3">
-          {#if usbBootBlocked}
-            <span class="text-[length:var(--text-xs)] notice-danger-text">
-              {usbCheckLoading ? "检查中…" : "已阻止 USB 启动安装"}
+          {#if !usbCheckLoading && driverRestrictedByDisk}
+            <span class="text-[length:var(--text-xs)] notice-warn-text">
+              当前磁盘环境仅支持安装基础版
             </span>
           {/if}
           <button
             type="button"
             class="btn btn-primary"
-            disabled={usbCheckLoading || usbBootBlocked}
+            disabled={usbCheckLoading}
             data-testid="installer-next-btn"
             onclick={() => (installStep = 2)}
           >
-            <span>继续</span>
+            <span>{!usbCheckLoading && driverRestrictedByDisk ? "安装基础版" : "继续"}</span>
             <UiIcon name="chevron-right" size={14} />
           </button>
         </div>
@@ -459,7 +547,7 @@
           <span>返回</span>
         </button>
         <div class="flex items-center gap-3">
-          {#if installDriver && !riskAcknowledged}
+          {#if effectiveInstallDriver && !riskAcknowledged}
             <span class="text-[length:var(--text-xs)] font-medium notice-warn-text">
               请先勾选确认上方风险提示
             </span>
@@ -478,19 +566,59 @@
         <span class="text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
           正在后台部署，请稍候…
         </span>
-        <button type="button" class="btn btn-secondary" disabled>
-          安装进行中
-        </button>
       {:else}
-        <div></div>
-        <button
-          type="button"
-          class="btn btn-primary"
-          data-testid="installer-finish-btn"
-          onclick={() => api.installerLaunchAppAndExit(!progress.finishError && launchAfterInstall)}
-        >
-          完成
-        </button>
+        {#if !progress.finishError}
+          <label
+            class="flex shrink-0 cursor-pointer items-center gap-2"
+            data-testid="installer-done-launch-checkbox"
+          >
+            <input type="checkbox" class="cbx" bind:checked={launchAfterInstall} />
+            <span class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
+              立即启动 Submixr
+            </span>
+          </label>
+        {:else}
+          <button
+            type="button"
+            class="btn btn-secondary shrink-0"
+            onclick={() => {
+              submitError = null;
+              installStep = 2;
+            }}
+          >
+            <UiIcon name="arrow-left" size={14} />
+            <span>返回修改选项</span>
+          </button>
+        {/if}
+        <div class="flex shrink-0 items-center gap-2.5">
+          <button
+            type="button"
+            class="btn {hasInstallError || hasDriverRetryCta ? 'btn-secondary' : 'btn-primary'}"
+            data-testid="installer-finish-btn"
+            onclick={() => api.installerLaunchAppAndExit(!progress.finishError && launchAfterInstall)}
+          >
+            {hasInstallError ? "关闭" : hasDriverRetryCta ? "稍后处理并完成" : "完成"}
+          </button>
+          {#if hasInstallError}
+            <button
+              type="button"
+              class="btn btn-primary"
+              data-testid="installer-done-retry-btn"
+              onclick={startInstall}
+            >
+              重试安装
+            </button>
+          {:else if hasDriverRetryCta}
+            <button
+              type="button"
+              class="btn btn-primary"
+              data-testid="installer-done-retry-btn"
+              onclick={retryDriverInstall}
+            >
+              重新安装驱动
+            </button>
+          {/if}
+        </div>
       {/if}
     {:else if uninstallStep === 1}
       <button type="button" class="btn btn-secondary" onclick={() => api.installerClose()}>
@@ -516,9 +644,6 @@
       <span class="text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
         正在移除文件与系统配置…
       </span>
-      <button type="button" class="btn btn-secondary" disabled>
-        卸载进行中
-      </button>
     {:else}
       <div></div>
       <button type="button" class="btn btn-primary" onclick={() => api.installerClose()}>

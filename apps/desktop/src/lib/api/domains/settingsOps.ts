@@ -9,6 +9,7 @@ import type {
   DriverHealth,
   HotkeyStatus,
   MatrixStatus,
+  RunningProcess,
   StartupStatus,
   VirtualAudioStatus,
 } from "../types";
@@ -35,6 +36,10 @@ export const settingsOpsApi = {
   setAppsViewMode: (mode: "list" | "grid") => invoke<AppSettings>("set_apps_view_mode", { mode }),
   setEngineSettings: (bufferProfile: "low" | "balanced" | "stable", virtualCableCount: number) =>
     invoke<AppSettings>("set_engine_settings", { bufferProfile, virtualCableCount }),
+  setExperimentalBtSink: (enabled: boolean) =>
+    invoke<AppSettings>("set_experimental_bt_sink", { enabled }),
+  setExperimentalAudioDevices: (enabled: boolean) =>
+    invoke<AppSettings>("set_experimental_audio_devices", { enabled }),
   getMatrixStatus: () => invoke<MatrixStatus>("get_matrix_status"),
   getStartupStatus: () => invoke<StartupStatus>("get_startup_status"),
   setStartupConfig: (enabled: boolean, runAsAdmin: boolean, delaySecs: number) =>
@@ -44,4 +49,14 @@ export const settingsOpsApi = {
   getHotkeyStatus: () => invoke<HotkeyStatus>("get_hotkey_status"),
   setHotkeys: (micMute: string, outMute: string) =>
     invoke<HotkeyStatus>("set_hotkeys", { micMute, outMute }),
+  setHotkeysSuspended: (suspended: boolean) =>
+    invoke<void>("set_hotkeys_suspended", { suspended }),
+  // 空结果表示有自定义路由，后端尚未修改任何配置。
+  addBlacklistedApp: (exeName: string, confirmed = false) =>
+    invoke<{ settings: AppSettings; undo_id: number } | null>("add_blacklisted_app", { exeName, confirmed }),
+  removeBlacklistedApp: (exeName: string, undoId?: number) =>
+    invoke<AppSettings>("remove_blacklisted_app", { exeName, undoId }),
+  clearBlacklistedApps: () => invoke<AppSettings>("clear_blacklisted_apps"),
+  listRunningProcessNames: () => invoke<string[]>("list_running_process_names"),
+  listRunningProcesses: () => invoke<RunningProcess[]>("list_running_processes"),
 };

@@ -9,6 +9,7 @@
 | 文档 | 说明 |
 |---|---|
 | [CI 与构建指南](CI与构建指南.md) | 本地 6 项 CI 门禁运行方法（`scripts\ci.ps1`）、双 Rust workspace 说明及工具链要求 |
+| [蓝牙接收验证](蓝牙接收验证.md) | A2DP 接收离线回归、手机试听及异常断开排查 |
 
 ---
 
@@ -40,24 +41,27 @@
 | 脚本 | 用途 |
 |---|---|
 | `scripts\ci.ps1` | 一键运行 6 项核心门禁（根/桌面测试、Vite 构建、`cargo-deny` 许可检查、脚本编码卫生） |
-| `scripts\bump-version.ps1` | 同步或核验四处版本清单（支持 `-Check` 只读核查） |
+| `scripts\bump-version.ps1` | 同步或核验全部版本清单与两份 `Cargo.lock`（支持 `-Check` 只读核查） |
+| `scripts\build-desktop.ps1` | 编译桌面端 Release 二进制（仅校验版本一致，不自动升版） |
 | `scripts\check-script-hygiene.ps1` | 校验 `installer\*.ps1` UTF-8 BOM、`scripts\*.ps1` 版本声明、NSIS 宏用法与版本一致性 |
 | `scripts\verify-backend.ps1` | 后端功能链路实测脚本 |
 | `scripts\verify-paths.ps1` | 运行时音频状态变更路径穷举验证脚本 |
-| `scripts\ui-audit\shot_web.py` | 浏览器无头截图验收脚本 |
+| `scripts\ui-audit\*` | 无头浏览器截图验收、场景图鉴采集与 78 组交互回归脚本套件 |
 | `scripts\brand\gen_apple_brand.mjs` | 应用图标与 40 枚托盘 PNG 光栅生成器 |
 | `scripts\brand\gen_readme_assets.mjs` | 双语双主题 README 与品牌标准化 SVG 资产生成器 |
-| `scripts\brand\sync-github-repo.ps1` | 一键将 README 与官网占位仓库替换为真实 GitHub `owner/repo` |
+| `scripts\brand\sync-github-repo.ps1` | 一键将 README 占位仓库替换为真实 GitHub `owner/repo` |
 | `scripts\brand\contrast_check.py` | 双色令牌 WCAG AA 对比度校验脚本 |
 
 ---
 
-## 五、仓库分支与子模块说明
+## 五、分支管理与文档归属
 
 - **Git Flow 分支结构**：
   - `main`：稳定发版分支，每次正式发布伴随带附注的版本标签（如 `v0.2.1`）。
   - `develop`：日常开发集成分支，功能开发从 `develop` 切出 `feature/*` 并回并。
-  - `release/vX.Y.Z` / `hotfix/*`：按标准 Git Flow 用于发布收敛与线上紧急修复。
+  - 日常缺陷修复从 `develop` 切出 `bugfix/*`，性能优化使用 `feature/*`。分支名按工作内容命名，不使用工具名前缀。
+  - `release/X.Y.Z` / `hotfix/*`：按标准 Git Flow 用于发布收敛与线上紧急修复。
+- **文档归属**：公开仓维护可复用的工程指南和验证方法。内部计划、评审记录、实测数据与环境快照在独立私有仓库维护。
 - **无外部子模块依赖**：
   - 完整克隆即可构建，`scripts\ci.ps1` 门禁与安装包制作均不依赖任何外部私有仓库。
   - 外部贡献者无需额外授权或补充拉取即可完成全部编译、测试与出包流程。
