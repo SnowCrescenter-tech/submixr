@@ -206,6 +206,8 @@ pub fn build_app_row(
             endpoint_id: t.endpoint_id.clone(),
             label: t.label.clone(),
             gain: t.gain,
+            muted: t.muted,
+            independent: false,
             delay_ms: t.delay_ms,
             online: t.online,
             is_fallback: t.is_fallback,
@@ -225,6 +227,8 @@ pub fn build_app_row(
                     .map(|m| m.label.clone())
                     .unwrap_or_else(|| spec.label.clone()),
                 gain: spec.gain,
+                muted: spec.muted,
+                independent: false,
                 delay_ms: spec.delay_ms,
                 online: matched.is_some(),
                 is_fallback: false,
@@ -247,7 +251,7 @@ pub fn build_app_row(
             index: k,
             label: t.label.clone(),
             ratio: t.gain as f64,
-            effective: (a.volume as f64) * (t.gain as f64),
+            effective: if t.muted { 0.0 } else { (a.volume as f64) * (t.gain as f64) },
             delay_ms: t.delay_ms,
         })
         .collect();
@@ -277,6 +281,7 @@ pub fn build_app_row(
 
     AppRow {
         is_bluetooth,
+        bluetooth_device_id: a.bluetooth_source.as_ref().map(|(id, _)| id.clone()),
         hash: a.primary_hash,
         exe_name: a.exe_name.clone(),
         display_name,
@@ -535,9 +540,9 @@ pub(crate) fn reconcile_app_routes(
                                     targets: secondary
                                         .into_iter()
                                         .map(|t| mirror_engine::MirrorTargetSpec {
+                                            gain: t.output_gain(),
                                             endpoint_id: t.endpoint_id,
                                             label: t.label,
-                                            gain: t.gain,
                                             delay_ms: t.delay_ms,
                                         })
                                         .collect(),
@@ -553,7 +558,7 @@ pub(crate) fn reconcile_app_routes(
                                     .or_default()
                                     .push(matrix_engine::MatrixFeed {
                                         cable_idx: c,
-                                        gain: t.gain,
+                                        gain: t.output_gain(),
                                         delay_ms: t.delay_ms,
                                     });
                             }
@@ -805,6 +810,7 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
                 .is_some_and(|s| s.status().is_available());
             rows.push(AppRow {
                 is_bluetooth: false,
+                bluetooth_device_id: None,
                 hash: 0,
                 exe_name: live_name.clone(),
                 display_name,
@@ -834,6 +840,8 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
                     endpoint_id: dev.fingerprint.endpoint_id.clone(),
                     label: dev.label.clone(),
                     gain: 1.0,
+                    muted: false,
+                    independent: false,
                     delay_ms: 0,
                     online: true,
                     is_fallback: false,

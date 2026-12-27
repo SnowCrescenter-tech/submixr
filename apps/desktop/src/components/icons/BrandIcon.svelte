@@ -3,6 +3,12 @@
    * 完整品牌 Squircle 图标（对应设计稿 submixr-icon-default / dark / light）。
    * 使用实例唯一 <defs> ID，确保在引导页与卡片同页多处挂载零冲突。
    */
+  import {
+    BRAND_BACK_CURVE,
+    BRAND_FRONT_CURVE,
+    BRAND_ORB,
+    BRAND_SQUIRCLE_PATH,
+  } from "./brandPaths";
   import { createSvgId } from "./svgId";
 
   interface Props {
@@ -13,8 +19,7 @@
 
   let { variant = "default", size = 56, class: className = "" }: Props = $props();
   const uid = createSvgId("smx-ico");
-  const squircle =
-    "M 156,16 L 356,16 C 442,16 496,70 496,156 L 496,356 C 496,442 442,496 356,496 L 156,496 C 70,496 16,442 16,356 L 16,156 C 16,70 70,16 156,16 Z";
+  const squircle = BRAND_SQUIRCLE_PATH;
 </script>
 
 <svg
@@ -59,19 +64,19 @@
     <path d={squircle} fill="url(#{uid}-ambient)" />
     <path d={squircle} stroke="url(#{uid}-rim)" stroke-width="8" />
     <path
-      d="M 138,256 C 234,256 244,346 368,346"
+      d={BRAND_BACK_CURVE}
       stroke="url(#{uid}-back)"
       stroke-width="58"
       stroke-linecap="round"
     />
     <path
-      d="M 138,256 C 234,256 244,166 368,166"
+      d={BRAND_FRONT_CURVE}
       stroke="url(#{uid}-front)"
       stroke-width="58"
       stroke-linecap="round"
       filter="url(#{uid}-shadow)"
     />
-    <circle cx="368" cy="256" r="29" fill="url(#{uid}-orb)" filter="url(#{uid}-shadow)" />
+    <circle cx={BRAND_ORB.cx} cy={BRAND_ORB.cy} r={BRAND_ORB.r} fill="url(#{uid}-orb)" filter="url(#{uid}-shadow)" />
   {:else if variant === "light"}
     <defs>
       <linearGradient id="{uid}-bg" x1="50%" y1="0%" x2="50%" y2="100%">
@@ -100,19 +105,19 @@
     </defs>
     <path d={squircle} fill="url(#{uid}-bg)" stroke="url(#{uid}-rim)" stroke-width="8" />
     <path
-      d="M 138,256 C 234,256 244,346 368,346"
+      d={BRAND_BACK_CURVE}
       stroke="url(#{uid}-back)"
       stroke-width="58"
       stroke-linecap="round"
     />
     <path
-      d="M 138,256 C 234,256 244,166 368,166"
+      d={BRAND_FRONT_CURVE}
       stroke="url(#{uid}-front)"
       stroke-width="58"
       stroke-linecap="round"
       filter="url(#{uid}-shadow)"
     />
-    <circle cx="368" cy="256" r="29" fill="url(#{uid}-orb)" />
+    <circle cx={BRAND_ORB.cx} cy={BRAND_ORB.cy} r={BRAND_ORB.r} fill="url(#{uid}-orb)" />
   {:else}
     <defs>
       <linearGradient id="{uid}-bg" x1="12%" y1="4%" x2="88%" y2="96%">
@@ -153,19 +158,19 @@
     <path d={squircle} fill="url(#{uid}-glow)" />
     <path d={squircle} stroke="url(#{uid}-rim)" stroke-width="2.5" />
     <path
-      d="M 138,256 C 234,256 244,346 368,346"
+      d={BRAND_BACK_CURVE}
       stroke="url(#{uid}-back)"
       stroke-width="58"
       stroke-linecap="round"
       filter="url(#{uid}-soft)"
     />
     <path
-      d="M 138,256 C 234,256 244,166 368,166"
+      d={BRAND_FRONT_CURVE}
       stroke="url(#{uid}-front)"
       stroke-width="58"
       stroke-linecap="round"
       filter="url(#{uid}-shadow)"
     />
-    <circle cx="368" cy="256" r="29" fill="url(#{uid}-orb)" filter="url(#{uid}-soft)" />
+    <circle cx={BRAND_ORB.cx} cy={BRAND_ORB.cy} r={BRAND_ORB.r} fill="url(#{uid}-orb)" filter="url(#{uid}-soft)" />
   {/if}
 </svg>

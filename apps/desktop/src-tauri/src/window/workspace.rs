@@ -19,15 +19,16 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     };
     install_workspace_animation(&w, &wm);
 
-    let mut safe_tab = WindowManager::normalize_workspace_tab(tab);
+    let mut safe_route = WindowManager::normalize_workspace_route(tab);
+    let safe_base = WindowManager::normalize_workspace_tab(&safe_route);
     let (exp_bt, exp_devices) = {
         let cfg = crate::runtime_util::lock_unpoison(&st.settings);
         (cfg.experimental_bt_sink, cfg.experimental_audio_devices)
     };
-    if (safe_tab == "bluetooth" && !exp_bt) || (safe_tab == "devices" && !exp_devices) {
-        safe_tab = "apps";
+    if (safe_base == "bluetooth" && !exp_bt) || (safe_base == "devices" && !exp_devices) {
+        safe_route = "apps".to_string();
     }
-    wm.set_workspace_tab(safe_tab);
+    wm.set_workspace_tab(&safe_route);
 
     let first_open = !wm.workspace_positioned.load(Ordering::SeqCst);
     let monitor = if first_open {
@@ -82,10 +83,11 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     let _ = w.set_focus();
     resume_webview(&w);
 
-    let _ = app.emit_to("workspace", "workspace-tab", safe_tab);
+    let _ = app.emit_to("workspace", "workspace-tab", safe_route.as_str());
+    let js_route = serde_json::to_string(&safe_route).unwrap_or_else(|_| "\"apps\"".to_string());
     let _ = w.eval(format!(
-        "window.__pendingWorkspaceTab='{safe_tab}';\
-         if(window.__setWorkspaceTab){{window.__setWorkspaceTab('{safe_tab}');}}"
+        "window.__pendingWorkspaceTab={js_route};\
+         if(window.__setWorkspaceTab){{window.__setWorkspaceTab({js_route});}}"
     ));
 
     wm.workspace_visible.store(true, Ordering::SeqCst);

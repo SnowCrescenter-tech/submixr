@@ -29,14 +29,17 @@ export const routingApi = {
   refreshSessions: () => invoke<number>("refresh_sessions"),
 
   /** 为单个应用设置任意物理输出设备组合（空数组表示恢复跟随系统默认） */
-  setAppCustomRoute: (exeName: string, pid: number | null, endpointIds: string[]) =>
-    invoke<AppRow | null>("set_app_custom_route", { exeName, pid, endpointIds }),
+  setAppCustomRoute: (exeName: string, pid: number | null, endpointIds: string[], expectedEndpointIds?: string[]) =>
+    invoke<AppRow | null>("set_app_custom_route", { exeName, pid, endpointIds, expectedEndpointIds }),
   /** 切换应用多设备策略（虚拟线缆隔离 / 拷贝镜像模式） */
   setAppRouteStrategy: (exeName: string, pid: number | null, strategy: MultiOutStrategy) =>
     invoke<AppRow | null>("set_app_route_strategy", { exeName, pid, strategy }),
   /** 调整应用在特定目标设备上的独立输出音量 (0.0..=1.0) */
   setAppTargetGain: (exeName: string, endpointId: string, gain: number) =>
     invoke<boolean>("set_app_target_gain", { exeName, endpointId, gain }),
+  /** 分路静音独立于已保存的增益。 */
+  setAppTargetMute: (exeName: string, endpointId: string, muted: boolean) =>
+    invoke<boolean>("set_app_target_mute", { exeName, endpointId, muted }),
   /** 调整应用在特定目标设备上的独立延迟补偿 (-100..=100 ms) */
   setAppTargetDelay: (exeName: string, endpointId: string, delayMs: number) =>
     invoke<boolean>("set_app_target_delay", { exeName, endpointId, delayMs }),

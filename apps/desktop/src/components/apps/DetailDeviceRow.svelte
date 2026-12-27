@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tick } from "svelte";
+  import { platform } from "../../lib/platform";
   /**
    * 应用详情页 · 单个物理输出设备勾选行（含离线态/待驱动态视觉联动、主副设备名拆分、分路音量与防抖延迟步进器）。
    */
@@ -20,6 +22,7 @@
     isDefault: boolean;
     checked: boolean;
     gain: number;
+    muted?: boolean;
     delay_ms: number;
     isFallbackActive: boolean;
   }
@@ -34,6 +37,8 @@
     driverReady?: boolean;
     waitingDriver?: boolean;
     mirrorRole?: "primary" | "secondary" | null;
+    delayEditorControlled?: boolean;
+    onDelayEditorOpenChange?: (open: boolean) => void;
     onToggleDevice: (epId: string) => void;
     onTargetGainInput: (epId: string, v: number) => void;
     onTargetGainCommit: (epId: string, v: number) => void;
@@ -51,6 +56,8 @@
     driverReady = true,
     waitingDriver = false,
     mirrorRole = null,
+    delayEditorControlled,
+    onDelayEditorOpenChange,
     onToggleDevice,
     onTargetGainInput,
     onTargetGainCommit,
@@ -59,8 +66,15 @@
   }: Props = $props();
 
   const nameParts = $derived(splitDeviceName(dev.label));
-  const effectivePct = $derived(Math.round((sessionMuted ? 0 : sessionVolume) * dev.gain * 100));
-  const gainPct = $derived(Math.round(Math.max(0, Math.min(1, dev.gain)) * 100));
+  const safeSessionVol = $derived(
+    Math.max(0, Math.min(1, Number.isFinite(sessionVolume) ? sessionVolume : 0)),
+  );
+  const safeGain = $derived(Math.max(0, Math.min(1, Number.isFinite(dev.gain) ? dev.gain : 0)));
+  const safeDelayMs = $derived(clampDelay(dev.delay_ms));
+  const effectivePct = $derived(
+    Math.round((sessionMuted || dev.muted ? 0 : safeSessionVol) * safeGain * 100),
+  );
+  const gainPct = $derived(Math.round(safeGain * 100));
   const isWaitingActive = $derived(dev.checked && dev.online && (waitingDriver || (!driverReady && desiredCount >= 2 && mirrorRole === null)));
   const controlsDisabled = $derived(!dev.online || isWaitingActive);
   const delayTooltip = $derived(
@@ -70,18 +84,65 @@
         ? "虚拟音频驱动未就绪，驱动恢复后可调节延迟"
         : "点击 ±5ms，支持长按连调或点击数字直接输入",
   );
-  const delayPct = $derived(((dev.delay_ms - DELAY_MIN_MS) / (DELAY_MAX_MS - DELAY_MIN_MS)) * 100);
+  const delayPct = $derived(
+    Math.max(0, Math.min(100, ((safeDelayMs - DELAY_MIN_MS) / (DELAY_MAX_MS - DELAY_MIN_MS)) * 100)),
+  );
 
-  let delayEditorOpen = $state(false);
+  let localDelayEditorOpen = $state(false);
+  const delayEditorOpen = $derived(delayEditorControlled ?? localDelayEditorOpen);
   let delayDraft = $state("0");
   let initialDelayOnOpen = 0;
   let delayEditorEl = $state<HTMLDivElement | null>(null);
+  let delayPopoverEl = $state<HTMLDivElement | null>(null);
+  let delayTriggerBtnEl = $state<HTMLButtonElement | null>(null);
   let delayInputEl = $state<HTMLInputElement | null>(null);
+  let popoverLeft = $state(0);
+  let popoverTop = $state(0);
+  let popoverPlacement = $state<"up" | "down">("up");
+
+  const POPOVER_WIDTH = 204;
+  const POPOVER_EST_HEIGHT = 98;
+  const POPOVER_GAP = 6;
+  const VIEWPORT_MARGIN = 8;
+
+  function setDelayEditorOpen(next: boolean) {
+    localDelayEditorOpen = next;
+    onDelayEditorOpenChange?.(next);
+  }
+
+  function updatePopoverPosition(): boolean {
+    if (!delayEditorEl) return false;
+    const rect = delayEditorEl.getBoundingClientRect();
+    if (rect.bottom < 0 || rect.top > window.innerHeight) {
+      return false;
+    }
+    const popW = delayPopoverEl?.offsetWidth || POPOVER_WIDTH;
+    const popH = delayPopoverEl?.offsetHeight || POPOVER_EST_HEIGHT;
+    const spaceAbove = rect.top - VIEWPORT_MARGIN;
+    const spaceBelow = window.innerHeight - rect.bottom - VIEWPORT_MARGIN;
+
+    if (spaceAbove >= popH + POPOVER_GAP || spaceAbove >= spaceBelow) {
+      popoverPlacement = "up";
+      popoverTop = Math.max(VIEWPORT_MARGIN, rect.top - popH - POPOVER_GAP);
+    } else {
+      popoverPlacement = "down";
+      popoverTop = Math.min(
+        window.innerHeight - popH - VIEWPORT_MARGIN,
+        rect.bottom + POPOVER_GAP,
+      );
+    }
+
+    const desiredLeft = rect.right - popW;
+    popoverLeft = Math.max(
+      VIEWPORT_MARGIN,
+      Math.min(window.innerWidth - popW - VIEWPORT_MARGIN, desiredLeft),
+    );
+    return true;
+  }
 
   let holdStartTimer: number | undefined;
   let holdRepeatTimer: number | undefined;
   let holdDidRepeat = false;
-  let lastPointerDownAt = 0;
 
   function clampDelay(ms: number): number {
     if (!Number.isFinite(ms)) return 0;
@@ -115,7 +176,6 @@
     if (controlsDisabled || e.button !== 0) return;
     if (delayEditorOpen) closeDelayEditor(true);
     e.preventDefault();
-    lastPointerDownAt = Date.now();
     clearHoldTimers();
     holdDidRepeat = false;
     applyDelayDelta(delta);
@@ -137,35 +197,38 @@
     }
   }
 
-  function onStepClick(delta: number) {
-    // 指针点击已在 pointerdown 步进一次，仅对键盘 Enter/Space 等非指针触发补发
-    if (Date.now() - lastPointerDownAt < 500) return;
-    if (controlsDisabled) return;
+  function onStepClick(event: MouseEvent, delta: number) {
+    // 指针已在按下时步进。键盘和辅助技术产生的点击次数为零，不受长按时长影响。
+    if (controlsDisabled || event.detail !== 0) return;
     if (delayEditorOpen) closeDelayEditor(true);
     applyDelayDelta(delta);
   }
 
-  function openDelayEditor() {
+  async function openDelayEditor() {
     if (controlsDisabled) return;
-    initialDelayOnOpen = dev.delay_ms;
-    delayDraft = String(dev.delay_ms);
-    delayEditorOpen = true;
-    queueMicrotask(() => {
-      delayInputEl?.focus();
-      delayInputEl?.select();
-    });
+    initialDelayOnOpen = safeDelayMs;
+    delayDraft = String(safeDelayMs);
+    updatePopoverPosition();
+    setDelayEditorOpen(true);
+    await tick();
+    updatePopoverPosition();
+    delayInputEl?.focus();
+    delayInputEl?.select();
   }
 
-  function closeDelayEditor(commit: boolean) {
+  function closeDelayEditor(commit: boolean, restoreFocus = false) {
     if (!delayEditorOpen) return;
-    delayEditorOpen = false;
+    setDelayEditorOpen(false);
     if (commit) {
       const parsed = Number.parseInt(delayDraft.trim(), 10);
-      const next = Number.isFinite(parsed) ? clampDelay(parsed) : dev.delay_ms;
+      const next = Number.isFinite(parsed) ? clampDelay(parsed) : safeDelayMs;
       delayDraft = String(next);
       onTargetDelayCommit(dev.endpoint_id, next);
-    } else if (dev.delay_ms !== initialDelayOnOpen) {
+    } else if (safeDelayMs !== initialDelayOnOpen) {
       onTargetDelayCommit(dev.endpoint_id, initialDelayOnOpen);
+    }
+    if (restoreFocus) {
+      void tick().then(() => delayTriggerBtnEl?.focus());
     }
   }
 
@@ -180,12 +243,14 @@
   }
 
   function onDelayInputKeyDown(e: KeyboardEvent) {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      closeDelayEditor(true);
+      closeDelayEditor(true, true);
     } else if (e.key === "Escape") {
       e.preventDefault();
-      closeDelayEditor(false);
+      e.stopPropagation();
+      closeDelayEditor(false, true);
     }
   }
 
@@ -209,27 +274,56 @@
 
   $effect(() => {
     if (controlsDisabled && delayEditorOpen) {
-      delayEditorOpen = false;
+      setDelayEditorOpen(false);
     }
   });
 
   $effect(() => {
     if (!delayEditorOpen) return;
+    updatePopoverPosition();
     const handlePointerDown = (ev: PointerEvent) => {
-      if (delayEditorEl && !delayEditorEl.contains(ev.target as Node)) {
-        closeDelayEditor(true);
+      const target = ev.target as Node | null;
+      if (
+        target &&
+        (delayEditorEl?.contains(target) || delayPopoverEl?.contains(target))
+      ) {
+        return;
       }
+      closeDelayEditor(true, false);
+    };
+    const handleFocusIn = (ev: FocusEvent) => {
+      const target = ev.target as Node | null;
+      if (
+        target &&
+        (delayEditorEl?.contains(target) || delayPopoverEl?.contains(target))
+      ) {
+        return;
+      }
+      closeDelayEditor(true, false);
     };
     const handleKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") {
-        closeDelayEditor(false);
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeDelayEditor(false, true);
+      }
+    };
+    const handleScrollOrResize = () => {
+      if (!updatePopoverPosition()) {
+        closeDelayEditor(true, false);
       }
     };
     window.addEventListener("pointerdown", handlePointerDown, true);
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("focusin", handleFocusIn, true);
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("scroll", handleScrollOrResize, true);
+    window.addEventListener("resize", handleScrollOrResize);
     return () => {
       window.removeEventListener("pointerdown", handlePointerDown, true);
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("focusin", handleFocusIn, true);
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("scroll", handleScrollOrResize, true);
+      window.removeEventListener("resize", handleScrollOrResize);
     };
   });
 
@@ -294,6 +388,8 @@
           <span class="chip chip-warning">待驱动就绪</span>
         {:else if mirrorRole === "primary"}
           <span class="chip chip-accent">原生直出</span>
+        {:else if dev.muted}
+          <span class="chip chip-warning" title={`可在${platform.panel}解除该分路的静音`}>分路已静音</span>
         {:else if mirrorRole === "secondary"}
           <span class="chip chip-success">镜像输出</span>
         {:else}
@@ -314,7 +410,7 @@
       </div>
     {:else}
       <div
-        class="mt-2.5 flex flex-col gap-1.5 border-t pt-2 pl-6"
+        class="mt-1.5 flex flex-col gap-1 pl-6"
         style:border-color="var(--border-subtle)"
       >
         <div class="flex items-center gap-2.5">
@@ -326,7 +422,7 @@
             min="0"
             max="1"
             step="0.01"
-            value={dev.gain}
+            value={safeGain}
             disabled={controlsDisabled}
             style:--range-pct={`${gainPct}%`}
             oninput={(e) => onTargetGainInput(dev.endpoint_id, Number((e.currentTarget as HTMLInputElement).value))}
@@ -334,9 +430,10 @@
             class="rng min-w-0 flex-1"
             class:rng-inactive={controlsDisabled}
             aria-label="{nameParts.primary} 独立输出音量"
+            aria-valuetext={`${gainPct}%`}
           />
           <span
-            class="tnum w-10 shrink-0 text-right text-[length:var(--text-xs)] font-semibold"
+            class="tnum w-11 shrink-0 text-right text-[length:var(--text-xs)] font-semibold"
             style:color={controlsDisabled ? "var(--text-tertiary)" : "var(--text-primary)"}
           >
             {gainPct}%
@@ -344,13 +441,16 @@
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          <span class="tnum">
-            实际输出：{!dev.online ? "已断开" : isWaitingActive ? "待驱动就绪" : `${effectivePct}%`}
+          <span
+            class="tnum"
+            title="实际输出 = 应用总音量 × 本设备分路音量"
+          >
+            实际输出：{!dev.online ? "已断开" : isWaitingActive ? "待驱动就绪" : dev.muted ? `分路已静音，可在${platform.panel}解除` : `${effectivePct}%`}
           </span>
 
           {#if desiredCount >= 2}
             <div class="delay-control-wrap" bind:this={delayEditorEl}>
-              <span class:opacity-60={controlsDisabled}>延迟微调</span>
+              <span>延迟微调</span>
 
               <div
                 class="delay-stepper"
@@ -367,7 +467,7 @@
                   onpointerup={onStepPointerEnd}
                   onpointerleave={onStepPointerEnd}
                   onpointercancel={onStepPointerEnd}
-                  onclick={() => onStepClick(-DELAY_STEP_MS)}
+                  onclick={(event) => onStepClick(event, -DELAY_STEP_MS)}
                 >
                   -
                 </button>
@@ -390,16 +490,19 @@
                   </div>
                 {:else}
                   <button
+                    bind:this={delayTriggerBtnEl}
                     type="button"
                     class="delay-step-val tnum"
-                    class:delay-step-val-active={dev.delay_ms !== 0 && !controlsDisabled}
-                    class:delay-step-val-zero={dev.delay_ms === 0 || controlsDisabled}
+                    class:delay-step-val-active={safeDelayMs !== 0 && !controlsDisabled}
+                    class:delay-step-val-zero={safeDelayMs === 0 || controlsDisabled}
                     disabled={controlsDisabled}
                     title={delayTooltip}
-                    aria-label="当前延迟 {formatDelayText(dev.delay_ms)}，点击编辑"
+                    aria-label="当前延迟 {formatDelayText(safeDelayMs)}，点击编辑"
+                    aria-haspopup="dialog"
+                    aria-expanded={delayEditorOpen}
                     onclick={openDelayEditor}
                   >
-                    {formatDelayText(dev.delay_ms)}
+                    {formatDelayText(safeDelayMs)}
                   </button>
                 {/if}
 
@@ -413,20 +516,29 @@
                   onpointerup={onStepPointerEnd}
                   onpointerleave={onStepPointerEnd}
                   onpointercancel={onStepPointerEnd}
-                  onclick={() => onStepClick(DELAY_STEP_MS)}
+                  onclick={(event) => onStepClick(event, DELAY_STEP_MS)}
                 >
                   +
                 </button>
               </div>
 
               {#if delayEditorOpen && !controlsDisabled}
-                <div class="delay-popover" role="dialog" aria-label="延迟滑块微调">
+                <div
+                  bind:this={delayPopoverEl}
+                  class="delay-popover"
+                  class:delay-popover-up={popoverPlacement === "up"}
+                  class:delay-popover-down={popoverPlacement === "down"}
+                  role="dialog"
+                  aria-label="延迟滑块微调"
+                  style:left={`${popoverLeft}px`}
+                  style:top={`${popoverTop}px`}
+                >
                   <div class="delay-popover-head">
-                    <span class="tnum delay-popover-val">{formatDelayText(dev.delay_ms)}</span>
+                    <span class="tnum delay-popover-val">{formatDelayText(safeDelayMs)}</span>
                     <button
                       type="button"
                       class="delay-reset-btn"
-                      disabled={dev.delay_ms === 0}
+                      disabled={safeDelayMs === 0}
                       onclick={resetDelayZero}
                     >
                       归零
@@ -437,10 +549,11 @@
                     min={DELAY_MIN_MS}
                     max={DELAY_MAX_MS}
                     step="1"
-                    value={dev.delay_ms}
+                    value={safeDelayMs}
                     style:--range-pct={`${delayPct}%`}
                     class="rng rng-compact delay-mini-slider"
                     aria-label="拖动调节延迟毫秒数"
+                    aria-valuetext={formatDelayText(safeDelayMs)}
                     oninput={onMiniSliderInput}
                     onchange={onMiniSliderCommit}
                   />
@@ -460,16 +573,11 @@
 </div>
 
 <style>
-  /* 选中在线行：克制的极淡微蓝底 + 极细淡灰蓝边，告别刺眼亮蓝框 */
+  /* 选中在线行：克制的微蓝底 + 细灰蓝边，全部走语义令牌 */
   .target-row.target-row-selected {
-    background: rgba(59, 130, 246, 0.08);
-    border-color: rgba(147, 197, 253, 0.18);
+    background: var(--row-selected-bg);
+    border-color: var(--row-selected-border);
     box-shadow: none;
-  }
-
-  :global(:root[data-theme="light"]) .target-row.target-row-selected {
-    background: #f4f8ff;
-    border-color: rgba(59, 130, 246, 0.2);
   }
 
   /* 离线与待驱动行：采用中性底色 + 左侧 3px 琥珀细竖条，不套整块土黄底与黄框 */
@@ -536,7 +644,7 @@
   .dev-name-group {
     display: flex;
     align-items: baseline;
-    gap: 6px;
+    gap: var(--space-2);
     min-width: 0;
     flex: 1;
     overflow: hidden;
@@ -568,7 +676,7 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-2);
   }
 
   .delay-stepper {
@@ -610,6 +718,16 @@
   .delay-step-btn:hover:not(:disabled) {
     background: var(--surface-inset-hover);
     color: var(--text-primary);
+  }
+
+  .delay-step-btn:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+
+  .delay-step-btn:focus-visible,
+  .delay-step-val:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
   }
 
   .delay-step-btn:disabled {
@@ -665,6 +783,10 @@
     background: var(--surface-inset);
   }
 
+  .delay-input-box:focus-within {
+    box-shadow: inset 0 0 0 1.5px var(--color-accent);
+  }
+
   .delay-step-input {
     width: 34px;
     height: 100%;
@@ -689,22 +811,40 @@
 
   .delay-input-unit {
     color: var(--text-tertiary);
-    font-size: 10px;
+    font-size: var(--text-2xs);
     line-height: 1;
     user-select: none;
   }
 
   .delay-popover {
-    position: absolute;
-    right: 0;
-    bottom: calc(100% + 6px);
-    z-index: 35;
-    width: 196px;
+    position: fixed;
+    z-index: 135;
+    width: 204px;
     padding: 8px 10px 7px;
     border: 1px solid var(--border-float);
     border-radius: var(--radius-sm);
     background: var(--surface-float);
     box-shadow: var(--shadow-float);
+    opacity: 1;
+    transform: scale(1);
+    transition:
+      transform 150ms var(--ease-out-expo),
+      opacity 130ms var(--ease-out-expo);
+  }
+
+  .delay-popover-up {
+    transform-origin: bottom right;
+  }
+
+  .delay-popover-down {
+    transform-origin: top right;
+  }
+
+  @starting-style {
+    .delay-popover {
+      opacity: 0;
+      transform: scale(0.96);
+    }
   }
 
   .delay-popover-head {
@@ -721,22 +861,33 @@
   }
 
   .delay-reset-btn {
-    padding: 1px 6px;
+    min-height: 24px;
+    padding: 0 8px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-xs);
     background: var(--surface-control);
     color: var(--text-secondary);
     font-family: var(--font-sans);
-    font-size: 10px;
+    font-size: var(--text-2xs);
     cursor: pointer;
     transition:
       background-color var(--dur-instant) var(--ease-apple),
-      color var(--dur-instant) var(--ease-apple);
+      color var(--dur-instant) var(--ease-apple),
+      transform var(--dur-instant) var(--ease-out-expo);
   }
 
   .delay-reset-btn:hover:not(:disabled) {
     background: var(--surface-control-hover);
     color: var(--text-primary);
+  }
+
+  .delay-reset-btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  .delay-reset-btn:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
   }
 
   .delay-reset-btn:disabled {
@@ -754,7 +905,7 @@
     align-items: center;
     justify-content: space-between;
     margin-top: 4px;
-    font-size: 10px;
+    font-size: var(--text-2xs);
     color: var(--text-tertiary);
   }
 </style>

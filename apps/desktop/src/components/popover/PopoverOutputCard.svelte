@@ -69,7 +69,7 @@
       onclick={onConfirmSetDefaultOut}
       title={selectedOutIsSystemDefault
         ? "当前展示设备已是系统默认输出"
-        : "将该设备设为 Windows 系统默认输出设备"}
+        : "将该设备设为系统默认输出设备"}
     >
       {#if selectedOutIsSystemDefault}
         <UiIcon name="check" size={11} />

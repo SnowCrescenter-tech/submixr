@@ -54,8 +54,7 @@ export function handleWindowAndSysAudioMock(
     case "set_meter_focus":
       return undefined;
     case "open_workspace":
-      mockStore.workspaceTab =
-        (args?.tab as "apps" | "devices" | "bluetooth" | "settings") ?? "apps";
+      mockStore.workspaceTab = typeof args?.tab === "string" && args.tab.trim() ? args.tab : "apps";
       return true;
     case "get_workspace_tab":
       return mockStore.workspaceTab;

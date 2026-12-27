@@ -7,6 +7,7 @@
    * - 设定音量范围：--msl-vol-bg（或 --msl-vol-mic-bg），随拖动滑块实时伸展
    * - 实时响度流：onTick 直接计算 `shown * currentScale` 写入 GPU transform，严格等比例约束在设定音量内
    */
+  import { createVolumeWheel, wheelStep } from "../lib/utils/volume";
   import { onTick, wakeAnimationLoop } from "../lib/ticker";
   import { outputPeak, micPeak, sessionPeak } from "../lib/telemetry";
 
@@ -19,7 +20,7 @@
     disabled?: boolean;
     tone?: "output" | "mic";
     tier?: MeterSliderTier;
-    wheelStep?: number;
+    wheelEnabled?: boolean;
     compact?: boolean;
     peakHoldMs?: number;
     ariaLabel: string;
@@ -35,7 +36,7 @@
     disabled = false,
     tone = "output",
     tier = "primary",
-    wheelStep = 0,
+    wheelEnabled = false,
     compact = false,
     peakHoldMs = 750,
     ariaLabel,
@@ -48,7 +49,20 @@
   const effectiveValue = $derived(
     Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)),
   );
-  const effectivePct = $derived(Math.round(effectiveValue * 1000) / 10);
+  const ariaValueText = $derived(`${Math.round(effectiveValue * 100)}%${muted ? "，已静音" : ""}`);
+
+  // 跟随系统减弱动态效果偏好，开启时降低电平刷新频次并隐藏峰值跌落动效
+  let reducedMotion = false;
+  $effect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    reducedMotion = mq.matches;
+    const onChange = (e: MediaQueryListEvent) => {
+      reducedMotion = e.matches;
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  });
 
   // 非响应式动画基准（60fps rAF 直接读取，静音时归零确保 rAF 休眠至 0 FPS）
   let currentScale = 1;
@@ -77,6 +91,8 @@
   let shown = 0;
   let peak = 0;
   let peakAt = 0;
+  let lastTickAt = 0;
+  let lastReducedPaintAt = 0;
   let lastScaled = -1;
   let lastPeakScaled = -1;
   let lastPeakVisible = false;
@@ -85,6 +101,7 @@
     if (source === "none") {
       shown = 0;
       peak = 0;
+      lastTickAt = 0;
       lastScaled = 0;
       lastPeakScaled = 0;
       lastPeakVisible = false;
@@ -99,6 +116,7 @@
       if (raw <= 0.0005 && shown < 0.001 && peak <= 0.008) {
         shown = 0;
         peak = 0;
+        lastTickAt = 0;
         if (levelEl && lastScaled !== 0) {
           lastScaled = 0;
           levelEl.style.transform = "scaleX(0)";
@@ -110,7 +128,29 @@
         return false;
       }
 
-      shown += (raw - shown) * (raw > shown ? 0.72 : 0.14);
+      // 减弱动态效果模式下将电平滑条降频至约 5Hz 并关闭峰值线跳动
+      if (reducedMotion) {
+        if (now - lastReducedPaintAt < 200) return true;
+        lastReducedPaintAt = now;
+        shown = raw;
+        peak = 0;
+        const scaled = Math.max(0, Math.min(1, shown * currentScale));
+        if (levelEl && Math.abs(scaled - lastScaled) >= 0.01) {
+          lastScaled = scaled;
+          levelEl.style.transform = `scaleX(${scaled.toFixed(3)})`;
+        }
+        if (peakEl && lastPeakVisible) {
+          lastPeakVisible = false;
+          peakEl.style.opacity = "0";
+        }
+        return true;
+      }
+
+      // 基于真实帧间隔做指数包络平滑，确保 60Hz/120Hz/240Hz 显示器下落速度一致
+      const dt = lastTickAt > 0 ? Math.min(100, Math.max(4, now - lastTickAt)) : 16.67;
+      lastTickAt = now;
+      const alpha = raw > shown ? 1 - Math.exp(-dt / 13) : 1 - Math.exp(-dt / 110);
+      shown += (raw - shown) * alpha;
       const scaled = Math.max(0, Math.min(1, shown * currentScale));
 
       if (levelEl && Math.abs(scaled - lastScaled) >= 0.001) {
@@ -122,7 +162,8 @@
         peak = raw;
         peakAt = now;
       } else if (peakHoldMs > 0 && now - peakAt > peakHoldMs) {
-        peak += (raw - peak) * 0.12;
+        const peakAlpha = 1 - Math.exp(-dt / 130);
+        peak += (raw - peak) * peakAlpha;
       }
 
       if (peakTrackEl && peakEl) {
@@ -153,16 +194,20 @@
     onCommit?.(v);
   }
 
+  const readWheel = createVolumeWheel();
+
   function handleWheel(e: WheelEvent) {
-    if (!wheelStep || wheelStep <= 0 || disabled) return;
+    if (!wheelEnabled || disabled) return;
+    const step = wheelStep(e);
+    const delta = readWheel(e, step);
+    // 横滑与已到上下限时放行列表滚动。其余垂直输入在累积期间也要保持滑块位置。
+    if (!step || (step > 0 ? effectiveValue >= 1 : effectiveValue <= 0)) return;
     e.preventDefault();
     e.stopPropagation();
-    const dir = e.deltaY < 0 ? 1 : -1;
-    const next = Math.round(Math.max(0, Math.min(1, effectiveValue + dir * wheelStep)) * 100) / 100;
-    if (Math.abs(next - effectiveValue) >= 0.0001) {
-      onInput(next);
-      onCommit?.(next);
-    }
+    if (!delta) return;
+    const next = Math.round(Math.max(0, Math.min(1, effectiveValue + delta)) * 100) / 100;
+    onInput(next);
+    onCommit?.(next);
   }
 </script>
 
@@ -182,7 +227,7 @@
     <div
       class="msl-vol"
       class:msl-vol-mic={tone === "mic"}
-      style:width={`${effectivePct}%`}
+      style:transform={`scaleX(${effectiveValue.toFixed(4)})`}
     ></div>
     <div
       bind:this={levelEl}
@@ -205,9 +250,11 @@
     value={effectiveValue}
     {disabled}
     aria-label={ariaLabel}
+    aria-valuetext={ariaValueText}
     class="msl-input"
     oninput={handleRangeInput}
     onchange={handleRangeCommit}
+    onpointercancel={handleRangeCommit}
     onclick={(e) => e.stopPropagation()}
     onpointerdown={(e) => e.stopPropagation()}
   />
@@ -223,10 +270,10 @@
     align-items: center;
     width: 100%;
     min-width: 0;
-    height: 18px;
+    height: 20px;
   }
   .msl-compact {
-    height: 16px;
+    height: 18px;
     --msl-track-h: 5.5px;
     --msl-thumb-size: 12px;
   }
@@ -271,12 +318,11 @@
 
   .msl-vol {
     position: absolute;
-    inset: 0 auto 0 0;
+    inset: 0;
     border-radius: var(--radius-pill);
+    transform-origin: left center;
     background: var(--msl-vol-bg);
-    transition:
-      width 40ms linear,
-      background var(--dur-fast) var(--ease-apple);
+    transition: background var(--dur-fast) var(--ease-apple);
   }
   .msl-vol-mic {
     background: var(--msl-vol-mic-bg);
@@ -290,10 +336,6 @@
   .msl-tier-app:not(.msl-tone-mic):not(.msl-muted):hover .msl-vol,
   .msl-tier-app:not(.msl-tone-mic):not(.msl-muted):focus-within .msl-vol {
     background: var(--msl-vol-bg);
-  }
-  .msl-tier-app:not(.msl-tone-mic):not(.msl-muted):hover,
-  .msl-tier-app:not(.msl-tone-mic):not(.msl-muted):focus-within {
-    --msl-thumb-core-active: var(--msl-thumb-core);
   }
   .msl-muted .msl-vol {
     background: var(--msl-vol-muted-bg);
@@ -330,23 +372,24 @@
     -webkit-appearance: none;
     appearance: none;
     position: absolute;
-    inset: 0;
+    left: 0;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
     z-index: 2;
     width: 100%;
-    height: 18px;
+    height: 24px;
     margin: 0;
     background: transparent;
     cursor: pointer;
     outline: none;
-  }
-  .msl-compact .msl-input {
-    height: 16px;
+    touch-action: pan-y;
   }
   .msl-input::-webkit-slider-runnable-track {
     height: var(--msl-track-h);
     background: transparent;
   }
-  /* Fluent 精致圆点：纯白外壳搭配居中主题色内芯，Hover 与拖动平滑放大 */
+  /* Fluent 精致圆点：纯白外壳搭配居中主题色内芯，仅合成 transform 避免拖动期间样式重算 */
   .msl-input::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
@@ -361,14 +404,24 @@
       var(--control-thumb) 40%,
       var(--control-thumb) 100%
     );
-    border: 1px solid rgb(15 23 42 / 0.12);
+    border: 1px solid var(--thumb-border);
     box-shadow: var(--shadow-thumb);
-    transition:
-      transform var(--dur-instant) var(--ease-apple),
-      box-shadow var(--dur-fast) var(--ease-apple);
+    transition: transform var(--dur-instant) var(--ease-apple);
   }
-  .msl-input:hover:not(:disabled)::-webkit-slider-thumb {
-    transform: scale(1.12);
+  .msl-tier-app:not(.msl-tone-mic):not(.msl-muted) .msl-input:hover:not(:disabled)::-webkit-slider-thumb,
+  .msl-tier-app:not(.msl-tone-mic):not(.msl-muted) .msl-input:focus-visible:not(:disabled)::-webkit-slider-thumb {
+    background: radial-gradient(
+      circle,
+      var(--msl-thumb-core) 0%,
+      var(--msl-thumb-core) 34%,
+      var(--control-thumb) 40%,
+      var(--control-thumb) 100%
+    );
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .msl-input:hover:not(:disabled)::-webkit-slider-thumb {
+      transform: scale(1.12);
+    }
   }
   .msl-input:active:not(:disabled)::-webkit-slider-thumb {
     transform: scale(1.16);

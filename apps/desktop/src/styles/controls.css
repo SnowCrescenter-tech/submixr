@@ -18,7 +18,7 @@
   border-radius: var(--radius-pill);
   background: var(--control-track);
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple);
+  transition: background-color var(--dur-fast) var(--ease-out-expo);
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -37,8 +37,7 @@
   border-radius: 50%;
   background: var(--control-thumb);
   box-shadow: var(--shadow-switch-thumb);
-  transition: transform var(--dur-fast) var(--ease-apple),
-    width var(--dur-instant) var(--ease-apple);
+  transition: transform var(--dur-fast) var(--ease-out-expo);
 }
 
 .swx-lg::after {
@@ -48,6 +47,7 @@
 
 .swx[aria-checked="true"] {
   background: var(--color-accent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 0 0 1px rgb(64 176 255 / 0.28), 0 2px 8px -1px rgb(0 122 255 / 0.38);
 }
 
 .swx[aria-checked="true"]::after {
@@ -66,20 +66,21 @@
   background: var(--color-accent-hover);
 }
 
+/* 纯合成层形变按压反馈，避免修改 width 触发布局重排 */
 .swx:active:not(:disabled)::after {
-  width: 16px;
+  transform: translateX(1px) scaleX(1.14);
 }
 
 .swx-lg:active:not(:disabled)::after {
-  width: 20px;
+  transform: translateX(1px) scaleX(1.11);
 }
 
 .swx[aria-checked="true"]:active:not(:disabled)::after {
-  transform: translateX(12px);
+  transform: translateX(13px) scaleX(1.14);
 }
 
 .swx-lg[aria-checked="true"]:active:not(:disabled)::after {
-  transform: translateX(14px);
+  transform: translateX(15px) scaleX(1.11);
 }
 
 .swx:focus-visible {
@@ -93,15 +94,25 @@
 }
 
 /* ==========================================================================
- * B. 滑块（Range — Fluent 精致内芯造型，与 MeterSlider 保持一致）
+ * B. 滑块（Range — Fluent 精致内芯造型，24px 热区高度 + 居中 5px 视觉轨道）
  * ========================================================================== */
 
 .rng {
   -webkit-appearance: none;
   appearance: none;
+  display: block;
   width: 100%;
-  height: 5px;
+  height: 24px;
   margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  outline: none;
+  touch-action: pan-y;
+}
+
+.rng::-webkit-slider-runnable-track {
+  height: 5px;
   border-radius: var(--radius-pill);
   background: linear-gradient(
     90deg,
@@ -110,15 +121,6 @@
     var(--control-range-track) var(--range-pct, 0%),
     var(--control-range-track) 100%
   );
-  cursor: pointer;
-  outline: none;
-  transition: background-color var(--dur-fast) var(--ease-apple);
-}
-
-.rng::-webkit-slider-runnable-track {
-  height: 5px;
-  border-radius: var(--radius-pill);
-  background: transparent;
 }
 
 .rng::-webkit-slider-thumb {
@@ -135,14 +137,15 @@
     var(--control-thumb) 39%,
     var(--control-thumb) 100%
   );
-  border: 1px solid rgb(15 23 42 / 0.12);
+  border: 1px solid var(--thumb-border);
   box-shadow: var(--shadow-thumb);
-  transition: transform var(--dur-instant) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple);
+  transition: transform var(--dur-instant) var(--ease-out-expo);
 }
 
-.rng:hover:not(:disabled)::-webkit-slider-thumb {
-  transform: scale(1.12);
+@media (hover: hover) and (pointer: fine) {
+  .rng:hover:not(:disabled)::-webkit-slider-thumb {
+    transform: scale(1.12);
+  }
 }
 
 .rng:active:not(:disabled)::-webkit-slider-thumb {
@@ -160,7 +163,7 @@
 }
 
 .rng-compact {
-  height: 3.5px;
+  height: 20px;
 }
 .rng-compact::-webkit-slider-runnable-track {
   height: 3.5px;
@@ -187,9 +190,9 @@
   background: var(--control-checkbox-bg);
   cursor: pointer;
   position: relative;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    transform var(--dur-instant) var(--ease-apple);
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
+    transform var(--dur-instant) var(--ease-out-expo);
 }
 
 .cbx:hover:not(:disabled) {
@@ -247,10 +250,10 @@
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    transform var(--dur-instant) ease-out;
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
+    transform var(--dur-press) ease-out;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -278,16 +281,18 @@
   box-shadow: none;
 }
 
-/* 主按钮（使用 --color-accent-fill 保证白字对比度达标 WCAG AA） */
+/* 主按钮（使用 --color-accent-fill 保证白字对比度达标 WCAG AA，叠加微妙顶部高光提升立体感） */
 .btn-primary {
-  background: var(--color-accent-fill);
+  background-color: var(--color-accent-fill);
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 0.11) 0%, transparent 100%);
   color: var(--text-on-accent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 2px 8px -2px rgb(0 102 214 / 0.45);
 }
 .btn-primary:hover:not(:disabled) {
-  background: var(--color-accent-fill-hover);
+  background-color: var(--color-accent-fill-hover);
 }
 .btn-primary:active:not(:disabled) {
-  background: var(--color-accent-fill-pressed);
+  background-color: var(--color-accent-fill-pressed);
 }
 
 /* 危险实底按钮 */
@@ -373,7 +378,7 @@
   padding: 2px 8px;
   border-radius: var(--radius-pill);
   font-size: var(--text-2xs);
-  font-weight: 550;
+  font-weight: 600;
   letter-spacing: var(--tracking-wide);
   line-height: 1.45;
   white-space: nowrap;
@@ -472,10 +477,9 @@
   line-height: 1.35;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple),
-    transform var(--dur-instant) ease-out;
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
+    transform var(--dur-press) ease-out;
 }
 .sel-trigger:hover:not(:disabled) {
   background: var(--surface-control-hover);
@@ -494,6 +498,16 @@
   cursor: not-allowed;
 }
 
+.sel-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--dur-fast) var(--ease-out-expo);
+}
+.sel-chevron.is-open {
+  transform: rotate(180deg);
+}
+
 /* 使用 fixed 视口定位彻底避免被 ScrollFadeArea 裁切，由 SelectMenu 动态写入坐标与最大高度 */
 .sel-menu {
   position: fixed;
@@ -505,6 +519,16 @@
   background: var(--surface-float);
   box-shadow: var(--shadow-float);
   box-sizing: border-box;
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity var(--dur-fast) var(--ease-out-expo),
+    transform var(--dur-fast) var(--ease-out-expo);
+}
+@starting-style {
+  .sel-menu {
+    opacity: 0;
+    transform: scale(0.96);
+  }
 }
 .sel-menu::-webkit-scrollbar-track {
   margin-block: 6px;
@@ -531,11 +555,19 @@
   line-height: 1.35;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--dur-instant) var(--ease-apple);
+  transition: background-color var(--dur-instant) var(--ease-out-expo),
+    transform var(--dur-press) ease-out;
 }
-.sel-item:hover:not(:disabled),
+.sel-item:hover:not(:disabled) {
+  background: var(--surface-inset-hover);
+}
+/* 键盘上下键高亮零延迟响应，杜绝连按迟滞感 */
 .sel-item-focused:not(:disabled) {
   background: var(--surface-inset-hover);
+  transition: none;
+}
+.sel-item:active:not(:disabled) {
+  transform: scale(0.99);
 }
 .sel-item-active {
   background: var(--selected-surface);
@@ -577,20 +609,23 @@
   gap: 6px;
   height: 100%;
   padding: 0 12px;
-  border: none;
+  border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   color: var(--text-tertiary);
   font-family: var(--font-sans);
   font-size: var(--text-xs);
-  font-weight: 550;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    color var(--dur-fast) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple),
-    transform var(--dur-instant) ease-out;
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
+    transform var(--dur-press) ease-out;
+}
+.seg-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 .seg-btn-nav {
   padding: 0 15px;
@@ -605,7 +640,21 @@
   }
 }
 
-/* 次级分段导航与主分段统一采用中性提亮表面（保留类名以保持向后兼容） */
+/* 主导航选中项采用品牌蓝聚焦浮片，与顶栏背景拉开清晰主次层次 */
+.seg-ctrl-nav .seg-btn-active,
+.seg-ctrl-nav .seg-btn-active:hover {
+  background-color: var(--nav-active-bg);
+  background-image: linear-gradient(180deg, rgb(64 176 255 / 0.12) 0%, transparent 100%);
+  border-color: var(--nav-active-border);
+  color: var(--nav-active-text);
+  box-shadow: var(--nav-active-shadow);
+  font-weight: 600;
+}
+.seg-ctrl-nav .seg-btn-active svg {
+  color: var(--color-accent-text);
+}
+
+/* 次级分段导航采用浅蓝提亮表面，保持与主导航一致的品牌蓝体系 */
 .seg-ctrl-sub {
   background: var(--surface-inset);
   border-color: var(--border-subtle);
@@ -613,16 +662,19 @@
 }
 .seg-ctrl-sub .seg-btn-active,
 .seg-ctrl-sub .seg-btn-active:hover {
-  background: var(--seg-active-bg);
+  background-color: var(--seg-active-bg);
+  border-color: var(--seg-active-border);
   color: var(--seg-active-text);
   box-shadow: var(--seg-active-shadow);
 }
 
-/* 极简下划线二级标签栏（供设置中心等窄窗自适应场景复用） */
+/* 居中下划线二级标签栏（与顶栏居中导航保持纵向中轴对称，带品牌蓝渐变底线） */
 .sub-tabs {
   display: flex;
   align-items: center;
-  gap: 20px;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 22px;
   min-height: 36px;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -633,7 +685,7 @@
   align-items: center;
   gap: 6px;
   height: 36px;
-  padding: 0 2px;
+  padding: 0 4px;
   border: none;
   background: transparent;
   color: var(--text-tertiary);
@@ -642,11 +694,16 @@
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: color var(--dur-fast) var(--ease-apple);
+  transition: color var(--dur-fast) var(--ease-out-expo),
+    transform var(--dur-press) ease-out;
 }
 
 .sub-tab:hover {
   color: var(--text-primary);
+}
+
+.sub-tab:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .sub-tab:focus-visible {
@@ -656,7 +713,7 @@
 }
 
 .sub-tab-active {
-  color: var(--text-primary);
+  color: var(--color-accent-text);
   font-weight: 600;
 }
 
@@ -668,7 +725,8 @@
   bottom: -1px;
   height: 2px;
   border-radius: var(--radius-pill);
-  background: var(--color-accent);
+  background: linear-gradient(90deg, var(--color-accent-grad-from), var(--color-accent));
+  box-shadow: 0 0 8px rgb(0 122 255 / 0.45);
 }
 
 .seg-btn:hover {
@@ -677,7 +735,8 @@
 }
 .seg-btn-active,
 .seg-btn-active:hover {
-  background: var(--seg-active-bg);
+  background-color: var(--seg-active-bg);
+  border-color: var(--seg-active-border);
   color: var(--seg-active-text);
   box-shadow: var(--seg-active-shadow);
   font-weight: 600;
@@ -693,13 +752,12 @@
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    transform var(--dur-instant) ease-out;
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo);
 }
 .app-pill:hover {
   background: var(--surface-card-hover);
-  border-color: var(--border-default);
+  border-color: var(--border-hover-accent);
 }
 
 .app-tile {
@@ -713,13 +771,12 @@
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    transform var(--dur-instant) ease-out;
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo);
 }
 .app-tile:hover {
   background: var(--surface-card-hover);
-  border-color: var(--border-default);
+  border-color: var(--border-hover-accent);
 }
 
 .target-row {
@@ -728,9 +785,8 @@
   border-radius: var(--radius-md);
   background: var(--surface-inset);
   box-shadow: none;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple);
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo);
 }
 
 .inpx {
@@ -750,9 +806,8 @@
   user-select: text;
   -webkit-user-select: text;
   box-sizing: border-box;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple);
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo);
 }
 
 /* 多行文本域自然展开高度，严禁被单行 .inpx 的 32px 锁死，隐藏原生拖拽斜纹手柄 */
@@ -809,13 +864,18 @@ textarea.inpx {
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
-  transition: background-color var(--dur-instant) var(--ease-apple),
-    color var(--dur-instant) var(--ease-apple);
+  transition: background-color var(--dur-instant) var(--ease-out-expo),
+    color var(--dur-instant) var(--ease-out-expo),
+    transform var(--dur-press) ease-out;
 }
 
 .search-field-clear:hover {
   background: var(--surface-inset-hover);
   color: var(--text-primary);
+}
+
+.search-field-clear:active:not(:disabled) {
+  transform: translateY(-50%) scale(0.92);
 }
 
 /* ==========================================================================
@@ -874,7 +934,7 @@ textarea.inpx {
 }
 
 /* ==========================================================================
- * G. 卡片（单层玻璃 + 柔和明度差与微阴影，取消多余描边嵌套）
+ * G. 卡片（纯实底明度差 + 细实线轮廓，取消多余描边嵌套与高开销阴影过渡）
  * ========================================================================== */
 
 .card {
@@ -882,27 +942,19 @@ textarea.inpx {
   border-radius: var(--radius-card);
   background: var(--surface-card);
   box-shadow: var(--shadow-card);
-  transition: background-color var(--dur-theme) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple);
+  transition: border-color var(--dur-fast) var(--ease-out-expo);
 }
 
-/* 扁平次级凹槽：彻底移除 inset 内阴影，改用纯净底色与极细实线边框保证浅色白卡上边界清晰 */
-.surface-well,
-.card [style*="var(--surface-inset)"],
-.device-capsule [style*="var(--surface-inset)"] {
+/* 扁平次级凹槽：统一显式使用 .surface-well 类名，避免属性选择器误伤内联徽章 */
+.surface-well {
   box-shadow: none;
   border: 1px solid var(--border-subtle);
-}
-
-.surface-well {
   border-radius: var(--radius-md);
   background: var(--surface-inset);
 }
 
 /* 凹面内部再次嵌套控件表面（保持扁平清晰边界） */
-.surface-well .inpx,
-.card [style*="var(--surface-inset)"] .inpx {
+.surface-well .inpx {
   background: var(--surface-control);
   box-shadow: var(--shadow-control);
 }
@@ -927,8 +979,8 @@ textarea.inpx {
   box-shadow: none;
 }
 .mute-btn-solid:hover:not(:disabled) {
-  background: var(--color-danger-soft);
-  border-color: var(--border-danger);
+  background: color-mix(in srgb, var(--color-danger) 20%, transparent);
+  border-color: var(--color-danger);
   color: var(--color-danger-text);
 }
 
@@ -940,13 +992,16 @@ textarea.inpx {
   box-shadow: none;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-apple),
-    border-color var(--dur-fast) var(--ease-apple),
-    box-shadow var(--dur-fast) var(--ease-apple);
+  transition: background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
+    transform var(--dur-press) ease-out;
 }
 .option-card:hover:not(:disabled) {
   background: var(--surface-inset-hover);
   border-color: var(--border-default);
+}
+.option-card:active:not(:disabled) {
+  transform: scale(0.985);
 }
 .option-card-active {
   background: var(--selected-surface);
@@ -994,25 +1049,35 @@ textarea.inpx {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .swx,
   .swx::after,
-  .rng,
   .rng::-webkit-slider-thumb,
-  .btn,
-  .cbx,
-  .sel-trigger,
-  .seg-btn,
-  .app-pill,
-  .app-tile,
-  .inpx,
-  .card {
+  .sel-chevron,
+  .sel-menu {
     transition-duration: 0.01ms !important;
   }
 
   .btn:active:not(:disabled),
   .cbx:active:not(:disabled),
+  .sel-trigger:active:not(:disabled),
+  .sel-item:active:not(:disabled),
+  .seg-btn:active:not(:disabled),
+  .sub-tab:active:not(:disabled),
+  .option-card:active:not(:disabled),
   .rng:hover:not(:disabled)::-webkit-slider-thumb,
   .rng:active:not(:disabled)::-webkit-slider-thumb {
     transform: none !important;
   }
+
+  .search-field-clear:active:not(:disabled) {
+    transform: translateY(-50%) !important;
+  }
+}
+
+:is(.seg-btn, .app-tile, .app-pill, [role="menuitem"], [role="option"]):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+:is(.app-pill, .app-tile, .target-row, .seg-ctrl, [role="meter"]) {
+  font-variant-numeric: tabular-nums;
 }

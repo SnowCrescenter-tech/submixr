@@ -66,6 +66,7 @@ fn session_thread(
     let mut next_meter = Instant::now();
     let mut scratch = MeterSample::default();
     let mut ramps = Vec::new();
+    let mut replies = std::collections::HashMap::<u32, Sender<bool>>::new();
     let mut next_step = Instant::now();
     let mut step = 0;
     const TICK: Duration = Duration::from_millis(METER_TICK_MS);
@@ -87,6 +88,10 @@ fn session_thread(
             if now >= next_step {
                 if mgr.advance_ramps(&mut ramps, step) {
                     publish(&snap, &mgr, &changes, &mut last_sig);
+                    // 完成整段斜坡并发布读回快照后，另一窗口才可同步这次操作。
+                    for (hash, reply) in replies.drain() {
+                        let _ = reply.send(mgr.write_succeeded(hash));
+                    }
                     step = 0;
                 } else {
                     step += 1;
@@ -144,12 +149,11 @@ fn session_thread(
                 next_meter = Instant::now() + TICK;
             }
             SessionCmd::SetMeterFocus {
+                window,
                 output_id,
                 input_id,
             } => {
-                if mgr.focus_output_id != output_id || mgr.focus_input_id != input_id {
-                    mgr.focus_output_id = output_id;
-                    mgr.focus_input_id = input_id;
+                if mgr.change_meter_focus(window, output_id, input_id) {
                     mgr.refresh_endpoint_meters();
                     lock_unpoison(&snap).meter_error = mgr.meter_error.clone();
                     publish_meters(&snap, &mut mgr, &mut scratch);
@@ -161,12 +165,20 @@ fn session_thread(
                 publish(&snap, &mgr, &changes, &mut last_sig);
             }
             SessionCmd::SetVolumes(batch) => {
-                let targets = std::mem::take(&mut *lock_unpoison(&batch));
-                mgr.prepare_volumes(&targets, &mut ramps);
+                let batch = std::mem::take(&mut *lock_unpoison(&batch));
+                mgr.prepare_volumes(&batch.targets, &mut ramps);
+                if !ramps.is_empty() {
+                    replies = batch.replies;
+                }
                 next_step = Instant::now();
             }
-            SessionCmd::SetMute { hash, mute } => {
+            SessionCmd::SetMute { hash, mute, reply } => {
                 mgr.prepare_mute(hash, mute, &mut ramps);
+                if let Some(tx) = reply {
+                    if !ramps.is_empty() {
+                        replies.insert(hash, tx);
+                    }
+                }
                 next_step = Instant::now();
             }
             SessionCmd::SetFastPoll { fast } => {
@@ -222,5 +234,6 @@ fn publish_meters(
 ) {
     // 双缓冲交替复用，避免采样期间持有跨线程快照锁。
     mgr.sample_meters(scratch);
+    scratch.sampled_at = Some(Instant::now());
     std::mem::swap(&mut lock_unpoison(snap).meters, scratch);
 }

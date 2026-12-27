@@ -15,9 +15,10 @@
   interface Props {
     onDone?: (openAppsAfter?: boolean) => void;
     onCancel?: () => void;
+    onLayoutChanged?: () => void;
   }
 
-  let { onDone, onCancel }: Props = $props();
+  let { onDone, onCancel, onLayoutChanged }: Props = $props();
 
   let step = $state<1 | 2>(1);
   let outputs = $state<PhysicalDevice[]>([]);
@@ -56,6 +57,13 @@
       brandIcon = resolved;
     });
     return off;
+  });
+
+  $effect(() => {
+    void step;
+    void loadingEnv;
+    void outputs.length;
+    onLayoutChanged?.();
   });
 
   onMount(() => {
@@ -102,7 +110,7 @@
     } finally {
       saving = false;
       onDone?.(false);
-      void api.openWorkspace("settings");
+      void api.openWorkspace("settings:engine");
     }
   }
 
@@ -121,22 +129,36 @@
 </script>
 
 <div class="flex h-full flex-col px-1 py-1" data-testid="onboarding-panel">
-  <!-- 顶部极简 2 步横杠进度条（复用安装程序 .wiz-step-dot 体系）与关闭按钮 -->
+  <!-- 顶部 2 步横杠步骤条、返回键与关闭跳过按钮 -->
   <div class="flex shrink-0 items-center justify-between gap-2">
-    <div
-      class="flex items-center gap-1.5"
-      role="progressbar"
-      aria-valuemin={1}
-      aria-valuemax={2}
-      aria-valuenow={step}
-      aria-label="新手引导进度：第 {step} 步，共 2 步"
-    >
-      <span
-        class="wiz-step-dot"
-        class:wiz-step-done={step > 1}
-        class:wiz-step-now={step === 1}
-      ></span>
-      <span class="wiz-step-dot" class:wiz-step-now={step === 2}></span>
+    <div class="flex items-center gap-2">
+      {#if step === 2}
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs px-1.5"
+          disabled={saving}
+          onclick={() => (step = 1)}
+          aria-label="返回上一步"
+        >
+          <UiIcon name="arrow-left" size={12} />
+          <span>上一步</span>
+        </button>
+      {/if}
+      <ol
+        class="m-0 flex list-none items-center gap-1.5 p-0"
+        aria-label="新手引导步骤：第 {step} 步，共 2 步"
+      >
+        <li aria-current={step === 1 ? "step" : undefined}>
+          <span
+            class="wiz-step-dot"
+            class:wiz-step-done={step > 1}
+            class:wiz-step-now={step === 1}
+          ></span>
+        </li>
+        <li aria-current={step === 2 ? "step" : undefined}>
+          <span class="wiz-step-dot" class:wiz-step-now={step === 2}></span>
+        </li>
+      </ol>
     </div>
 
     <button
@@ -152,8 +174,9 @@
     </button>
   </div>
 
-  <!-- 主体（垂直平衡分布，适配 380px 窄浮窗） -->
-  <div class="my-auto flex min-h-0 flex-col gap-2.5 py-2">
+  <!-- 主体：内置弹性滚动容器，高 DPI 或多设备下确保底栏永不被硬裁切 -->
+  <div class="ob-scroll min-h-0 flex-1 overflow-y-auto py-2">
+    <div class="my-auto flex flex-col gap-2.5">
     {#if step === 1}
       <!-- 核心价值主卡：严格同心圆角 外 20px = 内 8px + 内边距 12px -->
       <div class="card ob-card flex flex-col gap-2.5">
@@ -623,6 +646,7 @@
         此引导仅展示一次，可在「设置」中随时重新打开
       </p>
     {/if}
+    </div>
   </div>
 
   <!-- 底部动作：次要按钮降权为无框纯文字 .btn-ghost，重心完全让给右下角主按钮 -->
@@ -631,14 +655,9 @@
     style:border-color="var(--border-subtle)"
   >
     {#if step === 1}
-      <button
-        type="button"
-        class="btn btn-ghost btn-sm"
-        disabled={saving}
-        onclick={handleSkip}
-      >
-        跳过
-      </button>
+      <span class="text-[length:var(--text-2xs)]" style:color="var(--text-quaternary)">
+        第 1 / 2 步
+      </span>
       <button
         type="button"
         class="btn btn-primary gap-1"
@@ -673,15 +692,20 @@
 </div>
 
 <style>
-  /* 引导页主卡：严格遵守同心圆角法则（外圆角 20px = 内圆角 8px + 内边距 12px） */
-  .ob-card {
-    padding: 12px;
-    border-radius: 20px;
+  .ob-scroll {
+    display: flex;
+    flex-direction: column;
   }
 
-  /* 特性列表卡：外圆角 18px = 内图标圆角 8px + 行内边距 10px */
+  /* 引导页主卡：统一使用全站标准卡片圆角，不大于无边框外窗圆角 */
+  .ob-card {
+    padding: 12px;
+    border-radius: var(--radius-card);
+  }
+
+  /* 特性列表卡：与主卡保持一致圆角尺度 */
   .ob-feature-card {
-    border-radius: 18px;
+    border-radius: var(--radius-card);
   }
 
   /* 品牌图标无套娃细框，仅用干净柔和投影托起 */
@@ -766,7 +790,7 @@
     border-radius: var(--radius-pill);
     background: var(--color-accent-soft);
     color: var(--color-accent-text);
-    font-size: 10px;
+    font-size: var(--text-2xs);
     font-weight: 600;
     line-height: 1.4;
   }

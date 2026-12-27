@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platform } from "../lib/platform";
   /**
    * 全局设置中心壳容器：管理二级分类导航、状态通知栏并分派子视图。
    */
@@ -25,7 +26,9 @@
   export type SettingsSection = "general" | "denoise" | "engine" | "appearance";
 
   interface Props {
+    onBlacklistApp: (exeName: string) => Promise<boolean>;
     initialSection?: SettingsSection;
+    sectionNonce?: number;
     settings: AppSettings;
     matrixStatus: MatrixStatus | null;
     virtualStatus: VirtualAudioStatus | null;
@@ -34,13 +37,18 @@
   }
 
   let {
+    onBlacklistApp,
     initialSection = "general",
+    sectionNonce = 0,
     settings,
     matrixStatus,
     virtualStatus,
     onSettingsUpdated,
     onRefreshEngine,
   }: Props = $props();
+
+  const tabIdPrefix = $props.id();
+  let tabButtons: Array<HTMLButtonElement | undefined> = $state([]);
 
   let section = $state<SettingsSection>("general");
   let startupStatus = $state<StartupStatus | null>(null);
@@ -53,15 +61,19 @@
   const TABS: Array<{
     id: SettingsSection;
     label: string;
-    icon: "sliders-h" | "sparkles" | "cpu" | "sun";
+    icon: "sliders-h" | "sparkles" | "cpu" | "palette";
   }> = [
     { id: "general", label: "常规", icon: "sliders-h" },
     { id: "denoise", label: "降噪与均衡器", icon: "sparkles" },
     { id: "engine", label: "性能与通道", icon: "cpu" },
-    { id: "appearance", label: "外观", icon: "sun" },
+    { id: "appearance", label: "外观", icon: "palette" },
   ];
 
+  let lastSectionNonce = -1;
   $effect(() => {
+    const nonce = sectionNonce;
+    if (nonce === lastSectionNonce) return;
+    lastSectionNonce = nonce;
     section = initialSection;
     clearNotice();
   });
@@ -93,13 +105,25 @@
     clearNotice();
   }
 
+  function handleTabKeyDown(e: KeyboardEvent, index: number) {
+    let nextIndex = -1;
+    if (e.key === "ArrowRight") nextIndex = (index + 1) % TABS.length;
+    else if (e.key === "ArrowLeft") nextIndex = (index - 1 + TABS.length) % TABS.length;
+    else if (e.key === "Home") nextIndex = 0;
+    else if (e.key === "End") nextIndex = TABS.length - 1;
+    else return;
+    e.preventDefault();
+    selectSection(TABS[nextIndex].id);
+    tabButtons[nextIndex]?.focus();
+  }
+
   async function loadSystemStates() {
     try {
       const [st, hk, dbg, drv] = await Promise.all([
         api.getStartupStatus().catch(() => null),
         api.getHotkeyStatus().catch(() => null),
         api.getDebugLogInfo().catch(() => null),
-        api.getDriverHealth().catch(() => null),
+        platform.driverTools ? api.getDriverHealth().catch(() => null) : null,
       ]);
       if (st) startupStatus = st;
       if (hk) hotkeyStatus = hk;
@@ -125,17 +149,22 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="settings-panel">
-  <!-- 设置二级导航（极简下划线标签，避免与顶栏主胶囊导航叠层竞争） -->
+  <!-- 设置二级导航（WAI-ARIA Tablist + 方向键循环切换） -->
   <div class="sub-tabs shrink-0" role="tablist" aria-label="设置分类">
-    {#each TABS as tab (tab.id)}
+    {#each TABS as tab, idx (tab.id)}
       <button
+        bind:this={tabButtons[idx]}
         type="button"
+        id="{tabIdPrefix}-tab-{tab.id}"
         role="tab"
         aria-selected={section === tab.id}
+        aria-controls="{tabIdPrefix}-panel-{tab.id}"
+        tabindex={section === tab.id ? 0 : -1}
         class="sub-tab"
         class:sub-tab-active={section === tab.id}
         data-testid="settings-tab-{tab.id}"
         onclick={() => selectSection(tab.id)}
+        onkeydown={(e) => handleTabKeyDown(e, idx)}
       >
         <UiIcon name={tab.icon} size={13} />
         <span>{tab.label}</span>
@@ -153,43 +182,52 @@
     />
   {/if}
 
-  <!-- 设置主体 -->
-  <ScrollFadeArea>
-    {#if section === "general"}
-      <SettingsGeneralTab
-        {settings}
-        {startupStatus}
-        {hotkeyStatus}
-        {debugLogInfo}
-        {debugBusy}
-        {onSettingsUpdated}
-        onStartupUpdated={(next) => (startupStatus = next)}
-        onHotkeyUpdated={(next) => (hotkeyStatus = next)}
-        onDebugLogUpdated={(info) => (debugLogInfo = info)}
-        onReloadSystemStates={loadSystemStates}
-        {onRefreshEngine}
-        onExportDiagReport={handleExportDiagReport}
-        onNotify={showNotice}
-        onClearNotice={clearNotice}
-      />
-    {:else if section === "denoise"}
-      <DspPanel open={true} />
-    {:else if section === "engine"}
-      <SettingsEngineTab
-        {settings}
-        {matrixStatus}
-        {virtualStatus}
-        {driverHealth}
-        {debugBusy}
-        {onSettingsUpdated}
-        onDriverHealthUpdated={(next) => (driverHealth = next)}
-        {onRefreshEngine}
-        onExportDiagReport={handleExportDiagReport}
-        onNotify={showNotice}
-        onClearNotice={clearNotice}
-      />
-    {:else}
-      <SettingsAppearanceTab />
-    {/if}
-  </ScrollFadeArea>
+  {#key section}
+    <div
+      id="{tabIdPrefix}-panel-{section}"
+      role="tabpanel"
+      aria-labelledby="{tabIdPrefix}-tab-{section}"
+      class="flex min-h-0 flex-1 flex-col"
+    >
+      <ScrollFadeArea>
+        {#if section === "general"}
+          <SettingsGeneralTab
+            {onBlacklistApp}
+            {settings}
+            {startupStatus}
+            {hotkeyStatus}
+            {debugLogInfo}
+            {debugBusy}
+            {onSettingsUpdated}
+            onStartupUpdated={(next) => (startupStatus = next)}
+            onHotkeyUpdated={(next) => (hotkeyStatus = next)}
+            onDebugLogUpdated={(info) => (debugLogInfo = info)}
+            onReloadSystemStates={loadSystemStates}
+            {onRefreshEngine}
+            onExportDiagReport={handleExportDiagReport}
+            onNotify={showNotice}
+            onClearNotice={clearNotice}
+          />
+        {:else if section === "denoise"}
+          <DspPanel open={true} />
+        {:else if section === "engine"}
+          <SettingsEngineTab
+            {settings}
+            {matrixStatus}
+            {virtualStatus}
+            {driverHealth}
+            {debugBusy}
+            {onSettingsUpdated}
+            onDriverHealthUpdated={(next) => (driverHealth = next)}
+            {onRefreshEngine}
+            onExportDiagReport={handleExportDiagReport}
+            onNotify={showNotice}
+            onClearNotice={clearNotice}
+          />
+        {:else}
+          <SettingsAppearanceTab />
+        {/if}
+      </ScrollFadeArea>
+    </div>
+  {/key}
 </div>

@@ -57,26 +57,28 @@
       {/if}
     </div>
 
-    <div class="mt-3 grid grid-cols-3 gap-2.5">
+    <div class="mt-3 grid grid-cols-3 gap-2.5" role="group" aria-label="主题配色">
       {#each THEME_OPTIONS as opt (opt.id)}
         <button
           type="button"
           class="option-card flex flex-col items-center gap-2.5 p-2.5 text-center"
           class:option-card-active={themePref === opt.id}
+          aria-pressed={themePref === opt.id}
           data-testid="settings-theme-{opt.id}"
           onclick={() => setThemePreference(opt.id)}
         >
-          <!-- 迷你窗口缩略图：直观预览深色、浅色与左右分半的跟随系统效果 -->
+          <!-- 迷你窗口缩略图：真实映射 Submixr 无边框顶栏（左品牌点 + 中分段胶囊 + 右窗口控制微标） -->
           <div class="theme-thumb-frame" aria-hidden="true">
             <svg viewBox="0 0 144 86" class="block h-full w-full" fill="none">
               {#if opt.id === "dark"}
                 <rect width="144" height="86" fill="#0E1015" />
                 <rect x="0" y="0" width="144" height="17" fill="#14171F" />
-                <circle cx="10" cy="8.5" r="2.2" fill="#3A3F4B" />
-                <circle cx="17" cy="8.5" r="2.2" fill="#3A3F4B" />
-                <circle cx="24" cy="8.5" r="2.2" fill="#3A3F4B" />
+                <rect x="8" y="5.5" width="6" height="6" rx="2" fill="#0A84FF" />
+                <rect x="17" y="7" width="16" height="3" rx="1.5" fill="#E5E7EB" fill-opacity="0.55" />
                 <rect x="48" y="4.5" width="48" height="8" rx="4" fill="#1F2430" />
                 <rect x="50" y="5.8" width="22" height="5.4" rx="2.7" fill="#2F3646" />
+                <rect x="122" y="8" width="5" height="1.4" rx="0.7" fill="#6B7280" />
+                <path d="M131.5 6.5L135.5 10.5M135.5 6.5L131.5 10.5" stroke="#6B7280" stroke-width="1.2" stroke-linecap="round" />
                 <line x1="0" y1="17" x2="144" y2="17" stroke="#FFFFFF" stroke-opacity="0.08" />
 
                 <rect x="10" y="25" width="124" height="23" rx="6" fill="#191D26" stroke="#FFFFFF" stroke-opacity="0.08" />
@@ -95,11 +97,12 @@
               {:else if opt.id === "light"}
                 <rect width="144" height="86" fill="#F2F4F8" />
                 <rect x="0" y="0" width="144" height="17" fill="#FFFFFF" />
-                <circle cx="10" cy="8.5" r="2.2" fill="#D0D7E2" />
-                <circle cx="17" cy="8.5" r="2.2" fill="#D0D7E2" />
-                <circle cx="24" cy="8.5" r="2.2" fill="#D0D7E2" />
+                <rect x="8" y="5.5" width="6" height="6" rx="2" fill="#0066D6" />
+                <rect x="17" y="7" width="16" height="3" rx="1.5" fill="#1E293B" fill-opacity="0.45" />
                 <rect x="48" y="4.5" width="48" height="8" rx="4" fill="#ECEFF5" />
                 <rect x="50" y="5.8" width="22" height="5.4" rx="2.7" fill="#FFFFFF" />
+                <rect x="122" y="8" width="5" height="1.4" rx="0.7" fill="#94A3B8" />
+                <path d="M131.5 6.5L135.5 10.5M135.5 6.5L131.5 10.5" stroke="#94A3B8" stroke-width="1.2" stroke-linecap="round" />
                 <line x1="0" y1="17" x2="144" y2="17" stroke="#0F172A" stroke-opacity="0.08" />
 
                 <rect x="10" y="25" width="124" height="23" rx="6" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.08" />
@@ -128,9 +131,8 @@
                 <g clip-path="url(#{clipPrefix}-left)">
                   <rect width="144" height="86" fill="#0E1015" />
                   <rect x="0" y="0" width="144" height="17" fill="#14171F" />
-                  <circle cx="10" cy="8.5" r="2.2" fill="#3A3F4B" />
-                  <circle cx="17" cy="8.5" r="2.2" fill="#3A3F4B" />
-                  <circle cx="24" cy="8.5" r="2.2" fill="#3A3F4B" />
+                  <rect x="8" y="5.5" width="6" height="6" rx="2" fill="#0A84FF" />
+                  <rect x="17" y="7" width="16" height="3" rx="1.5" fill="#E5E7EB" fill-opacity="0.55" />
                   <rect x="48" y="4.5" width="48" height="8" rx="4" fill="#1F2430" />
                   <rect x="50" y="5.8" width="22" height="5.4" rx="2.7" fill="#2F3646" />
                   <line x1="0" y1="17" x2="144" y2="17" stroke="#FFFFFF" stroke-opacity="0.08" />
@@ -154,6 +156,8 @@
                   <rect x="0" y="0" width="144" height="17" fill="#FFFFFF" />
                   <rect x="48" y="4.5" width="48" height="8" rx="4" fill="#ECEFF5" />
                   <rect x="72" y="5.8" width="22" height="5.4" rx="2.7" fill="#FFFFFF" />
+                  <rect x="122" y="8" width="5" height="1.4" rx="0.7" fill="#94A3B8" />
+                  <path d="M131.5 6.5L135.5 10.5M135.5 6.5L131.5 10.5" stroke="#94A3B8" stroke-width="1.2" stroke-linecap="round" />
                   <line x1="0" y1="17" x2="144" y2="17" stroke="#0F172A" stroke-opacity="0.08" />
 
                   <rect x="10" y="25" width="124" height="23" rx="6" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.08" />
@@ -190,12 +194,13 @@
       {/if}
     </div>
 
-    <div class="mt-3 grid grid-cols-4 gap-2">
+    <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="应用图标样式">
       <!-- 第 4 语义选项：自动跟随主题（左右对半深浅图标） -->
       <button
         type="button"
         class="option-card flex flex-col items-center py-3 text-center"
         class:option-card-active={brandIconPref === "auto"}
+        aria-pressed={brandIconPref === "auto"}
         data-testid="settings-icon-auto"
         onclick={() => setBrandIconPreference("auto")}
       >
@@ -207,7 +212,7 @@
             <BrandIcon variant="light" size={40} />
           </span>
         </span>
-        <span class="mt-2.5 text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
+        <span class="mt-2.5 whitespace-nowrap text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
           自动跟随主题
         </span>
       </button>
@@ -217,13 +222,14 @@
           type="button"
           class="option-card flex flex-col items-center py-3 text-center"
           class:option-card-active={brandIconPref === icon.id}
+          aria-pressed={brandIconPref === icon.id}
           data-testid="settings-icon-{icon.id}"
           onclick={() => setBrandIconPreference(icon.id)}
         >
           <span class="icon-float-wrap">
             <BrandIcon variant={icon.id} size={40} />
           </span>
-          <span class="mt-2.5 text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
+          <span class="mt-2.5 whitespace-nowrap text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
             {icon.title}
           </span>
         </button>
@@ -238,7 +244,7 @@
     max-width: 164px;
     aspect-ratio: 144 / 86;
     overflow: hidden;
-    border-radius: 7px;
+    border-radius: var(--radius-sm);
     border: 1px solid var(--border-default);
     box-shadow: 0 3px 10px -4px rgb(0 0 0 / 0.28);
   }

@@ -9,6 +9,7 @@
 
 .EXAMPLE
     pwsh -File scripts\ui-audit\run-ui-audit.ps1
+    pwsh -File scripts\ui-audit\run-ui-audit.ps1 -Serve dev -Regression -Scale 1 -StrictWarnings
     pwsh -File scripts\ui-audit\run-ui-audit.ps1 -Serve preview
     pwsh -File scripts\ui-audit\run-ui-audit.ps1 -Groups popover,apps -StrictWarnings
 #>
@@ -22,6 +23,7 @@ param(
     [string]$Out = 'out\ui-browser',
     [string]$Url = 'http://localhost:1420/',
     [switch]$StrictWarnings,
+    [switch]$Regression,
     [string]$PythonExe = 'python'
 )
 
@@ -53,6 +55,10 @@ $flatCases = @($Cases | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.T
 if ($flatCases.Count -gt 0) {
     $pyArgs += '--cases'
     $pyArgs += $flatCases
+}
+
+if ($Regression) {
+    $pyArgs += '--regression'
 }
 
 if ($StrictWarnings) {

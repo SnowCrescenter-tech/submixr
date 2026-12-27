@@ -3,6 +3,7 @@
    * 托盘浮窗 · 蓝牙接收精简状态卡（仅在蓝牙接收激活或存在活跃连接时按需展示）。
    */
   import type { AppRow, BluetoothSinkStatus } from "../../lib/api";
+  import { bluetoothIssue, isCurrentSource } from "../../lib/domain/bluetoothSource";
   import VolumeMeterRow from "../common/VolumeMeterRow.svelte";
   import UiIcon from "../icons/UiIcon.svelte";
 
@@ -12,6 +13,7 @@
     outputDeviceName?: string;
     session: AppRow | null;
     onVolume: (hash: number, value: number) => void;
+    onVolumeCommit: (hash: number, value: number) => void;
     onMute: (hash: number, muted: boolean) => void;
     onDisconnectOrStop: () => void;
     onOpenBluetoothPage: () => void;
@@ -23,6 +25,7 @@
     outputDeviceName = "",
     session,
     onVolume,
+    onVolumeCommit,
     onMute,
     onDisconnectOrStop,
     onOpenBluetoothPage,
@@ -32,6 +35,7 @@
   const isConnecting = $derived(btStatus.overall_state === "connecting");
   const isUnavailable = $derived(btStatus.overall_state === "unavailable");
   const isError = $derived(btStatus.overall_state === "error");
+  const issue = $derived(bluetoothIssue(btStatus));
   const outputLabel = $derived(btStatus.render_endpoint_id
     ? session ? "实际输出未列入物理设备" : `实际输出：${outputDeviceName || "未列出"}`
     : `系统默认：${outputDeviceName || "未列出"}`);
@@ -57,11 +61,15 @@
       </span>
       <div class="min-w-0">
         <div class="flex items-center gap-1.5">
-          <span class="truncate text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
+          <span
+            class="truncate text-[length:var(--text-xs)] font-semibold"
+            style:color="var(--text-primary)"
+            title={isStreaming && btStatus.connected_device_name ? btStatus.connected_device_name : undefined}
+          >
             {#if isStreaming && btStatus.connected_device_name}
               {btStatus.connected_device_name}
             {:else if isConnecting}
-              正在连接蓝牙设备...
+              正在连接蓝牙设备…
             {:else if isUnavailable}
               蓝牙适配器离线
             {:else if isError}
@@ -79,12 +87,12 @@
         <p
           class="truncate text-[length:var(--text-2xs)]"
           style:color="var(--text-tertiary)"
-          title={isStreaming ? outputLabel : btStatus.adapter.adapter_error || btStatus.last_error || undefined}
+          title={isStreaming ? outputLabel : issue || btStatus.last_error || undefined}
         >
           {#if isStreaming}
             {outputLabel}
           {:else if isUnavailable || isError || (!isConnecting && btStatus.last_error)}
-            {btStatus.adapter.adapter_error || btStatus.last_error || "请检查蓝牙开关"}
+            {issue || btStatus.last_error}
           {:else}
             本机：{btStatus.adapter.local_name || "等待设备连入"}
           {/if}
@@ -93,6 +101,7 @@
     </div>
 
     <div class="flex shrink-0 items-center gap-1">
+      {#if btStatus.active || isStreaming || isConnecting}
       <button
         type="button"
         class="btn btn-ghost btn-xs"
@@ -102,6 +111,7 @@
       >
         {isStreaming ? "断开" : isConnecting ? "取消" : "停用"}
       </button>
+      {/if}
       <button
         type="button"
         class="btn btn-secondary btn-xs"
@@ -112,17 +122,18 @@
       </button>
     </div>
   </div>
-  {#if isStreaming && session && session.display_name === btStatus.connected_device_name}
+  {#if isCurrentSource(session, btStatus)}
     {@const source = session}
     <div class="mt-2">
       <VolumeMeterRow
         source={{ session: source.hash }}
         value={source.session_volume}
         muted={source.session_muted}
-        compact small tier="app" wheelStep={0.05}
+        compact small tier="app"
         ariaLabel={`${source.display_name} 蓝牙音量`}
         muteAriaLabel={source.session_muted ? "取消蓝牙静音" : "蓝牙静音"}
         onInput={(v) => onVolume(source.hash, v)}
+        onCommit={(v) => onVolumeCommit(source.hash, v)}
         onToggleMute={() => onMute(source.hash, !source.session_muted)}
       />
     </div>

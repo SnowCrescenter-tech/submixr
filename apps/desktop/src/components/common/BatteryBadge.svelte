@@ -28,13 +28,19 @@
     return raw.trim();
   }
 
+  function clampPercent(raw: number): number {
+    return Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw))) : 0;
+  }
+
   const effectivePercent = $derived.by((): number | null => {
-    if (battery.percent >= 0) {
-      return Math.max(0, Math.min(100, battery.percent));
+    if (Number.isFinite(battery.percent) && battery.percent >= 0) {
+      return clampPercent(battery.percent);
     }
-    const valid = battery.batteries.filter((c) => c.percent >= 0).map((c) => c.percent);
+    const valid = battery.batteries
+      .filter((c) => Number.isFinite(c.percent) && c.percent >= 0)
+      .map((c) => clampPercent(c.percent));
     if (valid.length > 0) {
-      return Math.max(0, Math.min(100, Math.min(...valid)));
+      return Math.min(...valid);
     }
     return null;
   });
@@ -43,11 +49,13 @@
     if (battery.asleep) return "休眠";
     if (battery.batteries.length > 0) {
       const parts = battery.batteries
-        .filter((c) => c.percent >= 0)
-        .map((c) => `${translatePartName(c.name)} ${c.percent}%`);
+        .filter((c) => Number.isFinite(c.percent) && c.percent >= 0)
+        .map((c) => `${translatePartName(c.name)} ${clampPercent(c.percent)}%`);
       if (parts.length > 0) return parts.join(" · ");
     }
-    if (battery.percent >= 0) return `${battery.percent}%`;
+    if (Number.isFinite(battery.percent) && battery.percent >= 0) {
+      return `${clampPercent(battery.percent)}%`;
+    }
     const levelText = battery.level_text?.trim();
     if (levelText) return levelText;
     const detailText = battery.detail?.trim();
@@ -135,19 +143,19 @@
 
   .battery-badge-ok {
     background: var(--color-success-soft);
-    border-color: color-mix(in srgb, var(--color-success) 22%, transparent);
+    border-color: var(--border-success);
     color: var(--color-success-text);
   }
 
   .battery-badge-warn {
     background: var(--color-warning-soft);
-    border-color: color-mix(in srgb, var(--color-warning) 24%, transparent);
+    border-color: var(--border-warn);
     color: var(--color-warning-text);
   }
 
   .battery-badge-danger {
     background: var(--color-danger-soft);
-    border-color: color-mix(in srgb, var(--color-danger) 24%, transparent);
+    border-color: var(--border-danger);
     color: var(--color-danger-text);
   }
 

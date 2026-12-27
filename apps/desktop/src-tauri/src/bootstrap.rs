@@ -619,6 +619,7 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         routing::set_app_custom_route,
         routing::set_app_route_strategy,
         routing::set_app_target_gain,
+        routing::set_app_target_mute,
         routing::set_app_target_delay,
         routing::reset_app_route,
         routing::clear_all_custom_routes,

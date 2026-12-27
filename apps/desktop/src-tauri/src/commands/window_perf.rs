@@ -7,6 +7,7 @@ use tauri::Manager;
 use crate::app_settings;
 use crate::dto::PerfReport;
 use crate::runtime_util::lock_unpoison;
+use crate::session::MeterWindow;
 use crate::state::AppState;
 use crate::theme;
 use crate::window::{self, PopoverState};
@@ -35,8 +36,13 @@ pub fn get_perf(state: tauri::State<'_, Arc<AppState>>) -> PerfReport {
 }
 
 #[tauri::command]
-pub fn poll_meter(state: tauri::State<'_, Arc<AppState>>) -> tauri::ipc::Response {
-    tauri::ipc::Response::new(state.telemetry.take().unwrap_or_default())
+pub fn poll_meter(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> tauri::ipc::Response {
+    let frame =
+        MeterWindow::from_label(window.label()).and_then(|reader| state.telemetry.take(reader));
+    tauri::ipc::Response::new(frame.unwrap_or_default())
 }
 
 #[tauri::command]
@@ -138,11 +144,14 @@ pub fn set_popover_height(app: tauri::AppHandle, height: f64) {
 
 #[tauri::command]
 pub fn set_meter_focus(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
     output_id: Option<String>,
     input_id: Option<String>,
 ) {
-    state.sessions.set_meter_focus(output_id, input_id);
+    if let Some(reader) = MeterWindow::from_label(window.label()) {
+        state.sessions.set_meter_focus(reader, output_id, input_id);
+    }
 }
 
 #[tauri::command]

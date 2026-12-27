@@ -51,9 +51,11 @@ export const settingsOpsApi = {
     invoke<HotkeyStatus>("set_hotkeys", { micMute, outMute }),
   setHotkeysSuspended: (suspended: boolean) =>
     invoke<void>("set_hotkeys_suspended", { suspended }),
-  addBlacklistedApp: (exeName: string) => invoke<AppSettings>("add_blacklisted_app", { exeName }),
-  removeBlacklistedApp: (exeName: string) =>
-    invoke<AppSettings>("remove_blacklisted_app", { exeName }),
+  // 空结果表示有自定义路由，后端尚未修改任何配置。
+  addBlacklistedApp: (exeName: string, confirmed = false) =>
+    invoke<{ settings: AppSettings; undo_id: number } | null>("add_blacklisted_app", { exeName, confirmed }),
+  removeBlacklistedApp: (exeName: string, undoId?: number) =>
+    invoke<AppSettings>("remove_blacklisted_app", { exeName, undoId }),
   clearBlacklistedApps: () => invoke<AppSettings>("clear_blacklisted_apps"),
   listRunningProcessNames: () => invoke<string[]>("list_running_process_names"),
   listRunningProcesses: () => invoke<RunningProcess[]>("list_running_processes"),

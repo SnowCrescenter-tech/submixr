@@ -72,23 +72,20 @@
       measureEdges();
     }
     const ro = new ResizeObserver(() => scheduleMeasure());
-    const observed = new Set<Element>();
-    const observeChildren = () => {
-      if (!viewportEl) return;
-      for (const child of Array.from(viewportEl.children)) {
-        if (!observed.has(child)) {
-          observed.add(child);
-          ro.observe(child);
+    const mo = new MutationObserver((changes) => {
+      for (const change of changes) {
+        for (const node of change.removedNodes) {
+          if (node instanceof Element) ro.unobserve(node);
+        }
+        for (const node of change.addedNodes) {
+          if (node instanceof Element) ro.observe(node);
         }
       }
-    };
-    const mo = new MutationObserver(() => {
-      observeChildren();
       scheduleMeasure();
     });
     if (viewportEl) {
       ro.observe(viewportEl);
-      observeChildren();
+      for (const child of Array.from(viewportEl.children)) ro.observe(child);
       mo.observe(viewportEl, { childList: true });
     }
     const offVis = onVisibilityChange((v) => {

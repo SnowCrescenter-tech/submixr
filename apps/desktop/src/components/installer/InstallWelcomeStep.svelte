@@ -13,10 +13,12 @@
     brandIcon: BrandIconVariant;
     usbCheckLoading: boolean;
     usbCheck: UsbBootCheck | null;
+    submitError?: string | null;
     onRetryUsbCheck: () => void;
   }
 
-  let { ctx, brandIcon, usbCheckLoading, usbCheck, onRetryUsbCheck }: Props = $props();
+  let { ctx, brandIcon, usbCheckLoading, usbCheck, submitError = null, onRetryUsbCheck }: Props =
+    $props();
   let showLegalDetails = $state(false);
 
   const isRestricted = $derived(
@@ -48,7 +50,8 @@
   );
 </script>
 
-<div class="flex flex-1 flex-col justify-center gap-5" data-testid="installer-step-welcome">
+<div class="flex flex-1 flex-col" data-testid="installer-step-welcome">
+  <div class="my-auto flex flex-col gap-5 py-2">
   <div class="flex items-center gap-5 px-1">
     <BrandIcon variant={brandIcon} size={64} />
     <div class="min-w-0 flex-1">
@@ -119,6 +122,7 @@
         <button
           type="button"
           class="btn btn-secondary btn-sm shrink-0"
+          aria-expanded={showLegalDetails}
           onclick={() => (showLegalDetails = !showLegalDetails)}
         >
           <span>{showLegalDetails ? "收起明细" : "许可与明细"}</span>
@@ -145,4 +149,14 @@
       </div>
     {/if}
   </section>
+
+  {#if submitError}
+    <div
+      class="wiz-surface px-4 py-2.5 text-[length:var(--text-xs)] break-words notice-danger notice-danger-text"
+      role="alert"
+    >
+      {submitError}
+    </div>
+  {/if}
+  </div>
 </div>

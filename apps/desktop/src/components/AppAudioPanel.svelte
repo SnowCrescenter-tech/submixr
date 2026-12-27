@@ -2,19 +2,25 @@
   /**
    * 多媒体控制主面板（工作区核心页）：搜索过滤、设备配方管理、列表/网格切换与会话控音。
    */
+  import { onMount } from "svelte";
   import { api } from "../lib/api";
-  import type { AppRow } from "../lib/api";
+  import type { AppRow, PhysicalDevice } from "../lib/api";
   import { toast } from "../lib/toast";
-  import { createKeyedUpdater } from "../lib/utils/debounce";
+  import { createVolumeUpdater, toggleSessionMute } from "../lib/utils/volume";
   import AppAudioItem from "./apps/AppAudioItem.svelte";
+  import OutputPicker from "./apps/OutputPicker.svelte";
   import ProfilePopoverMenu from "./apps/ProfilePopoverMenu.svelte";
-  import AlertBanner from "./common/AlertBanner.svelte";
   import ScrollFadeArea from "./common/ScrollFadeArea.svelte";
   import HarmonicGlyph from "./icons/HarmonicGlyph.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
 
   interface Props {
+    query: string;
+    activeProfile: string | null;
+    listPosition: { scrollTop: number; exe: string };
     apps: AppRow[];
+    outputs: PhysicalDevice[];
+    onAppPatched: (updated: AppRow | null) => void;
     viewMode: "list" | "grid";
     loading: boolean;
     onChangeViewMode: (mode: "list" | "grid") => void;
@@ -25,7 +31,12 @@
   }
 
   let {
+    query = $bindable(),
+    activeProfile = $bindable(),
+    listPosition,
     apps,
+    outputs,
+    onAppPatched,
     viewMode,
     loading,
     onChangeViewMode,
@@ -35,9 +46,63 @@
     onBlacklistApp,
   }: Props = $props();
 
-  let query = $state("");
-  let activeProfile = $state<string | null>(null);
-  let profileError = $state<string | null>(null);
+  let panel: HTMLDivElement;
+  let search: HTMLInputElement;
+  let showRefreshSpin = $state(false);
+  function listViewport() {
+    return panel.querySelector<HTMLElement>('[data-testid="apps-list-view"], [data-testid="apps-grid-view"]');
+  }
+
+  // 延迟 280ms 显示刷新旋转，避免 <150ms 的本地 IPC 造成视觉闪烁
+  $effect(() => {
+    if (!loading) {
+      showRefreshSpin = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      showRefreshSpin = true;
+    }, 280);
+    return () => window.clearTimeout(timer);
+  });
+
+  function openApp(exe: string, bluetooth?: boolean) {
+    listPosition.scrollTop = listViewport()?.scrollTop ?? 0;
+    listPosition.exe = exe;
+    onSelectApp(exe, bluetooth);
+  }
+
+  onMount(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        search?.focus();
+        search?.select();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    if (listPosition.exe) {
+      const viewport = listViewport();
+      if (viewport) viewport.scrollTop = listPosition.scrollTop;
+      const prefix = viewMode === "grid" ? "app-tile-" : "app-row-";
+      const card = viewport?.querySelector<HTMLElement>(
+        `[data-testid="${CSS.escape(prefix + listPosition.exe)}"]`,
+      );
+      (card ?? search).focus({ preventScroll: true });
+      card?.scrollIntoView({ block: "nearest" });
+      listPosition.exe = "";
+    }
+
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+  let pickerExe = $state<string | null>(null);
+  const pickerApp = $derived(pickerExe ? apps.find((a) => !a.is_bluetooth && a.exe_name === pickerExe) : null);
+  $effect(() => {
+    if (pickerExe && !pickerApp) {
+      pickerExe = null;
+      toast.warn("应用已离开列表，输出设备选择已关闭");
+    }
+  });
 
   const trimmedQuery = $derived(query.trim());
 
@@ -48,19 +113,22 @@
       (a) =>
         a.display_name.toLowerCase().includes(q) ||
         a.exe_name.toLowerCase().includes(q) ||
-        a.active_labels.some((l) => l.toLowerCase().includes(q)),
+        a.active_labels.some((l) => l.toLowerCase().includes(q)) ||
+        a.offline_labels.some((l) => l.toLowerCase().includes(q)),
     );
   });
 
-  const sessionVolUpdater = createKeyedUpdater<number, number>(60, (hash, vol) => {
-    void api.setSessionVolume(hash, vol);
-  });
+  const sessionVolUpdater = createVolumeUpdater<number>(
+    (hash, volume) => api.setSessionVolume(hash, volume),
+    (error) => {
+      toast.error(`应用音量调整失败：${String(error)}`);
+      onAppMutated();
+    },
+    undefined,
+    (hash, volume) => ({ hash, volume }),
+  );
 
-  $effect(() => {
-    return () => {
-      sessionVolUpdater.cancelAll();
-    };
-  });
+  $effect(() => () => sessionVolUpdater.dispose());
 
   function onSessionVolChange(app: AppRow, v: number) {
     if (!app.has_session || app.hash === 0) return;
@@ -76,22 +144,23 @@
 
   function onToggleMute(app: AppRow, e: MouseEvent) {
     e.stopPropagation();
-    if (!app.has_session || app.hash === 0) return;
-    const next = !app.session_muted;
-    app.session_muted = next;
-    void api.setSessionMute(app.hash, next).then(() => onAppMutated());
+    void toggleSessionMute(app, api.setSessionMute, (error) => {
+      toast.error(`应用静音失败：${String(error)}`);
+      onAppMutated();
+    });
   }
 </script>
 
-<div class="flex h-full min-h-0 flex-col gap-3" data-testid="app-audio-panel">
-  <!-- 顶部弹性工具栏：搜索框宽屏封顶 340px，借助弹性留白将操作组推至右侧 -->
-  <div class="apps-toolbar flex min-h-[var(--ctrl-h-md)] shrink-0 items-center gap-2">
+<div bind:this={panel} class="flex h-full min-h-0 flex-col gap-3" data-testid="app-audio-panel">
+  <!-- 顶部弹性工具栏：支持 640px 高缩放安全换行，防止右侧按钮被挤出视口 -->
+  <div class="apps-toolbar flex min-h-[var(--ctrl-h-md)] shrink-0 flex-wrap items-center gap-2">
     <div class="apps-search-wrap min-w-[136px] flex-1">
       <div class="search-field">
         <span class="search-field-icon" aria-hidden="true">
           <UiIcon name="search" size={13} />
         </span>
         <input
+          bind:this={search}
           bind:value={query}
           type="text"
           placeholder="搜索应用或设备..."
@@ -111,8 +180,8 @@
           </button>
         {:else}
           <span class="apps-search-count tnum" aria-live="polite">
-            <span class="hidden sm:inline">共 {filteredApps.length} 个应用</span>
-            <span class="inline sm:hidden">{filteredApps.length} 项</span>
+            <span class="count-full">共 {filteredApps.length} 个应用</span>
+            <span class="count-short">{filteredApps.length} 项</span>
           </span>
         {/if}
       </div>
@@ -122,11 +191,9 @@
       <ProfilePopoverMenu
         bind:activeProfile
         onApplied={(_, report) => {
-          profileError = null;
           toast.ok(report);
           onRefresh();
         }}
-        onError={(err) => (profileError = err)}
       />
 
       <div class="seg-ctrl seg-ctrl-sub shrink-0" role="group" aria-label="视图切换" data-testid="apps-view-switch">
@@ -164,27 +231,16 @@
         title="刷新正在播放的应用与设备"
         aria-label="刷新应用列表"
       >
-        <UiIcon name="refresh" size={14} class={loading ? "animate-spin" : ""} />
+        <UiIcon name="refresh" size={14} class={showRefreshSpin ? "animate-spin" : ""} />
       </button>
     </div>
   </div>
-
-  {#if profileError}
-    <AlertBanner
-      kind="danger"
-      variant="notice"
-      role="alert"
-      text={profileError}
-      dismissLabel="关闭错误提示"
-      onDismiss={() => (profileError = null)}
-    />
-  {/if}
 
   {#if filteredApps.length === 0}
     <div class="flex flex-1 flex-col items-center justify-center p-6 text-center" data-testid="apps-empty-state">
       <HarmonicGlyph size={56} class="text-[var(--text-tertiary)]" />
       {#if trimmedQuery}
-        <p class="mt-3 text-[length:var(--text-base)] font-medium" style:color="var(--text-primary)">
+        <p class="mt-3 max-w-full break-all text-[length:var(--text-base)] font-medium" style:color="var(--text-primary)">
           未找到包含 “{trimmedQuery}” 的应用或设备
         </p>
         <p class="mt-1 text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
@@ -218,7 +274,8 @@
         <AppAudioItem
           {app}
           viewMode="list"
-          {onSelectApp}
+          onPickOutputs={(exe) => (pickerExe = exe)}
+          onSelectApp={openApp}
           {onSessionVolChange}
           {onSessionVolCommit}
           {onToggleMute}
@@ -235,7 +292,8 @@
         <AppAudioItem
           {app}
           viewMode="grid"
-          {onSelectApp}
+          onPickOutputs={(exe) => (pickerExe = exe)}
+          onSelectApp={openApp}
           {onSessionVolChange}
           {onSessionVolCommit}
           {onToggleMute}
@@ -244,19 +302,45 @@
       {/each}
     </ScrollFadeArea>
   {/if}
+  {#if pickerApp}
+    <OutputPicker
+      app={pickerApp}
+      {outputs}
+      {onAppPatched}
+      onClose={() => (pickerExe = null)}
+    />
+  {/if}
 </div>
 
 <style>
   .apps-search-wrap {
+    container-type: inline-size;
     max-width: 340px;
   }
 
   .apps-search-has-count {
     padding-right: 84px;
   }
-  @media (max-width: 639px) {
+  .count-short {
+    display: none;
+  }
+  @container (max-width: 240px) {
+    .count-full {
+      display: none;
+    }
+    .count-short {
+      display: inline;
+    }
     .apps-search-has-count {
       padding-right: 52px;
+    }
+  }
+  @container (max-width: 184px) {
+    .apps-search-count {
+      display: none;
+    }
+    .apps-search-has-count {
+      padding-right: 10px;
     }
   }
 
@@ -268,36 +352,31 @@
     pointer-events: none;
     font-size: var(--text-2xs);
     color: var(--text-quaternary);
-    opacity: 0.85;
     white-space: nowrap;
   }
 
-  /* 浅色模式工具栏控件去除浮肿投影，统一采用 1px 扁平细边框 */
+  /* 浅色模式工具栏控件统一使用令牌边框并提高与窗口底色的边界清晰度 */
   :global(:root[data-theme="light"]) .apps-toolbar :global(.btn-secondary) {
     box-shadow: none;
-    border-color: rgb(15 23 42 / 0.08);
+    border-color: var(--border-default);
   }
   :global(:root[data-theme="light"]) .apps-toolbar :global(.btn-secondary:hover:not(:disabled)) {
-    border-color: rgb(15 23 42 / 0.14);
+    border-color: var(--border-strong);
   }
   :global(:root[data-theme="light"]) .apps-toolbar :global(.inpx-search) {
+    background: var(--surface-card);
     box-shadow: none;
-    border-color: rgb(15 23 42 / 0.08);
+    border-color: var(--border-default);
   }
   :global(:root[data-theme="light"]) .apps-toolbar :global(.seg-ctrl) {
-    border-color: rgb(15 23 42 / 0.08);
+    border-color: var(--border-default);
   }
 
-  /* 网格视图响应式：默认 780px 窗口稳守 3 列，仅在宽屏 >= 1100px 切入自适应多列 */
+  /* 按实际可用宽度分列，扣除滚动条后仍为名称、输出入口和音量条保留空间。 */
   :global(.apps-grid) {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 234px), 1fr));
     gap: 0.625rem;
-  }
-  @media (min-width: 768px) {
-    :global(.apps-grid) {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
   }
   @media (min-width: 1100px) {
     :global(.apps-grid) {

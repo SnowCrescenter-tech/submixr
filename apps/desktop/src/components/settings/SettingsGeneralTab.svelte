@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platform } from "../../lib/platform";
   /**
    * 设置中心 · 常规选项卡（启动与权限、全局快捷键、软件黑名单、实验性功能、调试日志、其他与关于）。
    */
@@ -19,6 +20,7 @@
   import HotkeyRecorder from "./HotkeyRecorder.svelte";
 
   interface Props {
+    onBlacklistApp: (exeName: string) => Promise<boolean>;
     settings: AppSettings;
     startupStatus: StartupStatus | null;
     hotkeyStatus: HotkeyStatus | null;
@@ -36,6 +38,7 @@
   }
 
   let {
+    onBlacklistApp,
     settings,
     startupStatus,
     hotkeyStatus,
@@ -234,13 +237,18 @@
   async function handleResetOnboarding() {
     try {
       await api.resetOnboarding();
-      onNotify("ok", "下次打开托盘面板将展示首次引导");
+      onNotify("ok", `下次打开${platform.panel}面板将展示首次引导`);
     } catch (e) {
       onNotify("danger", String(e));
     }
   }
 
+  let clearingAll = $state(false);
+  let processSeq = 0;
+
   async function handleClearAllRoutes() {
+    if (clearingAll) return;
+    clearingAll = true;
     try {
       await api.clearAllCustomRoutes();
       confirmClearAll = false;
@@ -248,17 +256,27 @@
       onNotify("ok", "已恢复全部应用为系统默认输出");
     } catch (e) {
       onNotify("danger", String(e));
+    } finally {
+      clearingAll = false;
     }
   }
 
   async function refreshRunningProcesses() {
+    const seq = ++processSeq;
     processListLoading = true;
     try {
-      runningProcesses = await api.listRunningProcesses();
+      const list = await api.listRunningProcesses();
+      if (seq === processSeq) {
+        runningProcesses = list;
+      }
     } catch (e) {
-      onNotify("danger", String(e));
+      if (seq === processSeq) {
+        onNotify("danger", String(e));
+      }
     } finally {
-      processListLoading = false;
+      if (seq === processSeq) {
+        processListLoading = false;
+      }
     }
   }
 
@@ -268,13 +286,8 @@
     blacklistBusy = true;
     onClearNotice();
     try {
-      const next = await api.addBlacklistedApp(trimmed);
-      onSettingsUpdated(next);
+      if (!(await onBlacklistApp(trimmed))) return;
       blacklistQuery = "";
-      onRefreshEngine();
-      onNotify("ok", `已将 ${trimmed} 加入软件黑名单`);
-      const lower = trimmed.toLowerCase();
-      runningProcesses = runningProcesses.filter((p) => p.exe_name.toLowerCase() !== lower);
     } catch (e) {
       onNotify("danger", String(e));
     } finally {
@@ -369,16 +382,16 @@
     <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5">
       <div class="flex items-center gap-2">
         <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-          启动与权限
+          {platform.elevation ? "启动与权限" : "启动设置"}
         </h3>
-        {#if startupStatus?.is_elevated}
+        {#if platform.elevation && startupStatus?.is_elevated}
           <span class="chip chip-success" data-testid="privilege-badge-admin">管理员权限</span>
-        {:else}
+        {:else if platform.elevation}
           <span class="chip chip-neutral" data-testid="privilege-badge-user">标准用户</span>
         {/if}
       </div>
 
-      {#if startupStatus && !startupStatus.is_elevated}
+      {#if platform.elevation && startupStatus && !startupStatus.is_elevated}
         <button
           type="button"
           class="btn btn-secondary btn-sm"
@@ -401,7 +414,7 @@
       </span>
       <button
         type="button"
-        class="swx swx-lg swx-glow"
+        class="swx swx-lg"
         role="switch"
         aria-checked={startupStatus?.autostart_enabled ?? false}
         aria-label="开机自启动"
@@ -411,7 +424,7 @@
           const next = !(startupStatus?.autostart_enabled ?? false);
           void applyStartup(
             next,
-            next ? (startupStatus?.run_as_admin ?? false) : false,
+            next ? (platform.elevation && (startupStatus?.run_as_admin ?? false)) : false,
             startupStatus?.delay_secs ?? settings.startup_delay_secs,
           );
         }}
@@ -432,8 +445,9 @@
               type="button"
               class="seg-btn"
               class:seg-btn-active={(startupStatus?.delay_secs ?? settings.startup_delay_secs) === opt.value}
+              aria-pressed={(startupStatus?.delay_secs ?? settings.startup_delay_secs) === opt.value}
               disabled={startupBusy}
-              onclick={() => applyStartup(true, startupStatus?.run_as_admin ?? false, opt.value)}
+              onclick={() => applyStartup(true, platform.elevation && (startupStatus?.run_as_admin ?? false), opt.value)}
             >
               {opt.label}
             </button>
@@ -442,39 +456,48 @@
       </div>
     {/if}
 
-    <div
-      class="flex items-center justify-between gap-3 border-t py-2.5"
-      style:border-color="var(--border-subtle)"
-    >
-      <div class="min-w-0">
-        <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
-          以管理员权限开机自启
+    {#if platform.elevation}
+      {@const autostartOn = Boolean(startupStatus?.autostart_enabled)}
+      <div
+        class="flex items-center justify-between gap-3 border-t py-2.5"
+        style:border-color="var(--border-subtle)"
+      >
+        <div class="min-w-0">
+          <div
+            class="text-[length:var(--text-xs)] font-medium"
+            style:color={autostartOn ? "var(--text-primary)" : "var(--text-secondary)"}
+          >
+            以管理员权限开机自启
+          </div>
+          <div class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+            {autostartOn
+              ? "允许直接控制以管理员身份运行的应用声音"
+              : "请先开启上方的「开机自启动」开关"}
+          </div>
         </div>
-        <div class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          允许直接控制以管理员身份运行的应用声音
-        </div>
+        <button
+          type="button"
+          class="swx swx-lg shrink-0"
+          role="switch"
+          aria-checked={autostartOn && (startupStatus?.run_as_admin ?? false)}
+          aria-label="以管理员权限开机自启"
+          disabled={startupBusy || !autostartOn}
+          data-testid="switch-autostart-admin"
+          onclick={() => {
+            if (!autostartOn) return;
+            const nextAdmin = !(startupStatus?.run_as_admin ?? false);
+            void applyStartup(
+              true,
+              nextAdmin,
+              startupStatus?.delay_secs ?? settings.startup_delay_secs,
+            );
+          }}
+        ></button>
       </div>
-      <button
-        type="button"
-        class="swx swx-lg swx-glow shrink-0"
-        role="switch"
-        aria-checked={startupStatus?.run_as_admin ?? false}
-        aria-label="以管理员权限开机自启"
-        disabled={startupBusy}
-        data-testid="switch-autostart-admin"
-        onclick={() => {
-          const nextAdmin = !(startupStatus?.run_as_admin ?? false);
-          void applyStartup(
-            true,
-            nextAdmin,
-            startupStatus?.delay_secs ?? settings.startup_delay_secs,
-          );
-        }}
-      ></button>
-    </div>
+    {/if}
 
     {#if startupError}
-      <div class="mb-2.5 rounded-lg px-3 py-2 text-[length:var(--text-xs)] notice-danger notice-danger-text">
+      <div class="mb-2.5 rounded-lg border px-3 py-2 text-[length:var(--text-xs)] notice-danger notice-danger-text" role="alert">
         {startupError}
       </div>
     {/if}
@@ -526,7 +549,7 @@
     </div>
 
     {#if hotkeyError}
-      <div class="mb-2.5 rounded-lg px-3 py-1.5 text-[length:var(--text-xs)] notice-warn notice-warn-text">
+      <div class="mb-2.5 rounded-lg border px-3 py-1.5 text-[length:var(--text-xs)] notice-warn notice-warn-text" role="status">
         {hotkeyError}
       </div>
     {/if}
@@ -586,21 +609,25 @@
       加入黑名单的可执行文件（如声卡伴侣或驱动服务）不会出现在音频控制列表中，其自定义多路路由也会自动恢复系统默认。
     </p>
 
-    <!-- 已屏蔽标签永远置顶在说明文字正下方 -->
+    <!-- 已隐藏标签置顶并设最大高度防极端多条目挤出搜索框，单胶囊限宽截断防撑破 -->
     {#if settings.blacklisted_apps.length > 0}
-      <div class="flex flex-wrap gap-1.5" data-testid="blacklist-items-list">
+      <div class="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto" data-testid="blacklist-items-list">
         {#each settings.blacklisted_apps as item (item)}
           <div
-            class="inline-flex items-center gap-1 rounded-full border py-0.5 pl-2.5 pr-1 text-[length:var(--text-xs)]"
+            class="inline-flex max-w-full items-center gap-1 rounded-full border py-0.5 pl-2.5 pr-0.5 text-[length:var(--text-xs)]"
             style:background="var(--surface-chip-neutral)"
             style:border-color="var(--border-subtle)"
           >
-            <span class="font-mono text-[length:var(--text-2xs)]" style:color="var(--text-primary)">
+            <span
+              class="min-w-0 truncate font-mono text-[length:var(--text-2xs)]"
+              title={item}
+              style:color="var(--text-primary)"
+            >
               {item}
             </span>
             <button
               type="button"
-              class="btn btn-ghost btn-icon-sm h-5 w-5 rounded-full"
+              class="btn btn-ghost btn-icon-sm h-6 w-6 shrink-0 rounded-full"
               disabled={blacklistBusy}
               data-testid="remove-blacklist-{item}"
               title="从黑名单移出 {item}"
@@ -622,12 +649,15 @@
         </span>
         <input
           type="text"
+          maxlength={128}
           class="inpx inpx-search text-[length:var(--text-xs)]"
-          placeholder="搜索运行中的应用或输入 .exe 进程名..."
+          placeholder="搜索运行中的应用或输入 .exe 进程名…"
+          aria-label="搜索运行中的应用或输入可执行文件名"
           bind:value={blacklistQuery}
           disabled={blacklistBusy}
           data-testid="input-blacklist-exe"
           onkeydown={(e) => {
+            if (e.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter") {
               e.preventDefault();
               handleBlacklistEnter();
@@ -690,7 +720,7 @@
 
       {#if processListLoading}
         <div class="py-3 text-center text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          正在读取运行中进程...
+          正在读取运行中进程…
         </div>
       {:else if filteredRunningProcesses.length === 0 && !manualAddCandidate}
         <div class="py-3 text-center text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
@@ -726,7 +756,7 @@
               disabled={blacklistBusy}
               onclick={() => void handleAddBlacklist(proc.exe_name)}
             >
-              屏蔽
+              隐藏
             </button>
           </div>
         {/each}
@@ -745,29 +775,31 @@
       </div>
     </div>
 
-    <div
-      class="flex items-center justify-between gap-3 border-t py-2.5"
-      style:border-color="var(--border-subtle)"
-    >
-      <div class="min-w-0">
-        <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
-          虚拟蓝牙音频接收（A2DP Sink）
+    {#if platform.bluetoothSink}
+      <div
+        class="flex items-center justify-between gap-3 border-t py-2.5"
+        style:border-color="var(--border-subtle)"
+      >
+        <div class="min-w-0">
+          <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
+            虚拟蓝牙音频接收（A2DP Sink）
+          </div>
+          <div class="mt-0.5 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
+            开启后在顶部导航与{platform.panel}菜单显示「蓝牙接收」入口，支持将手机、平板或游戏机声音经蓝牙传入电脑播放；关闭时自动停用接收。
+          </div>
         </div>
-        <div class="mt-0.5 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
-          开启后在顶部导航与托盘菜单显示「蓝牙接收」入口，支持将手机、平板或游戏机声音经蓝牙传入电脑播放；关闭时自动停用接收。
-        </div>
+        <button
+          type="button"
+          class="swx swx-lg shrink-0"
+          role="switch"
+          aria-checked={settings.experimental_bt_sink}
+          aria-label="开启实验性虚拟蓝牙音频接收"
+          disabled={expBusy}
+          data-testid="switch-experimental-bt-sink"
+          onclick={handleToggleExperimentalBtSink}
+        ></button>
       </div>
-      <button
-        type="button"
-        class="swx swx-lg swx-glow shrink-0"
-        role="switch"
-        aria-checked={settings.experimental_bt_sink}
-        aria-label="开启实验性虚拟蓝牙音频接收"
-        disabled={expBusy}
-        data-testid="switch-experimental-bt-sink"
-        onclick={handleToggleExperimentalBtSink}
-      ></button>
-    </div>
+    {/if}
 
     <div
       class="flex items-center justify-between gap-3 border-t py-2.5"
@@ -778,12 +810,12 @@
           设备管理与无线电量监测
         </div>
         <div class="mt-0.5 text-[length:var(--text-2xs)] leading-relaxed" style:color="var(--text-tertiary)">
-          开启后在顶部导航与托盘菜单显示「设备管理」入口，轻量化管理播放/录音设备默认角色、一键启停、实时电平与蓝牙/无线外设电量（低频按需采集，未开启不占用外设通信）。
+          开启后在顶部导航与{platform.panel}菜单显示「设备管理」入口，轻量化管理播放/录音设备默认角色、一键启停、实时电平与蓝牙/无线外设电量（低频按需采集，未开启不占用外设通信）。
         </div>
       </div>
       <button
         type="button"
-        class="swx swx-lg swx-glow shrink-0"
+        class="swx swx-lg shrink-0"
         role="switch"
         aria-checked={settings.experimental_audio_devices}
         aria-label="开启实验性设备管理"
@@ -814,7 +846,7 @@
 
       <button
         type="button"
-        class="swx swx-lg swx-glow"
+        class="swx swx-lg"
         role="switch"
         aria-checked={debugLogInfo?.enabled ?? settings.debug_logging}
         aria-label="开关底层调试日志"
@@ -842,6 +874,7 @@
             type="button"
             class="seg-btn tnum"
             class:seg-btn-active={(debugLogInfo?.level ?? settings.debug_log_level ?? "info") === lv.id}
+            aria-pressed={(debugLogInfo?.level ?? settings.debug_log_level ?? "info") === lv.id}
             disabled={logBusy}
             data-testid="debug-level-{lv.id}"
             onclick={() => handleChangeDebugLevel(lv.id)}
@@ -935,8 +968,8 @@
           <button type="button" class="btn btn-ghost btn-sm" onclick={() => (confirmClearAll = false)}>
             取消
           </button>
-          <button type="button" class="btn btn-danger btn-sm" onclick={handleClearAllRoutes}>
-            确认清空
+          <button type="button" class="btn btn-danger btn-sm" disabled={clearingAll} onclick={handleClearAllRoutes}>
+            {clearingAll ? "清空中…" : "确认清空"}
           </button>
         </div>
       {/if}

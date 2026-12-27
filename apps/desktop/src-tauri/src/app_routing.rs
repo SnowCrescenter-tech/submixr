@@ -21,6 +21,8 @@ use crate::audio_common::DELAY_LIMIT_MS;
 use crate::device_memory::is_usable_container_id;
 use crate::router::StoredFingerprint;
 
+mod hidden;
+
 /// 每应用单个目标输出设备配置。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppTargetSpec {
@@ -31,6 +33,9 @@ pub struct AppTargetSpec {
     /// 该应用在此设备上的独立输出音量（0.0..=1.0）。
     #[serde(default = "default_gain")]
     pub gain: f32,
+    /// 独立保存静音标志，解除静音时无需猜测之前的增益。
+    #[serde(default)]
+    pub muted: bool,
     /// 该应用在此设备上的延迟补偿（-150..=150 ms）。
     #[serde(default)]
     pub delay_ms: i32,
@@ -41,6 +46,32 @@ fn default_gain() -> f32 {
 }
 
 impl AppTargetSpec {
+    /// 设备重连后按路由解析使用的同一指纹规则找回参数，精确命中优先。
+    pub(crate) fn for_device(
+        device: &OnlinePhysicalDevice,
+        previous: &[Self],
+        online: &[OnlinePhysicalDevice],
+    ) -> Self {
+        let id = &device.fingerprint.endpoint_id;
+        let prior = previous
+            .iter()
+            .find(|t| &t.fingerprint.endpoint_id == id)
+            .or_else(|| {
+                previous.iter().find(|t| {
+                    match_online_device(&t.fingerprint, online)
+                        .is_some_and(|matched| &matched.fingerprint.endpoint_id == id)
+                })
+            });
+        let mut spec = Self::new(
+            StoredFingerprint::from(&device.fingerprint),
+            &device.label,
+            prior.map_or(1.0, |t| t.gain),
+            prior.map_or(0, |t| t.delay_ms),
+        );
+        spec.muted = prior.is_some_and(|t| t.muted);
+        spec
+    }
+
     /// 构造默认全音量、零延迟的目标配置。
     #[must_use]
     pub fn new(fingerprint: StoredFingerprint, label: impl Into<String>, gain: f32, delay_ms: i32) -> Self {
@@ -48,6 +79,7 @@ impl AppTargetSpec {
             fingerprint,
             label: label.into(),
             gain: gain.clamp(0.0, 1.0),
+            muted: false,
             delay_ms: delay_ms.clamp(-DELAY_LIMIT_MS, DELAY_LIMIT_MS),
         }
     }
@@ -125,12 +157,20 @@ pub struct ResolvedTarget {
     pub label: String,
     /// 独立输出音量 0.0..=1.0。
     pub gain: f32,
+    pub muted: bool,
     /// 独立延迟补偿 -150..=150 ms。
     pub delay_ms: i32,
     /// 是否由“目标全断自动回退默认设备”产生。
     pub is_fallback: bool,
     /// 该端点当前是否在线。
     pub online: bool,
+}
+
+impl ResolvedTarget {
+    #[must_use]
+    pub fn output_gain(&self) -> f32 {
+        if self.muted { 0.0 } else { self.gain }
+    }
 }
 
 /// 应用路由解析结果（供引擎矩阵规划与前端界面共同消费）。
@@ -293,6 +333,8 @@ pub fn match_online_device<'a>(
 /// Per-App 自定义多设备路由器与线缆池管理器。
 #[derive(Debug, Clone)]
 pub struct AppRouteManager {
+    // 仅在当前进程内保留短期撤销记录，绝不混入场景或持久化路由。
+    hidden: hidden::UndoHistory,
     /// key = `exe_name.to_ascii_lowercase()`
     routes: BTreeMap<String, AppCustomRoute>,
     /// 当前启用的虚拟线缆池上限（2..=12，默认 4）
@@ -310,6 +352,7 @@ impl AppRouteManager {
     #[must_use]
     pub fn new(cable_limit: usize) -> Self {
         Self {
+            hidden: Default::default(),
             routes: BTreeMap::new(),
             cable_limit: cable_limit.clamp(MIN_CABLE_COUNT, MAX_CABLE_COUNT),
         }
@@ -431,7 +474,7 @@ impl AppRouteManager {
 
     /// 用场景方案中的整表应用路由替换当前全部自定义路由（自动校验参数并重分配无冲突虚拟通道）。
     pub fn replace_all_routes(&mut self, incoming: Vec<AppCustomRoute>) {
-        self.routes.clear();
+        self.clear_all();
         let mut used_cables = HashSet::new();
         for mut r in incoming {
             let key = normalize_exe_key(&r.exe_name);
@@ -619,6 +662,35 @@ impl AppRouteManager {
         Ok(None)
     }
 
+    fn target_mut(
+        &mut self,
+        exe_name: &str,
+        endpoint_id: &str,
+        online: &[OnlinePhysicalDevice],
+    ) -> Option<&mut AppTargetSpec> {
+        let route = self.routes.get_mut(&normalize_exe_key(exe_name))?;
+        route.targets.iter_mut().find(|target| {
+            target.fingerprint.endpoint_id == endpoint_id
+                || match_online_device(&target.fingerprint, online)
+                    .is_some_and(|dev| dev.fingerprint.endpoint_id == endpoint_id)
+        })
+    }
+
+    /// 静音只改变指定分路，不影响同一应用在其他设备上的增益。
+    pub fn update_target_mute(
+        &mut self,
+        exe_name: &str,
+        endpoint_id: &str,
+        muted: bool,
+        online: &[OnlinePhysicalDevice],
+    ) -> bool {
+        let Some(target) = self.target_mut(exe_name, endpoint_id, online) else {
+            return false;
+        };
+        target.muted = muted;
+        true
+    }
+
     /// 就地更新某应用在指定设备上的独立输出音量（0.0..=1.0）。
     pub fn update_target_gain(
         &mut self,
@@ -627,28 +699,15 @@ impl AppRouteManager {
         gain: f32,
         online: &[OnlinePhysicalDevice],
     ) -> bool {
-        let key = normalize_exe_key(exe_name);
-        let Some(route) = self.routes.get_mut(&key) else {
+        let Some(target) = self.target_mut(exe_name, endpoint_id, online) else {
             return false;
         };
-        let clamped = if gain.is_finite() {
+        target.gain = if gain.is_finite() {
             gain.clamp(0.0, 1.0)
         } else {
             1.0
         };
-        for t in &mut route.targets {
-            if t.fingerprint.endpoint_id == endpoint_id {
-                t.gain = clamped;
-                return true;
-            }
-            if let Some(matched) = match_online_device(&t.fingerprint, online) {
-                if matched.fingerprint.endpoint_id == endpoint_id {
-                    t.gain = clamped;
-                    return true;
-                }
-            }
-        }
-        false
+        true
     }
 
     /// 就地更新某应用在指定设备上的独立延迟补偿（-150..=150 ms）。
@@ -687,6 +746,7 @@ impl AppRouteManager {
 
     /// 清空所有应用的自定义路由记录。
     pub fn clear_all(&mut self) {
+        self.hidden.clear();
         self.routes.clear();
     }
 
@@ -705,6 +765,7 @@ impl AppRouteManager {
                     endpoint_id: def.fingerprint.endpoint_id.clone(),
                     label: def.label.clone(),
                     gain: 1.0,
+                    muted: false,
                     delay_ms: 0,
                     is_fallback: false,
                     online: true,
@@ -730,6 +791,7 @@ impl AppRouteManager {
                     endpoint_id: def.fingerprint.endpoint_id.clone(),
                     label: def.label.clone(),
                     gain: 1.0,
+                    muted: false,
                     delay_ms: 0,
                     is_fallback: false,
                     online: true,
@@ -759,6 +821,7 @@ impl AppRouteManager {
                         endpoint_id: dev.fingerprint.endpoint_id.clone(),
                         label: dev.label.clone(),
                         gain: t.gain,
+                        muted: t.muted,
                         delay_ms: t.delay_ms,
                         is_fallback: false,
                         online: true,
@@ -777,6 +840,7 @@ impl AppRouteManager {
                         endpoint_id: def.fingerprint.endpoint_id.clone(),
                         label: def.label.clone(),
                         gain: 1.0,
+                        muted: false,
                         delay_ms: 0,
                         is_fallback: true,
                         online: true,
@@ -870,6 +934,43 @@ mod tests {
 
     fn spec(dev: &OnlinePhysicalDevice, gain: f32) -> AppTargetSpec {
         AppTargetSpec::new(StoredFingerprint::from(&dev.fingerprint), &dev.label, gain, 0)
+    }
+
+    #[test]
+    fn route_edit_preserves_reconnected_target_parameters() {
+        let mut old = spec(&phys("old", "cid-a", "旧名称"), 0.42);
+        old.muted = true;
+        old.delay_ms = -17;
+        let online = [phys("new", "cid-a", "新名称"), phys("other", "cid-b", "旧名称")];
+        let previous = [old];
+        let restored = AppTargetSpec::for_device(&online[0], &previous, &online);
+        assert_eq!(restored.fingerprint.endpoint_id, "new");
+        assert_eq!((restored.gain, restored.delay_ms, restored.muted), (0.42, -17, true));
+        assert_eq!(AppTargetSpec::for_device(&online[1], &previous, &online), spec(&online[1], 1.0));
+    }
+
+    #[test]
+    fn branch_mute_is_independent_and_survives_restore() {
+        let a = phys("{a}", "{cid-a}", "音箱");
+        let b = phys("{b}", "{cid-b}", "耳机");
+        let online = [a.clone(), b.clone()];
+        let mut mgr = AppRouteManager::new(4);
+        mgr.set_route("test.exe", vec![spec(&a, 0.5), spec(&b, 0.72)]).unwrap();
+        assert!(!mgr.update_target_mute("test.exe", "{other}", true, &online));
+        assert!(mgr.update_target_mute("test.exe", "{b}", true, &online));
+        let resolved = mgr.resolve_for("test.exe", &online, Some(&a));
+        assert_eq!(resolved.effective_targets[0].output_gain(), 0.5);
+        assert_eq!(resolved.effective_targets[1].output_gain(), 0.0);
+        let json = serde_json::to_string(&resolved.desired_targets).unwrap();
+        let mut restored = AppRouteManager::new(4);
+        restored.set_route("test.exe", serde_json::from_str(&json).unwrap()).unwrap();
+        assert!(restored.get("test.exe").unwrap().targets[1].muted);
+        assert!(restored.update_target_mute("test.exe", "{b}", false, &online));
+        let resolved = restored.resolve_for("test.exe", &online, Some(&a));
+        assert_eq!(resolved.effective_targets[1].output_gain(), 0.72);
+        let mut old = serde_json::to_value(spec(&b, 0.72)).unwrap();
+        old.as_object_mut().unwrap().remove("muted");
+        assert!(!serde_json::from_value::<AppTargetSpec>(old).unwrap().muted);
     }
 
     #[test]

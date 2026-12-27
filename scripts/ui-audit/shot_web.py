@@ -574,9 +574,12 @@ def start_frontend_server(mode: str, desktop_dir: Path, explicit_url: str) -> Ma
     if mode == "preview":
         # 输出到独立目录 dist-ui-audit，绝不污染用于出包的 dist/
         logger.info("执行独立前端构建（dist-ui-audit）...")
+        audit_env = os.environ.copy()
+        audit_env["VITE_ENABLE_MOCK"] = "true"
         build_res = subprocess.run(
             [npm_bin, "run", "build", "--", "--outDir", "dist-ui-audit"],
             cwd=str(desktop_dir),
+            env=audit_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -673,7 +676,7 @@ class CdpSession:
     def navigate(self, url: str) -> None:
         self.send("Page.navigate", {"url": url})
 
-    def set_viewport(self, width: int, height: int, scale: int) -> None:
+    def set_viewport(self, width: int, height: int, scale: float) -> None:
         self.send(
             "Emulation.setDeviceMetricsOverride",
             {
@@ -833,9 +836,13 @@ JS_AUDIT_SCRIPT = """
       if (ast.overflow === 'hidden' || ast.overflowY === 'hidden' || ast.overflow === 'clip' || ast.overflowY === 'clip') {
         const ar = anc.getBoundingClientRect();
         if (r.bottom > ar.bottom + 1 || r.right > ar.right + 1 || r.top < ar.top - 1 || r.left < ar.left - 1) {
+          // 固定定位的菜单可以逃逸滚动容器。超界时在四条边实际命中测试，仍要检查外层祖先。
+          const x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
+          const edges = [[x, r.top + 1], [x, r.bottom - 1], [r.left + 1, y], [r.right - 1, y]];
+          if (edges.every(([px, py]) => floatEl.contains(document.elementFromPoint(px, py)))) break;
           errors.push(`浮层被祖先 overflow:hidden 裁切(${floatEl.className}): float=[${r.left.toFixed(0)},${r.top.toFixed(0)},${r.right.toFixed(0)},${r.bottom.toFixed(0)}] vs clip=[${ar.left.toFixed(0)},${ar.top.toFixed(0)},${ar.right.toFixed(0)},${ar.bottom.toFixed(0)}]`);
+          break;
         }
-        break;
       }
       anc = anc.parentElement;
     }
@@ -1165,6 +1172,11 @@ def write_markdown_report(out_dir: Path, results: list[dict[str, Any]], base_url
             f"{status} | {r['checkedTexts']} | {len(r['errors'])} | {len(r['warnings'])} | `{r['screenshot']}` |"
         )
 
+    if any(r.get("interaction") for r in results):
+        lines.extend(["", "## 补充回归", ""])
+        for r in results:
+            if r.get("interaction"):
+                lines.append(f"- `{r['id']}` {r['interaction']}")
     lines.extend(["", "## 详细问题清单", ""])
     any_issue = False
     for r in results:
@@ -1186,6 +1198,51 @@ def write_markdown_report(out_dir: Path, results: list[dict[str, Any]], base_url
     return md_path
 
 
+INTERACTIONS = {
+    "dark-apps-list": "apps",
+    "dark-apps-grid": "grid",
+    "dark-settings-engine": "engine",
+    "dark-app-detail": "detail",
+    "dark-settings-general": "general",
+    "dark-popover": "popover",
+}
+
+
+def regression_cases() -> list[dict[str, Any]]:
+    """沿用基线数据，覆盖内容分界、设备像素比和平台能力。"""
+    templates = {case["id"]: case for case in SCENARIOS}
+    extra: list[dict[str, Any]] = []
+    for width, scale in [(640, 1), (719, 1.25), (720, 1.5), (780, 2), (959, 1), (960, 1.25), (1280, 1.5)]:
+        for view in ("list", "grid"):
+            theme = "light" if view == "list" else "dark"
+            extra.append({
+                **templates[f"{theme}-apps-{view}"], "id": f"resize-apps-{view}-{width}",
+                "w": width, "h": 460 if width < 780 else 560, "dpr": scale,
+            })
+    for name, template in [
+        ("long-muted", "dark-apps-list"),
+        ("failure", "light-apps-list"),
+        ("retry", "dark-apps-list"),
+        ("detail-order", "light-app-detail"),
+        ("meter-recovery", "dark-settings-general"),
+        ("dropdown", "dark-settings-engine"),
+        ("picker", "light-apps-grid"),
+        ("portable-general", "dark-settings-general"),
+        ("portable-engine", "light-settings-engine"),
+        ("portable-devices", "dark-devices-render"),
+        ("refresh", "light-apps-list"),
+        ("observers", "dark-apps-list"),
+        ("scene-roundtrip", "light-apps-list"),
+    ]:
+        case = {**templates[template], "id": name, "w": 640, "h": 460}
+        if name == "retry":
+            case["q"] += "&failFirstAppRead=1"
+        if name.startswith("portable"):
+            case["q"] += "&platformPreview=portable&experimentalBt=1"
+        extra.append(case)
+    return extra
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1200,11 +1257,19 @@ def main() -> int:
     ap.add_argument("--url", default="http://localhost:1420/", help="外部前端服务基址（--serve auto/none 时检查）")
     ap.add_argument("--out", default="out/ui-browser", help="截图与报告输出目录（相对仓库根）")
     ap.add_argument("--strict-warnings", action="store_true", help="将布局告警（Warn）也视为失败退出")
+    ap.add_argument("--regression", action="store_true", help="增加多尺寸、平台、异常与交互回归，需 --serve dev")
     args = ap.parse_args()
+    if args.regression and args.serve != "dev":
+        ap.error("--regression 只允许在 --serve dev 模拟环境使用")
+    extra = regression_cases() if args.regression else []
+    scripts = Path(__file__).resolve().parent
+    if args.regression:
+        prepare = (scripts / "regression.js").read_text(encoding="utf-8")
+        interact = (scripts / "interaction_checks.js").read_text(encoding="utf-8")
 
     selected = [
         s
-        for s in SCENARIOS
+        for s in SCENARIOS + extra
         if (not args.cases or s["id"] in args.cases)
         and (not args.groups or s["group"] in args.groups)
     ]
@@ -1267,7 +1332,7 @@ def main() -> int:
             if sc.get("hc"):
                 extra_features.append({"name": "prefers-contrast", "value": "more"})
 
-            cdp.set_viewport(int(sc["w"]), int(sc["h"]), args.scale)
+            cdp.set_viewport(int(sc["w"]), int(sc["h"]), sc.get("dpr", args.scale))
             cdp.set_media(str(sc["theme"]), extra_features)
             cdp.navigate(f"{base_url}/{sc['q']}")
 
@@ -1309,6 +1374,13 @@ def main() -> int:
                     sc = {**sc, "h": int(menu_h)}
                     time.sleep(0.12)
 
+            setup_error = None
+            evidence = None
+            if sc in extra:
+                try:
+                    evidence = cdp.eval_js(f"({prepare})({json.dumps(sc)})")
+                except RuntimeError as exc:
+                    setup_error = str(exc)
             audit_expr = JS_AUDIT_SCRIPT.replace("__SCENARIO_JSON__", json.dumps(sc, ensure_ascii=False))
             check = cdp.eval_js(audit_expr)
             if not isinstance(check, dict):
@@ -1351,6 +1423,21 @@ def main() -> int:
                     check["ok"] = False
                     check["errors"].append("设置引擎页展开技术详情失败")
 
+            check["scale"] = sc.get("dpr", args.scale)
+            if setup_error:
+                check["ok"] = False
+                check["errors"].append(setup_error)
+            if evidence:
+                check["interaction"] = evidence
+            if args.regression and sc["id"] in INTERACTIONS:
+                try:
+                    task = json.dumps(INTERACTIONS[sc["id"]])
+                    check["interaction"] = cdp.eval_js(f"({interact})({task})")
+                    if not check["interaction"]:
+                        raise RuntimeError("交互回归缺少验证结果")
+                except RuntimeError as exc:
+                    check["ok"] = False
+                    check["errors"].append(str(exc))
             results.append(check)
 
             if not check["ok"]:

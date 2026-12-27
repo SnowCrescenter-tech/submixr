@@ -254,25 +254,44 @@ export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown
       if (base === "submixr.exe" || base === "submixr-desktop.exe") {
         throw new Error("不能将 Submixr 自身加入黑名单");
       }
-      if (!mockStore.settings.blacklisted_apps.includes(base)) {
-        mockStore.settings.blacklisted_apps = [...mockStore.settings.blacklisted_apps, base];
-      }
+      if (mockStore.settings.blacklisted_apps.includes(base)) throw new Error("该应用已在黑名单中");
       const matched = mockStore.apps.find((a) => a.exe_name.toLowerCase() === base);
+      if (matched?.desired.length && !args?.confirmed) return null;
+      const id = mockStore.nextHideId++;
+      mockStore.hidden.set(base, {
+        id,
+        route: matched && structuredClone({
+          desired: matched.desired,
+          assigned_cable: matched.assigned_cable,
+          strategy: matched.strategy,
+        }),
+      });
+      mockStore.settings.blacklisted_apps = [...mockStore.settings.blacklisted_apps, base];
       if (matched) {
         matched.desired = [];
         matched.assigned_cable = null;
       }
-      return { ...mockStore.settings };
+      return { settings: { ...mockStore.settings }, undo_id: id };
     }
     case "remove_blacklisted_app": {
       const raw = String(args?.exeName ?? "").trim();
       const base = (raw.split(/[\\/]/).pop() ?? raw).trim().toLowerCase();
+      if (args?.undoId != null) {
+        const saved = mockStore.hidden.get(base);
+        const app = mockStore.apps.find((a) => a.exe_name.toLowerCase() === base);
+        if (!saved || saved.id !== args.undoId || app?.desired.length) {
+          throw new Error("撤销已失效，路由或黑名单已更改");
+        }
+        if (app && saved.route) Object.assign(app, saved.route);
+      }
+      mockStore.hidden.delete(base);
       mockStore.settings.blacklisted_apps = mockStore.settings.blacklisted_apps.filter(
         (x) => x.toLowerCase() !== base,
       );
       return { ...mockStore.settings };
     }
     case "clear_blacklisted_apps":
+      mockStore.hidden.clear();
       mockStore.settings.blacklisted_apps = [];
       return { ...mockStore.settings };
     case "list_running_process_names": {

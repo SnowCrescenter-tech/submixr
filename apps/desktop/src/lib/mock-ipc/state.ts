@@ -36,6 +36,11 @@ interface MockWindowHooks {
 }
 
 export const mockStore = {
+  nextHideId: 1,
+  hidden: new Map<string, {
+    id: number;
+    route?: Pick<InternalApp, "desired" | "assigned_cable" | "strategy">;
+  }>(),
   defaultOutId: PHYS_A_ID,
   defaultOutCommId: PHYS_B_ID,
   defaultInId: "{0.0.1.00000000}.{mic-usb}",
@@ -58,8 +63,10 @@ export const mockStore = {
   ]),
   endpointMutes: new Map<string, boolean>(),
   apps: buildInitialApps() as InternalApp[],
+  btSources: new Map<string, InternalApp>(),
   emptyOverride: false,
-  workspaceTab: "apps" as "apps" | "devices" | "bluetooth" | "settings",
+  failFirstAppRead: false,
+  workspaceTab: "apps" as string,
   mockUdeMissingScenario: false,
   mockInstallerMode: "install" as "install" | "uninstall",
   mockUsbBootState: "ok" as "ok" | "usb_boot" | "unknown",
@@ -363,6 +370,7 @@ export function resolveAppRow(a: InternalApp): AppRow {
       endpoint_id: t.endpoint_id,
       label: t.label,
       gain: t.gain,
+      muted: t.muted ?? false,
       delay_ms: t.delay_ms,
       online: isOnline,
       is_fallback: false,
@@ -372,6 +380,7 @@ export function resolveAppRow(a: InternalApp): AppRow {
         endpoint_id: dev.endpoint_id,
         label: dev.friendly_name,
         gain: t.gain,
+        muted: t.muted ?? false,
         delay_ms: t.delay_ms,
         online: true,
         is_fallback: false,
@@ -434,7 +443,7 @@ export function resolveAppRow(a: InternalApp): AppRow {
   const notice = degraded
     ? `${formatShortDeviceGroup(offline_labels)}已断开，当前输出至${formatShortActiveGroup(effective_targets.map((e) => e.label))}，重连后自动恢复`
     : null;
-  const routeMode = a.desired.length >= 2 ? "multi" : "single";
+  const routeMode = a.assigned_cable !== null || a.desired.length >= 2 ? "multi" : "single";
   const strategy = a.strategy ?? "virtual_cable";
   const waitingDriver = routeMode === "multi" && strategy === "virtual_cable" && !driverReady;
 
@@ -475,7 +484,7 @@ export function resolveAppRow(a: InternalApp): AppRow {
       index,
       label: t.label,
       ratio: t.gain,
-      effective: t.gain * a.session_volume,
+      effective: t.muted ? 0 : t.gain * a.session_volume,
       delay_ms: t.delay_ms,
     })),
   };
@@ -512,6 +521,7 @@ export function initMockBrowserEnvironment() {
     mockStore.settings.onboarding_completed = false;
     mockStore.perf.onboarding_done = false;
   }
+  mockStore.failFirstAppRead = sp.get("failFirstAppRead") === "1";
   const av = sp.get("appsView");
   if (av === "grid" || av === "list") {
     mockStore.settings.apps_view_mode = av;

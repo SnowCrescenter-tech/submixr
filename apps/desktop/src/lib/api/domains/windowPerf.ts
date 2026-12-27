@@ -4,6 +4,15 @@
 import { invoke } from "../transport";
 import type { AppSettings, PerfReport, WindowFrameInfo } from "../types";
 
+export type WorkspaceSettingsSection = "general" | "denoise" | "engine" | "appearance";
+export type WorkspaceRoute =
+  | "apps"
+  | "devices"
+  | "bluetooth"
+  | "settings"
+  | `settings:${WorkspaceSettingsSection}`
+  | `apps:${string}`;
+
 export const windowPerfApi = {
   getPerf: () => invoke<PerfReport>("get_perf"),
 
@@ -21,9 +30,9 @@ export const windowPerfApi = {
   trayMenuAction: (
     action: "show" | "apps" | "devices" | "bluetooth" | "settings" | "hide" | "quit",
   ) => invoke<void>("tray_menu_action", { action }),
-  openWorkspace: (tab?: "apps" | "devices" | "bluetooth" | "settings") =>
+  openWorkspace: (tab?: WorkspaceRoute) =>
     invoke<boolean>("open_workspace", { tab: tab ?? "apps" }),
-  getWorkspaceTab: () => invoke<"apps" | "devices" | "bluetooth" | "settings">("get_workspace_tab"),
+  getWorkspaceTab: () => invoke<string>("get_workspace_tab"),
   closeWorkspace: () => invoke<void>("close_workspace"),
   minimizeWorkspace: () => invoke<void>("minimize_workspace"),
   setPopoverHeight: (height: number) => invoke<void>("set_popover_height", { height }),

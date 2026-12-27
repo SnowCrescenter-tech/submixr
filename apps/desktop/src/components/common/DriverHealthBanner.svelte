@@ -26,7 +26,8 @@
 </script>
 
 <div
-  class="flex flex-wrap items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-[length:var(--text-xs)] leading-relaxed notice-danger notice-danger-text"
+  class="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-[length:var(--text-xs)] leading-relaxed notice-danger notice-danger-text"
+  role="alert"
   data-testid="detail-virtual-banner"
 >
   <div class="flex min-w-0 flex-1 items-start gap-2">
@@ -39,7 +40,7 @@
     {#if virtualStatus.repairable}
       <button
         type="button"
-        class="btn btn-danger btn-sm"
+        class="btn btn-primary btn-sm"
         disabled={busy}
         data-testid="detail-repair-driver-btn"
         onclick={onRepair}

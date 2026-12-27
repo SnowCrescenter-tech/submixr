@@ -14,7 +14,6 @@
   border-radius: var(--radius-card);
   background: var(--installer-surface);
   box-shadow: var(--installer-shadow);
-  transition: background-color var(--dur-theme) var(--ease-apple);
 }
 .wiz-surface.notice-warn {
   border-color: var(--border-warn);
@@ -31,13 +30,10 @@
   background-color: color-mix(in srgb, var(--color-danger) 8%, var(--installer-surface));
 }
 
-/* 安装/卸载日志异常行柔和红色高亮（深色 #F87171 / 浅色 #DC2626） */
+/* 安装/卸载日志异常行语义红色高亮 */
 .wiz-log-error {
-  color: #f87171;
+  color: var(--color-danger-text);
   font-weight: 500;
-}
-:root[data-theme="light"] .wiz-log-error {
-  color: #dc2626;
 }
 
 .wiz-soft-box {
@@ -70,10 +66,12 @@
   background: var(--control-range-track);
 }
 .progress-fill {
+  width: 100%;
   height: 100%;
   border-radius: var(--radius-pill);
+  transform-origin: left center;
   background: linear-gradient(90deg, var(--color-accent-grad-from), var(--color-accent-grad-mid));
-  transition: width 220ms var(--ease-apple);
+  transition: transform 220ms var(--ease-apple);
 }
 }
 

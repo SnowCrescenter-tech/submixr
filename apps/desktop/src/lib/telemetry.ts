@@ -3,8 +3,8 @@
  *
  * 协议（小端）：
  *   偏移 0..4    u32 LE  帧序号
- *   偏移 4..8    f32 LE  默认输出峰值
- *   偏移 8..12   f32 LE  默认麦克风峰值
+ *   偏移 4..8    f32 LE  当前窗口监测的输出峰值
+ *   偏移 8..12   f32 LE  当前窗口监测的麦克风峰值
  *   偏移 12..16  u32 LE  活跃条目数 N
  *   偏移 16..+8N [u32 会话HashID, f32 峰值] × N
  */
@@ -78,7 +78,7 @@ export function peakToDb(peak: number): number {
 //
 // # 为什么必须是普通对象
 //
-// 电平帧是 60Hz 的。若把它放进 `$state`，每帧都会触发 Svelte 重算 `$derived`
+// 电平帧是 20Hz 的。若把它放进 `$state`，每帧都会触发 Svelte 重算 `$derived`
 // 并对整棵组件树做 DOM diff —— `MeterBar.svelte` 的文件头记着实测后果：
 // **主进程吃到 104% 单核**（占满一个核）。
 //
@@ -90,9 +90,9 @@ export function peakToDb(peak: number): number {
 
 /** 最近一帧电平（所有字段已由 Rust 侧平滑/钳制）。 */
 export interface MeterStore {
-  /** 默认渲染端点峰值（0..1） */
+  /** 当前渲染端点峰值（0..1） */
   outputPeak: number;
-  /** 默认采集端点峰值（0..1） */
+  /** 当前采集端点峰值（0..1） */
   micPeak: number;
   /** 各会话峰值：`hash → peak`（hash 与 `AppRow.hash` 一致） */
   sessions: Map<number, number>;
@@ -105,9 +105,9 @@ export interface MeterStore {
 }
 
 /**
- * 全局唯一的电平槽。
+ * 每个窗口独立维护当前帧与消费序号。
  *
- * ⚠ 这是**普通对象**，不是 `$state`。改它不会触发任何组件重渲染 —— 这正是设计意图。
+ * 这是**普通对象**，不是 `$state`。改它不会触发任何组件重渲染 —— 这正是设计意图。
  */
 export const meterStore: MeterStore = {
   outputPeak: 0,
@@ -129,6 +129,9 @@ export function ingestMeterFrame(buf: ArrayBuffer): boolean {
   if (!buf || buf.byteLength < FRAME_HEADER_BYTES) return false;
   const dv = new DataView(buf);
   const seq = dv.getUint32(0, true);
+  // 并发轮询可能逆序返回。按无符号差值比较，允许帧序号从 0xffffffff 回绕。
+  const advance = (seq - meterStore.seq) >>> 0;
+  if (meterStore.hasFrame && (advance === 0 || advance >= 0x8000_0000)) return false;
   const outPeak = clamp01(dv.getFloat32(4, true));
   const mPeak = clamp01(dv.getFloat32(8, true));
   const n = dv.getUint32(12, true);
@@ -156,19 +159,24 @@ export function ingestMeterFrame(buf: ArrayBuffer): boolean {
   return true;
 }
 
-/** 读默认输出端点峰值。 */
-export function outputPeak(): number {
-  return meterStore.outputPeak;
+// 容忍偶发空轮询。连续丢失三个周期后让现有动画包络自然衰减，不额外启动定时器。
+function freshPeak(value: number): number {
+  return value > 0 && performance.now() - meterStore.lastAt < 3 * POLL_MS ? value : 0;
 }
 
-/** 读默认麦克风端点峰值。 */
+/** 读当前输出端点峰值。 */
+export function outputPeak(): number {
+  return freshPeak(meterStore.outputPeak);
+}
+
+/** 读当前麦克风端点峰值。 */
 export function micPeak(): number {
-  return meterStore.micPeak;
+  return freshPeak(meterStore.micPeak);
 }
 
 /** 读某会话峰值（`hash` = `AppRow.hash`）。没有条目时返回 0。 */
 export function sessionPeak(hash: number): number {
-  return meterStore.sessions.get(hash) ?? 0;
+  return freshPeak(meterStore.sessions.get(hash) ?? 0);
 }
 
 /** 把任意数值钳进 `0..=1`（NaN → 0）。 */

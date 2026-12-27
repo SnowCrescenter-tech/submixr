@@ -8,7 +8,9 @@ import { handleSettingsOpsMock } from "./mock-ipc/handlers/settingsOps";
 import { handleWindowAndSysAudioMock } from "./mock-ipc/handlers/windowSysAudio";
 import { initMockBrowserEnvironment, mockStore, UNHANDLED } from "./mock-ipc/state";
 
-initMockBrowserEnvironment();
+if (isBrowserMock()) {
+  initMockBrowserEnvironment();
+}
 
 const HANDLERS = [
   handleWindowAndSysAudioMock,

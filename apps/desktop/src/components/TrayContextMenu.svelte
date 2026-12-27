@@ -1,11 +1,7 @@
 <script lang="ts">
-  /**
-   * 美术级自定义系统托盘右键菜单（`?view=tray-menu`）。
-   *
-   * 彻底替代 Windows 旧式 Win32 右键菜单，完全融入 Submixr 奢石凹面微色阶与双色主题体系，
-   * 支持纯 SVG 矢量图标、实验性入口动态同步、键盘导航与紧致高度自动贴合。
-   */
-  import { onMount } from "svelte";
+  import { platform } from "../lib/platform";
+  /** 常驻菜单按可用能力呈现入口，并支持键盘导航。 */
+  import { onMount, tick } from "svelte";
   import { api, BROWSER_MOCK } from "../lib/api";
   import type { AppSettings, BluetoothSinkStatus } from "../lib/api";
   import { subscribeTauriEvents } from "../lib/tauri-events";
@@ -33,6 +29,7 @@
   let btStatus = $state<BluetoothSinkStatus | null>(null);
   let focusedIndex = $state(-1);
   let menuContainerEl: HTMLDivElement | undefined = $state();
+  let menuItemEls: Array<HTMLButtonElement | undefined> = $state([]);
 
   $effect(() => {
     return subscribeBrandIcon((v) => {
@@ -48,7 +45,7 @@
     if (settings?.experimental_audio_devices) {
       items.push({ id: "devices", label: "设备管理", icon: "speaker-wave", group: "main" });
     }
-    if (settings?.experimental_bt_sink) {
+    if (platform.bluetoothSink && settings?.experimental_bt_sink) {
       items.push({
         id: "bluetooth",
         label: "蓝牙接收",
@@ -84,7 +81,7 @@
       const [ver, cfg, bt] = await Promise.all([
         api.getAppVersion().catch(() => version),
         api.getAppSettings().catch(() => null),
-        api.getBtSinkStatus().catch(() => null),
+        platform.bluetoothSink ? api.getBtSinkStatus().catch(() => null) : null,
       ]);
       if (ver) version = ver;
       if (cfg) settings = cfg;
@@ -112,6 +109,17 @@
     void api.trayMenuAction(action).catch(() => {});
   }
 
+  function focusItem(idx: number) {
+    if (allItems.length === 0) return;
+    const clamped = ((idx % allItems.length) + allItems.length) % allItems.length;
+    focusedIndex = clamped;
+    menuItemEls[clamped]?.focus({ preventScroll: true });
+  }
+
+  function scheduleSyncHeight() {
+    void tick().then(() => syncHeight());
+  }
+
   function handleKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -120,17 +128,31 @@
     }
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      focusedIndex = (focusedIndex + 1) % allItems.length;
+      focusItem(focusedIndex < 0 ? 0 : focusedIndex + 1);
       return;
     }
     if (e.key === "ArrowUp") {
       e.preventDefault();
-      focusedIndex = focusedIndex <= 0 ? allItems.length - 1 : focusedIndex - 1;
+      focusItem(focusedIndex <= 0 ? allItems.length - 1 : focusedIndex - 1);
       return;
     }
-    if (e.key === "Enter" && focusedIndex >= 0 && focusedIndex < allItems.length) {
+    if (e.key === "Home") {
       e.preventDefault();
-      trigger(allItems[focusedIndex].id);
+      focusItem(0);
+      return;
+    }
+    if (e.key === "End") {
+      e.preventDefault();
+      focusItem(allItems.length - 1);
+      return;
+    }
+    if ((e.key === "Enter" || e.key === " ") && focusedIndex >= 0 && focusedIndex < allItems.length) {
+      // 仅当焦点不在其他按钮上或当前焦点即对应菜单项时触发，防止键盘与鼠标焦点错配
+      const activeEl = document.activeElement;
+      if (!activeEl || activeEl === document.body || activeEl === menuItemEls[focusedIndex]) {
+        e.preventDefault();
+        trigger(allItems[focusedIndex].id);
+      }
     }
   }
 
@@ -145,7 +167,7 @@
     });
     if (menuContainerEl) ro.observe(menuContainerEl);
     if (visible() || BROWSER_MOCK) {
-      requestAnimationFrame(() => syncHeight());
+      scheduleSyncHeight();
     }
 
     const offEvents = subscribeTauriEvents([
@@ -153,7 +175,7 @@
         "tray-menu-opened",
         () => {
           focusedIndex = -1;
-          void refreshState().then(() => requestAnimationFrame(syncHeight));
+          void refreshState().then(scheduleSyncHeight);
         },
       ],
       [
@@ -164,7 +186,7 @@
             .getAppSettings()
             .then((s) => {
               settings = s;
-              requestAnimationFrame(syncHeight);
+              scheduleSyncHeight();
             })
             .catch(() => {});
         },
@@ -182,7 +204,7 @@
 
     const offVis = onVisibilityChange((v) => {
       if (v) {
-        void refreshState().then(() => requestAnimationFrame(syncHeight));
+        void refreshState().then(scheduleSyncHeight);
       }
     });
 
@@ -198,17 +220,15 @@
 
 <div
   bind:this={menuContainerEl}
-  class="tray-menu-root flex w-full flex-col gap-1 p-1.5 select-none"
-  role="menu"
-  aria-label="Submixr 托盘菜单"
+  class="tray-menu-root flex max-h-screen w-full flex-col gap-1 overflow-y-auto p-1.5 select-none"
   data-testid="tray-context-menu"
 >
-  <!-- 顶部扁平品牌标题栏（拉开与菜单项的字号层级，版本号弱化为轻量文本） -->
-  <div class="flex items-center justify-between gap-2 px-2.5 py-2">
+  <!-- 顶部扁平品牌标题栏置于 role="menu" 外，保证菜单 ARIA 树纯净 -->
+  <header class="flex shrink-0 items-center justify-between gap-2 px-2.5 py-1.5">
     <div class="flex min-w-0 items-center gap-2">
-      <BrandMark variant={brandIcon} size={18} />
+      <BrandMark variant={brandIcon} size={16} />
       <span
-        class="truncate text-[length:var(--text-sm)] font-semibold tracking-tight"
+        class="truncate text-[length:var(--text-xs)] font-semibold tracking-tight"
         style:color="var(--text-primary)"
       >
         Submixr
@@ -219,21 +239,23 @@
         v{version}
       </span>
     {/if}
-  </div>
+  </header>
 
-  <div class="tray-menu-sep" role="separator"></div>
+  <hr class="tray-menu-sep" aria-hidden="true" />
 
-  <!-- 主导航菜单组 -->
-  <div class="flex flex-col gap-0.5">
+  <div class="flex flex-col gap-0.5" role="menu" aria-label={`Submixr ${platform.panel}菜单`}>
+    <!-- 主导航菜单组 -->
     {#each mainItems as item, idx (item.id)}
       <button
+        bind:this={menuItemEls[idx]}
         type="button"
         role="menuitem"
+        tabindex={focusedIndex === idx || (focusedIndex < 0 && idx === 0) ? 0 : -1}
         class="tray-menu-item"
         class:tray-menu-item-focused={focusedIndex === idx}
         data-testid="tray-item-{item.id}"
+        onfocus={() => (focusedIndex = idx)}
         onmouseenter={() => (focusedIndex = idx)}
-        onmouseleave={() => (focusedIndex = -1)}
         onclick={() => trigger(item.id)}
       >
         <span class="tray-menu-icon">
@@ -253,23 +275,23 @@
         {/if}
       </button>
     {/each}
-  </div>
 
-  <div class="tray-menu-sep" role="separator"></div>
+    <hr class="tray-menu-sep" aria-hidden="true" />
 
-  <!-- 系统与退出菜单组 -->
-  <div class="flex flex-col gap-0.5">
+    <!-- 系统与退出菜单组 -->
     {#each systemItems as item, offset (item.id)}
       {@const idx = mainItems.length + offset}
       <button
+        bind:this={menuItemEls[idx]}
         type="button"
         role="menuitem"
+        tabindex={focusedIndex === idx ? 0 : -1}
         class="tray-menu-item"
         class:tray-menu-item-danger={item.danger}
         class:tray-menu-item-focused={focusedIndex === idx}
         data-testid="tray-item-{item.id}"
+        onfocus={() => (focusedIndex = idx)}
         onmouseenter={() => (focusedIndex = idx)}
-        onmouseleave={() => (focusedIndex = -1)}
         onclick={() => trigger(item.id)}
       >
         <span class="tray-menu-icon">
@@ -293,22 +315,20 @@
     align-items: center;
     gap: 8px;
     width: 100%;
-    height: 31px;
+    height: 30px;
     padding: 0 10px;
     border: none;
-    border-radius: 6px;
+    border-radius: var(--radius-xs);
     background: transparent;
     color: var(--text-primary);
     font-family: var(--font-sans);
     font-size: var(--text-xs);
     font-weight: 500;
     cursor: pointer;
-    transition:
-      background-color var(--dur-instant) var(--ease-apple),
-      color var(--dur-instant) var(--ease-apple),
-      transform var(--dur-instant) ease-out;
+    transition: transform var(--dur-instant) var(--ease-out-expo);
   }
 
+  /* 键盘与高频菜单选焦零延迟瞬切，避免 90ms 颜色拖尾 */
   .tray-menu-item:hover,
   .tray-menu-item-focused {
     background: var(--surface-menu-hover);
@@ -329,7 +349,6 @@
     height: 18px;
     color: var(--text-secondary);
     flex-shrink: 0;
-    transition: color var(--dur-instant) var(--ease-apple);
   }
 
   .tray-menu-item:hover .tray-menu-icon,
@@ -361,6 +380,7 @@
   .tray-menu-sep {
     height: 1px;
     margin: 3px 6px;
+    border: 0;
     background: var(--border-subtle);
   }
 </style>
