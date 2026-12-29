@@ -28,64 +28,17 @@ use crate::runtime_util::lock_unpoison;
 use crate::session::{MeterSample, MeterWindow, SessionHandle, METER_TICK_MS};
 use crate::window::{PopoverState, WindowManager};
 
-/// 一帧电平数据（host 侧内部表示）。
-#[derive(Debug, Clone, Default)]
-pub struct MeterFrame {
-    /// 帧序号
-    pub seq: u32,
-    /// 当前输出峰值（线性 0.0–1.0）
-    pub output_peak: f32,
-    /// 当前麦克风峰值
-    pub mic_peak: f32,
-    /// 各会话峰值
-    pub sessions: Vec<(u32, f32)>,
-}
-
-impl MeterFrame {
-    /// 编码成 PRD §5.6 约定的紧凑二进制。
-    pub fn encode(&self) -> Vec<u8> {
-        Self::encode_parts(self.seq, self.output_peak, self.mic_peak, &self.sessions)
+fn encode_frame(seq: u32, output: f32, mic: f32, sessions: &[(u32, f32)]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(16 + 8 * sessions.len());
+    buf.extend_from_slice(&seq.to_le_bytes());
+    buf.extend_from_slice(&output.to_le_bytes());
+    buf.extend_from_slice(&mic.to_le_bytes());
+    buf.extend_from_slice(&(sessions.len() as u32).to_le_bytes());
+    for (hash, peak) in sessions {
+        buf.extend_from_slice(&hash.to_le_bytes());
+        buf.extend_from_slice(&peak.to_le_bytes());
     }
-
-    fn encode_parts(seq: u32, output: f32, mic: f32, sessions: &[(u32, f32)]) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(16 + 8 * sessions.len());
-        buf.extend_from_slice(&seq.to_le_bytes());
-        buf.extend_from_slice(&output.to_le_bytes());
-        buf.extend_from_slice(&mic.to_le_bytes());
-        buf.extend_from_slice(&(sessions.len() as u32).to_le_bytes());
-        for (hash, peak) in sessions {
-            buf.extend_from_slice(&hash.to_le_bytes());
-            buf.extend_from_slice(&peak.to_le_bytes());
-        }
-        buf
-    }
-
-    /// 解码（单测 / 调试用，对应前端 `telemetry.ts`）。
-    pub fn decode(buf: &[u8]) -> Option<Self> {
-        if buf.len() < 16 {
-            return None;
-        }
-        let seq = u32::from_le_bytes(buf[0..4].try_into().ok()?);
-        let output_peak = f32::from_le_bytes(buf[4..8].try_into().ok()?);
-        let mic_peak = f32::from_le_bytes(buf[8..12].try_into().ok()?);
-        let n = u32::from_le_bytes(buf[12..16].try_into().ok()?) as usize;
-        if buf.len() < 16 + 8 * n {
-            return None;
-        }
-        let mut sessions = Vec::with_capacity(n);
-        for i in 0..n {
-            let off = 16 + 8 * i;
-            let hash = u32::from_le_bytes(buf[off..off + 4].try_into().ok()?);
-            let peak = f32::from_le_bytes(buf[off + 4..off + 8].try_into().ok()?);
-            sessions.push((hash, peak));
-        }
-        Some(Self {
-            seq,
-            output_peak,
-            mic_peak,
-            sessions,
-        })
-    }
+    buf
 }
 
 #[derive(Default)]
@@ -158,12 +111,7 @@ impl Telemetry {
         *last = Some(sample.seq);
         readers.delivered += 1;
         drop(readers);
-        Some(MeterFrame::encode_parts(
-            sample.seq,
-            output,
-            mic,
-            &sample.sessions,
-        ))
+        Some(encode_frame(sample.seq, output, mic, &sample.sessions))
     }
 
     pub fn stats(&self) -> TelemetryStats {
@@ -200,6 +148,53 @@ pub struct HostPerf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 协议往返测试持有完整帧，正式取帧直接借用会话快照。
+    #[derive(Debug, Clone, Default)]
+    pub struct MeterFrame {
+        /// 帧序号
+        pub seq: u32,
+        /// 当前输出峰值（线性 0.0–1.0）
+        pub output_peak: f32,
+        /// 当前麦克风峰值
+        pub mic_peak: f32,
+        /// 各会话峰值
+        pub sessions: Vec<(u32, f32)>,
+    }
+
+    impl MeterFrame {
+        /// 编码成 PRD §5.6 约定的紧凑二进制。
+        pub fn encode(&self) -> Vec<u8> {
+            encode_frame(self.seq, self.output_peak, self.mic_peak, &self.sessions)
+        }
+
+        /// 解码（单测 / 调试用，对应前端 `telemetry.ts`）。
+        pub fn decode(buf: &[u8]) -> Option<Self> {
+            if buf.len() < 16 {
+                return None;
+            }
+            let seq = u32::from_le_bytes(buf[0..4].try_into().ok()?);
+            let output_peak = f32::from_le_bytes(buf[4..8].try_into().ok()?);
+            let mic_peak = f32::from_le_bytes(buf[8..12].try_into().ok()?);
+            let n = u32::from_le_bytes(buf[12..16].try_into().ok()?) as usize;
+            if buf.len() < 16 + 8 * n {
+                return None;
+            }
+            let mut sessions = Vec::with_capacity(n);
+            for i in 0..n {
+                let off = 16 + 8 * i;
+                let hash = u32::from_le_bytes(buf[off..off + 4].try_into().ok()?);
+                let peak = f32::from_le_bytes(buf[off + 4..off + 8].try_into().ok()?);
+                sessions.push((hash, peak));
+            }
+            Some(Self {
+                seq,
+                output_peak,
+                mic_peak,
+                sessions,
+            })
+        }
+    }
 
     #[test]
     fn two_windows_read_the_same_sequence_independently() {
