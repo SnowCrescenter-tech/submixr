@@ -14,20 +14,18 @@
 //!
 //! 两窗共用 20 Hz 采样周期。二进制帧前端只需一次 `DataView` 读取。
 //!
-//! # 无背压
+//! # 按需取帧
 //!
-//! 每个可见窗口只保留最新一帧。各自取走，避免互相抢帧或慢窗口积压。
-//!
-//! # 推送时机
-//!
-//! **仅浮窗或工作区可见时**推送（PRD §5.6）。全部隐藏时完全停发。
+//! 仅可见且挂载电平条的窗口取帧。会话线程合并两窗的相邻请求，
+//! 在取走时直接编码该窗口的端点与会话峰值，无需定时投递线程和待取帧缓存。
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::session::{MeterSample, MeterWindow, SessionHandle};
+use crate::runtime_util::lock_unpoison;
+use crate::session::{MeterSample, MeterWindow, SessionHandle, METER_TICK_MS};
 use crate::window::{PopoverState, WindowManager};
 
 /// 一帧电平数据（host 侧内部表示）。
@@ -46,14 +44,16 @@ pub struct MeterFrame {
 impl MeterFrame {
     /// 编码成 PRD §5.6 约定的紧凑二进制。
     pub fn encode(&self) -> Vec<u8> {
-        let n = self.sessions.len();
-        let mut buf = Vec::with_capacity(16 + 8 * n);
+        Self::encode_parts(self.seq, self.output_peak, self.mic_peak, &self.sessions)
+    }
 
-        buf.extend_from_slice(&self.seq.to_le_bytes());
-        buf.extend_from_slice(&self.output_peak.to_le_bytes());
-        buf.extend_from_slice(&self.mic_peak.to_le_bytes());
-        buf.extend_from_slice(&(n as u32).to_le_bytes());
-        for (hash, peak) in &self.sessions {
+    fn encode_parts(seq: u32, output: f32, mic: f32, sessions: &[(u32, f32)]) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(16 + 8 * sessions.len());
+        buf.extend_from_slice(&seq.to_le_bytes());
+        buf.extend_from_slice(&output.to_le_bytes());
+        buf.extend_from_slice(&mic.to_le_bytes());
+        buf.extend_from_slice(&(sessions.len() as u32).to_le_bytes());
+        for (hash, peak) in sessions {
             buf.extend_from_slice(&hash.to_le_bytes());
             buf.extend_from_slice(&peak.to_le_bytes());
         }
@@ -89,137 +89,99 @@ impl MeterFrame {
 }
 
 #[derive(Default)]
-struct LatestFrames {
-    workspace: Option<Vec<u8>>,
-    popover: Option<Vec<u8>>,
+struct Readers {
+    workspace: Option<u32>,
+    popover: Option<u32>,
+    delivered: u64,
 }
 
-/// 遥测共享状态（host ↔ 前端）。
+/// 遥测只保留两个消费游标，避免窗口彼此抢帧或重复编码同一样本。
 pub struct Telemetry {
-    latest: Mutex<LatestFrames>,
-    /// 帧序号
-    seq: AtomicU32,
-    /// 已投递帧数（双窗同时可见时，每个窗口各计一帧）
-    frames_sent: AtomicU64,
-    /// 未取走就被覆盖或隐藏丢弃的旧帧数
-    frames_overwritten: AtomicU64,
-    /// 前端取帧次数
-    frames_taken: AtomicU64,
+    enabled: bool,
+    readers: Mutex<Readers>,
 }
 
 impl Telemetry {
-    /// 新建。
-    pub fn new() -> Self {
+    pub fn with_enabled(enabled: bool) -> Self {
         Self {
-            latest: Mutex::new(LatestFrames::default()),
-            seq: AtomicU32::new(0),
-            frames_sent: AtomicU64::new(0),
-            frames_overwritten: AtomicU64::new(0),
-            frames_taken: AtomicU64::new(0),
+            enabled,
+            readers: Mutex::default(),
         }
     }
 
-    /// 同一个采样周期共用序号和会话列表，窗口只替换各自的端点峰值。
-    fn publish(&self, meters: MeterSample, workspace: bool, popover: bool) {
-        let mut frame = MeterFrame {
-            seq: self.seq.fetch_add(1, Ordering::Relaxed),
-            output_peak: meters.output_peak,
-            mic_peak: meters.mic_peak,
-            sessions: meters.sessions,
-        };
-        let workspace_frame = workspace.then(|| frame.encode());
-        frame.output_peak = meters.popover_output_peak;
-        frame.mic_peak = meters.popover_mic_peak;
-        let popover_frame = popover.then(|| frame.encode());
-        self.replace_latest(LatestFrames {
-            workspace: workspace_frame,
-            popover: popover_frame,
-        });
+    #[cfg(test)]
+    pub fn new() -> Self {
+        Self::with_enabled(true)
     }
 
-    fn replace_latest(&self, frames: LatestFrames) {
-        let mut latest = self.latest.lock().unwrap();
-        let dropped = latest.workspace.is_some() as u64 + latest.popover.is_some() as u64;
-        let sent = frames.workspace.is_some() as u64 + frames.popover.is_some() as u64;
-        self.frames_overwritten
-            .fetch_add(dropped, Ordering::Relaxed);
-        self.frames_sent.fetch_add(sent, Ordering::Relaxed);
-        *latest = frames;
-    }
-
-    /// 前端取走最新帧（取后置空，避免重复渲染同一帧）。
-    pub fn take(&self, window: MeterWindow) -> Option<Vec<u8>> {
-        let mut latest = self.latest.lock().unwrap();
-        let v = match window {
-            MeterWindow::Workspace => latest.workspace.take(),
-            MeterWindow::Popover => latest.popover.take(),
+    pub async fn poll(
+        &self,
+        sessions: &SessionHandle,
+        wm: &WindowManager,
+        window: MeterWindow,
+        fresh: bool,
+    ) -> Option<Vec<u8>> {
+        let visible = || match window {
+            MeterWindow::Workspace => wm.is_workspace_visible(),
+            MeterWindow::Popover => wm.state() != PopoverState::Hidden,
         };
-        if v.is_some() {
-            self.frames_taken.fetch_add(1, Ordering::SeqCst);
+        if !self.enabled || !visible() {
+            return None;
         }
-        v
+        sessions
+            .read_meters(fresh, |sample| {
+                // 等待 COM 线程期间窗口可能已收起。
+                if !visible() {
+                    return None;
+                }
+                self.take(window, sample)
+            })
+            .await
     }
 
-    /// 统计（验收报告用）。
+    fn take(&self, window: MeterWindow, sample: &MeterSample) -> Option<Vec<u8>> {
+        if sample.sampled_at?.elapsed() > Duration::from_millis(METER_TICK_MS * 2) {
+            return None;
+        }
+        let mut readers = lock_unpoison(&self.readers);
+        let (last, output, mic) = match window {
+            MeterWindow::Workspace => (&mut readers.workspace, sample.output_peak, sample.mic_peak),
+            MeterWindow::Popover => (
+                &mut readers.popover,
+                sample.popover_output_peak,
+                sample.popover_mic_peak,
+            ),
+        };
+        if *last == Some(sample.seq) {
+            return None;
+        }
+        *last = Some(sample.seq);
+        readers.delivered += 1;
+        drop(readers);
+        Some(MeterFrame::encode_parts(
+            sample.seq,
+            output,
+            mic,
+            &sample.sessions,
+        ))
+    }
+
     pub fn stats(&self) -> TelemetryStats {
+        // 保留原诊断协议。现在只为成功取帧的窗口编码，不存在待消费队列。
+        let delivered = lock_unpoison(&self.readers).delivered;
         TelemetryStats {
-            frames_sent: self.frames_sent.load(Ordering::SeqCst),
-            frames_taken: self.frames_taken.load(Ordering::SeqCst),
-            frames_overwritten: self.frames_overwritten.load(Ordering::SeqCst),
+            frames_sent: delivered,
+            frames_taken: delivered,
+            frames_overwritten: 0,
         }
     }
 }
 
-impl Default for Telemetry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// 遥测计数。
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct TelemetryStats {
-    /// 已发布帧数
     pub frames_sent: u64,
-    /// 前端已消费帧数
     pub frames_taken: u64,
-    /// 因无背压被覆盖的帧数
     pub frames_overwritten: u64,
-}
-
-/// 可见期按电平采样周期发送最新帧，隐藏期阻塞等待窗口显示。
-/// 会话线程已对齐应用行并完成平滑，无需复制应用路径、进程列表等元数据。
-pub fn spawn_pusher(telemetry: Arc<Telemetry>, wm: Arc<WindowManager>, sessions: SessionHandle) {
-    std::thread::Builder::new()
-        .name("submixr-telemetry".into())
-        .spawn(move || {
-            let tick = std::time::Duration::from_millis(crate::session::METER_TICK_MS);
-            let mut first = true;
-            loop {
-                if !wm.any_visible() {
-                    telemetry.replace_latest(LatestFrames::default());
-                    wm.wait_until_visible();
-                    first = true;
-                    continue;
-                }
-                // 会话线程在恢复时立即采样。错开半个周期，避免首次取帧与投递同时到达。
-                std::thread::sleep(if first { tick / 2 } else { tick });
-                if !wm.any_visible() {
-                    continue;
-                }
-                let meters = sessions.meters();
-                if meters.sampled_at.is_none_or(|at| at.elapsed() > tick * 2) {
-                    continue;
-                }
-                first = false;
-                telemetry.publish(
-                    meters,
-                    wm.is_workspace_visible(),
-                    wm.state() != PopoverState::Hidden,
-                );
-            }
-        })
-        .expect("无法启动遥测线程");
 }
 
 /// 给前端轮询的宿主信息（首帧 / 热窗耗时，验收用）。
@@ -244,16 +206,19 @@ mod tests {
         let telemetry = Telemetry::new();
         let mut workspace = Vec::new();
         let mut popover = Vec::new();
-        for _ in 0..8 {
+        for seq in 0..8 {
             let meters = MeterSample {
+                seq,
+                sampled_at: Some(std::time::Instant::now()),
                 output_peak: 0.75,
                 popover_output_peak: 0.25,
                 sessions: vec![(42, 0.5)],
                 ..Default::default()
             };
-            telemetry.publish(meters, true, true);
-            let ws = MeterFrame::decode(&telemetry.take(MeterWindow::Workspace).unwrap()).unwrap();
-            let pop = MeterFrame::decode(&telemetry.take(MeterWindow::Popover).unwrap()).unwrap();
+            let ws = MeterFrame::decode(&telemetry.take(MeterWindow::Workspace, &meters).unwrap())
+                .unwrap();
+            let pop = MeterFrame::decode(&telemetry.take(MeterWindow::Popover, &meters).unwrap())
+                .unwrap();
             assert_eq!((ws.output_peak, pop.output_peak), (0.75, 0.25));
             assert_eq!(ws.sessions, pop.sessions);
             workspace.push(ws.seq);
@@ -269,28 +234,23 @@ mod tests {
         let telemetry = Telemetry::new();
         let ws = MeterWindow::from_label("workspace").unwrap();
         let pop = MeterWindow::from_label("popover").unwrap();
-        let read_seq = |window| {
-            MeterFrame::decode(&telemetry.take(window).unwrap())
-                .unwrap()
-                .seq
-        };
         assert!(MeterWindow::from_label("tray-menu").is_none());
-        for seq in 0..4 {
-            telemetry.publish(MeterSample::default(), true, true);
-            assert_eq!(read_seq(pop), seq);
-            assert!(telemetry.take(pop).is_none());
+        let mut sample = MeterSample::default();
+        assert!(telemetry.take(ws, &sample).is_none());
+        for seq in [u32::MAX - 1, u32::MAX, 0, 1] {
+            sample.seq = seq;
+            sample.sampled_at = Some(std::time::Instant::now());
+            let bytes = telemetry.take(pop, &sample).unwrap();
+            assert_eq!(MeterFrame::decode(&bytes).unwrap().seq, seq);
+            assert!(telemetry.take(pop, &sample).is_none());
         }
-        assert_eq!(read_seq(ws), 3);
-        telemetry.publish(MeterSample::default(), true, true);
-        telemetry.publish(MeterSample::default(), false, true);
-        assert!(telemetry.take(ws).is_none());
-        telemetry.publish(MeterSample::default(), true, false);
-        assert_eq!(read_seq(ws), 6);
-        assert!(telemetry.take(pop).is_none());
-        telemetry.publish(MeterSample::default(), true, true);
-        telemetry.replace_latest(LatestFrames::default());
-        assert!(telemetry.take(ws).is_none());
-        assert!(telemetry.take(pop).is_none());
+        let bytes = telemetry.take(ws, &sample).unwrap();
+        assert_eq!(MeterFrame::decode(&bytes).unwrap().seq, 1);
+        sample.seq += 1;
+        sample.sampled_at = Some(std::time::Instant::now() - Duration::from_secs(1));
+        assert!(telemetry.take(ws, &sample).is_none());
+        assert!(telemetry.take(pop, &sample).is_none());
+        assert_eq!(telemetry.stats().frames_sent, 5);
     }
 
     #[test]
@@ -340,37 +300,32 @@ mod tests {
     }
 
     #[test]
-    fn publish_is_lossy_by_design() {
-        let t = Telemetry::new();
-        for _ in 0..5 {
-            t.publish(MeterSample::default(), true, false);
+    fn only_requested_frames_are_encoded() {
+        let telemetry = Telemetry::new();
+        let mut meters = MeterSample {
+            output_peak: 0.73,
+            mic_peak: 0.21,
+            sessions: vec![(0xabc, 0.55)],
+            ..Default::default()
+        };
+        for seq in 0..5 {
+            meters.seq = seq;
+            meters.sampled_at = Some(std::time::Instant::now());
         }
-        let s = t.stats();
-        assert_eq!(s.frames_sent, 5);
-        assert_eq!(s.frames_overwritten, 4, "只保留最新一帧");
-        assert_eq!(t.take(MeterWindow::Popover), None, "隐藏的窗口不投递帧");
-        assert!(t.take(MeterWindow::Workspace).is_some());
-        assert_eq!(t.take(MeterWindow::Workspace), None, "取走后为空");
-    }
-
-    // ---- P1-A：真实峰值填帧 ----
-
-    #[test]
-    fn frame_carries_real_peaks_not_zero() {
-        // 这是 P1-A 的核心回归：帧里的峰值必须真的被填进去。
-        // 若哪天有人改回 `0.0`，这条测试会红。
-        let t = Telemetry::new();
-        t.publish(
-            MeterSample {
-                output_peak: 0.73,
-                mic_peak: 0.21,
-                sessions: vec![(0xabc, 0.55)],
-                ..Default::default()
-            },
-            true,
-            false,
+        assert_eq!(telemetry.stats().frames_sent, 0);
+        let bytes = telemetry
+            .take(MeterWindow::Workspace, &meters)
+            .expect("有帧");
+        assert!(telemetry.take(MeterWindow::Workspace, &meters).is_none());
+        let stats = telemetry.stats();
+        assert_eq!(
+            (
+                stats.frames_sent,
+                stats.frames_taken,
+                stats.frames_overwritten
+            ),
+            (1, 1, 0)
         );
-        let bytes = t.take(MeterWindow::Workspace).expect("有帧");
         let f = MeterFrame::decode(&bytes).expect("可解码");
         assert!(f.output_peak > 0.0, "输出峰值不能是 0");
         assert!(f.mic_peak > 0.0, "麦克风峰值不能是 0");

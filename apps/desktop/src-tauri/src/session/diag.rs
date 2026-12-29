@@ -176,6 +176,7 @@ pub fn bench_meter(iterations: u32) -> String {
     let iterations = iterations.max(1);
 
     let mut sample = super::dto::MeterSample::default();
+    mgr.refresh_endpoint_meters();
     mgr.sample_meters(&mut sample);
 
     let t0 = Instant::now();

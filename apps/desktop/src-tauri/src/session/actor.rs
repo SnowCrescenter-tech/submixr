@@ -62,28 +62,22 @@ fn session_thread(
 
     let mut last_auto = Instant::now();
     let mut pending_refresh = false;
-    let mut fast_poll = false;
-    let mut next_meter = Instant::now();
+    let mut visible = false;
+    let mut last_meter = None;
     let mut scratch = MeterSample::default();
     let mut ramps = Vec::new();
     let mut replies = std::collections::HashMap::<u32, Sender<bool>>::new();
     let mut next_step = Instant::now();
     let mut step = 0;
-    const TICK: Duration = Duration::from_millis(METER_TICK_MS);
 
     loop {
-        // 按截止时间调度，连续拖动音量也不能无限推迟电平采样或合并窗口末尾的刷新。
-        let refresh_at = refresh_deadline(last_auto, pending_refresh, fast_poll)
+        // 会话拓扑同步独立于电平，设置页仍要处理设备变化与定期复核。
+        let refresh_at = refresh_deadline(last_auto, pending_refresh, visible)
             .into_iter()
             .chain(mgr.next_session_deadline)
             .min();
         let now = Instant::now();
-        let deadline = refresh_at
-            .into_iter()
-            .chain(fast_poll.then_some(next_meter))
-            .min();
-        // 斜坡只占一个共享时间窗。窗口内按时采样，其他命令保留在队列中继续合并，
-        // 避免刷新替换正在写入的 COM 接口，或让后发的静音抢在最终音量之前。
+        // 调音斜坡期间保留命令顺序，避免刷新替换正在写入的 COM 接口。
         let cmd = if !ramps.is_empty() {
             if now >= next_step {
                 if mgr.advance_ramps(&mut ramps, step) {
@@ -99,21 +93,11 @@ fn session_thread(
                 }
                 continue;
             }
-            if !fast_poll || now < next_meter {
-                let wake = if fast_poll {
-                    next_meter.min(next_step)
-                } else {
-                    next_step
-                };
-                std::thread::sleep(wake.saturating_duration_since(now));
-                continue;
-            }
-            SessionCmd::MeterTick
+            std::thread::sleep(next_step.saturating_duration_since(now));
+            continue;
         } else if refresh_at.is_some_and(|at| now >= at) {
             SessionCmd::Refresh
-        } else if fast_poll && now >= next_meter {
-            SessionCmd::MeterTick
-        } else if let Some(at) = deadline {
+        } else if let Some(at) = refresh_at {
             match rx.recv_timeout(at.saturating_duration_since(now)) {
                 Ok(c) => c,
                 Err(RecvTimeoutError::Timeout) => continue,
@@ -145,8 +129,26 @@ fn session_thread(
             }
             SessionCmd::DebouncedRefresh => pending_refresh = true,
             SessionCmd::MeterTick => {
-                publish_meters(&snap, &mut mgr, &mut scratch);
-                next_meter = Instant::now() + TICK;
+                // 命令行诊断不依赖界面是否可见。
+                last_meter = Some(publish_meters(&snap, &mut mgr, &mut scratch));
+            }
+            SessionCmd::ReadMeters {
+                requested,
+                fresh,
+                reply,
+            } => {
+                if !visible || reply.is_closed() || requested.elapsed() >= METER_EXPIRY {
+                    continue;
+                }
+                if mgr.endpoint_meters_dirty || needs_sample(last_meter, requested, fresh) {
+                    if last_meter.is_none_or(|at| at.elapsed() >= METER_EXPIRY) {
+                        mgr.reset_meter_peaks();
+                    }
+                    last_meter = Some(publish_meters(&snap, &mut mgr, &mut scratch));
+                }
+                if let Some(at) = last_meter {
+                    let _ = reply.try_send(at);
+                }
             }
             SessionCmd::SetMeterFocus {
                 window,
@@ -154,10 +156,8 @@ fn session_thread(
                 input_id,
             } => {
                 if mgr.change_meter_focus(window, output_id, input_id) {
-                    mgr.refresh_endpoint_meters();
-                    lock_unpoison(&snap).meter_error = mgr.meter_error.clone();
-                    publish_meters(&snap, &mut mgr, &mut scratch);
-                    next_meter = Instant::now() + TICK;
+                    // 新目标的包络已单独清理，切换一窗不能重置另一窗的平滑。
+                    lock_unpoison(&snap).meters.sampled_at = None;
                 }
             }
             SessionCmd::SetBlacklist(set) => {
@@ -181,15 +181,18 @@ fn session_thread(
                 }
                 next_step = Instant::now();
             }
-            SessionCmd::SetFastPoll { fast } => {
-                if fast && !fast_poll {
+            SessionCmd::SetUiVisible(show) => {
+                if show && !visible {
                     mgr.refresh();
                     publish(&snap, &mgr, &changes, &mut last_sig);
                     last_auto = Instant::now();
                     pending_refresh = false;
-                    next_meter = last_auto;
                 }
-                fast_poll = fast;
+                if !show {
+                    last_meter = None;
+                    lock_unpoison(&snap).meters.sampled_at = None;
+                }
+                visible = show;
             }
         }
     }
@@ -211,6 +214,9 @@ fn publish(
         s.ok = mgr.refresh_error.is_none();
         s.error.clone_from(&mgr.refresh_error);
         s.meter_error.clone_from(&mgr.meter_error);
+        if mgr.endpoint_meters_dirty {
+            s.meters.sampled_at = None;
+        }
         if s.ok {
             s.last_refresh_ms = now_ms();
             s.last_refresh_us = mgr.last_refresh_us;
@@ -227,13 +233,53 @@ fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
+const METER_EXPIRY: Duration = Duration::from_millis(METER_TICK_MS * 3);
+
+pub(super) fn needs_sample(last: Option<Instant>, requested: Instant, fresh: bool) -> bool {
+    // 两窗共用周期，给前端定时器预留少量抖动。重开时只接受请求之后采到的帧。
+    let interval = Duration::from_millis(METER_TICK_MS * 4 / 5);
+    last.is_none_or(|at| requested > at && (fresh || requested.duration_since(at) >= interval))
+}
+
+#[test]
+fn adjacent_polls_share_a_sample_but_resume_needs_a_new_one() {
+    let start = Instant::now();
+    let last = Some(start);
+    assert!(needs_sample(None, start, false));
+    assert!(!needs_sample(last, start, false));
+    assert!(!needs_sample(
+        last,
+        start + Duration::from_millis(25),
+        false
+    ));
+    assert!(needs_sample(last, start + Duration::from_millis(1), true));
+    assert!(needs_sample(last, start + Duration::from_millis(49), false));
+    // 同时排队的两窗，在第一个请求完成采样后可复用结果。
+    assert!(!needs_sample(
+        Some(start + Duration::from_millis(2)),
+        start,
+        true
+    ));
+}
+
 fn publish_meters(
     snap: &Arc<Mutex<SessionSnapshot>>,
     mgr: &mut SessionManager,
     scratch: &mut MeterSample,
-) {
+) -> Instant {
+    let refresh_endpoints = mgr.endpoint_meters_dirty;
+    if refresh_endpoints {
+        mgr.refresh_endpoint_meters();
+    }
     // 双缓冲交替复用，避免采样期间持有跨线程快照锁。
     mgr.sample_meters(scratch);
-    scratch.sampled_at = Some(Instant::now());
-    std::mem::swap(&mut lock_unpoison(snap).meters, scratch);
+    let at = Instant::now();
+    scratch.sampled_at = Some(at);
+    let mut snapshot = lock_unpoison(snap);
+    if refresh_endpoints {
+        snapshot.meter_error.clone_from(&mgr.meter_error);
+    }
+    scratch.seq = snapshot.meters.seq.wrapping_add(1);
+    std::mem::swap(&mut snapshot.meters, scratch);
+    at
 }

@@ -21,17 +21,17 @@ use super::webview_raf::{resume_webview, suspend_webview};
 /// 隐藏浮窗，挂起 WebView2 并视情况将后台会话降频。
 pub fn hide_popover(app: &tauri::AppHandle) {
     let wm = app.state::<Arc<crate::state::AppState>>().wm.clone();
-    let Some(w) = app.get_webview_window("popover") else {
-        return;
-    };
-
-    suspend_webview(&w);
-    let _ = w.hide();
+    if let Some(w) = app.get_webview_window("popover") {
+        suspend_webview(&w);
+        let _ = w.hide();
+    }
 
     *lock_unpoison(&wm.state) = PopoverState::Hidden;
 
     if !wm.any_visible() {
-        app.state::<Arc<crate::state::AppState>>().sessions.set_fast_poll(false);
+        app.state::<Arc<crate::state::AppState>>()
+            .sessions
+            .set_ui_visible(false);
     }
 }
 
@@ -55,16 +55,15 @@ pub fn show_popover(app: &tauri::AppHandle) -> Duration {
     let _ = w.set_focus();
     let elapsed = t0.elapsed();
 
-    resume_webview(&w);
-
-    app.state::<Arc<crate::state::AppState>>().sessions.set_fast_poll(true);
-
     *lock_unpoison(&wm.state) = if wm.is_expanded() {
         PopoverState::VisibleExpanded
     } else {
         PopoverState::VisibleCollapsed
     };
-    wm.notify_visibility();
+    app.state::<Arc<crate::state::AppState>>()
+        .sessions
+        .set_ui_visible(true);
+    resume_webview(&w);
 
     wm.warm_show_micros
         .store(elapsed.as_micros() as u64, Ordering::SeqCst);

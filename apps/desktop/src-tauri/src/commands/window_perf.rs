@@ -36,13 +36,21 @@ pub fn get_perf(state: tauri::State<'_, Arc<AppState>>) -> PerfReport {
 }
 
 #[tauri::command]
-pub fn poll_meter(
+pub async fn poll_meter(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
-) -> tauri::ipc::Response {
-    let frame =
-        MeterWindow::from_label(window.label()).and_then(|reader| state.telemetry.take(reader));
-    tauri::ipc::Response::new(frame.unwrap_or_default())
+    fresh: Option<bool>,
+) -> Result<tauri::ipc::Response, ()> {
+    let frame = match MeterWindow::from_label(window.label()) {
+        Some(reader) => {
+            state
+                .telemetry
+                .poll(&state.sessions, &state.wm, reader, fresh.unwrap_or(false))
+                .await
+        }
+        None => None,
+    };
+    Ok(tauri::ipc::Response::new(frame.unwrap_or_default()))
 }
 
 #[tauri::command]
