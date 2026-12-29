@@ -67,6 +67,8 @@ const OPEN_SETTLE_LIMIT: Duration = Duration::from_secs(4);
 const OPEN_PROBE_INTERVAL: Duration = Duration::from_millis(200);
 /// 短暂的 Closed 通知可能与重新打开交错，复核后再报告断开。
 const CLOSE_GRACE: Duration = Duration::from_millis(700);
+/// 状态通知有可能合并。远端关闭后只补读一次，不能强行回连用户主动断开的设备。
+const INCOMING_CHECK_DELAY: Duration = Duration::from_secs(2);
 /// 适配器恢复为 On 后等待蓝牙协议栈稳定的缓冲时长（毫秒）。
 const RADIO_RECOVER_DELAY_MS: u64 = 700;
 /// `DeviceWatcher` 意外停止后自动拉起的延迟时长（毫秒）。
@@ -177,6 +179,14 @@ enum BtTimerTask {
         conn_gen: u64,
         deadline: Instant,
     },
+    CheckIncoming {
+        device_id: String,
+        conn_gen: u64,
+    },
+    VerifyRemoved {
+        device_id: String,
+        generation: u64,
+    },
     RadioRecover,
     WatcherRestart,
 }
@@ -188,6 +198,8 @@ impl BtTimerTask {
             | Self::DelayedConnect { device_id, .. }
             | Self::ConnectTimeout { device_id, .. }
             | Self::VerifyOpen { device_id, .. }
+            | Self::CheckIncoming { device_id, .. }
+            | Self::VerifyRemoved { device_id, .. }
             | Self::VerifyClosed { device_id, .. } => Some(device_id),
             Self::RadioRecover | Self::WatcherRestart => None,
         }
@@ -407,6 +419,26 @@ impl ActorRuntime {
                     conn_gen,
                     deadline,
                 } => self.verify_closed(&device_id, conn_gen, deadline),
+                BtTimerTask::CheckIncoming {
+                    device_id,
+                    conn_gen,
+                } => {
+                    if self
+                        .devices
+                        .get(&device_id)
+                        .is_some_and(|dev| dev.conn_gen == conn_gen && dev.state == "ready")
+                    {
+                        self.sync_connection(&device_id);
+                    }
+                }
+                BtTimerTask::VerifyRemoved {
+                    device_id,
+                    generation,
+                } => {
+                    if self.watcher_generation == Some(generation) {
+                        self.remove_watched_device(&device_id);
+                    }
+                }
                 BtTimerTask::RadioRecover => self.on_radio_recover(),
                 BtTimerTask::WatcherRestart => self.on_watcher_restart(),
             }
@@ -708,7 +740,9 @@ impl ActorRuntime {
         let col = DeviceInformation::FindAllAsyncAqsFilter(&aqs)
             .and_then(|op| op.get())
             .map_err(|e| format!("枚举已配对蓝牙音频源失败：{e}"))?;
-        let count = col.Size().unwrap_or(0);
+        let count = col
+            .Size()
+            .map_err(|e| format!("读取蓝牙音源数量失败：{e}"))?;
         let mut seen_ids = Vec::with_capacity(count as usize);
 
         for i in 0..count {
@@ -730,6 +764,17 @@ impl ActorRuntime {
             self.upsert_device(id, name, is_enabled);
         }
 
+        self.remove_missing_sources(&seen_ids, count as usize);
+        Ok(())
+    }
+
+    fn remove_missing_sources(&mut self, seen_ids: &[String], expected: usize) {
+        // 设备列表在枚举途中发生变化时，读取失败不代表手机已断开。
+        // 保留本轮未读到的连接，等待移除通知或下一次完整枚举。
+        if seen_ids.len() != expected {
+            debug_log::warn("bt", "蓝牙音源枚举不完整，保留尚未确认移除的连接");
+            return;
+        }
         let stale: Vec<String> = self
             .devices
             .keys()
@@ -740,11 +785,14 @@ impl ActorRuntime {
             self.close_device_conn(&id, true, Some("蓝牙设备已从系统中移除"));
             self.devices.remove(&id);
         }
-        Ok(())
     }
 
     /// 返回设备元数据或连接状态是否发生变化，便于去重冗余快照广播。
     fn upsert_device(&mut self, id: String, name: String, is_enabled: bool) -> bool {
+        // 同一设备重新出现时取消移除复核，保留现有播放句柄。
+        self.timers.retain(|(_, task)| {
+            !matches!(task, BtTimerTask::VerifyRemoved { device_id, .. } if device_id == &id)
+        });
         let mut changed = false;
         let (skip_prepare, need_close) = if let Some(dev) = self.devices.get_mut(&id) {
             if dev.name != name {
@@ -755,7 +803,8 @@ impl ActorRuntime {
                 dev.is_enabled = is_enabled;
                 changed = true;
             }
-            let in_progress = dev.state == "connecting" || Self::is_in_cooldown(dev);
+            let in_progress = matches!(dev.state.as_str(), "connecting" | "connected")
+                || Self::is_in_cooldown(dev);
             (
                 in_progress || dev.conn.is_some(),
                 // 重建和退避期间没有句柄，仍需取消旧请求并解除冷却。
@@ -895,6 +944,10 @@ impl ActorRuntime {
     }
 
     fn is_watcher_running(&self) -> bool {
+        #[cfg(test)]
+        if self.offline {
+            return self.watcher_generation.is_some();
+        }
         self.watcher.as_ref().is_some_and(|w| {
             matches!(
                 w.Status(),
@@ -1017,9 +1070,26 @@ impl ActorRuntime {
             }
             WatcherEvent::Updated(id) => self.handle_watcher_updated(id),
             WatcherEvent::Removed(id) => {
-                self.close_device_conn(&id, true, Some("蓝牙设备已移除"));
-                self.devices.remove(&id);
-                self.publish_snapshot(false);
+                // 仅当设备移除通知与当前媒体通道矛盾时才等候重新枚举。
+                // 重复移除不能推迟截止时间，真正移除仍需释放句柄。
+                let still_open = self.devices.get(&id).is_some_and(|dev| {
+                    dev.state == "connected" && dev.live_state() == LinkState::Opened
+                });
+                if !still_open {
+                    self.remove_watched_device(&id);
+                } else if !self.timers.iter().any(|(_, task)| {
+                    matches!(task, BtTimerTask::VerifyRemoved { device_id, generation: g }
+                        if device_id == &id && *g == generation)
+                }) {
+                    debug_log::info("bt", "收到设备移除通知，媒体通道仍打开，等待确认");
+                    self.schedule_timer(
+                        CLOSE_GRACE,
+                        BtTimerTask::VerifyRemoved {
+                            device_id: id,
+                            generation,
+                        },
+                    );
+                }
             }
             WatcherEvent::Stopped => {
                 self.watcher_generation = None;
@@ -1030,6 +1100,16 @@ impl ActorRuntime {
                     );
                 }
             }
+        }
+    }
+
+    fn remove_watched_device(&mut self, id: &str) {
+        if self
+            .close_device_conn(id, true, Some("蓝牙设备已移除"))
+            .is_some()
+        {
+            self.devices.remove(id);
+            self.publish_snapshot(false);
         }
     }
 
@@ -1084,7 +1164,7 @@ impl ActorRuntime {
             {
                 return;
             }
-            debug_log::info("bt", "检测到本机蓝牙无线电恢复开启，准备重建设备监听");
+            debug_log::info("bt", "检测到本机蓝牙无线电开启，准备核验设备监听");
             self.schedule_timer(
                 Duration::from_millis(RADIO_RECOVER_DELAY_MS),
                 BtTimerTask::RadioRecover,
@@ -1103,7 +1183,12 @@ impl ActorRuntime {
             self.publish_snapshot(false);
             return;
         }
-        self.clear_all_connections("蓝牙适配器已重启，正在重建监听");
+        // 离线时已清理失效句柄。重复的开启通知或等待期间完成的连接不能再被拆掉。
+        self.sync_connections();
+        if self.is_watcher_running() {
+            self.publish_snapshot(false);
+            return;
+        }
         if let Err(e) = self.enumerate_existing_a2dp_sources() {
             debug_log::warn("bt", format!("蓝牙恢复后枚举音频源失败：{e}"));
         }
@@ -1629,7 +1714,9 @@ impl ActorRuntime {
         };
         if state == LinkState::Opened {
             // 已恢复的句柄不再需要旧复核和建链超时，避免短时抖动留下大量空唤醒。
-            self.timers.retain(|(_, task)| task.device_id() != Some(id));
+            self.timers.retain(|(_, task)| {
+                task.device_id() != Some(id) || matches!(task, BtTimerTask::VerifyRemoved { .. })
+            });
             dev.close_deadline = None;
             if dev.state == "connected" {
                 return;
@@ -1716,6 +1803,13 @@ impl ActorRuntime {
                             self.last_error = Some(msg.into());
                         }
                     }
+                    self.schedule_timer(
+                        INCOMING_CHECK_DELAY,
+                        BtTimerTask::CheckIncoming {
+                            device_id: id.to_string(),
+                            conn_gen,
+                        },
+                    );
                     self.publish_snapshot(false);
                 }
             }
