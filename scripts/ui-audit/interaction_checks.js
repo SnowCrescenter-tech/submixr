@@ -243,6 +243,25 @@ async (scenario) => {
       return "快速离页、长按松手与单步延迟通过";
     }
 
+    if (scenario === "tray-menu") {
+      const items = [...get("tray-context-menu").querySelectorAll('[role="menuitem"]')];
+      check(get("tray-item-bluetooth")?.innerText.includes("播放中"), "右键菜单缺少蓝牙播放状态");
+      check(items.every(item => item.offsetHeight === 31), "右键菜单行高异常");
+      const calls = [];
+      api.trayMenuAction = async action => { calls.push(action); };
+      api.hideTrayMenu = async () => { calls.push("close"); };
+      await key("Home");
+      check(document.activeElement === items[0], "菜单首页键未选中首项");
+      await key("ArrowUp");
+      check(document.activeElement === items.at(-1), "菜单向上未循环至末项");
+      await key("ArrowDown");
+      check(document.activeElement === items[0], "菜单向下未循环至首项");
+      await key("Enter");
+      await key("Escape");
+      check(calls.join() === "show,close", "菜单确认或关闭命令异常");
+      return "蓝牙状态、菜单行高、跨组键盘导航与命令通过";
+    }
+
     if (scenario === "popover") {
       const count = window.__mockCalls.length;
       for (const event of ["routes-updated", "apps-updated", "settings-updated"]) {
@@ -259,6 +278,11 @@ async (scenario) => {
       check(branches.length === 2, "V01 缺少独立分路");
       const slider = branches[1].querySelector('input[type="range"]');
       const mute = branches[1].querySelector("button[aria-pressed]");
+      const scope = branches[1].querySelector(".scope-hint");
+      const defaultButton = branches[1].closest("section").querySelector(".device-set-default-btn");
+      slider.focus();
+      check(scope?.textContent.includes("分路音量") && getComputedStyle(scope).opacity === "1" &&
+        getComputedStyle(defaultButton).opacity === "1", "键盘调音时缺少作用范围或默认设备操作");
       const calls = [];
       api.setAppTargetGain = (...args) => {
         calls.push(args);

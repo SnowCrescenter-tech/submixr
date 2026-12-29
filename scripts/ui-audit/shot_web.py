@@ -1205,6 +1205,8 @@ INTERACTIONS = {
     "dark-app-detail": "detail",
     "dark-settings-general": "general",
     "dark-popover": "popover",
+    "dark-tray-menu": "tray-menu",
+    "light-tray-menu": "tray-menu",
 }
 
 
@@ -1225,6 +1227,8 @@ def regression_cases() -> list[dict[str, Any]]:
         ("retry", "dark-apps-list"),
         ("detail-order", "light-app-detail"),
         ("meter-recovery", "dark-settings-general"),
+        ("meter-scheduling", "dark-apps-list"),
+        ("bluetooth-resume", "dark-bluetooth-streaming"),
         ("dropdown", "dark-settings-engine"),
         ("picker", "light-apps-grid"),
         ("portable-general", "dark-settings-general"),
