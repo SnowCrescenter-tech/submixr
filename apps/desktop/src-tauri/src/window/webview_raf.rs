@@ -8,13 +8,14 @@ use windows_core::Interface;
 
 use super::state::WindowManager;
 
+// 直接注入可执行表达式，避免把匿名函数作为语句嵌套而导致整个脚本解析失败。
 const ANIM_JS: &str = r#"
-function () {
+(function () {
   if (window.__submixr_anim) return "already";
   window.__submixr_anim = true;
-  window.__run = false;
-  window.__visible = false;
-  window.__visListeners = [];
+  window.__run = window.__run === true;
+  window.__visible = window.__visible === true;
+  window.__visListeners = window.__visListeners || [];
   window.__frames = 0;
   window.__fps = 0;
   window.__tickHandlers = [];
@@ -52,7 +53,7 @@ function () {
     }
   };
   return "installed";
-}
+})();
 "#;
 
 const SET_VISIBLE_JS: &str = "\
@@ -65,13 +66,13 @@ const SET_VISIBLE_JS: &str = "\
 /// 为浮窗安装受控动画循环（幂等）。
 pub fn install_animation(w: &WebviewWindow, wm: &Arc<WindowManager>) {
     wm.anim_installed.store(true, Ordering::SeqCst);
-    let _ = w.eval(format!("(function(){{ {} }})();", ANIM_JS));
+    let _ = w.eval(ANIM_JS);
 }
 
 /// 为独立工作窗口安装受控动画循环（幂等）。
 pub fn install_workspace_animation(w: &WebviewWindow, wm: &Arc<WindowManager>) {
     wm.workspace_anim_installed.store(true, Ordering::SeqCst);
-    let _ = w.eval(format!("(function(){{ {} }})();", ANIM_JS));
+    let _ = w.eval(ANIM_JS);
 }
 
 /// 恢复动画与可见标记，防重入拉起唯一受控 `tick` 链。
