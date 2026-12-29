@@ -224,11 +224,11 @@
   data-testid="tray-context-menu"
 >
   <!-- 顶部扁平品牌标题栏置于 role="menu" 外，保证菜单 ARIA 树纯净 -->
-  <header class="flex shrink-0 items-center justify-between gap-2 px-2.5 py-1.5">
+  <header class="flex shrink-0 items-center justify-between gap-2 px-2.5 py-2">
     <div class="flex min-w-0 items-center gap-2">
-      <BrandMark variant={brandIcon} size={16} />
+      <BrandMark variant={brandIcon} size={18} />
       <span
-        class="truncate text-[length:var(--text-xs)] font-semibold tracking-tight"
+        class="truncate text-[length:var(--text-sm)] font-semibold tracking-tight"
         style:color="var(--text-primary)"
       >
         Submixr
@@ -315,10 +315,10 @@
     align-items: center;
     gap: 8px;
     width: 100%;
-    height: 30px;
+    height: 31px;
     padding: 0 10px;
     border: none;
-    border-radius: var(--radius-xs);
+    border-radius: 6px;
     background: transparent;
     color: var(--text-primary);
     font-family: var(--font-sans);
@@ -382,5 +382,10 @@
     margin: 3px 6px;
     border: 0;
     background: var(--border-subtle);
+  }
+
+  /* 两组共用键盘导航容器，补回原来两组之间各 2px 的留白。 */
+  [role="menu"] > .tray-menu-sep {
+    margin-block: 5px;
   }
 </style>
