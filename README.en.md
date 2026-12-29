@@ -14,14 +14,14 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme/en/hero-banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/readme/en/hero-banner-light.svg">
-  <img alt="Submixr v0.4.0 - One Audio Stream. Every Device in Sync." src="docs/brand/readme/en/hero-banner-light.svg" width="100%">
+  <img alt="Submixr v0.4.1 - One Audio Stream. Every Device in Sync." src="docs/brand/readme/en/hero-banner-light.svg" width="100%">
 </picture>
 
 <p>
   <a href="https://github.com/SnowCrescenter-tech/submixr/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/SnowCrescenter-tech/submixr?style=flat-square&color=0066D6&labelColor=161B25&label=Release"></a>
   <a href="https://github.com/SnowCrescenter-tech/submixr/actions/workflows/ci.yml"><img alt="CI Status" src="https://img.shields.io/github/actions/workflow/status/SnowCrescenter-tech/submixr/ci.yml?branch=main&style=flat-square&labelColor=161B25&label=CI"></a>
   <a href="#download--quick-start"><img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-007AFF?style=flat-square&labelColor=161B25"></a>
-  <a href="#download--quick-start"><img alt="Installer Size" src="https://img.shields.io/badge/Installer-4.70%20MB-28B84C?style=flat-square&labelColor=161B25"></a>
+  <a href="#download--quick-start"><img alt="Installer Size" src="https://img.shields.io/badge/Installer-4.72%20MB-28B84C?style=flat-square&labelColor=161B25"></a>
   <a href="#architecture--licensing"><img alt="License" src="https://img.shields.io/github/license/SnowCrescenter-tech/submixr?style=flat-square&color=4F4CE0&labelColor=161B25&label=License"></a>
   <a href="https://github.com/SnowCrescenter-tech/submixr/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/SnowCrescenter-tech/submixr?style=flat-square&color=FF9F0A&labelColor=161B25&label=Stars"></a>
 </p>
@@ -29,7 +29,7 @@
 <p>
   <strong>A modern zero-learning-curve per-app multi-device audio splitter and mixer for Windows 10/11.</strong><br>
   Powered by <code>Rust</code> + <code>WASAPI</code> + <code>USB/IP UAC 1.0</code> + <code>Tauri v2</code> + <code>Svelte 5</code>,<br>
-  streaming any application simultaneously to headphones, desktop speakers, and virtual tracks in a <strong>4.70 MB</strong> installer.
+  streaming any application simultaneously to headphones, desktop speakers, and virtual tracks in a <strong>4.72 MB</strong> installer.
 </p>
 
 </div>
@@ -65,12 +65,12 @@ Submixr introduces **Harmonic Split** — simply check the physical or virtual e
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme/en/feature-bento-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/readme/en/feature-bento-light.svg">
-  <img alt="Submixr v0.4.0 Six-Pillar Feature Bento Grid" src="docs/brand/readme/en/feature-bento-light.svg" width="100%">
+  <img alt="Submixr v0.4.1 Six-Pillar Feature Bento Grid" src="docs/brand/readme/en/feature-bento-light.svg" width="100%">
 </picture>
 
 </div>
 
-### Full Capability Overview (v0.4.0)
+### Full Capability Overview (v0.4.1)
 
 #### 1. Dual-Strategy Routing, Grouped Tray & Workspace
 - **Dual-Strategy Multi-Device Split**: Open any app detail view to switch per app between **Virtual Cable Multi-Output** and **WASAPI Loopback Mirror** (process-level loopback on Windows 11, automatic device-level loopback on Windows 10), with independent per-branch gain, mute, and millisecond delay alignment.
@@ -95,11 +95,11 @@ Submixr introduces **Harmonic Split** — simply check the physical or virtual e
 
 ### How Submixr Compares
 
-| Dimension | Submixr v0.4.0 | Windows Volume Mixer | EarTrumpet | VoiceMeeter |
+| Dimension | Submixr v0.4.1 | Windows Volume Mixer | EarTrumpet | VoiceMeeter |
 |---|---|---|---|---|
 | **Per-App Multi-Device Sync** | Native (Virtual Cable + WASAPI Mirror) | No (1 output device per app) | No (quick switch to single output) | Yes (manual virtual bus wiring) |
 | **Learning Curve** | Minimal (check devices + grouped tray) | Minimal | Minimal | Steep (`A1/A2/B1/B2` routing matrix) |
-| **Installer Size** | **4.70 MB** | Built-in | ~10 MB | ~15–50 MB |
+| **Installer Size** | **4.72 MB** | Built-in | ~10 MB | ~15–50 MB |
 | **Routing Scenes & Blacklist** | Full Routing Scenes (JSON I/O) + Hide Undo | None | None | Manual macro / XML config |
 | **EQ & AI Voice Denoise** | 10-band vertical EQ (EqualizerAPO) + `nnnoiseless` | None | None | EQ on select tiers; no built-in AI denoise |
 | **Bluetooth Sink & Battery Info** | Native WinRT A2DP Sink + wireless battery (Exp.) | External tools required | None | None |
@@ -110,14 +110,14 @@ Submixr introduces **Harmonic Split** — simply check the physical or virtual e
 
 ## Real App Showcase
 
-Below is a crisp vector overview faithfully matching the actual **v0.4.0 380px Grouped Tray Popover** and **WorkspaceWindow** surfaces, followed by high-resolution 2x screenshots (highlighting key surfaces up front, with full 20-view Obsidian Dark & Porcelain Light galleries tucked into collapsible sections).
+The illustration shows the **v0.4.1** tray popover and workspace. Expand either theme to explore 20 screenshots captured at 2× resolution in WebView2 on Windows using sample apps, devices, and playback states.
 
 <div align="center">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme/en/ui-showcase-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/readme/en/ui-showcase-light.svg">
-  <img alt="Submixr v0.4.0 Grouped Tray Popover, Workspace & Official Brand Icons" src="docs/brand/readme/en/ui-showcase-light.svg" width="100%">
+  <img alt="Submixr v0.4.1 Grouped Tray Popover, Workspace & Official Brand Icons" src="docs/brand/readme/en/ui-showcase-light.svg" width="100%">
 </picture>
 
 </div>
@@ -182,21 +182,21 @@ Below is a crisp vector overview faithfully matching the actual **v0.4.0 380px G
 
 ### Option 1: Official Prebuilt Installer (Recommended)
 
-Download the verified Windows x64 installer from [GitHub Releases v0.4.0](https://github.com/SnowCrescenter-tech/submixr/releases/tag/v0.4.0) or [Latest Release](https://github.com/SnowCrescenter-tech/submixr/releases/latest):
+Download the verified Windows x64 installer from [GitHub Releases v0.4.1](https://github.com/SnowCrescenter-tech/submixr/releases/tag/v0.4.1) or [Latest Release](https://github.com/SnowCrescenter-tech/submixr/releases/latest):
 
 | Release Asset | Verified Value |
 |---|---|
-| **Installer Binary** | [`Submixr-0.4.0-x64-setup.exe`](https://github.com/SnowCrescenter-tech/submixr/releases/download/v0.4.0/Submixr-0.4.0-x64-setup.exe) |
-| **File Size** | `4.70 MB` (`4,931,300` bytes) |
-| **SHA-256 Digest** | `45E5EDC076112EFCE7D3A22E3400B7C8A76EF3EB65EFABC001C6A69D266F7AE5` |
+| **Installer Binary** | [`Submixr-0.4.1-x64-setup.exe`](https://github.com/SnowCrescenter-tech/submixr/releases/download/v0.4.1/Submixr-0.4.1-x64-setup.exe) |
+| **File Size** | `4.72 MB` (`4,947,649` bytes) |
+| **SHA-256 Digest** | `59E3F24752A2DC80564DD221DD96CA71C852EBD3655391B368660456E540973C` |
 | **Platform** | Windows 10 (1903+) / Windows 11 64-bit (x64) with WebView2 |
 
 #### Verify Integrity (PowerShell)
 
 ```powershell
 # Verify the downloaded installer SHA-256 digest
-(Get-FileHash .\Submixr-0.4.0-x64-setup.exe -Algorithm SHA256).Hash -eq `
-  '45E5EDC076112EFCE7D3A22E3400B7C8A76EF3EB65EFABC001C6A69D266F7AE5'
+(Get-FileHash .\Submixr-0.4.1-x64-setup.exe -Algorithm SHA256).Hash -eq `
+  '59E3F24752A2DC80564DD221DD96CA71C852EBD3655391B368660456E540973C'
 ```
 
 #### Setup Notes
@@ -342,5 +342,5 @@ If Submixr makes multi-device audio effortless on your desk, consider giving the
 </div>
 
 <p align="center">
-  <sub>Submixr v0.4.0 · Open Source under GPL-3.0-only / Apache-2.0 / BSD-2-Clause · Modern Multi-Device Audio Splitter for Windows</sub>
+  <sub>Submixr v0.4.1 · Open Source under GPL-3.0-only / Apache-2.0 / BSD-2-Clause · Modern Multi-Device Audio Splitter for Windows</sub>
 </p>

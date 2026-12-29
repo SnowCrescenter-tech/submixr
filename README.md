@@ -14,14 +14,14 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme/zh/hero-banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/readme/zh/hero-banner-light.svg">
-  <img alt="Submixr v0.4.0 - 同一路声音，同时流向多台设备" src="docs/brand/readme/zh/hero-banner-light.svg" width="100%">
+  <img alt="Submixr v0.4.1 - 同一路声音，同时流向多台设备" src="docs/brand/readme/zh/hero-banner-light.svg" width="100%">
 </picture>
 
 <p>
   <a href="https://github.com/SnowCrescenter-tech/submixr/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/SnowCrescenter-tech/submixr?style=flat-square&color=0066D6&labelColor=161B25&label=Release"></a>
   <a href="https://github.com/SnowCrescenter-tech/submixr/actions/workflows/ci.yml"><img alt="CI 门禁状态" src="https://img.shields.io/github/actions/workflow/status/SnowCrescenter-tech/submixr/ci.yml?branch=main&style=flat-square&labelColor=161B25&label=CI"></a>
   <a href="#%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B"><img alt="支持平台" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-007AFF?style=flat-square&labelColor=161B25"></a>
-  <a href="#%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B"><img alt="安装包体积" src="https://img.shields.io/badge/Installer-4.70%20MB-28B84C?style=flat-square&labelColor=161B25"></a>
+  <a href="#%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B"><img alt="安装包体积" src="https://img.shields.io/badge/Installer-4.72%20MB-28B84C?style=flat-square&labelColor=161B25"></a>
   <a href="#%E5%B7%A5%E7%A8%8B%E6%9E%B6%E6%9E%84%E4%B8%8E%E5%BC%80%E6%BA%90%E8%AE%B8%E5%8F%AF"><img alt="开源许可" src="https://img.shields.io/github/license/SnowCrescenter-tech/submixr?style=flat-square&color=4F4CE0&labelColor=161B25&label=License"></a>
   <a href="https://github.com/SnowCrescenter-tech/submixr/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/SnowCrescenter-tech/submixr?style=flat-square&color=FF9F0A&labelColor=161B25&label=Stars"></a>
 </p>
@@ -29,7 +29,7 @@
 <p>
   <strong>面向 Windows 10/11 的零学习成本应用级多设备音频分流与混音桌面软件。</strong><br>
   由 <code>Rust</code> + <code>WASAPI</code> + <code>USB/IP UAC 1.0</code> + <code>Tauri v2</code> + <code>Svelte 5</code> 驱动，<br>
-  让任意一款应用同时同步输出至多副耳机、桌面音箱与直播虚拟声卡，安装包仅 <strong>4.70 MB</strong>。
+  让任意一款应用同时同步输出至多副耳机、桌面音箱与直播虚拟声卡，安装包仅 <strong>4.72 MB</strong>。
 </p>
 
 </div>
@@ -65,12 +65,12 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme/zh/feature-bento-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/readme/zh/feature-bento-light.svg">
-  <img alt="Submixr v0.4.0 六维核心能力矩阵" src="docs/brand/readme/zh/feature-bento-light.svg" width="100%">
+  <img alt="Submixr v0.4.1 六维核心能力矩阵" src="docs/brand/readme/zh/feature-bento-light.svg" width="100%">
 </picture>
 
 </div>
 
-### v0.4.0 能力全景
+### v0.4.1 能力全景
 
 #### 1. 核心路由、托盘控音与工作台
 - **双策略多设备分流**：点击任意应用进入详情页，可按应用在 **虚拟声卡多路输出** 与 **WASAPI 拷贝镜像（Loopback Mirror，Win11 优先进程级环回，Win10 自动设备级环回）** 间切换，并独立调节每路增益、静音与毫秒级延迟对齐。
@@ -95,11 +95,11 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 
 ### 同类方案横向对比
 
-| 维度 | Submixr v0.4.0 | Windows 原生音量合成器 | EarTrumpet | VoiceMeeter |
+| 维度 | Submixr v0.4.1 | Windows 原生音量合成器 | EarTrumpet | VoiceMeeter |
 |---|---|---|---|---|
 | **单应用多设备同播** | 原生支持（虚拟声卡 + WASAPI 镜像双策略） | 不支持（单应用仅限 1 台） | 不支持（仅快捷切换单设备） | 支持（需手动连线虚拟总线） |
 | **上手与交互成本** | 极低（勾选硬件即生效 + 托盘分组控音） | 极低 | 极低 | 较高（需理解 `A1/A2/B1/B2` 矩阵） |
-| **安装包体积** | **4.70 MB** | 系统内置 | 约 10 MB | 约 15–50 MB |
+| **安装包体积** | **4.72 MB** | 系统内置 | 约 10 MB | 约 15–50 MB |
 | **场景管理与黑名单** | 完整路由场景（JSON 导入导出）+ 隐藏撤销 | 无 | 无 | 需手动管理宏与配置文件 |
 | **均衡器与 AI 语音降噪** | 10 段垂直 EQ（EqualizerAPO）+ `nnnoiseless` | 无 | 无 | 部分版本含 EQ，无内置 AI 降噪 |
 | **蓝牙接收与外设电量** | 原生 WinRT A2DP 接收 + 无线电量（实验性） | 需手动切系统音频或第三方应用 | 无 | 无 |
@@ -110,14 +110,14 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 
 ## 实机界面预览
 
-下方首先展示与 **v0.4.0** 软件 1:1 对应的 **380px 托盘分组控音浮窗** 与 **四大工作区主窗口** 双窗矢量总览；紧随其后提供双主题高清实机截图（默认展开核心界面对比，完整 20 张深浅全套视图可一键展开查阅）。
+下图概览 **v0.4.1** 的托盘浮窗和工作区。展开深浅主题可查看 20 张双倍分辨率截图，均在 Windows 上使用 WebView2 采集，应用、设备和播放状态采用示例数据。
 
 <div align="center">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme/zh/ui-showcase-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/readme/zh/ui-showcase-light.svg">
-  <img alt="Submixr v0.4.0 托盘分组控音浮窗、工作台与官方品牌图标预览" src="docs/brand/readme/zh/ui-showcase-light.svg" width="100%">
+  <img alt="Submixr v0.4.1 托盘分组控音浮窗、工作台与官方品牌图标预览" src="docs/brand/readme/zh/ui-showcase-light.svg" width="100%">
 </picture>
 
 </div>
@@ -182,21 +182,21 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 
 ### 方式一：下载官方桌面安装包（推荐）
 
-前往 [GitHub Releases v0.4.0](https://github.com/SnowCrescenter-tech/submixr/releases/tag/v0.4.0) 或 [Latest Release](https://github.com/SnowCrescenter-tech/submixr/releases/latest) 获取正式版 Windows x64 安装包：
+前往 [GitHub Releases v0.4.1](https://github.com/SnowCrescenter-tech/submixr/releases/tag/v0.4.1) 或 [Latest Release](https://github.com/SnowCrescenter-tech/submixr/releases/latest) 获取正式版 Windows x64 安装包：
 
 | 发布资产 | 真实参数 |
 |---|---|
-| **安装包文件** | [`Submixr-0.4.0-x64-setup.exe`](https://github.com/SnowCrescenter-tech/submixr/releases/download/v0.4.0/Submixr-0.4.0-x64-setup.exe) |
-| **安装包体积** | `4.70 MB`（`4,931,300` 字节） |
-| **SHA-256 校验值** | `45E5EDC076112EFCE7D3A22E3400B7C8A76EF3EB65EFABC001C6A69D266F7AE5` |
+| **安装包文件** | [`Submixr-0.4.1-x64-setup.exe`](https://github.com/SnowCrescenter-tech/submixr/releases/download/v0.4.1/Submixr-0.4.1-x64-setup.exe) |
+| **安装包体积** | `4.72 MB`（`4,947,649` 字节） |
+| **SHA-256 校验值** | `59E3F24752A2DC80564DD221DD96CA71C852EBD3655391B368660456E540973C` |
 | **系统要求** | Windows 10 (1903+) / Windows 11 64 位（x64），自带 WebView2 运行时 |
 
 #### 完整性校验（PowerShell）
 
 ```powershell
 # 在下载目录核验官方安装包 SHA-256
-(Get-FileHash .\Submixr-0.4.0-x64-setup.exe -Algorithm SHA256).Hash -eq `
-  '45E5EDC076112EFCE7D3A22E3400B7C8A76EF3EB65EFABC001C6A69D266F7AE5'
+(Get-FileHash .\Submixr-0.4.1-x64-setup.exe -Algorithm SHA256).Hash -eq `
+  '59E3F24752A2DC80564DD221DD96CA71C852EBD3655391B368660456E540973C'
 ```
 
 #### 安装与首次使用说明
@@ -285,7 +285,7 @@ Submixr 严格执行三层许可隔离并通过双 workspace `cargo-deny` 门禁
 <details>
 <summary><strong>蓝牙 A2DP 音频接收与设备管理页在哪里开启？</strong></summary>
 
-两项能力为 v0.4.0 新增实验性扩展，默认保持关闭以维持最简顶栏。打开主工作台进入 **「设置 → 常规 → 实验性功能」**，分别开启「音频设备管理」或「蓝牙音频接收（A2DP Sink）」开关后，顶部导航栏将立即出现对应页签。蓝牙接收需要本机配备经典蓝牙适配器（Windows 原生 WinRT 接口，免装第三方蓝牙驱动），排查连接与试听细节可参考 [蓝牙接收验证指南](docs/蓝牙接收验证.md)。
+两项能力均为实验性扩展，默认保持关闭以维持最简顶栏。打开主工作台进入 **「设置 → 常规 → 实验性功能」**，分别开启「音频设备管理」或「蓝牙音频接收（A2DP Sink）」开关后，顶部导航栏将立即出现对应页签。蓝牙接收需要本机配备经典蓝牙适配器（Windows 原生 WinRT 接口，免装第三方蓝牙驱动），排查连接与试听细节可参考 [蓝牙接收验证指南](docs/蓝牙接收验证.md)。
 
 </details>
 
@@ -342,5 +342,5 @@ Submixr 的实现离不开以下优秀开源项目的贡献：
 </div>
 
 <p align="center">
-  <sub>Submixr v0.4.0 · 以 GPL-3.0-only / Apache-2.0 / BSD-2-Clause 清晰边界开源 · 专为 Windows 打造的现代桌面音频分流器</sub>
+  <sub>Submixr v0.4.1 · 以 GPL-3.0-only / Apache-2.0 / BSD-2-Clause 清晰边界开源 · 专为 Windows 打造的现代桌面音频分流器</sub>
 </p>

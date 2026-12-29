@@ -26,12 +26,12 @@
 
 | 文件 | 说明 |
 |---|---|
-| [品牌视觉规范](brand/品牌视觉规范.md) | v2.3 谐波分流品牌规范、双色令牌系统、v0.4.0 矢量资产标准与 WCAG AA 对比度门禁 |
+| [品牌视觉规范](brand/品牌视觉规范.md) | v2.3 谐波分流品牌规范、双色令牌系统、v0.4.1 矢量资产标准与 WCAG AA 对比度门禁 |
 | [submixr_apple_svg.html](brand/submixr_apple_svg.html) | 主品牌与四态托盘、双色控件矢量母版原件 |
-| [submixr-github-banner.svg](brand/submixr-github-banner.svg) | 1200x630 开源仓库社交预览横幅（含 v0.4.0 版本与特性标识） |
+| [submixr-github-banner.svg](brand/submixr-github-banner.svg) | 1200x630 开源仓库社交预览横幅（含 v0.4.1 版本与特性标识） |
 | [submixr-hero-diagram.svg](brand/submixr-hero-diagram.svg) | 1120x400 双策略谐波分流与单 ppm 时钟自愈原理图 |
 | `docs\brand\icons\*` | 规范化 9 枚品牌主图标（海洋蓝/黑曜石/陶瓷白）、Wordmark 与四态托盘矢量 |
-| `docs\brand\readme\{zh,en}\*` | 中英双语、深浅自适应 README 高精 SVG 横幅、原理图、3x2 六维 Bento、v0.4.0 双窗展示图、三层许可架构图与分割线 |
+| `docs\brand\readme\{zh,en}\*` | 中英双语、深浅自适应 README 高精 SVG 横幅、原理图、3x2 六维 Bento、v0.4.1 双窗展示图、三层许可架构图与分割线 |
 | `docs\brand\screenshots\*` | `shot_web.py` 采集的深/浅双主题 20 张 2x 实机软件界面截图（覆盖 10 组深浅双主题界面） |
 
 ---
