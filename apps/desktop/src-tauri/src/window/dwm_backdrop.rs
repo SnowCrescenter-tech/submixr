@@ -146,9 +146,9 @@ pub fn apply_window_backdrop(
     #[cfg(windows)]
     if let Ok(hwnd) = w.hwnd() {
         use windows::Win32::Graphics::Dwm::{
-            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_BORDER_COLOR,
-            DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-            DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMNCRP_DISABLED,
+            DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY, DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
         };
         use windows::Win32::UI::Controls::MARGINS;
         use windows_core::BOOL;
@@ -162,6 +162,26 @@ pub fn apply_window_backdrop(
                 (&dark_val as *const BOOL).cast(),
                 std::mem::size_of::<BOOL>() as u32,
             );
+
+            // Win10 的工作区仍需 WS_THICKFRAME 响应缩放。仅禁止 DWM 绘制非客户区，
+            // 避免窗口重获焦点或主题变更时在软件圆角外重新绘制系统边框。
+            if needs_software_rounded_window(build) {
+                let policy = DWMNCRP_DISABLED;
+                if let Err(e) = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_NCRENDERING_POLICY,
+                    std::ptr::from_ref(&policy).cast(),
+                    std::mem::size_of_val(&policy) as u32,
+                ) {
+                    crate::debug_log::warn(
+                        "dwm",
+                        format!(
+                            "禁用原生边框绘制失败，窗口={} build={build}：{e}",
+                            w.label()
+                        ),
+                    );
+                }
+            }
 
             if native_rounded {
                 let corner_pref = DWMWCP_ROUND;
