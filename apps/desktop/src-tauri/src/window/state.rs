@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use crate::runtime_util::lock_unpoison;
 
+use super::blur::BlurGuard;
+
 /// 浮窗逻辑宽度（380 px）。
 pub const POPOVER_WIDTH: f64 = 380.0;
 /// 抽屉展开后的总逻辑宽度（380 + 340 px）。
@@ -49,10 +51,10 @@ pub struct WindowManager {
     pub(super) pending_workspace_tab: Mutex<String>,
     pub(super) last_tray_rect: Mutex<Option<(i32, i32, i32, i32)>>,
     pub(super) auto_hide_on_blur: AtomicBool,
-    pub(super) last_popover_show_at: Mutex<Option<Instant>>,
+    pub(super) popover_blur: Mutex<BlurGuard>,
     pub(super) last_blur_hide_at: Mutex<Option<Instant>>,
     pub(super) tray_menu_visible: AtomicBool,
-    pub(super) last_tray_menu_show_at: Mutex<Option<Instant>>,
+    pub(super) tray_menu_blur: Mutex<BlurGuard>,
     pub(super) last_tray_menu_rect: Mutex<Option<(i32, i32, i32, i32)>>,
     pub(super) vis_wake: (Mutex<()>, Condvar),
 }
@@ -72,10 +74,10 @@ impl WindowManager {
             pending_workspace_tab: Mutex::new("apps".to_string()),
             last_tray_rect: Mutex::new(None),
             auto_hide_on_blur: AtomicBool::new(true),
-            last_popover_show_at: Mutex::new(None),
+            popover_blur: Mutex::default(),
             last_blur_hide_at: Mutex::new(None),
             tray_menu_visible: AtomicBool::new(false),
-            last_tray_menu_show_at: Mutex::new(None),
+            tray_menu_blur: Mutex::default(),
             last_tray_menu_rect: Mutex::new(None),
             vis_wake: (Mutex::new(()), Condvar::new()),
         }
@@ -102,7 +104,7 @@ impl WindowManager {
         );
     }
 
-    /// 设置托盘浮窗失焦时是否自动隐藏（自动化验收与截图模式需关闭）。
+    /// 设置托盘浮窗和右键菜单失焦时是否自动隐藏（自动化验收与截图模式需关闭）。
     pub fn set_auto_hide_on_blur(&self, enabled: bool) {
         self.auto_hide_on_blur.store(enabled, Ordering::SeqCst);
     }

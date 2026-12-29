@@ -2,12 +2,12 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use tauri::{Emitter, Manager};
 
 use crate::runtime_util::lock_unpoison;
 
+use super::blur::Popup;
 use super::geometry::{
     compute_anchored_position, compute_fit_height, logical_size, work_area_and_scale,
     work_area_and_scale_for_point, TRAY_WORK_AREA_MARGIN_Y,
@@ -29,18 +29,9 @@ pub fn hide_tray_menu(app: &tauri::AppHandle) {
     wm.tray_menu_visible.store(false, Ordering::SeqCst);
 }
 
-/// 右键菜单失焦自动收起（180ms 刚弹出防抖保护，防止点击任务栏瞬态抖动误关）。
+/// 右键菜单失焦自动收起。
 pub fn handle_tray_menu_blur(app: &tauri::AppHandle) {
-    let wm = app.state::<Arc<crate::state::AppState>>().wm.clone();
-    if !wm.tray_menu_visible.load(Ordering::SeqCst) {
-        return;
-    }
-    if let Some(shown_at) = *lock_unpoison(&wm.last_tray_menu_show_at) {
-        if shown_at.elapsed() < Duration::from_millis(180) {
-            return;
-        }
-    }
-    hide_tray_menu(app);
+    Popup::TrayMenu.on_blur(app);
 }
 
 /// 锚定到托盘图标正上方并弹出自定义托盘右键菜单。
@@ -62,7 +53,6 @@ pub fn show_tray_menu(app: &tauri::AppHandle, tray_rect: &tauri::Rect) {
         tray_size.height as i32,
     );
     *lock_unpoison(&wm.last_tray_menu_rect) = Some(tray_tuple);
-    *lock_unpoison(&wm.last_tray_menu_show_at) = Some(Instant::now());
 
     let (wa, scale) = work_area_and_scale_for_point(
         &w,
@@ -87,6 +77,7 @@ pub fn show_tray_menu(app: &tauri::AppHandle, tray_rect: &tauri::Rect) {
     );
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
 
+    Popup::TrayMenu.on_show(&wm);
     let _ = w.show();
     super::dwm_backdrop::refresh_window_corners(&w);
     let _ = w.set_focus();
