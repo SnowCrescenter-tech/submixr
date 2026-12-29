@@ -18,8 +18,6 @@
     VirtualAudioStatus,
   } from "../lib/api";
   import { createWorkspaceRefresh } from "../lib/controllers/workspaceRefresh";
-  import { gatedInterval } from "../lib/ticker";
-  import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
   import { toast } from "../lib/toast";
   import {
     subscribeTheme,
@@ -281,18 +279,6 @@
       window.removeEventListener("keydown", onWindowKeyDown);
       stopRefresh();
     };
-  });
-
-  // 20Hz 电平采样（多媒体控制、设备管理与蓝牙接收页启用，设置页与拖动时零高频 IPC 负担）
-  $effect(() => {
-    if (activeTab !== "apps" && activeTab !== "devices" && activeTab !== "bluetooth") return;
-    return gatedInterval(async () => {
-      try {
-        ingestMeterFrame(await api.pollMeter());
-      } catch {
-        /* ignore */
-      }
-    }, POLL_MS);
   });
 
   async function handleChangeViewMode(mode: "list" | "grid") {

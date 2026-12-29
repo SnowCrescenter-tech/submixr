@@ -18,9 +18,8 @@
     SystemAudioSupport,
   } from "../lib/api";
   import { subscribeTauriEvents } from "../lib/tauri-events";
-  import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
   import { subscribeBrandIcon, type BrandIconVariant } from "../lib/theme";
-  import { gatedInterval, onVisibilityChange, visible } from "../lib/ticker";
+  import { onVisibilityChange, visible } from "../lib/ticker";
   import { shortDeviceName } from "../lib/utils/format";
   import Onboarding from "./Onboarding.svelte";
   import AlertBanner from "./common/AlertBanner.svelte";
@@ -463,16 +462,6 @@
       offVis();
       offEvents();
     };
-  });
-
-  $effect(() => {
-    return gatedInterval(async () => {
-      try {
-        ingestMeterFrame(await api.pollMeter());
-      } catch {
-        /* 跳过单帧异常 */
-      }
-    }, POLL_MS);
   });
 
   function handleFocusDevice(endpointId: string) {

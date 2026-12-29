@@ -1,5 +1,5 @@
 /**
- * Mock IPC：窗口调度、60Hz 二进制电平采样与系统音频控制处理器。
+ * 模拟窗口调度、20Hz 二进制电平采样与系统音频控制。
  */
 import type {
   AudioDefaultRole,
@@ -30,6 +30,12 @@ export function handleWindowAndSysAudioMock(
             (a, idx) =>
               [a.hash, a.session_muted || !a.active ? 0 : wave(idx * 0.8)] as [number, number],
           );
+      // 蓝牙会话与普通应用分开保存。只为当前音源生成电平，断开后不复用旧会话。
+      const bt = mockStore.btSink;
+      if (!mockStore.emptyOverride && bt.overall_state === "streaming" && bt.connected_device_id) {
+        const source = mockStore.btSources.get(bt.connected_device_id);
+        if (source?.active) rows.push([source.hash, source.session_muted ? 0 : wave(2.6)]);
+      }
       const buf = new ArrayBuffer(16 + 8 * rows.length);
       const dv = new DataView(buf);
       dv.setUint32(0, mockStore.frameSeq++, true);

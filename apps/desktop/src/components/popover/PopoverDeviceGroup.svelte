@@ -173,7 +173,7 @@
             : app.route_mode === "single"
               ? `${app.display_name}（定向输出 · 点击配置路由）`
               : `${app.display_name}（点击配置输出设备）`}
-        <div class="flex items-center gap-1.5" data-testid="popover-app-row" data-app={app.exe_name} data-scope={branch ? "branch" : app.is_bluetooth ? "bluetooth" : "session"}>
+        <div class="device-app-row flex items-center gap-1.5" data-testid="popover-app-row" data-app={app.exe_name} data-scope={branch ? "branch" : app.is_bluetooth ? "bluetooth" : "session"}>
           <button
             type="button"
             class="relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-transform duration-120 active:scale-[0.97]"
@@ -213,7 +213,7 @@
               <span class="truncate font-medium" style:color="var(--text-secondary)" title={appTooltip}>
                 {app.display_name}
               </span>
-              <span class="shrink-0" style:color="var(--text-tertiary)" title={hint}>
+              <span class="shrink-0" class:scope-hint={!branch || !app.session_muted} style:color="var(--text-tertiary)" title={hint}>
                 {branch && app.session_muted ? "总静音 · " : ""}{scope}
               </span>
             </div>
@@ -263,19 +263,12 @@
     pointer-events: none;
   }
 
-  /* 非默认设备始终保持完整对比度可见，悬停/聚焦强化前景层级，告别 opacity 导致对比度降级 */
-  .device-set-default-btn {
-    color: var(--text-tertiary);
-    transition:
-      background-color var(--dur-fast) var(--ease-apple),
-      color var(--dur-fast) var(--ease-apple),
-      border-color var(--dur-fast) var(--ease-apple);
-  }
-
-  .device-group-card:hover .device-set-default-btn,
-  .device-group-card:focus-within .device-set-default-btn {
-    color: var(--text-primary);
-    border-color: var(--border-default);
+  /* 鼠标移入或键盘进入时提示调整范围。触屏和分路总静音状态始终可见。 */
+  @media (hover: hover) and (pointer: fine) {
+    .device-group-card:not(:hover, :focus-within) .device-set-default-btn,
+    .device-app-row:not(:hover, :focus-within) .scope-hint {
+      opacity: 0;
+    }
   }
 
 </style>

@@ -9,8 +9,6 @@
  *   偏移 16..+8N [u32 会话HashID, f32 峰值] × N
  */
 
-import { wakeAnimationLoop } from "./ticker";
-
 export interface MeterFrame {
   seq: number;
   outputPeak: number;
@@ -143,7 +141,6 @@ export function ingestMeterFrame(buf: ArrayBuffer): boolean {
   meterStore.hasFrame = true;
   meterStore.lastAt = performance.now();
 
-  let hasSignal = outPeak > 0.001 || mPeak > 0.001;
   // 原地解码写入 Map，零中间数组与对象分配，彻底消除 20Hz GC 抖动
   meterStore.sessions.clear();
   for (let i = 0; i < n; i++) {
@@ -151,10 +148,6 @@ export function ingestMeterFrame(buf: ArrayBuffer): boolean {
     const hash = dv.getUint32(off, true);
     const p = clamp01(dv.getFloat32(off + 4, true));
     meterStore.sessions.set(hash, p);
-    if (p > 0.001) hasSignal = true;
-  }
-  if (hasSignal) {
-    wakeAnimationLoop();
   }
   return true;
 }
@@ -202,6 +195,6 @@ function clamp01(v: number): number {
  *
  * 后端单次采样实测 52µs（15 会话）。60Hz 是单核 0.31%，会把可见态
  * 从 0.234% 顶到 0.54% —— 越过 PRD 0.5% 红线。20Hz 是 0.104%。
- * 而 20Hz + `MeterSlider` 的 0.72/0.14 包络，观感与 60Hz 无异。
+ * 电平条按实际经过时间平滑，与屏幕刷新率无关。
  */
 export const POLL_MS = 50;
