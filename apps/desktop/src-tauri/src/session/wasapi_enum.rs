@@ -15,6 +15,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 use crate::platform::process::{is_current_app_process, running_processes_snapshot};
 use crate::platform::win_str::to_wide;
 
+use super::bluetooth::HostIdentity;
 use super::lifecycle::{session_list, SessionSubscriptions};
 use super::proc_lookup::{exe_name_from_pid, exe_path_from_pid};
 
@@ -31,6 +32,7 @@ pub(super) enum RawSessionState {
 pub(super) struct RawSession {
     /// 只采集服务宿主中非系统提示音的会话名称。空名称仍可按活动时间判断。
     pub(super) host_display: Option<String>,
+    pub(super) host_identity: Option<HostIdentity>,
     pub(super) session_id: String,
     pub(super) pid: u32,
     pub(super) exe_name: Option<String>,
@@ -275,9 +277,22 @@ unsafe fn read_one_session(
     let volume: ISimpleAudioVolume = ctrl.cast().ok()?;
     let meter: Option<IAudioMeterInformation> = ctrl.cast::<IAudioMeterInformation>().ok();
 
+    let host_display = (!is_sys_sounds
+        && exe_name
+            .as_deref()
+            .is_some_and(|n| n.eq_ignore_ascii_case("svchost.exe")))
+    .then(|| take_com_pwstr(ctrl.GetDisplayName()).unwrap_or_default());
+    // 仅服务宿主需要跨实例核验。标识缺失时仍按原有的实例与设备名证据匹配。
+    let host_identity = host_display.as_ref().and_then(|_| {
+        Some(HostIdentity {
+            pid,
+            endpoint: device_ep_id?.to_owned(),
+            identifier: take_com_pwstr(ctrl2.GetSessionIdentifier())?,
+        })
+    });
     Some(RawSession {
-        host_display: (!is_sys_sounds && exe_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("svchost.exe")))
-            .then(|| take_com_pwstr(ctrl.GetDisplayName()).unwrap_or_default()),
+        host_display,
+        host_identity,
         session_id: sid,
         pid,
         exe_name,

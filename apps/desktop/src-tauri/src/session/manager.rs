@@ -9,7 +9,7 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITH
 
 use crate::platform::process::is_current_app_process;
 
-use super::bluetooth::{BluetoothMatcher, Candidate};
+use super::bluetooth::{BluetoothMatcher, Candidate, HostIdentity};
 use super::dto::{AggregatedApp, MeterSample, MeterWindow, SessionCmd, SessionState, RAMP_MS};
 use super::lifecycle::{transition, SessionSubscriptions};
 use super::smoother::{PeakSmoothers, PEAK_DECAY};
@@ -18,6 +18,7 @@ use super::wasapi_enum::{activate_endpoint_meter, enumerate_sessions};
 /// 活动会话实体（仅存在于专属 COM 线程）。
 pub(super) struct LiveSession {
     host_display: Option<String>,
+    host_identity: Option<HostIdentity>,
     session_id: String,
     pid: u32,
     exe_name: Option<String>,
@@ -276,6 +277,7 @@ impl SessionManager {
 
             live.push(LiveSession {
                 host_display: r.host_display,
+                host_identity: r.host_identity,
                 session_id: r.session_id,
                 pid: r.pid,
                 exe_name: r.exe_name,
@@ -402,6 +404,7 @@ impl SessionManager {
     fn rebuild_aggregate(&mut self) {
         let hosts: Vec<_> = self.live.iter().filter_map(|s| Some(Candidate {
             id: &s.session_id,
+            host: s.host_identity.as_ref(),
             display: s.host_display.as_deref()?,
             active: s.state == SessionState::Active,
         })).collect();
@@ -731,6 +734,7 @@ mod volume_tests {
         LiveSession {
             session_id: id.into(),
             host_display: Some(String::new()),
+            host_identity: None,
             pid: 42,
             exe_name: Some("svchost.exe".into()),
             exe_path: None,
