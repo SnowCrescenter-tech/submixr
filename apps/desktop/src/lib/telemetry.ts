@@ -116,12 +116,18 @@ export const meterStore: MeterStore = {
   lastAt: 0,
 };
 
+/** 快速切页或重新显示时立即清掉旧峰值，保留序号和收帧标记以拒绝迟到帧。 */
+export function clearMeterPeaks(): void {
+  meterStore.outputPeak = 0;
+  meterStore.micPeak = 0;
+  meterStore.sessions.clear();
+}
+
 /**
  * 解一帧二进制并写入 [`meterStore`]。
  *
  * 返回 `true` 表示这一帧被接受（头部完整、N 条齐全）。
- * 空帧（`poll_meter` 在两次推送之间返回空数组）返回 `false` 且**不改动**槽位
- * —— 否则两次推送之间电平会掉回 0，视觉上闪烁。
+ * 偶发空帧返回 `false`，沿用上次有效值直到过期，避免电平闪烁。
  */
 export function ingestMeterFrame(buf: ArrayBuffer): boolean {
   if (!buf || buf.byteLength < FRAME_HEADER_BYTES) return false;
@@ -187,9 +193,8 @@ function clamp01(v: number): number {
  *
  * # 这个数字与后端 `session::METER_TICK_MS` 是**同一个契约**
  *
- * 后端按这个速率采电平（20Hz），前端按同一速率取。**两边必须一致**：
- * - 前端更快 → 拿到重复帧，白花 IPC
- * - 前端更慢 → 丢帧，观感跳
+ * 只有可见窗口中存在电平条才按 20Hz 请求采样。双窗同时读取时，
+ * 后端按这一周期合并相邻请求，最后一个窗口停读后无需继续定时采样。
  *
  * # 为什么是 20Hz 而不是 60Hz
  *

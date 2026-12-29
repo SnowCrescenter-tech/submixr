@@ -1,5 +1,5 @@
 import { api } from "../api";
-import { ingestMeterFrame, POLL_MS } from "../telemetry";
+import { clearMeterPeaks, ingestMeterFrame, POLL_MS } from "../telemetry";
 import { onTick, onVisibilityChange, visible, wakeAnimationLoop } from "../ticker";
 
 type Meter = {
@@ -26,7 +26,7 @@ function startPolling(): () => void {
     }
   }
 
-  async function poll(): Promise<void> {
+  async function poll(fresh = false): Promise<void> {
     if (pending) {
       // IPC 迟到时仍按本地过期时间衰减，避免把最后一个峰值挂在界面上。
       schedulePaint();
@@ -35,7 +35,7 @@ function startPolling(): () => void {
     const request = generation;
     pending = true;
     try {
-      const frame = await api.pollMeter();
+      const frame = await api.pollMeter(fresh);
       if (request === generation) ingestMeterFrame(frame);
     } catch {
       // 丢失单帧与后端暂时没有新帧走同一条衰减路径。
@@ -52,6 +52,7 @@ function startPolling(): () => void {
     pending = false;
     window.clearInterval(timer);
     timer = undefined;
+    clearMeterPeaks();
   }
 
   function sync(): void {
@@ -59,7 +60,7 @@ function startPolling(): () => void {
     if (!visible() || document.hidden) return stop();
     if (timer !== undefined) return;
     timer = window.setInterval(poll, POLL_MS);
-    void poll();
+    void poll(true);
   }
 
   const off = onVisibilityChange(sync);
