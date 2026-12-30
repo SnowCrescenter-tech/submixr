@@ -605,7 +605,7 @@
       class="flex w-full shrink-0 items-center justify-between gap-2 px-1 py-0.5"
       data-testid="popover-status-bar"
     >
-      <div class="flex min-w-0 flex-1 items-center gap-2 text-[length:var(--text-xs)] font-medium">
+      <div class="flex min-w-0 flex-1 items-center gap-2 text-[length:var(--text-xs)] font-medium leading-4">
         <BrandMark variant={brandIcon} size={16} />
         <span
           class="truncate"
@@ -778,6 +778,13 @@
 </div>
 
 <style>
+  /* 浮窗按双行排版压缩滑块的布局高度，保留输入控件完整的 24px 操作范围。 */
+  main {
+    --msl-height: 18px;
+    --msl-compact-height: 16px;
+    --volume-value-width: 2.5rem;
+  }
+
   /* 开麦态用柔和语义绿图标与极轻底色表达，消除紧贴边缘的“未读绿点”歧义 */
   .mic-btn-live {
     color: var(--color-success-text);

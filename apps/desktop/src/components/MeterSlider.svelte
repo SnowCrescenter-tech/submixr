@@ -271,10 +271,10 @@
     align-items: center;
     width: 100%;
     min-width: 0;
-    height: 20px;
+    height: var(--msl-height, 20px);
   }
   .msl-compact {
-    height: 18px;
+    height: var(--msl-compact-height, 18px);
     --msl-track-h: 5.5px;
     --msl-thumb-size: 12px;
   }

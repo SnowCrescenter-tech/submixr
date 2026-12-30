@@ -236,6 +236,20 @@
 
   /* 系统要求增强对比度或减弱透明度时继续使用全局无障碍配色。 */
   @media (prefers-contrast: no-preference) and (prefers-reduced-transparency: no-preference) {
+    /* 仅在音量浮窗恢复底色和音量刻度的渐变，其他窗口的选中态仍用纯色。 */
+    .app-shell[data-view="popover"] {
+      --msl-vol-bg: linear-gradient(90deg, #0070e8, #2494ff);
+      --msl-level-overlay: linear-gradient(90deg, rgb(125 216 255 / 0.72), rgb(190 238 255 / 0.92));
+      --popover-glow: rgb(0 122 255 / 0.07);
+      background-image: radial-gradient(120% 90% at 0% 0%, var(--popover-glow), transparent 62%);
+    }
+
+    :global(:root[data-theme="light"]) .app-shell[data-view="popover"] {
+      --msl-vol-bg: linear-gradient(90deg, #0066d6, #1a84ff);
+      --msl-level-overlay: linear-gradient(90deg, rgb(158 222 255 / 0.62), rgb(255 255 255 / 0.72));
+      --popover-glow: rgb(0 122 255 / 0.045);
+    }
+
     :global(:root:not([data-theme="light"])) .app-shell:is([data-view="popover"], [data-view="tray-menu"]) {
       --surface-window: #0e1015;
       --surface-card: #191d26;

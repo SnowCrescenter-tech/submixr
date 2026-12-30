@@ -210,7 +210,7 @@
 
           <div class="flex min-w-0 flex-1 flex-col gap-0.5">
             <div class="flex items-center justify-between gap-1.5 text-[length:var(--text-2xs)] leading-none">
-              <span class="truncate font-medium" style:color="var(--text-secondary)" title={appTooltip}>
+              <span class="truncate font-medium" style:color="var(--text-tertiary)" title={appTooltip}>
                 {app.display_name}
               </span>
               <span class="shrink-0" class:scope-hint={!branch || !app.session_muted} style:color="var(--text-tertiary)" title={hint}>
@@ -265,9 +265,13 @@
 
   /* 鼠标移入或键盘进入时提示调整范围。触屏和分路总静音状态始终可见。 */
   @media (hover: hover) and (pointer: fine) {
-    .device-group-card:not(:hover, :focus-within) .device-set-default-btn,
-    .device-app-row:not(:hover, :focus-within) .scope-hint {
+    .device-group-card:not(:hover, :focus-within) .device-set-default-btn {
       opacity: 0;
+    }
+
+    /* 空闲时把整行宽度留给应用名，操作按钮仍可通过键盘聚焦。 */
+    .device-app-row:not(:hover, :focus-within) .scope-hint {
+      display: none;
     }
   }
 
