@@ -81,6 +81,8 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     let _ = w.show();
     super::dwm_backdrop::refresh_window_corners(&w);
     let _ = w.set_focus();
+    wm.workspace_visible.store(true, Ordering::SeqCst);
+    st.sessions.set_ui_visible(true);
     resume_webview(&w);
 
     let _ = app.emit_to("workspace", "workspace-tab", safe_route.as_str());
@@ -89,10 +91,6 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
         "window.__pendingWorkspaceTab={js_route};\
          if(window.__setWorkspaceTab){{window.__setWorkspaceTab({js_route});}}"
     ));
-
-    wm.workspace_visible.store(true, Ordering::SeqCst);
-    wm.notify_visibility();
-    st.sessions.set_fast_poll(true);
 
     if wm.state() != PopoverState::Hidden {
         hide_popover(app);
@@ -103,17 +101,14 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
 pub fn hide_workspace(app: &tauri::AppHandle) {
     let st = app.state::<Arc<crate::state::AppState>>();
     let wm = st.wm.clone();
-    let Some(w) = app.get_webview_window("workspace") else {
-        wm.workspace_visible.store(false, Ordering::SeqCst);
-        return;
-    };
-
-    suspend_webview(&w);
-    let _ = w.hide();
+    if let Some(w) = app.get_webview_window("workspace") {
+        suspend_webview(&w);
+        let _ = w.hide();
+    }
 
     wm.workspace_visible.store(false, Ordering::SeqCst);
     if !wm.any_visible() {
-        st.sessions.set_fast_poll(false);
+        st.sessions.set_ui_visible(false);
     }
 }
 
@@ -128,7 +123,7 @@ pub fn suspend_workspace_on_minimize(app: &tauri::AppHandle) {
         suspend_webview(&w);
     }
     if !wm.any_visible() {
-        st.sessions.set_fast_poll(false);
+        st.sessions.set_ui_visible(false);
     }
 }
 
@@ -139,11 +134,10 @@ pub fn resume_workspace_on_restore(app: &tauri::AppHandle) {
     if wm.workspace_visible.swap(true, Ordering::SeqCst) {
         return;
     }
+    st.sessions.set_ui_visible(true);
     if let Some(w) = app.get_webview_window("workspace") {
         resume_webview(&w);
     }
-    wm.notify_visibility();
-    st.sessions.set_fast_poll(true);
 }
 
 /// 最小化独立工作窗口。

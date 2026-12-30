@@ -16,9 +16,9 @@ export type WorkspaceRoute =
 export const windowPerfApi = {
   getPerf: () => invoke<PerfReport>("get_perf"),
 
-  /** 取最新电平帧（原始字节，无背压） */
-  pollMeter: async (): Promise<ArrayBuffer> => {
-    const res = await invoke<ArrayBuffer | number[]>("poll_meter");
+  /** 每次恢复读取时首帧要求重新采样，后续允许双窗复用同一周期的样本。 */
+  pollMeter: async (fresh = false): Promise<ArrayBuffer> => {
+    const res = await invoke<ArrayBuffer | number[]>("poll_meter", { fresh });
     if (res instanceof ArrayBuffer) return res;
     if (Array.isArray(res)) return new Uint8Array(res).buffer as ArrayBuffer;
     return new ArrayBuffer(0);

@@ -1,17 +1,17 @@
 /**
- * Submixr v2.2 双语（CN / EN）+ 双主题（Light / Dark）纯矢量 SVG 品牌与 README 资产生成器。
+ * Submixr v2.3 双语（CN / EN）+ 双主题（Light / Dark）纯矢量 SVG 品牌与 README 资产生成器。
  *
- * 特点：
- *   1. 遵循严格目录划分：
- *      - `docs/brand/icons/`：9 枚标准化官方主标与四态托盘矢量
- *      - `docs/brand/readme/zh/` & `docs/brand/readme/en/`：双语双主题 README 高精插画（各 10 枚）
- *      - `docs/brand/readme/divider-{light,dark}.svg`：共享极简声波分割线
- *   2. 字体体系：
- *      - 中文展示书法短句利用 `opentype.js` 从本地 `@fontsource/ma-shan-zheng` `.woff` 分片提取真实矢量 `<path>`，
- *        在 GitHub `<img>` 沙箱下 100% 呈现真实 Ma Shan Zheng 书法笔锋，且无需向 Git 提交大字体二进制
- *      - 英文与正文一律采用思源黑体字体栈（Noto Sans / Noto Sans SC）
- *   3. 1:1 真实软件体验还原（对照 TrayPopover.svelte + WorkspaceWindow.svelte + AppAudioPanel.svelte）
- *   4. 浓缩大字版架构图（精简副标题、显著放大字号至 14.5~19px）
+ * 目录划分：
+ *   - `docs/brand/icons/`：9 枚标准化官方主标与四态托盘矢量
+ *   - `docs/brand/readme/zh/` & `docs/brand/readme/en/`：双语双主题 README 高精插画（各 10 枚）
+ *   - `docs/brand/readme/divider-{light,dark}.svg`：共享极简声波分割线
+ *   - `docs/brand/submixr-github-banner.svg` & `docs/brand/submixr-hero-diagram.svg`：社交封面与标准原理图
+ *
+ * 设计约束：
+ *   1. 全线采用系统/思源无衬线与等宽字体栈，在 GitHub `<img>` 沙箱下清晰无失真。
+ *   2. 严守 WCAG 2.1 AA 对比度铁律：实底白字按钮固定使用 `#0066D6`（5.42:1），浅色蓝字使用 `#004DA8`。
+ *   3. 展示当前版本的软件界面（380px 托盘分组控音浮窗 + 四大工作区与路由场景）。
+ *   4. 严禁任何 Emoji，所有图示与状态徽标均为纯矢量路径。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -29,11 +29,12 @@ const readmeRootDir = path.join(repoRoot, "docs", "brand", "readme");
 const socialBannerPath = path.join(repoRoot, "docs", "brand", "submixr-github-banner.svg");
 const heroDiagramPath = path.join(repoRoot, "docs", "brand", "submixr-hero-diagram.svg");
 
+const INSTALLER_SIZE = "4.72 MB";
 const SANS_ZH =
-  "'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  "'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif";
 const SANS_EN =
-  "'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-const MONO_FONT = "'SF Mono', ui-monospace, Consolas, monospace";
+  "'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif";
+const MONO_FONT = "'SF Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace";
 
 function readWorkspaceVersion() {
   const raw = fs.readFileSync(cargoTomlPath, "utf8");
@@ -64,43 +65,57 @@ function getTheme(mode) {
   if (mode === "dark") {
     return {
       id: "d",
-      bg0: "#0D1017",
-      bg1: "#121620",
-      bg2: "#161B28",
-      surfaceCard: "#1B202C",
-      surfaceSoft: "#222836",
-      surfaceWin: "#111318",
-      surfaceWinCard: "#1B1F28",
-      surfaceWinInset: "#232833",
-      border: "#2D3446",
-      borderStrong: "#3D4760",
-      borderAccent: "#2A68B8",
+      bg0: "#0B0E14",
+      bg1: "#101520",
+      bg2: "#151C2B",
+      gridDot: "#6EA8FE",
+      gridOpacity: "0.09",
+      surfaceCard: "#161B25",
+      surfaceSoft: "#1C2331",
+      surfaceWin: "#0D1017",
+      surfaceWinCard: "#161B25",
+      surfaceWinInset: "#11151E",
+      surfaceControl: "#1C2331",
+      border: "#273145",
+      borderStrong: "#394661",
+      borderAccent: "#2F6EC2",
       textPrimary: "#F5F5F7",
-      textSecondary: "#D0D2DC",
-      textTertiary: "#9CA0B0",
-      textMuted: "#737888",
-      accent: "#3B9BFF",
-      accentSolid: "#0A84FF",
+      textSecondary: "#D4D4DB",
+      textTertiary: "#A8A8B4",
+      textMuted: "#848A9B",
+      accent: "#007AFF",
+      accentSolid: "#0066D6",
       accentText: "#5EB8FF",
-      accentSoft: "rgba(10,132,255,0.18)",
+      accentSoft: "rgba(0,122,255,0.18)",
+      navActiveBg: "#162E4D",
+      navActiveBorder: "#3A79C6",
+      navActiveText: "#FFFFFF",
+      segActiveBg: "#1B2C44",
+      segActiveBorder: "#366FB5",
+      segActiveText: "#7CC4FF",
       sky: "#40B0FF",
       indigo: "#6E6CF5",
+      indigoText: "#A6A5FF",
       indigoSoft: "rgba(110,108,245,0.20)",
       green: "#34C759",
       greenText: "#45D469",
-      greenSoft: "rgba(52,199,89,0.18)",
+      greenSoft: "rgba(52,199,89,0.16)",
       amber: "#FF9F0A",
       amberText: "#FFB340",
-      amberSoft: "rgba(255,159,10,0.18)",
-      red: "#FF453A",
-      redSoft: "rgba(255,69,58,0.18)",
+      amberSoft: "rgba(255,159,10,0.16)",
+      red: "#FF3B30",
+      redText: "#FF6961",
+      redSoft: "rgba(255,59,48,0.16)",
       shadowColor: "#000000",
-      shadowOpacity: "0.42",
+      shadowOpacity: "0.46",
       glowOpacity1: "0.24",
       glowOpacity2: "0.18",
-      trackBg: "#2B3244",
-      mslVolBg: "rgba(0,122,255,0.34)",
-      mslMicBg: "rgba(52,199,89,0.30)",
+      trackBg: "#283042",
+      mslVolPrimary: "#1D88FF",
+      mslVolLevel: "#8CD8FF",
+      mslVolSecondary: "#94A3B8",
+      mslVolApp: "#6F83A0",
+      mslVolMuted: "#475569",
     };
   }
   return {
@@ -108,40 +123,54 @@ function getTheme(mode) {
     bg0: "#FBFBFD",
     bg1: "#F4F7FC",
     bg2: "#EAF1FB",
+    gridDot: "#0066D6",
+    gridOpacity: "0.08",
     surfaceCard: "#FFFFFF",
-    surfaceSoft: "#F5F7FB",
-    surfaceWin: "#F3F5F9",
+    surfaceSoft: "#F4F6FA",
+    surfaceWin: "#F1F3F8",
     surfaceWinCard: "#FFFFFF",
-    surfaceWinInset: "#EAEFF6",
-    border: "#E2E8F0",
-    borderStrong: "#CBD5E1",
-    borderAccent: "#7BB8FF",
+    surfaceWinInset: "#E9EEF5",
+    surfaceControl: "#FFFFFF",
+    border: "#DCE3EE",
+    borderStrong: "#C3CEDE",
+    borderAccent: "#67A8F7",
     textPrimary: "#1D1D1F",
-    textSecondary: "#43434A",
-    textTertiary: "#686872",
-    textMuted: "#86868F",
+    textSecondary: "#37373F",
+    textTertiary: "#52525C",
+    textMuted: "#64646F",
     accent: "#007AFF",
     accentSolid: "#0066D6",
-    accentText: "#005EC4",
-    accentSoft: "rgba(0,122,255,0.11)",
+    accentText: "#004DA8",
+    accentSoft: "rgba(0,122,255,0.12)",
+    navActiveBg: "#E7F1FF",
+    navActiveBorder: "#8ABBF5",
+    navActiveText: "#004DA8",
+    segActiveBg: "#FFFFFF",
+    segActiveBorder: "#8ABBF5",
+    segActiveText: "#004DA8",
     sky: "#40B0FF",
     indigo: "#4F4CE0",
+    indigoText: "#3C39C2",
     indigoSoft: "rgba(79,76,224,0.11)",
     green: "#28B84C",
-    greenText: "#187A32",
-    greenSoft: "rgba(52,199,89,0.14)",
+    greenText: "#186C2D",
+    greenSoft: "rgba(52,199,89,0.15)",
     amber: "#E68A00",
-    amberText: "#9E5C00",
+    amberText: "#8A4F00",
     amberSoft: "rgba(255,159,10,0.15)",
-    red: "#E5352B",
+    red: "#D62F26",
+    redText: "#B8211A",
     redSoft: "rgba(255,59,48,0.12)",
     shadowColor: "#0F172A",
     shadowOpacity: "0.07",
     glowOpacity1: "0.20",
     glowOpacity2: "0.14",
-    trackBg: "#E6EBF3",
-    mslVolBg: "rgba(0,102,214,0.26)",
-    mslMicBg: "rgba(22,128,52,0.26)",
+    trackBg: "#DCE3EE",
+    mslVolPrimary: "#0066D6",
+    mslVolLevel: "#7CC7FF",
+    mslVolSecondary: "#64748B",
+    mslVolApp: "#7386A0",
+    mslVolMuted: "#94A3B8",
   };
 }
 
@@ -151,79 +180,117 @@ function copy(lang, version) {
       sans: SANS_EN,
       hero: {
         status: "Windows 10/11 x64 · Open Source",
+        statusW: 274,
+        versionLabel: `v${version}`,
+        sizeLabel: INSTALLER_SIZE,
         tagline: "One Audio Stream. Every Device in Sync.",
-        sub: "Skip complex virtual mixers and routing cables. Just check your output devices.",
+        sub: "Skip complex bus matrices and bloated mixers. Check hardware to split audio with lock-free sync.",
         pills: [
-          { w: 178, label: "Multi-Device Split" },
-          { w: 190, label: "Muted Session Hold" },
-          { w: 158, label: "Rust Lock-Free" },
-          { w: 180, label: "Hot-Plug Auto Heal" },
+          { w: 178, label: "Dual-Strategy Split" },
+          { w: 178, label: "Grouped Tray Mixer" },
+          { w: 186, label: "Scenes &amp; 10-Band EQ" },
+          { w: 162, label: "1-ppm Drift Sync" },
         ],
       },
       flow: {
-        srcTitle: "Media Application",
-        srcState: "Active · 2 Outputs in Sync",
-        srcBadge: "Visible even when muted or idle",
-        hubTitle: "Submixr Real-Time Engine",
-        hubSub: "USB/IP · UAC 1.0 · Lock-Free Ring",
-        out1Title: "Bluetooth Headphones",
-        out1Meta: "Streaming · 85% · 0 ms delay",
+        srcTitle: "Any Windows App",
+        srcState: "Active · Dual-Strategy",
+        strat1: "Virtual Cable",
+        strat2: "WASAPI Mirror",
+        srcBadge: "Visible when muted · Self-loop guard",
+        hubTitle: "Submixr Lock-Free Engine",
+        hubSub1: "USB/IP · UAC 1.0 · WASAPI Loopback",
+        hubSub2: "Shared Cable · 1-ppm Sync · Auto-Heal",
+        out1Title: "Wireless / BT Headphones",
+        out1Meta: "Streaming · 85% · 0 ms · 1-ppm sync",
         out2Title: "Studio Speakers (USB DAC)",
-        out2Meta: "Streaming · 70% · +18 ms sync",
-        out3Title: "OBS Virtual Track",
-        out3Meta: "Click to join · Independent fader",
+        out2Meta: "Streaming · 70% · +18 ms delay sync",
+        out3Title: "OBS Virtual Track / Standby",
+        out3Meta: "Click to join · Isolated auto-heal",
       },
       bento: [
         {
-          tag: "01 · MULTI-OUTPUT MATRIX",
-          title: "One App to Multiple Devices",
-          line1: "Check any combination of speakers, headphones,",
-          line2: "and virtual endpoints with per-branch delay sync.",
+          tag: "01 · DUAL-STRATEGY SPLIT",
+          title: "Per-App Multi-Device Fanout",
+          line1: "Switch per app between virtual cables and",
+          line2: "WASAPI mirror with per-branch gain &amp; delay.",
+          m1: "Virtual Cable",
+          m2: "WASAPI Mirror",
         },
         {
-          tag: "02 · PERSISTENT SESSION",
-          title: "Stay Visible When Muted",
-          line1: "Muted or background apps stay ready to route;",
-          line2: "built-in self-loop protection excludes Submixr.",
+          tag: "02 · GROUPED TRAY POPOVER",
+          title: "Tiled Devices &amp; Deep Links",
+          line1: "380px popover tiles devices with per-app",
+          line2: "faders, one-click mic mute, and deep links.",
+          m1: "Desk Speaker A",
+          m2: "Mic Mute · Media [4]",
         },
         {
-          tag: "03 · DSP &amp; AI DENOISE",
-          title: "10-Band EQ &amp; AI Voice Denoise",
-          line1: "31Hz–16kHz parametric EQ presets paired with",
-          line2: "nnnoiseless neural suppression and VAD gate.",
+          tag: "03 · SCENES &amp; BLACKLIST",
+          title: "Full Routing Scenes &amp; Undo",
+          line1: "Save, switch, and import/export full routing",
+          line2: "scenes; muted session hold &amp; app hide undo.",
+          m1: "Cinema",
+          m2: "Stream",
+          m3: "JSON I/O",
         },
         {
-          tag: "04 · AUTO-HEAL &amp; NATIVE UI",
-          title: "Hot-Plug Auto Recovery",
-          line1: "Seamless fallback when headphones disconnect;",
-          line2: "Win11 rounded solid shell with zero artifacts.",
+          tag: "04 · DSP &amp; AI DENOISE",
+          title: "10-Band Vertical EQ &amp; VAD",
+          line1: "31Hz–16kHz parametric EQ with EqualizerAPO",
+          line2: "import, plus nnnoiseless neural suppression.",
+          m1: "EqualizerAPO",
+          m2: "nnnoiseless",
+        },
+        {
+          tag: "05 · EXPERIMENTAL LABS",
+          title: "BT A2DP Sink &amp; Battery Info",
+          line1: "Native WinRT A2DP receiver with per-source",
+          line2: "volume, 1.5s test tone, and wireless battery.",
+          m1: "A2DP Sink",
+          m2: "86% · 1.5s",
+        },
+        {
+          tag: "06 · RESILIENCE &amp; LOW IDLE",
+          title: "Ultra-Low Idle &amp; Auto-Heal",
+          line1: "Hidden WebView2 sleep &amp; zero hot-path",
+          line2: "allocs, 1-ppm drift sync &amp; dropout isolation.",
+          m1: "WebView2 Sleep",
+          m2: "1-ppm Heal",
         },
       ],
       ui: {
-        popStatus: "Desk Speaker A · 2 routed",
-        popSplitChip: "2 Split",
-        popOutTitle: "Audio Output",
-        popDefaultBtn: "Default",
-        popOutDev: "Desk Speaker A (USB DAC)",
-        popMicTitle: "Microphone Input",
-        popDenoise: "AI Denoise 85%",
-        popMicDev: "Condenser Mic (USB Audio)",
+        popStatus: "2 outputs online · Desk Speaker A",
+        popDev1: "Desk Speaker A",
+        popDev1Sub: "USB DAC Audio",
+        popDefaultChip: "Default",
+        popDev2: "Studio Headphones B",
+        popDev2Sub: "Wireless Stereo",
+        popCollapsedHint: "Collapsed · 1 active route",
         popSettings: "Settings",
         popApps: "Media Control",
-        wsApps: "Media Control",
-        wsSettings: "Settings",
+        wsTabs: [
+          { label: "Media", w: 86, active: true },
+          { label: "Devices", w: 88, active: false },
+          { label: "Bluetooth", w: 102, active: false, btDot: true },
+          { label: "Settings", w: 92, active: false },
+        ],
         wsSearch: "Search apps or devices...",
         wsCount: "4 apps",
-        wsProfiles: "Profiles",
+        wsScenes: "Scenes",
         wsList: "List",
         wsGrid: "Grid",
-        wsApp1Badge: "2 Sync · Desk Speaker A + Headphones B",
-        wsApp2Chip: "2 Sessions",
-        wsApp2Badge: "Bluetooth Headset C (Reconnecting)",
-        wsApp3Chip: "Muted",
-        wsApp3Badge: "Default · Desk Speaker A",
-        wsApp4Chip: "Routed",
-        wsApp4Badge: "Target · OBS Virtual Track",
+        wsApp1Tag: "2 Sync",
+        wsApp1Dev: "Desk Speaker A + Headphones B",
+        wsApp2Tag: "1 Offline · Heal",
+        wsApp2Dev: "Desk Speaker A",
+        wsApp3Idle: "Idle",
+        wsApp3Tag: "Default",
+        wsApp3Dev: "Desk Speaker A",
+        wsApp3Muted: "Muted",
+        wsApp4Name: "iPhone 16 Pro",
+        wsApp4Tag: "BT Sink",
+        wsApp4Dev: "Desk Speaker A",
         iconsTitle: "Three Official App Icons",
         iconsSub: "Switch live in Appearance settings",
         iconLabels: ["Ocean Blue", "Obsidian", "Porcelain"],
@@ -234,30 +301,33 @@ function copy(lang, version) {
       arch: {
         topLic: "GPL-3.0-only",
         topTitle: "Tauri v2 Desktop Host &amp; Svelte 5 Dual-Theme UI",
-        topSub: "Tray Popover · Media Workspace · Modern Setup Wizard",
+        topSub: "Grouped Tray Popover · Media / Devices &amp; Battery / WinRT BT A2DP / Settings · WebView2 Suspend",
         crates: [
           {
             path: "crates/submixr-audio",
             lic: "Apache-2.0",
-            title: "WASAPI Capture &amp; Multi-Sink Fanout",
-            sub: "Persistent Sessions · Hot-Plug Heal",
+            title: "WASAPI Dual-Strategy Mixer",
+            sub1: "Process / Device Loopback · Shared Cable",
+            sub2: "1-ppm Drift Sync · Hot-Plug Isolation",
           },
           {
             path: "crates/submixr-dsp",
             lic: "Apache-2.0",
-            title: "DSP Pipeline &amp; Voice Denoise",
-            sub: "10-Band Parametric EQ · nnnoiseless",
+            title: "Real-Time DSP &amp; AI Denoise",
+            sub1: "10-Band Vertical EQ · EqualizerAPO",
+            sub2: "nnnoiseless Neural · VAD · Zero-Alloc",
           },
           {
             path: "crates/submixr-virt",
             lic: "Apache-2.0",
             title: "User-Mode Virtual Audio Server",
-            sub: "USB/IP Stack · UAC 1.0 Endpoints",
+            sub1: "Single-Thread Min-Heap · Split Iso",
+            sub2: "UAC 1.0 Endpoints · Low-Jitter Clock",
           },
         ],
         botLic: "BSD-2-Clause",
-        botTitle: "usbip-win2 Kernel UDE Driver + NSIS Setup",
-        botSub: "Unmodified Microsoft Signature · SHA-256 Guard · Boot Check",
+        botTitle: "usbip-win2 Kernel UDE Driver + 720x540 Setup Wizard",
+        botSub: "Unmodified Microsoft Signature · SHA-256 Guard · Windows To Go USB Boot Block",
       },
     };
   }
@@ -266,79 +336,117 @@ function copy(lang, version) {
     sans: SANS_ZH,
     hero: {
       status: "Windows 10/11 x64 · 开源免费",
+      statusW: 254,
+      versionLabel: `v${version}`,
+      sizeLabel: INSTALLER_SIZE,
       tagline: "同一路声音，同时流向多台设备。",
-      sub: "无需理解复杂总线与硬件调音台，勾选输出设备即刻同步分流。",
+      sub: "告别复杂总线与闭源驱动。勾选硬件即刻分流，Rust 无锁引擎精准对齐每一毫秒。",
       pills: [
-        { w: 162, label: "单源多路同步" },
-        { w: 162, label: "静音常驻可控" },
-        { w: 156, label: "Rust 无锁内核" },
-        { w: 152, label: "热插拔自愈" },
+        { w: 162, label: "双策略多路分流" },
+        { w: 148, label: "托盘分组控音" },
+        { w: 174, label: "全路由场景与 EQ" },
+        { w: 172, label: "单 ppm 时钟自愈" },
       ],
     },
     flow: {
-      srcTitle: "应用音频源",
-      srcState: "正在运行 · 2 路同步输出",
-      srcBadge: "静音 / 后台切换时仍持久常驻可控",
-      hubTitle: "Submixr 实时引擎",
-      hubSub: "USB/IP · UAC 1.0 · 无锁环形缓冲",
-      out1Title: "蓝牙头戴耳机",
-      out1Meta: "同步输出中 · 音量 85% · 延迟 0 ms",
+      srcTitle: "任意应用音频源",
+      srcState: "运行中 · 双策略按需切换",
+      strat1: "虚拟声卡多路",
+      strat2: "WASAPI 拷贝镜像",
+      srcBadge: "静音 / 待机常驻可控 · 防自激回环",
+      hubTitle: "Submixr 无锁实时引擎",
+      hubSub1: "USB/IP · UAC 1.0 · WASAPI Loopback",
+      hubSub2: "共享线缆分组 · 单 ppm 同步 · 断线自愈",
+      out1Title: "无线 / 蓝牙头戴耳机",
+      out1Meta: "同步输出 · 85% · 0 ms · 单 ppm 对齐",
       out2Title: "桌面监听音箱（USB DAC）",
-      out2Meta: "同步输出中 · 音量 70% · +18 ms 对齐",
-      out3Title: "OBS 直播虚拟分轨",
-      out3Meta: "点击勾选即可加入输出 · 独立推子控制",
+      out2Meta: "同步输出 · 70% · +18 ms 延迟补偿",
+      out3Title: "OBS 直播虚拟分轨 / 备用设备",
+      out3Meta: "点击勾选即可加入 · 断线隔离无感回连",
     },
     bento: [
       {
-        tag: "01 · 多设备矩阵输出",
-        title: "单音源多设备并行分流",
-        line1: "按应用勾选任意物理或虚拟输出组合，",
-        line2: "每路支持独立推子增益与毫秒级延迟对齐。",
+        tag: "01 · 双策略多设备分流",
+        title: "虚拟声卡与拷贝镜像双引擎",
+        line1: "按应用切换虚拟声卡多路或 WASAPI 镜像，",
+        line2: "每路支持独立增益静音与毫秒级延迟对齐。",
+        m1: "虚拟声卡",
+        m2: "拷贝镜像",
       },
       {
-        tag: "02 · 会话持久检测",
-        title: "静音及后台应用持久可控",
-        line1: "应用静音或暂停后会话依旧驻留可调；",
-        line2: "自动屏蔽 Submixr 自身进程，严防自激回环。",
+        tag: "02 · 托盘分组控音与深链",
+        title: "平铺设备卡与下挂分路推子",
+        line1: "380px 浮窗按在线设备展示分路音量条，",
+        line2: "集成一键闭麦、双色右键菜单与工作区直达。",
+        m1: "桌面有源音箱 A",
+        m2: "一键闭麦 · 多媒体 [4]",
       },
       {
-        tag: "03 · 参量均衡与降噪",
-        title: "10 段参量 EQ 与实时 AI 降噪",
-        line1: "内置 31Hz–16kHz 10 段参量均衡器与配方，",
-        line2: "结合 nnnoiseless 神经网络与 VAD 门控压制底噪。",
+        tag: "03 · 全路由场景与黑名单",
+        title: "场景一键切换与隐藏撤销",
+        line1: "保存、切换并 JSON 导入导出整套路由场景；",
+        line2: "静音待机会话常驻可控，支持黑名单撤销。",
+        m1: "影院双播",
+        m2: "直播分轨",
+        m3: "JSON 导出",
       },
       {
-        tag: "04 · 热插拔与原生质感",
-        title: "断连自动流转与无感自愈",
-        line1: "耳机或 USB DAC 断连即切回在线通道，重连",
-        line2: "无感恢复；纯实底硬件圆角窗口告别渲染伪影。",
+        tag: "04 · 10 段垂直 EQ 与降噪",
+        title: "参量均衡器与神经网络降噪",
+        line1: "31Hz–16kHz 垂直 EQ 并兼容 EqualizerAPO，",
+        line2: "结合 nnnoiseless 神经网络与 VAD 门控抑噪。",
+        m1: "EqualizerAPO",
+        m2: "nnnoiseless",
+      },
+      {
+        tag: "05 · 实验性蓝牙与设备页",
+        title: "A2DP 蓝牙接收与外设电量",
+        line1: "电脑变身免驱蓝牙音频接收端并独立调音；",
+        line2: "设备页支持 1.5s 测试音与无线外设电量探测。",
+        m1: "A2DP 接收",
+        m2: "86% · 1.5s",
+      },
+      {
+        tag: "06 · 超低空闲与长稳自愈",
+        title: "休眠零分配与单 ppm 同步",
+        line1: "隐藏窗口休眠 WebView2 且音频热路径零分配，",
+        line2: "共享线缆单 ppm 漂移补偿与断线隔离恢复。",
+        m1: "WebView2 休眠",
+        m2: "单 ppm 自愈",
       },
     ],
     ui: {
-      popStatus: "默认 桌面有源音箱 A · 2 项独立多路输出",
-      popSplitChip: "2 路分流",
-      popOutTitle: "音频输出",
-      popDefaultBtn: "当前默认",
-      popOutDev: "桌面有源音箱 A (USB DAC)",
-      popMicTitle: "麦克风输入",
-      popDenoise: "AI 降噪 85%",
-      popMicDev: "电容麦 (USB Audio)",
+      popStatus: "2 台输出在线 · 默认 桌面有源音箱 A",
+      popDev1: "桌面有源音箱 A",
+      popDev1Sub: "USB DAC Audio",
+      popDefaultChip: "默认",
+      popDev2: "头戴监听耳机 B",
+      popDev2Sub: "Wireless Stereo",
+      popCollapsedHint: "已收起 · 含 1 项活跃路由",
       popSettings: "设置",
       popApps: "多媒体控制",
-      wsApps: "多媒体控制",
-      wsSettings: "设置",
+      wsTabs: [
+        { label: "多媒体控制", w: 106, active: true },
+        { label: "设备管理", w: 90, active: false },
+        { label: "蓝牙接收", w: 96, active: false, btDot: true },
+        { label: "设置", w: 72, active: false },
+      ],
       wsSearch: "搜索应用或设备...",
       wsCount: "共 4 个应用",
-      wsProfiles: "设备配方",
+      wsScenes: "场景方案",
       wsList: "列表",
       wsGrid: "网格",
-      wsApp1Badge: "2 台同播 · 桌面音箱 A + 头戴耳机 B",
-      wsApp2Chip: "2 会话",
-      wsApp2Badge: "无线蓝牙耳机 C（部分已断开）",
-      wsApp3Chip: "已静音",
-      wsApp3Badge: "系统默认 · 桌面有源音箱 A",
-      wsApp4Chip: "已选设备",
-      wsApp4Badge: "定向 · OBS 观众分轨通道",
+      wsApp1Tag: "2 台同播",
+      wsApp1Dev: "桌面音箱 A + 头戴耳机 B",
+      wsApp2Tag: "1 台断开 · 自愈",
+      wsApp2Dev: "桌面音箱 A",
+      wsApp3Idle: "待机",
+      wsApp3Tag: "系统默认",
+      wsApp3Dev: "桌面有源音箱 A",
+      wsApp3Muted: "静音",
+      wsApp4Name: "iPhone 16 Pro",
+      wsApp4Tag: "蓝牙接收",
+      wsApp4Dev: "桌面有源音箱 A",
       iconsTitle: "三款官方应用图标",
       iconsSub: "外观设置实时切换，适配深浅桌面",
       iconLabels: ["海洋蓝", "黑曜石", "陶瓷白"],
@@ -349,30 +457,33 @@ function copy(lang, version) {
     arch: {
       topLic: "GPL-3.0-only",
       topTitle: "Tauri v2 桌面宿主与 Svelte 5 双色界面",
-      topSub: "托盘控音浮窗 · 多媒体工作区 · 现代安装向导",
+      topSub: "分组托盘浮窗 · 四大工作区（多媒体 / 设备与电量 / WinRT 蓝牙接收 / 设置）· WebView2 休眠",
       crates: [
         {
           path: "crates/submixr-audio",
           lic: "Apache-2.0",
-          title: "WASAPI 采集与多路扇出",
-          sub: "静音会话感知 · 热插拔自愈",
+          title: "WASAPI 双策略引擎与混音",
+          sub1: "进程 / 设备环回镜像 · 共享线缆分组",
+          sub2: "单 ppm 独立漂移补偿 · 断线隔离自愈",
         },
         {
           path: "crates/submixr-dsp",
           lic: "Apache-2.0",
-          title: "信号处理与语音降噪",
-          sub: "10 段均衡器 · nnnoiseless",
+          title: "实时信号处理与 AI 降噪",
+          sub1: "10 段垂直参量 EQ · EqualizerAPO 导入",
+          sub2: "nnnoiseless 神经抑噪 · VAD 门控",
         },
         {
           path: "crates/submixr-virt",
           lic: "Apache-2.0",
           title: "用户态虚拟声卡服务端",
-          sub: "USB/IP 协议 · UAC 1.0 端点",
+          sub1: "USB/IP 单线程最小堆 · 录放分离",
+          sub2: "UAC 1.0 全速端点 · 低抖动等时时钟",
         },
       ],
       botLic: "BSD-2-Clause",
-      botTitle: "usbip-win2 内核 UDE 驱动 + NSIS 现代向导",
-      botSub: "零修改保留微软签名 · SHA-256 防篡改校验",
+      botTitle: "usbip-win2 内核 UDE 驱动 + 720x540 现代安装/卸载向导",
+      botSub: "零字节修改保留微软签名 · SHA-256 防篡改校验 · Windows To Go USB 启动安全拦截",
     },
   };
 }
@@ -385,47 +496,51 @@ function renderSquircleMark(squirclePath, idPrefix, x, y, scale, filterAttr = ""
     <path d="${squirclePath}" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="4"/>
     <path d="M 138,256 C 234,256 244,346 368,346" stroke="#FFFFFF" stroke-opacity="0.56" stroke-width="58" stroke-linecap="round"/>
     <path d="M 138,256 C 234,256 244,166 368,166" stroke="#FFFFFF" stroke-width="58" stroke-linecap="round"/>
-    <circle cx="368" cy="256" r="29" fill="#FFFFFF" fill-opacity="0.92"/>
+    <circle cx="368" cy="256" r="29" fill="#FFFFFF" fill-opacity="0.94"/>
   </g>`;
 }
 
-/** 1. 英雄横幅（SVG 使用清晰系统无衬线字体，确保中文零失真渲染） */
+/** 1. 英雄横幅（1200x440 / 社交预览 1200x630） */
 function buildHeroBanner(lang, mode, version, squirclePath, height = 440) {
   const t = getTheme(mode);
   const c = copy(lang, version);
   const p = `smx-hb-${lang}-${t.id}-${height}`;
   const isTall = height === 630;
   const contentY = isTall ? 148 : 66;
-  const iconX = 94;
-  const iconY = isTall ? 176 : 92;
-  const waveYShift = isTall ? 75 : 0;
+  const iconX = 82;
+  const iconY = isTall ? 180 : 92;
+  const waveYShift = isTall ? 80 : 0;
 
   const taglineElement =
     lang === "zh"
-      ? `<text x="2" y="164" fill="${t.textPrimary}" font-family="${c.sans}" font-size="27" font-weight="700" letter-spacing="0.3">${c.hero.tagline}</text>`
-      : `<text x="2" y="164" fill="${t.textPrimary}" font-family="${c.sans}" font-size="29" font-weight="700" letter-spacing="-0.6">${c.hero.tagline}</text>`;
+      ? `<text x="2" y="164" fill="${t.textPrimary}" font-family="${c.sans}" font-size="27" font-weight="700" letter-spacing="0.2">${c.hero.tagline}</text>`
+      : `<text x="2" y="164" fill="${t.textPrimary}" font-family="${c.sans}" font-size="28" font-weight="700" letter-spacing="-0.5">${c.hero.tagline}</text>`;
 
-  // 四枚特性胶囊布局计算
+  const pillGap = lang === "en" ? 9 : 10;
+  const pillFont = lang === "en" ? 12.5 : 13;
   let pillX = 0;
   const pillNodes = [];
   const pillIcons = [
-    (bx) => `<path d="M ${bx + 16},20 C ${bx + 21},20 ${bx + 22},14 ${bx + 28},14 M ${bx + 16},20 C ${bx + 21},20 ${bx + 22},26 ${bx + 28},26" stroke="${t.accent}" stroke-width="2.2" stroke-linecap="round"/><circle cx="${bx + 29}" cy="14" r="2.2" fill="${t.accent}"/><circle cx="${bx + 29}" cy="26" r="2.2" fill="#34C759"/>`,
-    (bx) => `<circle cx="${bx + 22}" cy="20" r="7" stroke="${t.indigo}" stroke-width="2"/><circle cx="${bx + 22}" cy="20" r="2.5" fill="#34C759"/>`,
-    (bx) => `<path d="M ${bx + 24},11 L ${bx + 17},21 H ${bx + 23} L ${bx + 21},29 L ${bx + 30},18.5 H ${bx + 24} Z" fill="${t.accent}"/>`,
-    (bx) => `<path d="M ${bx + 25},15 A 6.5,6.5 0 1 0 ${bx + 26.5},24.5" stroke="#34C759" stroke-width="2.2" stroke-linecap="round"/><polyline points="${bx + 21} 12 ${bx + 26} 15 ${bx + 21.5} 18" stroke="#34C759" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`,
+    (bx) => `<path d="M ${bx + 15},20 C ${bx + 20},20 ${bx + 21},14 ${bx + 27},14 M ${bx + 15},20 C ${bx + 20},20 ${bx + 21},26 ${bx + 27},26" stroke="${t.accent}" stroke-width="2.1" stroke-linecap="round"/><circle cx="${bx + 28.5}" cy="14" r="2.2" fill="${t.accent}"/><circle cx="${bx + 28.5}" cy="26" r="2.2" fill="${t.green}"/>`,
+    (bx) => `<rect x="${bx + 14}" y="12.5" width="14" height="15" rx="3.2" stroke="${t.accentText}" stroke-width="1.8"/><line x1="${bx + 17.5}" y1="17.5" x2="${bx + 24.5}" y2="17.5" stroke="${t.accentText}" stroke-width="1.8" stroke-linecap="round"/><line x1="${bx + 17.5}" y1="22.5" x2="${bx + 22}" y2="22.5" stroke="${t.green}" stroke-width="1.8" stroke-linecap="round"/>`,
+    (bx) => `<line x1="${bx + 16}" y1="14" x2="${bx + 16}" y2="26" stroke="${t.indigo}" stroke-width="2" stroke-linecap="round"/><line x1="${bx + 21.5}" y1="12" x2="${bx + 21.5}" y2="28" stroke="${t.accent}" stroke-width="2" stroke-linecap="round"/><line x1="${bx + 27}" y1="16" x2="${bx + 27}" y2="25" stroke="${t.indigo}" stroke-width="2" stroke-linecap="round"/>`,
+    (bx) => `<path d="M ${bx + 25.5},15 A 6.5,6.5 0 1 0 ${bx + 26.8},24.2" stroke="${t.green}" stroke-width="2.1" stroke-linecap="round"/><polyline points="${bx + 21.5} 12 ${bx + 26.5} 15 ${bx + 22} 18" stroke="${t.green}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>`,
   ];
 
   c.hero.pills.forEach((pill, i) => {
     const bx = pillX;
     pillNodes.push(`
-      <rect x="${bx}" y="0" width="${pill.w}" height="40" rx="12" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.1"/>
+      <rect x="${bx}" y="0" width="${pill.w}" height="40" rx="12" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.15"/>
       ${pillIcons[i](bx)}
-      <text x="${bx + 41}" y="25" fill="${t.textPrimary}" font-family="${c.sans}" font-size="13.5" font-weight="600">${pill.label}</text>
+      <text x="${bx + 39}" y="24.8" fill="${t.textPrimary}" font-family="${c.sans}" font-size="${pillFont}" font-weight="600">${pill.label}</text>
     `);
-    pillX += pill.w + 11;
+    pillX += pill.w + pillGap;
   });
 
-  const statusWidth = lang === "en" ? 296 : 272;
+  const verX = c.hero.statusW + 10;
+  const verW = 78;
+  const sizeX = verX + verW + 10;
+  const sizeW = 86;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 ${height}" fill="none">
@@ -435,14 +550,32 @@ function buildHeroBanner(lang, mode, version, squirclePath, height = 440) {
       <stop offset="52%" stop-color="${t.bg1}"/>
       <stop offset="100%" stop-color="${t.bg2}"/>
     </linearGradient>
-    <radialGradient id="${p}-glow1" cx="76%" cy="20%" r="48%">
+    <pattern id="${p}-grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="${t.gridDot}" fill-opacity="${t.gridOpacity}"/>
+    </pattern>
+    <radialGradient id="${p}-glow1" cx="78%" cy="18%" r="48%">
       <stop offset="0%" stop-color="#40B0FF" stop-opacity="${t.glowOpacity1}"/>
       <stop offset="100%" stop-color="#40B0FF" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="${p}-glow2" cx="20%" cy="84%" r="46%">
+    <radialGradient id="${p}-glow2" cx="18%" cy="84%" r="46%">
       <stop offset="0%" stop-color="#3E44E0" stop-opacity="${t.glowOpacity2}"/>
       <stop offset="100%" stop-color="#3E44E0" stop-opacity="0"/>
     </radialGradient>
+    <linearGradient id="${p}-wave1" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#40B0FF" stop-opacity="0"/>
+      <stop offset="35%" stop-color="#40B0FF" stop-opacity="${mode === "dark" ? "0.14" : "0.10"}"/>
+      <stop offset="100%" stop-color="#007AFF" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="${p}-wave2" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#007AFF" stop-opacity="0"/>
+      <stop offset="45%" stop-color="#007AFF" stop-opacity="${mode === "dark" ? "0.10" : "0.075"}"/>
+      <stop offset="100%" stop-color="#5E5CE6" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="${p}-wave3" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#3E44E0" stop-opacity="0"/>
+      <stop offset="40%" stop-color="#3E44E0" stop-opacity="${mode === "dark" ? "0.12" : "0.08"}"/>
+      <stop offset="100%" stop-color="#40B0FF" stop-opacity="0.02"/>
+    </linearGradient>
     <linearGradient id="${p}-sqbg" x1="12%" y1="4%" x2="88%" y2="96%">
       <stop offset="0%" stop-color="#40B0FF"/>
       <stop offset="48%" stop-color="#007AFF"/>
@@ -453,7 +586,7 @@ function buildHeroBanner(lang, mode, version, squirclePath, height = 440) {
       <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
     </radialGradient>
     <filter id="${p}-sh" x="-20%" y="-20%" width="140%" height="145%">
-      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#0060DF" flood-opacity="${mode === "dark" ? "0.42" : "0.26"}"/>
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#0060DF" flood-opacity="${mode === "dark" ? "0.42" : "0.24"}"/>
     </filter>
     <clipPath id="${p}-clip">
       <rect x="0.5" y="0.5" width="1199" height="${height - 1}" rx="28"/>
@@ -462,27 +595,37 @@ function buildHeroBanner(lang, mode, version, squirclePath, height = 440) {
 
   <g clip-path="url(#${p}-clip)">
     <rect width="1200" height="${height}" fill="url(#${p}-bg)"/>
+    <rect width="1200" height="${height}" fill="url(#${p}-grid)"/>
     <rect width="1200" height="${height}" fill="url(#${p}-glow1)"/>
     <rect width="1200" height="${height}" fill="url(#${p}-glow2)"/>
 
-    <path d="M -40,${290 + waveYShift} C 310,${290 + waveYShift} 460,${110 + waveYShift} 1240,${110 + waveYShift}" stroke="#40B0FF" stroke-opacity="${mode === "dark" ? "0.09" : "0.07"}" stroke-width="44" stroke-linecap="round"/>
-    <path d="M -40,${290 + waveYShift} C 340,${290 + waveYShift} 500,${245 + waveYShift} 1240,${245 + waveYShift}" stroke="#007AFF" stroke-opacity="${mode === "dark" ? "0.07" : "0.055"}" stroke-width="34" stroke-linecap="round"/>
-    <path d="M -40,${290 + waveYShift} C 310,${290 + waveYShift} 460,${375 + waveYShift} 1240,${375 + waveYShift}" stroke="#3E44E0" stroke-opacity="${mode === "dark" ? "0.08" : "0.055"}" stroke-width="40" stroke-linecap="round"/>
+    <path d="M -40,${292 + waveYShift} C 310,${292 + waveYShift} 460,${104 + waveYShift} 1240,${104 + waveYShift}" stroke="url(#${p}-wave1)" stroke-width="46" stroke-linecap="round"/>
+    <path d="M -40,${292 + waveYShift} C 340,${292 + waveYShift} 500,${242 + waveYShift} 1240,${242 + waveYShift}" stroke="url(#${p}-wave2)" stroke-width="34" stroke-linecap="round"/>
+    <path d="M -40,${292 + waveYShift} C 310,${292 + waveYShift} 460,${376 + waveYShift} 1240,${376 + waveYShift}" stroke="url(#${p}-wave3)" stroke-width="42" stroke-linecap="round"/>
+
+    <circle cx="${iconX + 128}" cy="${iconY + 128}" r="146" stroke="${t.accent}" stroke-opacity="${mode === "dark" ? "0.18" : "0.14"}" stroke-width="1.2"/>
+    <circle cx="${iconX + 128}" cy="${iconY + 128}" r="172" stroke="${t.indigo}" stroke-opacity="${mode === "dark" ? "0.10" : "0.08"}" stroke-width="1" stroke-dasharray="4 6"/>
 
     ${renderSquircleMark(squirclePath, p, iconX, iconY, 0.50, `filter="url(#${p}-sh)"`)}
 
-    <g transform="translate(404, ${contentY})">
-      <rect x="0" y="0" width="${statusWidth}" height="36" rx="18" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
-      <circle cx="20" cy="18" r="5" fill="#34C759"/>
-      <text x="35" y="23" fill="${t.textPrimary}" font-family="${c.sans}" font-size="14" font-weight="600">${c.hero.status}</text>
+    <g transform="translate(392, ${contentY})">
+      <rect x="0" y="0" width="${c.hero.statusW}" height="34" rx="17" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.15"/>
+      <circle cx="19" cy="17" r="4.8" fill="${t.green}"/>
+      <text x="33" y="21.8" fill="${t.textPrimary}" font-family="${c.sans}" font-size="13.5" font-weight="600">${c.hero.status}</text>
 
-      <text x="0" y="114" fill="${t.textPrimary}" font-family="${SANS_EN}" font-size="78" font-weight="750" letter-spacing="-2.4">Submixr</text>
+      <rect x="${verX}" y="0" width="${verW}" height="34" rx="17" fill="${t.accentSolid}"/>
+      <text x="${verX + verW / 2}" y="21.8" text-anchor="middle" fill="#FFFFFF" font-family="${MONO_FONT}" font-size="13" font-weight="700">${c.hero.versionLabel}</text>
+
+      <rect x="${sizeX}" y="0" width="${sizeW}" height="34" rx="17" fill="${t.accentSoft}" stroke="${t.borderAccent}" stroke-width="1"/>
+      <text x="${sizeX + sizeW / 2}" y="21.8" text-anchor="middle" fill="${t.accentText}" font-family="${MONO_FONT}" font-size="12.5" font-weight="700">${c.hero.sizeLabel}</text>
+
+      <text x="0" y="114" fill="${t.textPrimary}" font-family="${SANS_EN}" font-size="76" font-weight="800" letter-spacing="-2.4">Submixr</text>
 
       ${taglineElement}
 
-      <text x="2" y="204" fill="${t.textTertiary}" font-family="${c.sans}" font-size="16" font-weight="500">${c.hero.sub}</text>
+      <text x="2" y="202" fill="${t.textSecondary}" font-family="${c.sans}" font-size="${lang === "en" ? "15" : "15.5"}" font-weight="500">${c.hero.sub}</text>
 
-      <g transform="translate(0, 232)">
+      <g transform="translate(0, 234)">
         ${pillNodes.join("\n")}
       </g>
     </g>
@@ -491,7 +634,7 @@ function buildHeroBanner(lang, mode, version, squirclePath, height = 440) {
 </svg>`;
 }
 
-/** 2. 谐波分流核心原理图 */
+/** 2. 谐波分流核心原理图（1120x400，同步双策略与单 ppm 时钟自愈） */
 function buildHarmonicFlow(lang, mode, version, squirclePath) {
   const t = getTheme(mode);
   const c = copy(lang, version);
@@ -504,17 +647,20 @@ function buildHarmonicFlow(lang, mode, version, squirclePath) {
       <stop offset="0%" stop-color="${t.bg0}"/>
       <stop offset="100%" stop-color="${t.bg1}"/>
     </linearGradient>
-    <linearGradient id="${p}-f1" x1="470" y1="186" x2="700" y2="82" gradientUnits="userSpaceOnUse">
+    <pattern id="${p}-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.95" fill="${t.gridDot}" fill-opacity="${t.gridOpacity}"/>
+    </pattern>
+    <linearGradient id="${p}-f1" x1="548" y1="170" x2="698" y2="82" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#007AFF"/>
       <stop offset="100%" stop-color="#40B0FF"/>
     </linearGradient>
-    <linearGradient id="${p}-f2" x1="470" y1="186" x2="700" y2="196" gradientUnits="userSpaceOnUse">
+    <linearGradient id="${p}-f2" x1="548" y1="170" x2="698" y2="200" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#007AFF"/>
       <stop offset="100%" stop-color="#5E5CE6"/>
     </linearGradient>
-    <linearGradient id="${p}-f3" x1="470" y1="186" x2="700" y2="310" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="${t.accent}" stop-opacity="0.45"/>
-      <stop offset="100%" stop-color="${t.textMuted}" stop-opacity="0.32"/>
+    <linearGradient id="${p}-f3" x1="548" y1="170" x2="698" y2="318" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="${t.accent}" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="${t.textMuted}" stop-opacity="0.34"/>
     </linearGradient>
     <linearGradient id="${p}-sqbg" x1="12%" y1="4%" x2="88%" y2="96%">
       <stop offset="0%" stop-color="#40B0FF"/>
@@ -533,199 +679,336 @@ function buildHarmonicFlow(lang, mode, version, squirclePath) {
       <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="${t.shadowColor}" flood-opacity="${t.shadowOpacity}"/>
     </filter>
     <filter id="${p}-hubsh" x="-25%" y="-25%" width="150%" height="150%">
-      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#007AFF" flood-opacity="${mode === "dark" ? "0.42" : "0.28"}"/>
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#007AFF" flood-opacity="${mode === "dark" ? "0.42" : "0.26"}"/>
     </filter>
+    <clipPath id="${p}-clip">
+      <rect x="0.5" y="0.5" width="1119" height="399" rx="26"/>
+    </clipPath>
   </defs>
 
-  <rect x="0.5" y="0.5" width="1119" height="399" rx="26" fill="url(#${p}-bg)" stroke="${t.border}" stroke-width="1"/>
+  <g clip-path="url(#${p}-clip)">
+    <rect width="1120" height="400" fill="url(#${p}-bg)"/>
+    <rect width="1120" height="400" fill="url(#${p}-grid)"/>
 
-  <path d="M 332,186 L 474,186" stroke="${t.accent}" stroke-width="4.5" stroke-linecap="round"/>
-  <path d="M 548,186 C 626,186 618,82 702,82" stroke="url(#${p}-f1)" stroke-width="4.5" stroke-linecap="round"/>
-  <path d="M 548,186 C 618,186 632,196 702,196" stroke="url(#${p}-f2)" stroke-width="4.5" stroke-linecap="round"/>
-  <path d="M 548,186 C 626,186 618,310 702,310" stroke="url(#${p}-f3)" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="7 7"/>
+    <path d="M 332,170 L 468,170" stroke="${t.accent}" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M 552,170 C 624,170 618,82 698,82" stroke="url(#${p}-f1)" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M 552,170 C 620,170 632,200 698,200" stroke="url(#${p}-f2)" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M 552,170 C 624,170 618,318 698,318" stroke="url(#${p}-f3)" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="7 7"/>
 
-  <circle cx="404" cy="186" r="4.5" fill="#40B0FF"/>
-  <circle cx="628" cy="128" r="4.5" fill="#40B0FF"/>
-  <circle cx="628" cy="191" r="4.5" fill="#6E6CF5"/>
+    <circle cx="402" cy="170" r="4.5" fill="#40B0FF"/>
+    <circle cx="626" cy="122" r="4.5" fill="#40B0FF"/>
+    <circle cx="626" cy="186" r="4.5" fill="#6E6CF5"/>
 
-  <g filter="url(#${p}-cardsh)">
-    <rect x="42" y="102" width="290" height="176" rx="22" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
-    <rect x="64" y="126" width="54" height="54" rx="14" fill="url(#${p}-music)"/>
-    <path d="M 85,163 V 144 L 101,141 V 159" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="82" cy="163" r="3.6" fill="#FFFFFF"/>
-    <circle cx="98" cy="159" r="3.6" fill="#FFFFFF"/>
+    <!-- 左侧：应用源卡片（含双策略切换指示） -->
+    <g filter="url(#${p}-cardsh)">
+      <rect x="36" y="76" width="296" height="226" rx="22" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
+      <rect x="56" y="98" width="52" height="52" rx="14" fill="url(#${p}-music)"/>
+      <path d="M 76,134 V 115 L 92,112 V 130" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="73" cy="134" r="3.4" fill="#FFFFFF"/>
+      <circle cx="89" cy="130" r="3.4" fill="#FFFFFF"/>
 
-    <text x="132" y="148" fill="${t.textPrimary}" font-family="${c.sans}" font-size="17.5" font-weight="700">${c.flow.srcTitle}</text>
-    <text x="132" y="170" fill="${t.greenText}" font-family="${c.sans}" font-size="12.5" font-weight="600">${c.flow.srcState}</text>
+      <text x="122" y="119" fill="${t.textPrimary}" font-family="${c.sans}" font-size="16.5" font-weight="700">${c.flow.srcTitle}</text>
+      <text x="122" y="140" fill="${t.greenText}" font-family="${c.sans}" font-size="12" font-weight="600">${c.flow.srcState}</text>
 
-    <rect x="64" y="200" width="246" height="10" rx="5" fill="${t.trackBg}"/>
-    <rect x="64" y="200" width="184" height="10" rx="5" fill="${t.accent}"/>
-    <circle cx="248" cy="205" r="7.5" fill="#FFFFFF" stroke="${t.accent}" stroke-width="2.5"/>
+      <!-- 响度融合滑块 -->
+      <rect x="56" y="168" width="256" height="9" rx="4.5" fill="${t.trackBg}"/>
+      <rect x="56" y="168" width="194" height="9" rx="4.5" fill="${t.mslVolPrimary}"/>
+      <rect x="56" y="168" width="142" height="9" rx="4.5" fill="${t.mslVolLevel}" fill-opacity="0.58"/>
+      <circle cx="250" cy="172.5" r="7" fill="#FFFFFF" stroke="${t.mslVolPrimary}" stroke-width="2.4"/>
 
-    <rect x="64" y="226" width="246" height="32" rx="10" fill="${t.surfaceSoft}" stroke="${t.border}" stroke-width="1"/>
-    <circle cx="80" cy="242" r="4" fill="#34C759"/>
-    <text x="92" y="246.5" fill="${t.textSecondary}" font-family="${c.sans}" font-size="12" font-weight="550">${c.flow.srcBadge}</text>
-  </g>
+      <!-- 双策略胶囊 -->
+      <rect x="56" y="194" width="124" height="30" rx="9" fill="${t.accentSoft}" stroke="${t.borderAccent}" stroke-width="1"/>
+      <text x="118" y="213.5" text-anchor="middle" fill="${t.accentText}" font-family="${c.sans}" font-size="11.5" font-weight="650">${c.flow.strat1}</text>
 
-  <circle cx="511" cy="186" r="56" fill="${t.accentSoft}"/>
-  ${renderSquircleMark(squirclePath, p, 469, 144, 0.164, `filter="url(#${p}-hubsh)"`)}
-  <text x="511" y="264" text-anchor="middle" fill="${t.textPrimary}" font-family="${c.sans}" font-size="15" font-weight="700">${c.flow.hubTitle}</text>
-  <rect x="401" y="276" width="220" height="28" rx="14" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1"/>
-  <text x="511" y="294.5" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="12" font-weight="550">${c.flow.hubSub}</text>
+      <rect x="188" y="194" width="124" height="30" rx="9" fill="${t.indigoSoft}" stroke="${t.indigo}" stroke-opacity="0.45" stroke-width="1"/>
+      <text x="250" y="213.5" text-anchor="middle" fill="${t.indigoText}" font-family="${c.sans}" font-size="11.5" font-weight="650">${c.flow.strat2}</text>
 
-  <g filter="url(#${p}-cardsh)">
-    <rect x="702" y="38" width="374" height="88" rx="20" fill="${t.surfaceCard}" stroke="${t.borderAccent}" stroke-width="1.5"/>
-    <rect x="722" y="56" width="52" height="52" rx="14" fill="${t.accentSoft}"/>
-    <g transform="translate(736, 70)">
-      <rect x="3" y="13" width="4.2" height="7" rx="2.1" fill="${t.accent}" fill-opacity="0.24" stroke="${t.accentText}" stroke-width="1.8"/>
-      <rect x="16.8" y="13" width="4.2" height="7" rx="2.1" fill="${t.accent}" fill-opacity="0.24" stroke="${t.accentText}" stroke-width="1.8"/>
-      <path d="M 4.5,13.5 V 12 A 7.5,7.5 0 0 1 19.5,12 V 13.5" stroke="${t.accentText}" stroke-width="1.8" stroke-linecap="round"/>
+      <!-- 底部持久检测提示 -->
+      <rect x="56" y="238" width="256" height="32" rx="10" fill="${t.surfaceSoft}" stroke="${t.border}" stroke-width="1"/>
+      <circle cx="71" cy="254" r="4" fill="${t.green}"/>
+      <text x="83" y="258.5" fill="${t.textSecondary}" font-family="${c.sans}" font-size="11.5" font-weight="550">${c.flow.srcBadge}</text>
     </g>
-    <text x="790" y="76" fill="${t.textPrimary}" font-family="${c.sans}" font-size="16" font-weight="650">${c.flow.out1Title}</text>
-    <text x="790" y="99" fill="${t.greenText}" font-family="${c.sans}" font-size="12.5" font-weight="550">${c.flow.out1Meta}</text>
-    <circle cx="1040" cy="82" r="14" fill="${t.accentSolid}"/>
-    <path d="M 1034,82.2 L 1038.2,86.4 L 1046.5,77.6" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
 
-  <g filter="url(#${p}-cardsh)">
-    <rect x="702" y="152" width="374" height="88" rx="20" fill="${t.surfaceCard}" stroke="${t.borderAccent}" stroke-width="1.5"/>
-    <rect x="722" y="170" width="52" height="52" rx="14" fill="${t.indigoSoft}"/>
-    <g transform="translate(736, 184)">
-      <rect x="5" y="2.8" width="14" height="18.4" rx="3.2" fill="${t.indigo}" fill-opacity="0.22" stroke="${t.indigo}" stroke-width="1.8"/>
-      <circle cx="12" cy="7.5" r="1.2" fill="${t.indigo}"/>
-      <circle cx="12" cy="14.5" r="3.2" stroke="${t.indigo}" stroke-width="1.8"/>
-    </g>
-    <text x="790" y="190" fill="${t.textPrimary}" font-family="${c.sans}" font-size="16" font-weight="650">${c.flow.out2Title}</text>
-    <text x="790" y="213" fill="${t.greenText}" font-family="${c.sans}" font-size="12.5" font-weight="550">${c.flow.out2Meta}</text>
-    <circle cx="1040" cy="196" r="14" fill="${t.accentSolid}"/>
-    <path d="M 1034,196.2 L 1038.2,200.4 L 1046.5,191.6" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
+    <!-- 中央：Submixr 无锁引擎枢纽 -->
+    <circle cx="511" cy="170" r="60" fill="${t.accentSoft}"/>
+    <circle cx="511" cy="170" r="72" stroke="${t.accent}" stroke-opacity="0.18" stroke-width="1.1" stroke-dasharray="4 5"/>
+    ${renderSquircleMark(squirclePath, p, 469, 128, 0.164, `filter="url(#${p}-hubsh)"`)}
 
-  <g opacity="0.82" filter="url(#${p}-cardsh)">
-    <rect x="702" y="266" width="374" height="88" rx="20" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
-    <rect x="722" y="284" width="52" height="52" rx="14" fill="${t.surfaceSoft}"/>
-    <g transform="translate(736, 298)">
-      <rect x="3.5" y="4.5" width="17" height="15" rx="3.5" stroke="${t.textTertiary}" stroke-width="1.8"/>
-      <circle cx="12" cy="12" r="2.1" fill="${t.textTertiary}"/>
-      <path d="M 8.2,9.2 A 4.8,4.8 0 0 0 8.2,14.8 M 15.8,9.2 A 4.8,4.8 0 0 1 15.8,14.8" stroke="${t.textTertiary}" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="511" y="252" text-anchor="middle" fill="${t.textPrimary}" font-family="${c.sans}" font-size="15.5" font-weight="700">${c.flow.hubTitle}</text>
+
+    <rect x="383" y="266" width="256" height="28" rx="14" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1"/>
+    <text x="511" y="284.5" text-anchor="middle" fill="${t.textSecondary}" font-family="${MONO_FONT}" font-size="11" font-weight="600">${c.flow.hubSub1}</text>
+
+    <rect x="383" y="302" width="256" height="28" rx="14" fill="${t.greenSoft}" stroke="${t.green}" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="511" y="320.5" text-anchor="middle" fill="${t.greenText}" font-family="${c.sans}" font-size="11.5" font-weight="600">${c.flow.hubSub2}</text>
+
+    <!-- 右侧输出 1 -->
+    <g filter="url(#${p}-cardsh)">
+      <rect x="698" y="36" width="386" height="92" rx="20" fill="${t.surfaceCard}" stroke="${t.borderAccent}" stroke-width="1.5"/>
+      <rect x="718" y="56" width="52" height="52" rx="14" fill="${t.accentSoft}"/>
+      <g transform="translate(732, 70)">
+        <rect x="3" y="13" width="4.2" height="7" rx="2.1" fill="${t.accent}" fill-opacity="0.24" stroke="${t.accentText}" stroke-width="1.8"/>
+        <rect x="16.8" y="13" width="4.2" height="7" rx="2.1" fill="${t.accent}" fill-opacity="0.24" stroke="${t.accentText}" stroke-width="1.8"/>
+        <path d="M 4.5,13.5 V 12 A 7.5,7.5 0 0 1 19.5,12 V 13.5" stroke="${t.accentText}" stroke-width="1.8" stroke-linecap="round"/>
+      </g>
+      <text x="786" y="76" fill="${t.textPrimary}" font-family="${c.sans}" font-size="16" font-weight="650">${c.flow.out1Title}</text>
+      <text x="786" y="100" fill="${t.greenText}" font-family="${c.sans}" font-size="12" font-weight="600">${c.flow.out1Meta}</text>
+      <circle cx="1048" cy="82" r="14" fill="${t.accentSolid}"/>
+      <path d="M 1042,82.2 L 1046.2,86.4 L 1054.5,77.6" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
-    <text x="790" y="304" fill="${t.textPrimary}" font-family="${c.sans}" font-size="16" font-weight="650">${c.flow.out3Title}</text>
-    <text x="790" y="327" fill="${t.textTertiary}" font-family="${c.sans}" font-size="12.5" font-weight="500">${c.flow.out3Meta}</text>
-    <circle cx="1040" cy="310" r="13.5" fill="${t.surfaceSoft}" stroke="${t.borderStrong}" stroke-width="2"/>
+
+    <!-- 右侧输出 2 -->
+    <g filter="url(#${p}-cardsh)">
+      <rect x="698" y="154" width="386" height="92" rx="20" fill="${t.surfaceCard}" stroke="${t.borderAccent}" stroke-width="1.5"/>
+      <rect x="718" y="174" width="52" height="52" rx="14" fill="${t.indigoSoft}"/>
+      <g transform="translate(732, 188)">
+        <rect x="5" y="2.8" width="14" height="18.4" rx="3.2" fill="${t.indigo}" fill-opacity="0.22" stroke="${t.indigoText}" stroke-width="1.8"/>
+        <circle cx="12" cy="7.5" r="1.2" fill="${t.indigoText}"/>
+        <circle cx="12" cy="14.5" r="3.2" stroke="${t.indigoText}" stroke-width="1.8"/>
+      </g>
+      <text x="786" y="194" fill="${t.textPrimary}" font-family="${c.sans}" font-size="16" font-weight="650">${c.flow.out2Title}</text>
+      <text x="786" y="218" fill="${t.greenText}" font-family="${c.sans}" font-size="12" font-weight="600">${c.flow.out2Meta}</text>
+      <circle cx="1048" cy="200" r="14" fill="${t.accentSolid}"/>
+      <path d="M 1042,200.2 L 1046.2,204.4 L 1054.5,195.6" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- 右侧输出 3 -->
+    <g opacity="0.86" filter="url(#${p}-cardsh)">
+      <rect x="698" y="272" width="386" height="92" rx="20" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
+      <rect x="718" y="292" width="52" height="52" rx="14" fill="${t.surfaceSoft}"/>
+      <g transform="translate(732, 306)">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="3.5" stroke="${t.textTertiary}" stroke-width="1.8"/>
+        <circle cx="12" cy="12" r="2.1" fill="${t.textTertiary}"/>
+        <path d="M 8.2,9.2 A 4.8,4.8 0 0 0 8.2,14.8 M 15.8,9.2 A 4.8,4.8 0 0 1 15.8,14.8" stroke="${t.textTertiary}" stroke-width="1.6" stroke-linecap="round"/>
+      </g>
+      <text x="786" y="312" fill="${t.textPrimary}" font-family="${c.sans}" font-size="16" font-weight="650">${c.flow.out3Title}</text>
+      <text x="786" y="336" fill="${t.textTertiary}" font-family="${c.sans}" font-size="12" font-weight="550">${c.flow.out3Meta}</text>
+      <circle cx="1048" cy="318" r="13.5" fill="${t.surfaceSoft}" stroke="${t.borderStrong}" stroke-width="2"/>
+    </g>
   </g>
+  <rect x="0.5" y="0.5" width="1119" height="399" rx="26" stroke="${t.border}" stroke-width="1"/>
 </svg>`;
 }
 
-/** 3. 核心能力 2x2 Bento 网格图 */
+/** 3. 核心能力 3x2 六维高质感 Bento 网格图（1120x620） */
 function buildFeatureBento(lang, mode, version) {
   const t = getTheme(mode);
   const c = copy(lang, version);
   const p = `smx-fb-${lang}-${t.id}`;
   const cards = c.bento;
-  const tagColors = [t.accentText, t.greenText, t.indigo, t.amberText];
+  const tagColors = [t.accentText, t.accentText, t.indigoText, t.greenText, t.amberText, t.greenText];
+  const bodySize = lang === "en" ? 12 : 13;
+
+  // 6 张卡片的专属纯矢量微缩示意图（宽 300 x 高 110，位于卡片内 x=20, y=42）
+  const illustrations = [
+    // 01: 双策略多设备分流
+    `
+      <rect x="14" y="12" width="132" height="24" rx="8" fill="${t.accentSolid}"/>
+      <text x="80" y="28" text-anchor="middle" fill="#FFFFFF" font-family="${c.sans}" font-size="11" font-weight="650">${cards[0].m1}</text>
+      <rect x="154" y="12" width="132" height="24" rx="8" fill="${t.surfaceCard}" stroke="${t.borderAccent}"/>
+      <text x="220" y="28" text-anchor="middle" fill="${t.accentText}" font-family="${c.sans}" font-size="11" font-weight="650">${cards[0].m2}</text>
+
+      <rect x="14" y="46" width="272" height="24" rx="8" fill="${t.surfaceCard}" stroke="${t.border}"/>
+      <circle cx="28" cy="58" r="4.5" fill="${t.green}"/>
+      <rect x="40" y="54" width="110" height="8" rx="4" fill="${t.mslVolPrimary}"/>
+      <text x="218" y="62" text-anchor="end" fill="${t.textTertiary}" font-family="${MONO_FONT}" font-size="10.5" font-weight="600">0 ms</text>
+      <rect x="234" y="51" width="40" height="14" rx="7" fill="${t.accentSolid}"/>
+      <circle cx="266" cy="58" r="5" fill="#FFFFFF"/>
+
+      <rect x="14" y="76" width="272" height="24" rx="8" fill="${t.surfaceCard}" stroke="${t.border}"/>
+      <circle cx="28" cy="88" r="4.5" fill="${t.indigo}"/>
+      <rect x="40" y="84" width="88" height="8" rx="4" fill="${t.indigo}"/>
+      <text x="218" y="92" text-anchor="end" fill="${t.textTertiary}" font-family="${MONO_FONT}" font-size="10.5" font-weight="600">+18 ms</text>
+      <rect x="234" y="81" width="40" height="14" rx="7" fill="${t.accentSolid}"/>
+      <circle cx="266" cy="88" r="5" fill="#FFFFFF"/>
+    `,
+    // 02: 托盘分组控音与深链
+    `
+      <rect x="14" y="10" width="272" height="62" rx="10" fill="${t.surfaceCard}" stroke="${t.border}"/>
+      <rect x="14" y="16" width="3" height="50" rx="1.5" fill="${t.accent}"/>
+      <text x="28" y="27" fill="${t.textPrimary}" font-family="${c.sans}" font-size="11.5" font-weight="650">${cards[1].m1}</text>
+      <rect x="28" y="34" width="244" height="5" rx="2.5" fill="${t.trackBg}"/>
+      <rect x="28" y="34" width="178" height="5" rx="2.5" fill="${t.mslVolPrimary}"/>
+      <circle cx="34" cy="54" r="6.5" fill="#1DB954"/>
+      <rect x="48" y="51.5" width="94" height="5" rx="2.5" fill="${t.mslVolApp}"/>
+      <circle cx="164" cy="54" r="6.5" fill="#5865F2"/>
+      <rect x="178" y="51.5" width="94" height="5" rx="2.5" fill="${t.mslVolApp}"/>
+
+      <rect x="14" y="80" width="24" height="20" rx="6" fill="${t.greenSoft}" stroke="${t.green}" stroke-opacity="0.4"/>
+      <rect x="24" y="85" width="4" height="7" rx="2" fill="${t.greenText}"/>
+      <rect x="46" y="80" width="240" height="20" rx="6" fill="${t.accentSoft}" stroke="${t.borderAccent}" stroke-width="0.9"/>
+      <text x="166" y="94" text-anchor="middle" fill="${t.accentText}" font-family="${c.sans}" font-size="10.5" font-weight="650">${cards[1].m2}</text>
+    `,
+    // 03: 全路由场景与黑名单
+    `
+      <rect x="14" y="12" width="84" height="32" rx="9" fill="${t.accentSolid}"/>
+      <text x="56" y="32" text-anchor="middle" fill="#FFFFFF" font-family="${c.sans}" font-size="11" font-weight="650">${cards[2].m1}</text>
+      <rect x="106" y="12" width="84" height="32" rx="9" fill="${t.surfaceCard}" stroke="${t.border}"/>
+      <text x="148" y="32" text-anchor="middle" fill="${t.textPrimary}" font-family="${c.sans}" font-size="11" font-weight="600">${cards[2].m2}</text>
+      <rect x="198" y="12" width="88" height="32" rx="9" fill="${t.indigoSoft}" stroke="${t.indigo}" stroke-opacity="0.4"/>
+      <text x="242" y="32" text-anchor="middle" fill="${t.indigoText}" font-family="${MONO_FONT}" font-size="10.5" font-weight="650">${cards[2].m3}</text>
+
+      <rect x="14" y="56" width="132" height="40" rx="10" fill="${t.surfaceCard}" stroke="${t.border}"/>
+      <circle cx="34" cy="76" r="10" fill="${t.redSoft}"/>
+      <path d="M 30,72 L 38,80 M 38,72 L 30,80" stroke="${t.redText}" stroke-width="1.8" stroke-linecap="round"/>
+      <rect x="52" y="70" width="76" height="5" rx="2.5" fill="${t.textSecondary}" fill-opacity="0.7"/>
+      <rect x="52" y="80" width="52" height="4.5" rx="2.2" fill="${t.green}"/>
+
+      <rect x="154" y="56" width="132" height="40" rx="10" fill="${t.surfaceCard}" stroke="${t.border}"/>
+      <path d="M 174,67 L 182,70 V 76 C 182,81 178,84 174,86 C 170,84 166,81 166,76 V 70 Z" fill="${t.accentSoft}" stroke="${t.accentText}" stroke-width="1.5"/>
+      <rect x="192" y="70" width="76" height="5" rx="2.5" fill="${t.textSecondary}" fill-opacity="0.7"/>
+      <rect x="192" y="80" width="46" height="4.5" rx="2.2" fill="${t.amber}"/>
+    `,
+    // 04: 10 段垂直 EQ 与 AI 降噪
+    `
+      <line x1="20" y1="64" x2="188" y2="64" stroke="${t.borderStrong}" stroke-width="1" stroke-dasharray="3 3"/>
+      <rect x="26" y="20" width="6" height="72" rx="3" fill="${t.trackBg}"/>
+      <rect x="50" y="20" width="6" height="72" rx="3" fill="${t.trackBg}"/>
+      <rect x="74" y="20" width="6" height="72" rx="3" fill="${t.trackBg}"/>
+      <rect x="98" y="20" width="6" height="72" rx="3" fill="${t.trackBg}"/>
+      <rect x="122" y="20" width="6" height="72" rx="3" fill="${t.trackBg}"/>
+      <rect x="146" y="20" width="6" height="72" rx="3" fill="${t.trackBg}"/>
+      <rect x="170" y="20" width="6" height="72" rx="3" fill="${t.trackBg}"/>
+      <path d="M 29,76 C 41,76 43,40 53,40 C 65,40 66,54 77,54 C 89,54 90,34 101,34 C 113,34 114,60 125,60 C 137,60 138,44 149,44 C 161,44 163,68 173,68" stroke="${t.accent}" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="53" cy="40" r="4" fill="#FFFFFF" stroke="${t.accent}" stroke-width="2"/>
+      <circle cx="101" cy="34" r="4" fill="#FFFFFF" stroke="${t.accent}" stroke-width="2"/>
+      <circle cx="149" cy="44" r="4" fill="#FFFFFF" stroke="${t.accent}" stroke-width="2"/>
+
+      <rect x="196" y="18" width="90" height="32" rx="9" fill="${t.greenSoft}" stroke="${t.green}" stroke-opacity="0.35"/>
+      <text x="241" y="38" text-anchor="middle" fill="${t.greenText}" font-family="${MONO_FONT}" font-size="10.5" font-weight="700">${cards[3].m2}</text>
+      <rect x="196" y="58" width="90" height="32" rx="9" fill="${t.surfaceCard}" stroke="${t.border}"/>
+      <text x="241" y="78" text-anchor="middle" fill="${t.textSecondary}" font-family="${MONO_FONT}" font-size="10" font-weight="600">${cards[3].m1}</text>
+    `,
+    // 05: 蓝牙 A2DP 接收与无线外设电量
+    `
+      <rect x="14" y="16" width="128" height="78" rx="12" fill="${t.surfaceCard}" stroke="${t.border}"/>
+      <circle cx="42" cy="46" r="15" fill="${t.accentSoft}"/>
+      <path d="M 38,38 L 46,45 L 38,52 M 42,35 V 57 L 47,52 L 37,42" stroke="${t.accentText}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="64" y="37" width="64" height="6" rx="3" fill="${t.mslVolPrimary}"/>
+      <rect x="64" y="49" width="46" height="5" rx="2.5" fill="${t.green}"/>
+      <text x="78" y="80" text-anchor="middle" fill="${t.accentText}" font-family="${c.sans}" font-size="11" font-weight="650">${cards[4].m1}</text>
+
+      <rect x="154" y="16" width="132" height="78" rx="12" fill="${t.surfaceCard}" stroke="${t.border}"/>
+      <rect x="172" y="34" width="46" height="22" rx="5" stroke="${t.greenText}" stroke-width="1.8"/>
+      <rect x="218" y="40" width="4" height="10" rx="1.5" fill="${t.greenText}"/>
+      <rect x="176" y="38" width="32" height="14" rx="2.5" fill="${t.green}"/>
+      <path d="M 236,38 Q 246,45 236,52 M 244,33 Q 258,45 244,57" stroke="${t.amber}" stroke-width="2" stroke-linecap="round"/>
+      <text x="220" y="80" text-anchor="middle" fill="${t.amberText}" font-family="${MONO_FONT}" font-size="11" font-weight="700">${cards[4].m2}</text>
+    `,
+    // 06: 超低空闲与长稳自愈
+    `
+      <rect x="14" y="16" width="132" height="78" rx="12" fill="${t.surfaceCard}" stroke="${t.border}"/>
+      <polyline points="26 66 48 64 62 36 74 62 94 65 134 65" stroke="${t.accent}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="134" cy="65" r="3.5" fill="${t.green}"/>
+      <text x="80" y="83" text-anchor="middle" fill="${t.textSecondary}" font-family="${c.sans}" font-size="10.5" font-weight="600">${cards[5].m1}</text>
+
+      <rect x="154" y="16" width="132" height="78" rx="12" fill="${t.surfaceCard}" stroke="${t.border}"/>
+      <path d="M 238,38 A 18,18 0 0 0 206,38 L 201,43" stroke="${t.amber}" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M 201,34 V 43 H 210" stroke="${t.amber}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 206,58 A 18,18 0 0 0 238,58 L 243,53" stroke="${t.green}" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M 243,62 V 53 H 234" stroke="${t.green}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="222" cy="48" r="5" fill="${t.green}"/>
+      <text x="220" y="83" text-anchor="middle" fill="${t.greenText}" font-family="${c.sans}" font-size="10.5" font-weight="650">${cards[5].m2}</text>
+    `,
+  ];
+
+  const colXs = [28, 390, 752];
+  const rowYs = [28, 321];
+
+  const cardNodes = cards
+    .map((card, i) => {
+      const cx = colXs[i % 3];
+      const cy = rowYs[Math.floor(i / 3)];
+      return `
+  <g transform="translate(${cx}, ${cy})" filter="url(#${p}-sh)">
+    <rect width="340" height="271" rx="20" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
+    <text x="20" y="29" fill="${tagColors[i]}" font-family="${c.sans}" font-size="11.5" font-weight="700" letter-spacing="0.5">${card.tag}</text>
+    <g transform="translate(20, 42)">
+      <rect width="300" height="110" rx="14" fill="${t.surfaceSoft}" stroke="${t.border}" stroke-width="1"/>
+      ${illustrations[i]}
+    </g>
+    <text x="20" y="182" fill="${t.textPrimary}" font-family="${c.sans}" font-size="17.5" font-weight="700">${card.title}</text>
+    <text x="20" y="210" fill="${t.textSecondary}" font-family="${c.sans}" font-size="${bodySize}" font-weight="500">${card.line1}</text>
+    <text x="20" y="233" fill="${t.textSecondary}" font-family="${c.sans}" font-size="${bodySize}" font-weight="500">${card.line2}</text>
+  </g>`;
+    })
+    .join("\n");
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 440" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" fill="none">
   <defs>
     <linearGradient id="${p}-bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="${t.bg0}"/>
       <stop offset="100%" stop-color="${t.bg1}"/>
     </linearGradient>
+    <pattern id="${p}-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.9" fill="${t.gridDot}" fill-opacity="${t.gridOpacity}"/>
+    </pattern>
     <filter id="${p}-sh" x="-10%" y="-15%" width="120%" height="140%">
       <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="${t.shadowColor}" flood-opacity="${t.shadowOpacity}"/>
     </filter>
+    <clipPath id="${p}-clip">
+      <rect x="0.5" y="0.5" width="1119" height="619" rx="26"/>
+    </clipPath>
   </defs>
 
-  <rect x="0.5" y="0.5" width="1119" height="439" rx="26" fill="url(#${p}-bg)" stroke="${t.border}" stroke-width="1"/>
-
-  <g transform="translate(28, 28)" filter="url(#${p}-sh)">
-    <rect width="520" height="184" rx="22" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
-    <rect x="24" y="26" width="136" height="132" rx="18" fill="${t.surfaceSoft}" stroke="${t.border}" stroke-width="1"/>
-    <rect x="40" y="46" width="104" height="22" rx="8" fill="${t.surfaceCard}" stroke="${t.border}"/>
-    <rect x="48" y="53" width="48" height="8" rx="4" fill="${t.accent}"/>
-    <rect x="112" y="50" width="24" height="14" rx="7" fill="${t.accentSolid}"/>
-    <circle cx="129" cy="57" r="5" fill="#FFFFFF"/>
-
-    <rect x="40" y="80" width="104" height="22" rx="8" fill="${t.surfaceCard}" stroke="${t.border}"/>
-    <rect x="48" y="87" width="60" height="8" rx="4" fill="${t.indigo}"/>
-    <rect x="112" y="84" width="24" height="14" rx="7" fill="${t.accentSolid}"/>
-    <circle cx="129" cy="91" r="5" fill="#FFFFFF"/>
-
-    <rect x="40" y="114" width="104" height="22" rx="8" fill="${t.surfaceCard}" stroke="${t.border}"/>
-    <rect x="48" y="121" width="36" height="8" rx="4" fill="${t.trackBg}"/>
-    <rect x="112" y="118" width="24" height="14" rx="7" fill="${t.trackBg}"/>
-    <circle cx="119" cy="125" r="5" fill="#FFFFFF"/>
-
-    <text x="184" y="54" fill="${tagColors[0]}" font-family="${c.sans}" font-size="12" font-weight="700" letter-spacing="0.6">${cards[0].tag}</text>
-    <text x="184" y="85" fill="${t.textPrimary}" font-family="${c.sans}" font-size="21" font-weight="700">${cards[0].title}</text>
-    <text x="184" y="117" fill="${t.textSecondary}" font-family="${c.sans}" font-size="14" font-weight="500">${cards[0].line1}</text>
-    <text x="184" y="141" fill="${t.textSecondary}" font-family="${c.sans}" font-size="14" font-weight="500">${cards[0].line2}</text>
+  <g clip-path="url(#${p}-clip)">
+    <rect width="1120" height="620" fill="url(#${p}-bg)"/>
+    <rect width="1120" height="620" fill="url(#${p}-grid)"/>
+    ${cardNodes}
   </g>
-
-  <g transform="translate(572, 28)" filter="url(#${p}-sh)">
-    <rect width="520" height="184" rx="22" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
-    <rect x="24" y="26" width="136" height="132" rx="18" fill="${t.surfaceSoft}" stroke="${t.border}" stroke-width="1"/>
-    <rect x="40" y="44" width="104" height="44" rx="12" fill="${t.surfaceCard}" stroke="${t.borderAccent}"/>
-    <circle cx="62" cy="66" r="12" fill="${t.redSoft}"/>
-    <path d="M 56,66 L 61,62 V 70 Z M 65,62 L 69,70 M 69,62 L 65,70" stroke="${t.red}" stroke-width="1.8" stroke-linecap="round"/>
-    <rect x="82" y="58" width="48" height="6" rx="3" fill="${t.textPrimary}" fill-opacity="0.75"/>
-    <rect x="82" y="70" width="34" height="5" rx="2.5" fill="${t.green}"/>
-
-    <rect x="40" y="102" width="104" height="38" rx="10" fill="${t.surfaceCard}" stroke="${t.border}"/>
-    <path d="M 58,112 L 67,115 V 122 C 67,127 63,130 58,132 C 53,130 49,127 49,122 V 115 Z" fill="${t.accentSoft}" stroke="${t.accentText}" stroke-width="1.6"/>
-    <rect x="76" y="118" width="54" height="6" rx="3" fill="${t.textMuted}"/>
-
-    <text x="184" y="54" fill="${tagColors[1]}" font-family="${c.sans}" font-size="12" font-weight="700" letter-spacing="0.6">${cards[1].tag}</text>
-    <text x="184" y="85" fill="${t.textPrimary}" font-family="${c.sans}" font-size="21" font-weight="700">${cards[1].title}</text>
-    <text x="184" y="117" fill="${t.textSecondary}" font-family="${c.sans}" font-size="14" font-weight="500">${cards[1].line1}</text>
-    <text x="184" y="141" fill="${t.textSecondary}" font-family="${c.sans}" font-size="14" font-weight="500">${cards[1].line2}</text>
-  </g>
-
-  <g transform="translate(28, 228)" filter="url(#${p}-sh)">
-    <rect width="520" height="184" rx="22" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
-    <rect x="24" y="26" width="136" height="132" rx="18" fill="${t.surfaceSoft}" stroke="${t.border}" stroke-width="1"/>
-    <line x1="38" y1="104" x2="146" y2="104" stroke="${t.borderStrong}" stroke-width="1" stroke-dasharray="3 3"/>
-    <rect x="44" y="64" width="6" height="68" rx="3" fill="${t.trackBg}"/>
-    <rect x="64" y="64" width="6" height="68" rx="3" fill="${t.trackBg}"/>
-    <rect x="84" y="64" width="6" height="68" rx="3" fill="${t.trackBg}"/>
-    <rect x="104" y="64" width="6" height="68" rx="3" fill="${t.trackBg}"/>
-    <rect x="124" y="64" width="6" height="68" rx="3" fill="${t.trackBg}"/>
-    <path d="M 47,114 C 57,114 58,82 67,82 C 77,82 77,94 87,94 C 97,94 98,74 107,74 C 117,74 117,108 127,108" stroke="${t.accent}" stroke-width="3" stroke-linecap="round"/>
-    <circle cx="67" cy="82" r="4.5" fill="#FFFFFF" stroke="${t.accent}" stroke-width="2"/>
-    <circle cx="107" cy="74" r="4.5" fill="#FFFFFF" stroke="${t.accent}" stroke-width="2"/>
-
-    <text x="184" y="54" fill="${tagColors[2]}" font-family="${c.sans}" font-size="12" font-weight="700" letter-spacing="0.6">${cards[2].tag}</text>
-    <text x="184" y="85" fill="${t.textPrimary}" font-family="${c.sans}" font-size="21" font-weight="700">${cards[2].title}</text>
-    <text x="184" y="117" fill="${t.textSecondary}" font-family="${c.sans}" font-size="14" font-weight="500">${cards[2].line1}</text>
-    <text x="184" y="141" fill="${t.textSecondary}" font-family="${c.sans}" font-size="14" font-weight="500">${cards[2].line2}</text>
-  </g>
-
-  <g transform="translate(572, 228)" filter="url(#${p}-sh)">
-    <rect width="520" height="184" rx="22" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
-    <rect x="24" y="26" width="136" height="132" rx="18" fill="${t.surfaceSoft}" stroke="${t.border}" stroke-width="1"/>
-    <path d="M 114,76 A 26,26 0 0 0 70,74 L 64,80" stroke="${t.amber}" stroke-width="3.2" stroke-linecap="round"/>
-    <path d="M 64,68 V 80 H 76" stroke="${t.amber}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 70,108 A 26,26 0 0 0 114,110 L 120,104" stroke="${t.green}" stroke-width="3.2" stroke-linecap="round"/>
-    <path d="M 120,116 V 104 H 108" stroke="${t.green}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="92" cy="92" r="10" fill="${t.accentSoft}"/>
-    <circle cx="92" cy="92" r="4.5" fill="${t.green}"/>
-
-    <text x="184" y="54" fill="${tagColors[3]}" font-family="${c.sans}" font-size="12" font-weight="700" letter-spacing="0.6">${cards[3].tag}</text>
-    <text x="184" y="85" fill="${t.textPrimary}" font-family="${c.sans}" font-size="21" font-weight="700">${cards[3].title}</text>
-    <text x="184" y="117" fill="${t.textSecondary}" font-family="${c.sans}" font-size="14" font-weight="500">${cards[3].line1}</text>
-    <text x="184" y="141" fill="${t.textSecondary}" font-family="${c.sans}" font-size="14" font-weight="500">${cards[3].line2}</text>
-  </g>
+  <rect x="0.5" y="0.5" width="1119" height="619" rx="26" stroke="${t.border}" stroke-width="1"/>
 </svg>`;
 }
 
-/** 4. 1:1 软件同款双窗界面与品牌图标陈列图（严格对照 TrayPopover.svelte 与 AppAudioPanel.svelte） */
+/** 4. 双窗界面与品牌图标陈列图（1120x544） */
 function buildUiShowcase(lang, mode, version, squirclePath) {
   const t = getTheme(mode);
   const c = copy(lang, version);
   const p = `smx-ui-${lang}-${t.id}`;
 
+  // 托盘保留独立的经典配色，与工作区共用的主题只在这里局部覆盖。
+  const tray = mode === "dark" ? {
+    ...t,
+    surfaceWin: "#0E1015",
+    surfaceWinCard: "#191D26",
+    surfaceWinInset: "#13171F",
+    surfaceControl: "#1F2430",
+    textTertiary: "#B2B2BC",
+    border: "#292D35",
+    borderStrong: "#353840",
+    mslVolPrimary: "#0070E8",
+  } : { ...t, textSecondary: "#3A3A40", textTertiary: "#43434A" };
+
+  // 居中计算右窗顶部 4 段导航胶囊
+  const tabGap = 4;
+  const totalTabsW = c.ui.wsTabs.reduce((acc, item) => acc + item.w, 0) + tabGap * (c.ui.wsTabs.length - 1);
+  const navPad = 3;
+  const navW = totalTabsW + navPad * 2;
+  const navX = Math.round((686 - navW) / 2);
+  let curTabX = navX + navPad;
+  const navTabNodes = c.ui.wsTabs.map((tab) => {
+    const tx = curTabX;
+    curTabX += tab.w + tabGap;
+    const activeRect = tab.active
+      ? `<rect x="${tx}" y="11" width="${tab.w}" height="24" rx="7" fill="${t.navActiveBg}" stroke="${t.navActiveBorder}" stroke-width="1"/>`
+      : "";
+    const btDot = tab.btDot
+      ? `<circle cx="${tx + tab.w - 8}" cy="15.5" r="3" fill="${t.green}"/>`
+      : "";
+    return `
+      ${activeRect}
+      <text x="${tx + tab.w / 2}" y="27" text-anchor="middle" fill="${tab.active ? t.navActiveText : t.textSecondary}" font-family="${c.sans}" font-size="11.5" font-weight="${tab.active ? "650" : "550"}">${tab.label}</text>
+      ${btDot}`;
+  });
+
+  const tag1W = lang === "en" ? 56 : 64;
+  const tag2W = lang === "en" ? 106 : 100;
+  const tag3W = lang === "en" ? 58 : 62;
+  const tag4W = lang === "en" ? 60 : 62;
+
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 510" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 544" fill="none">
   <defs>
     <linearGradient id="${p}-bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="${t.bg0}"/>
@@ -753,232 +1036,275 @@ function buildUiShowcase(lang, mode, version, squirclePath) {
     </filter>
   </defs>
 
-  <rect x="0.5" y="0.5" width="1119" height="509" rx="26" fill="url(#${p}-bg)" stroke="${t.border}" stroke-width="1"/>
+  <rect x="0.5" y="0.5" width="1119" height="543" rx="26" fill="url(#${p}-bg)" stroke="${t.border}" stroke-width="1"/>
 
-  <!-- 左窗：1:1 还原 TrayPopover.svelte (状态胶囊条 + 音频输出卡 + 麦克风降噪卡 + 底栏双按钮) -->
-  <g transform="translate(32, 26)" filter="url(#${p}-winsh)">
-    <rect width="346" height="334" rx="14" fill="${t.surfaceWin}" stroke="${t.borderStrong}" stroke-width="1.2"/>
+  <!-- 左窗：托盘音量浮窗默认状态（平铺在线设备卡 + 下挂分路推子 + 三钮底栏） -->
+  <g transform="translate(30, 24)" filter="url(#${p}-winsh)">
+    <rect width="352" height="376" rx="14" fill="${tray.surfaceWin}" stroke="${tray.borderStrong}" stroke-width="1.2"/>
 
-    <!-- 顶部状态胶囊栏 -->
-    <rect x="14" y="13" width="318" height="30" rx="15" fill="${t.greenSoft}"/>
-    <g transform="translate(24, 21)">
-      <path d="M 2,7 C 5.5,7 6,11 11,11" stroke="${t.accent}" stroke-opacity="0.6" stroke-width="1.8" stroke-linecap="round"/>
-      <path d="M 2,7 C 5.5,7 6,3 11,3" stroke="${t.accent}" stroke-width="1.8" stroke-linecap="round"/>
-      <circle cx="11" cy="7" r="1.4" fill="${t.green}"/>
+    <!-- 顶部极简状态摘要栏 -->
+    <g transform="translate(14, 13)">
+      ${renderSquircleMark(squirclePath, p, 0, 1, 0.032)}
+      <text x="24" y="13.5" fill="${tray.textSecondary}" font-family="${c.sans}" font-size="11.5" font-weight="600">${c.ui.popStatus}</text>
+      <circle cx="310" cy="9.5" r="3" fill="${tray.green}"/>
+      <path d="M 317,5.5 L 321.5,9.5 L 317,13.5 M 319.2,4 V 15" stroke="${tray.greenText}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
-    <text x="41" y="32" fill="${t.greenText}" font-family="${c.sans}" font-size="11.5" font-weight="600">${c.ui.popStatus}</text>
-    <rect x="270" y="17" width="54" height="22" rx="11" fill="${t.accentSoft}"/>
-    <text x="297" y="32" text-anchor="middle" fill="${t.accentText}" font-family="${c.sans}" font-size="10.5" font-weight="700">${c.ui.popSplitChip}</text>
 
-    <!-- 卡片 1：音频输出 -->
-    <rect x="14" y="53" width="318" height="108" rx="12" fill="${t.surfaceWinCard}" stroke="${t.border}"/>
-    <path d="M 26,69 L 30,69 L 34,65 V 79 L 30,75 H 26 Z" stroke="${t.accentText}" stroke-width="1.6" stroke-linejoin="round"/>
-    <path d="M 36.5,69 A 4,4 0 0 1 36.5,75" stroke="${t.accentText}" stroke-width="1.6" stroke-linecap="round"/>
-    <text x="46" y="76" fill="${t.textPrimary}" font-family="${c.sans}" font-size="12.5" font-weight="650">${c.ui.popOutTitle}</text>
-    <rect x="246" y="59" width="74" height="24" rx="12" fill="${t.accentSoft}"/>
-    <text x="283" y="75" text-anchor="middle" fill="${t.accentText}" font-family="${c.sans}" font-size="11" font-weight="650">${c.ui.popDefaultBtn}</text>
+    <!-- 设备分组卡片 1（默认设备，左侧 3px 品牌蓝竖条 + 2 条下挂应用分路推子） -->
+    <g transform="translate(12, 40)">
+      <rect width="328" height="182" rx="12" fill="${tray.surfaceWinCard}" stroke="${tray.border}" stroke-width="1.1"/>
+      <rect x="0" y="9" width="3" height="164" rx="1.5" fill="${tray.accent}"/>
 
-    <!-- 下拉框 SelectMenu -->
-    <rect x="26" y="90" width="294" height="30" rx="8" fill="${t.surfaceWinInset}" stroke="${t.border}"/>
-    <rect x="35" y="99" width="10" height="12" rx="2" stroke="${t.textSecondary}" stroke-width="1.4"/>
-    <circle cx="40" cy="106.5" r="2" fill="${t.textSecondary}"/>
-    <text x="52" y="109.5" fill="${t.textPrimary}" font-family="${c.sans}" font-size="12" font-weight="500">${c.ui.popOutDev}</text>
-    <polyline points="301 103 305 107 309 103" stroke="${t.textTertiary}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- 设备头 -->
+      <rect x="12" y="10" width="28" height="28" rx="8" fill="${tray.accentSoft}"/>
+      <rect x="21" y="16" width="10" height="16" rx="2.4" stroke="${tray.accentText}" stroke-width="1.5"/>
+      <circle cx="26" cy="27" r="2.2" stroke="${tray.accentText}" stroke-width="1.3"/>
+      <text x="48" y="22" fill="${tray.textPrimary}" font-family="${c.sans}" font-size="12" font-weight="650">${c.ui.popDev1}</text>
+      <text x="48" y="36" fill="${tray.textTertiary}" font-family="${MONO_FONT}" font-size="10">${c.ui.popDev1Sub}</text>
 
-    <!-- 响度融合音量条 -->
-    <rect x="26" y="128" width="24" height="22" rx="7" fill="${t.surfaceWinInset}"/>
-    <path d="M 33,137 H 36 L 40,134 V 144 L 36,141 H 33 Z" stroke="${t.textSecondary}" stroke-width="1.5"/>
-    <rect x="58" y="136" width="218" height="6" rx="3" fill="${t.trackBg}"/>
-    <rect x="58" y="136" width="166" height="6" rx="3" fill="${t.mslVolBg}"/>
-    <circle cx="224" cy="139" r="6" fill="#FFFFFF" stroke="${t.borderStrong}" stroke-width="1"/>
-    <text x="318" y="143" text-anchor="end" fill="${t.textPrimary}" font-family="${MONO_FONT}" font-size="12" font-weight="600">78%</text>
+      <rect x="${lang === "en" ? 236 : 248}" y="14" width="${lang === "en" ? 56 : 44}" height="20" rx="10" fill="${tray.accentSoft}"/>
+      <text x="${lang === "en" ? 264 : 270}" y="27.5" text-anchor="middle" fill="${tray.accentText}" font-family="${c.sans}" font-size="10.5" font-weight="650">${c.ui.popDefaultChip}</text>
+      <polyline points="303 26 307 22 311 26" stroke="${tray.textTertiary}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 
-    <!-- 卡片 2：麦克风输入 -->
-    <rect x="14" y="170" width="318" height="108" rx="12" fill="${t.surfaceWinCard}" stroke="${t.border}"/>
-    <rect x="29" y="182" width="6" height="10" rx="3" stroke="${t.accentText}" stroke-width="1.5"/>
-    <path d="M 27,189 A 5,5 0 0 0 37,189 M 32,194 V 197" stroke="${t.accentText}" stroke-width="1.5" stroke-linecap="round"/>
-    <text x="46" y="193" fill="${t.textPrimary}" font-family="${c.sans}" font-size="12.5" font-weight="650">${c.ui.popMicTitle}</text>
-    <text x="278" y="192" text-anchor="end" fill="${t.greenText}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.popDenoise}</text>
-    <rect x="284" y="179" width="36" height="19" rx="9.5" fill="${t.accentSolid}"/>
-    <circle cx="310" cy="188.5" r="7" fill="#FFFFFF"/>
+      <!-- 设备主音量条（纯蓝色填充与实时电平） -->
+      <rect x="12" y="48" width="22" height="20" rx="6" fill="${tray.surfaceWinInset}"/>
+      <path d="M 18,56 H 21 L 24.5,53 V 63 L 21,60 H 18 Z" stroke="${tray.textSecondary}" stroke-width="1.4" stroke-linejoin="round"/>
+      <rect x="42" y="55" width="234" height="6" rx="3" fill="${tray.trackBg}"/>
+      <rect x="42" y="55" width="182" height="6" rx="3" fill="${tray.mslVolPrimary}"/>
+      <rect x="42" y="55" width="132" height="6" rx="3" fill="${tray.mslVolLevel}" fill-opacity="0.58"/>
+      <circle cx="224" cy="58" r="5.5" fill="#FFFFFF" stroke="${tray.mslVolPrimary}" stroke-width="1.8"/>
+      <text x="316" y="62" text-anchor="end" fill="${tray.textPrimary}" font-family="${MONO_FONT}" font-size="11.5" font-weight="600">78%</text>
 
-    <rect x="26" y="207" width="294" height="30" rx="8" fill="${t.surfaceWinInset}" stroke="${t.border}"/>
-    <rect x="35" y="216" width="12" height="10" rx="3" stroke="${t.textSecondary}" stroke-width="1.4"/>
-    <text x="53" y="226.5" fill="${t.textPrimary}" font-family="${c.sans}" font-size="12" font-weight="500">${c.ui.popMicDev}</text>
-    <polyline points="301 220 305 224 309 220" stroke="${t.textTertiary}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <line x1="12" y1="78" x2="316" y2="78" stroke="${tray.border}" stroke-opacity="0.8"/>
 
-    <rect x="26" y="245" width="24" height="22" rx="7" fill="${t.surfaceWinInset}"/>
-    <rect x="35.5" y="249.5" width="5" height="7.5" rx="2.5" stroke="${t.textSecondary}" stroke-width="1.35"/>
-    <path d="M 33.8,255 A 4.2,4.2 0 0 0 42.2,255 M 38,259.2 V 262" stroke="${t.textSecondary}" stroke-width="1.35" stroke-linecap="round"/>
-    <rect x="58" y="253" width="218" height="6" rx="3" fill="${t.trackBg}"/>
-    <rect x="58" y="253" width="192" height="6" rx="3" fill="${t.mslMicBg}"/>
-    <circle cx="250" cy="256" r="6" fill="#FFFFFF" stroke="${t.borderStrong}" stroke-width="1"/>
-    <text x="318" y="260" text-anchor="end" fill="${t.textPrimary}" font-family="${MONO_FONT}" font-size="12" font-weight="600">90%</text>
+      <!-- 下挂应用 1：Spotify -->
+      <g transform="translate(12, 86)">
+        <circle cx="12" cy="18" r="11" fill="#1DB954"/>
+        <path d="M 7,16 Q 12,13.5 17,16.5 M 8,19 Q 12,17.5 16,19.8" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round"/>
+        <circle cx="20" cy="26" r="3" fill="${tray.green}" stroke="${tray.surfaceWinCard}" stroke-width="1.2"/>
+        <path d="M 33,16 H 35.5 L 38.5,13.5 V 22.5 L 35.5,20 H 33 Z" stroke="${tray.textTertiary}" stroke-width="1.35" stroke-linejoin="round"/>
+        <text x="49" y="13" fill="${tray.textSecondary}" font-family="${c.sans}" font-size="10.5" font-weight="600">Spotify</text>
+        <rect x="49" y="21" width="217" height="5" rx="2.5" fill="${tray.trackBg}"/>
+        <rect x="49" y="21" width="178" height="5" rx="2.5" fill="${tray.mslVolApp}"/>
+        <circle cx="227" cy="23.5" r="4.5" fill="#FFFFFF" stroke="${tray.borderStrong}"/>
+        <text x="304" y="27" text-anchor="end" fill="${tray.textSecondary}" font-family="${MONO_FONT}" font-size="10.5" font-weight="600">82%</text>
+      </g>
 
-    <!-- 底栏双按钮 -->
-    <rect x="14" y="287" width="122" height="34" rx="10" fill="${t.surfaceWinInset}" stroke="${t.border}"/>
-    <text x="75" y="309" text-anchor="middle" fill="${t.textPrimary}" font-family="${c.sans}" font-size="12.5" font-weight="600">${c.ui.popSettings}</text>
+      <!-- 下挂应用 2：Discord -->
+      <g transform="translate(12, 132)">
+        <circle cx="12" cy="18" r="11" fill="#5865F2"/>
+        <circle cx="9" cy="18" r="1.8" fill="#FFFFFF"/>
+        <circle cx="15" cy="18" r="1.8" fill="#FFFFFF"/>
+        <circle cx="20" cy="26" r="3" fill="${tray.green}" stroke="${tray.surfaceWinCard}" stroke-width="1.2"/>
+        <path d="M 33,16 H 35.5 L 38.5,13.5 V 22.5 L 35.5,20 H 33 Z" stroke="${tray.textTertiary}" stroke-width="1.35" stroke-linejoin="round"/>
+        <text x="49" y="13" fill="${tray.textSecondary}" font-family="${c.sans}" font-size="10.5" font-weight="600">Discord</text>
+        <rect x="49" y="21" width="217" height="5" rx="2.5" fill="${tray.trackBg}"/>
+        <rect x="49" y="21" width="195" height="5" rx="2.5" fill="${tray.mslVolApp}"/>
+        <circle cx="244" cy="23.5" r="4.5" fill="#FFFFFF" stroke="${tray.borderStrong}"/>
+        <text x="304" y="27" text-anchor="end" fill="${tray.textSecondary}" font-family="${MONO_FONT}" font-size="10.5" font-weight="600">90%</text>
+      </g>
+    </g>
 
-    <rect x="146" y="287" width="186" height="34" rx="10" fill="${t.accentSolid}"/>
-    <text x="220" y="309" text-anchor="middle" fill="#FFFFFF" font-family="${c.sans}" font-size="12.5" font-weight="650">${c.ui.popApps}</text>
-    <rect x="278" y="295" width="32" height="18" rx="9" fill="rgba(0,0,0,0.24)"/>
-    <text x="294" y="308" text-anchor="middle" fill="#FFFFFF" font-family="${MONO_FONT}" font-size="10.5" font-weight="700">2/4</text>
+    <!-- 设备分组卡片 2（次级在线物理输出，可折叠/设为默认） -->
+    <g transform="translate(12, 230)">
+      <rect width="328" height="90" rx="12" fill="${tray.surfaceWinCard}" stroke="${tray.border}" stroke-width="1.1"/>
+      <rect x="12" y="10" width="28" height="28" rx="8" fill="${tray.surfaceWinInset}"/>
+      <path d="M 20,25 V 23 A 6,6 0 0 1 32,23 V 25" stroke="${tray.textSecondary}" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="19" y="24" width="3" height="5" rx="1.5" fill="${tray.textSecondary}"/>
+      <rect x="30" y="24" width="3" height="5" rx="1.5" fill="${tray.textSecondary}"/>
+      <text x="48" y="22" fill="${tray.textPrimary}" font-family="${c.sans}" font-size="12" font-weight="650">${c.ui.popDev2}</text>
+      <text x="48" y="36" fill="${tray.textTertiary}" font-family="${MONO_FONT}" font-size="10">${c.ui.popDev2Sub}</text>
+
+      <polyline points="303 22 307 26 311 22" stroke="${tray.textTertiary}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <rect x="12" y="48" width="22" height="20" rx="6" fill="${tray.surfaceWinInset}"/>
+      <path d="M 18,56 H 21 L 24.5,53 V 63 L 21,60 H 18 Z" stroke="${tray.textSecondary}" stroke-width="1.4" stroke-linejoin="round"/>
+      <rect x="42" y="55" width="234" height="6" rx="3" fill="${tray.trackBg}"/>
+      <rect x="42" y="55" width="150" height="6" rx="3" fill="${tray.mslVolSecondary}"/>
+      <circle cx="192" cy="58" r="5.5" fill="#FFFFFF" stroke="${tray.mslVolSecondary}" stroke-width="1.6"/>
+      <text x="316" y="62" text-anchor="end" fill="${tray.textSecondary}" font-family="${MONO_FONT}" font-size="11.5" font-weight="600">64%</text>
+
+      <text x="14" y="82" fill="${tray.textTertiary}" font-family="${c.sans}" font-size="10">${c.ui.popCollapsedHint}</text>
+    </g>
+
+    <!-- 底栏三钮：一键闭麦 + 设置 + 多媒体控制 [4] -->
+    <line x1="12" y1="327" x2="340" y2="327" stroke="${tray.border}" stroke-opacity="0.7"/>
+
+    <rect x="12" y="334" width="36" height="32" rx="9" fill="${tray.surfaceControl}" stroke="${tray.border}"/>
+    <rect x="27.5" y="342" width="5" height="9" rx="2.5" stroke="${tray.greenText}" stroke-width="1.5"/>
+    <path d="M 25.5,348 A 4.5,4.5 0 0 0 34.5,348 M 30,352.5 V 356" stroke="${tray.greenText}" stroke-width="1.5" stroke-linecap="round"/>
+
+    <rect x="56" y="334" width="108" height="32" rx="9" fill="${tray.surfaceControl}" stroke="${tray.border}"/>
+    <text x="110" y="354" text-anchor="middle" fill="${tray.textPrimary}" font-family="${c.sans}" font-size="12" font-weight="600">${c.ui.popSettings}</text>
+
+    <rect x="172" y="334" width="168" height="32" rx="9" fill="${tray.accentSoft}" stroke="${tray.borderAccent}" stroke-width="1"/>
+    <text x="242" y="354" text-anchor="middle" fill="${tray.accentText}" font-family="${c.sans}" font-size="12" font-weight="650">${c.ui.popApps}</text>
+    <rect x="308" y="341" width="22" height="18" rx="9" fill="${tray.accentSolid}"/>
+    <text x="319" y="353.5" text-anchor="middle" fill="#FFFFFF" font-family="${MONO_FONT}" font-size="10.5" font-weight="700">4</text>
   </g>
 
-  <!-- 右窗：1:1 还原 WorkspaceWindow.svelte + AppAudioPanel.svelte (仅 2 段顶栏 + 全宽胶囊行) -->
-  <g transform="translate(402, 26)" filter="url(#${p}-winsh)">
-    <rect width="686" height="334" rx="14" fill="${t.surfaceWin}" stroke="${t.borderStrong}" stroke-width="1.2"/>
+  <!-- 右窗： WorkspaceWindow.svelte + AppAudioPanel.svelte（四大页签 + 场景方案 + 四态应用胶囊） -->
+  <g transform="translate(404, 24)" filter="url(#${p}-winsh)">
+    <rect width="686" height="376" rx="14" fill="${t.surfaceWin}" stroke="${t.borderStrong}" stroke-width="1.2"/>
 
     <!-- 三栏对称顶栏 -->
-    <line x1="0" y1="48" x2="686" y2="48" stroke="${t.border}"/>
-    <g transform="translate(16, 13)">
+    <line x1="0" y1="46" x2="686" y2="46" stroke="${t.border}"/>
+    <g transform="translate(16, 12)">
       ${renderSquircleMark(squirclePath, p, 0, 1, 0.04)}
       <text x="28" y="16" fill="${t.textPrimary}" font-family="${SANS_EN}" font-size="14" font-weight="700">Submixr</text>
     </g>
 
-    <!-- 居中双 Tab 分段胶囊：多媒体控制 | 设置 -->
-    <rect x="224" y="9" width="238" height="30" rx="10" fill="${t.surfaceWinInset}"/>
-    <rect x="227" y="12" width="124" height="24" rx="8" fill="${t.accentSolid}"/>
-    <text x="289" y="28" text-anchor="middle" fill="#FFFFFF" font-family="${c.sans}" font-size="12" font-weight="650">${c.ui.wsApps}</text>
-    <text x="406" y="28" text-anchor="middle" fill="${t.textSecondary}" font-family="${c.sans}" font-size="12" font-weight="600">${c.ui.wsSettings}</text>
+    <!-- 居中四段导航胶囊（含实验性解锁后的设备管理与蓝牙接收） -->
+    <rect x="${navX}" y="8" width="${navW}" height="30" rx="9" fill="${t.surfaceWinInset}" stroke="${t.border}"/>
+    ${navTabNodes.join("\n")}
 
     <!-- 右上角主题切换 / 最小化 / 关闭 -->
-    <circle cx="614" cy="24" r="5" stroke="${t.textTertiary}" stroke-width="1.4"/>
-    <line x1="635" y1="24" x2="645" y2="24" stroke="${t.textTertiary}" stroke-width="1.5" stroke-linecap="round"/>
-    <path d="M 660,19 L 669,28 M 669,19 L 660,28" stroke="${t.textTertiary}" stroke-width="1.5" stroke-linecap="round"/>
+    <circle cx="614" cy="23" r="5" stroke="${t.textTertiary}" stroke-width="1.4"/>
+    <line x1="635" y1="23" x2="645" y2="23" stroke="${t.textTertiary}" stroke-width="1.5" stroke-linecap="round"/>
+    <path d="M 660,18 L 669,27 M 669,18 L 660,27" stroke="${t.textTertiary}" stroke-width="1.5" stroke-linecap="round"/>
 
-    <!-- 控制行：搜索框 + 共4个应用 + 设备配方 + 列表/网格 + 刷新 -->
-    <rect x="16" y="59" width="228" height="30" rx="9" fill="${t.surfaceWinInset}" stroke="${t.border}"/>
-    <circle cx="31" cy="73" r="4.5" stroke="${t.textTertiary}" stroke-width="1.4"/>
-    <line x1="34.5" y1="76.5" x2="38" y2="80" stroke="${t.textTertiary}" stroke-width="1.4" stroke-linecap="round"/>
-    <text x="44" y="78" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11.5">${c.ui.wsSearch}</text>
+    <!-- 工具栏：搜索框（内嵌计数） + 场景方案 + 列表/网格 + 刷新 -->
+    <rect x="16" y="56" width="268" height="30" rx="8" fill="${t.surfaceControl}" stroke="${t.border}"/>
+    <circle cx="31" cy="70" r="4.3" stroke="${t.textTertiary}" stroke-width="1.4"/>
+    <line x1="34.2" y1="73.5" x2="37.5" y2="76.8" stroke="${t.textTertiary}" stroke-width="1.4" stroke-linecap="round"/>
+    <text x="44" y="75" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11.5">${c.ui.wsSearch}</text>
+    <text x="274" y="75" text-anchor="end" fill="${t.textMuted}" font-family="${c.sans}" font-size="10.5">${c.ui.wsCount}</text>
 
-    <text x="404" y="78" text-anchor="end" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11.5">${c.ui.wsCount}</text>
-    <rect x="414" y="59" width="84" height="30" rx="9" fill="${t.surfaceWinInset}" stroke="${t.border}"/>
-    <text x="456" y="78" text-anchor="middle" fill="${t.textPrimary}" font-family="${c.sans}" font-size="11.5" font-weight="600">${c.ui.wsProfiles}</text>
+    <rect x="378" y="56" width="106" height="30" rx="8" fill="${t.surfaceControl}" stroke="${t.border}"/>
+    <path d="M 390,69 L 396,66 L 402,69 L 396,72 Z M 390,73 L 396,76 L 402,73" stroke="${t.textSecondary}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="435" y="75" text-anchor="middle" fill="${t.textPrimary}" font-family="${c.sans}" font-size="11.5" font-weight="600">${c.ui.wsScenes}</text>
+    <polyline points="468 69 472 73 476 69" stroke="${t.textTertiary}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
 
-    <rect x="506" y="59" width="124" height="30" rx="9" fill="${t.surfaceWinInset}"/>
-    <rect x="509" y="62" width="59" height="24" rx="7" fill="${t.accentSolid}"/>
-    <text x="538.5" y="78" text-anchor="middle" fill="#FFFFFF" font-family="${c.sans}" font-size="11.5" font-weight="650">${c.ui.wsList}</text>
-    <text x="598" y="78" text-anchor="middle" fill="${t.textSecondary}" font-family="${c.sans}" font-size="11.5" font-weight="600">${c.ui.wsGrid}</text>
+    <rect x="492" y="56" width="138" height="30" rx="8" fill="${t.surfaceWinInset}" stroke="${t.border}"/>
+    <rect x="495" y="59" width="66" height="24" rx="6" fill="${t.segActiveBg}" stroke="${t.segActiveBorder}"/>
+    <text x="528" y="75" text-anchor="middle" fill="${t.segActiveText}" font-family="${c.sans}" font-size="11.5" font-weight="650">${c.ui.wsList}</text>
+    <text x="594" y="75" text-anchor="middle" fill="${t.textSecondary}" font-family="${c.sans}" font-size="11.5" font-weight="550">${c.ui.wsGrid}</text>
 
-    <rect x="638" y="59" width="32" height="30" rx="9" fill="${t.surfaceWinInset}" stroke="${t.border}"/>
-    <path d="M 659,72 A 5,5 0 1 0 658,77" stroke="${t.textSecondary}" stroke-width="1.5" stroke-linecap="round"/>
+    <rect x="638" y="56" width="32" height="30" rx="8" fill="${t.surfaceControl}" stroke="${t.border}"/>
+    <path d="M 659,69 A 5,5 0 1 0 658,74" stroke="${t.textSecondary}" stroke-width="1.5" stroke-linecap="round"/>
 
-    <!-- 4 行全宽 app-pill 胶囊（还原真实列表视图） -->
-    <!-- 行 1：Spotify -->
-    <g transform="translate(16, 100)">
-      <rect width="654" height="50" rx="14" fill="${t.surfaceWinCard}" stroke="${t.border}"/>
-      <circle cx="26" cy="25" r="14" fill="#1DB954"/>
-      <path d="M 19,22 Q 26,19 33,23 M 20,26 Q 26,24 31,27 M 21,30 Q 26,28 30,30" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/>
-      <circle cx="37" cy="36" r="4" fill="#34C759" stroke="${t.surfaceWinCard}" stroke-width="1.5"/>
-      <text x="50" y="21" fill="${t.textPrimary}" font-family="${c.sans}" font-size="13" font-weight="650">Spotify</text>
-      <rect x="50" y="27" width="232" height="17" rx="8.5" fill="${t.accentSoft}"/>
-      <text x="60" y="39" fill="${t.accentText}" font-family="${c.sans}" font-size="10.5" font-weight="600">${c.ui.wsApp1Badge}</text>
-      <rect x="444" y="13" width="24" height="24" rx="8" fill="${t.surfaceWinInset}"/>
-      <path d="M 451,22 H 454 L 458,19 V 29 L 454,26 H 451 Z" stroke="${t.textSecondary}" stroke-width="1.4" stroke-linejoin="round"/>
-      <path d="M 460.5,22 A 3.2,3.2 0 0 1 460.5,26" stroke="${t.textSecondary}" stroke-width="1.4" stroke-linecap="round"/>
-      <rect x="476" y="22" width="112" height="6" rx="3" fill="${t.trackBg}"/>
-      <rect x="476" y="22" width="84" height="6" rx="3" fill="${t.mslVolBg}"/>
-      <circle cx="560" cy="25" r="5.5" fill="#FFFFFF" stroke="${t.borderStrong}"/>
-      <text x="622" y="29" text-anchor="end" fill="${t.textSecondary}" font-family="${MONO_FONT}" font-size="11.5" font-weight="600">78%</text>
-      <polyline points="635 21 639 25 635 29" stroke="${t.textTertiary}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- 4 行全宽应用胶囊（还原 AppAudioItem.svelte 最新胶囊布局） -->
+    <!-- 行 1：Spotify（多设备同播） -->
+    <g transform="translate(16, 98)">
+      <rect width="654" height="58" rx="14" fill="${t.surfaceWinCard}" stroke="${t.border}"/>
+      <circle cx="28" cy="29" r="15" fill="#1DB954"/>
+      <path d="M 21,26 Q 28,23 35,27 M 22,30 Q 28,28 33,31 M 23,34 Q 28,32 32,34" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/>
+      <circle cx="39" cy="40" r="4" fill="${t.green}" stroke="${t.surfaceWinCard}" stroke-width="1.5"/>
+      <text x="54" y="23" fill="${t.textPrimary}" font-family="${c.sans}" font-size="13" font-weight="650">Spotify</text>
+      <rect x="54" y="30" width="${tag1W}" height="18" rx="9" fill="${t.accentSoft}"/>
+      <text x="${54 + tag1W / 2}" y="42.5" text-anchor="middle" fill="${t.accentText}" font-family="${c.sans}" font-size="10.5" font-weight="650">${c.ui.wsApp1Tag}</text>
+      <text x="${62 + tag1W}" y="42.5" fill="${t.textSecondary}" font-family="${c.sans}" font-size="11.5">${c.ui.wsApp1Dev}</text>
+
+      <rect x="434" y="17" width="24" height="24" rx="7" fill="${t.surfaceWinInset}"/>
+      <path d="M 441,26 H 444 L 448,23 V 33 L 444,30 H 441 Z" stroke="${t.textSecondary}" stroke-width="1.4" stroke-linejoin="round"/>
+      <rect x="466" y="26" width="114" height="6" rx="3" fill="${t.trackBg}"/>
+      <rect x="466" y="26" width="88" height="6" rx="3" fill="${t.mslVolPrimary}"/>
+      <rect x="466" y="26" width="64" height="6" rx="3" fill="${t.mslVolLevel}" fill-opacity="0.55"/>
+      <circle cx="554" cy="29" r="5.5" fill="#FFFFFF" stroke="${t.mslVolPrimary}" stroke-width="1.6"/>
+      <text x="614" y="33" text-anchor="end" fill="${t.textSecondary}" font-family="${MONO_FONT}" font-size="11.5" font-weight="600">78%</text>
+      <circle cx="626" cy="29" r="1.2" fill="${t.textTertiary}"/><circle cx="630.5" cy="29" r="1.2" fill="${t.textTertiary}"/><circle cx="635" cy="29" r="1.2" fill="${t.textTertiary}"/>
+      <polyline points="643 25 647 29 643 33" stroke="${t.textTertiary}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
 
-    <!-- 行 2：Discord（部分断开预警胶囊） -->
-    <g transform="translate(16, 158)">
-      <rect width="654" height="50" rx="14" fill="${t.surfaceWinCard}" stroke="${t.border}"/>
-      <circle cx="26" cy="25" r="14" fill="#5865F2"/>
-      <circle cx="22" cy="25" r="2.2" fill="#FFFFFF"/>
-      <circle cx="30" cy="25" r="2.2" fill="#FFFFFF"/>
-      <circle cx="37" cy="36" r="4" fill="#34C759" stroke="${t.surfaceWinCard}" stroke-width="1.5"/>
-      <text x="50" y="21" fill="${t.textPrimary}" font-family="${c.sans}" font-size="13" font-weight="650">Discord</text>
-      <rect x="108" y="9" width="66" height="16" rx="8" fill="${t.surfaceWinInset}"/>
-      <text x="141" y="20.5" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="10" font-weight="600">${c.ui.wsApp2Chip}</text>
-      <rect x="50" y="27" width="218" height="17" rx="8.5" fill="${t.amberSoft}"/>
-      <text x="60" y="39" fill="${t.amberText}" font-family="${c.sans}" font-size="10.5" font-weight="600">${c.ui.wsApp2Badge}</text>
-      <rect x="444" y="13" width="24" height="24" rx="8" fill="${t.surfaceWinInset}"/>
-      <path d="M 451,22 H 454 L 458,19 V 29 L 454,26 H 451 Z" stroke="${t.textSecondary}" stroke-width="1.4" stroke-linejoin="round"/>
-      <path d="M 460.5,22 A 3.2,3.2 0 0 1 460.5,26" stroke="${t.textSecondary}" stroke-width="1.4" stroke-linecap="round"/>
-      <rect x="476" y="22" width="112" height="6" rx="3" fill="${t.trackBg}"/>
-      <rect x="476" y="22" width="98" height="6" rx="3" fill="${t.mslVolBg}"/>
-      <circle cx="574" cy="25" r="5.5" fill="#FFFFFF" stroke="${t.borderStrong}"/>
-      <text x="622" y="29" text-anchor="end" fill="${t.textSecondary}" font-family="${MONO_FONT}" font-size="11.5" font-weight="600">92%</text>
-      <polyline points="635 21 639 25 635 29" stroke="${t.textTertiary}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- 行 2：Discord（断连降级自愈） -->
+    <g transform="translate(16, 164)">
+      <rect width="654" height="58" rx="14" fill="${t.surfaceWinCard}" stroke="${t.border}"/>
+      <circle cx="28" cy="29" r="15" fill="#5865F2"/>
+      <circle cx="24" cy="29" r="2.2" fill="#FFFFFF"/>
+      <circle cx="32" cy="29" r="2.2" fill="#FFFFFF"/>
+      <circle cx="39" cy="40" r="4" fill="${t.green}" stroke="${t.surfaceWinCard}" stroke-width="1.5"/>
+      <text x="54" y="23" fill="${t.textPrimary}" font-family="${c.sans}" font-size="13" font-weight="650">Discord</text>
+      <rect x="54" y="30" width="${tag2W}" height="18" rx="9" fill="${t.amberSoft}"/>
+      <text x="${54 + tag2W / 2}" y="42.5" text-anchor="middle" fill="${t.amberText}" font-family="${c.sans}" font-size="10.5" font-weight="650">${c.ui.wsApp2Tag}</text>
+      <text x="${62 + tag2W}" y="42.5" fill="${t.textSecondary}" font-family="${c.sans}" font-size="11.5">${c.ui.wsApp2Dev}</text>
+
+      <rect x="434" y="17" width="24" height="24" rx="7" fill="${t.surfaceWinInset}"/>
+      <path d="M 441,26 H 444 L 448,23 V 33 L 444,30 H 441 Z" stroke="${t.textSecondary}" stroke-width="1.4" stroke-linejoin="round"/>
+      <rect x="466" y="26" width="114" height="6" rx="3" fill="${t.trackBg}"/>
+      <rect x="466" y="26" width="102" height="6" rx="3" fill="${t.mslVolPrimary}"/>
+      <circle cx="568" cy="29" r="5.5" fill="#FFFFFF" stroke="${t.mslVolPrimary}" stroke-width="1.6"/>
+      <text x="614" y="33" text-anchor="end" fill="${t.textSecondary}" font-family="${MONO_FONT}" font-size="11.5" font-weight="600">92%</text>
+      <circle cx="626" cy="29" r="1.2" fill="${t.textTertiary}"/><circle cx="630.5" cy="29" r="1.2" fill="${t.textTertiary}"/><circle cx="635" cy="29" r="1.2" fill="${t.textTertiary}"/>
+      <polyline points="643 25 647 29 643 33" stroke="${t.textTertiary}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
 
-    <!-- 行 3：Edge（已静音仍常驻可控） -->
-    <g transform="translate(16, 216)">
-      <rect width="654" height="50" rx="14" fill="${t.surfaceWinCard}" stroke="${t.border}"/>
-      <circle cx="26" cy="25" r="14" fill="#0078D4"/>
-      <circle cx="26" cy="25" r="6" stroke="#FFFFFF" stroke-width="1.8"/>
-      <text x="50" y="21" fill="${t.textPrimary}" font-family="${c.sans}" font-size="13" font-weight="650">Microsoft Edge</text>
-      <rect x="158" y="9" width="52" height="16" rx="8" fill="${t.redSoft}"/>
-      <text x="184" y="20.5" text-anchor="middle" fill="${t.red}" font-family="${c.sans}" font-size="10" font-weight="650">${c.ui.wsApp3Chip}</text>
-      <rect x="50" y="27" width="194" height="17" rx="8.5" fill="${t.surfaceWinInset}"/>
-      <text x="60" y="39" fill="${t.textTertiary}" font-family="${c.sans}" font-size="10.5" font-weight="600">${c.ui.wsApp3Badge}</text>
-      <rect x="444" y="13" width="24" height="24" rx="8" fill="${t.redSoft}"/>
-      <path d="M 451,22 H 454 L 458,19 V 29 L 454,26 H 451 Z" stroke="${t.red}" stroke-width="1.4" stroke-linejoin="round"/>
-      <path d="M 460.5,22 L 464,26 M 464,22 L 460.5,26" stroke="${t.red}" stroke-width="1.4" stroke-linecap="round"/>
-      <rect x="476" y="22" width="112" height="6" rx="3" fill="${t.trackBg}"/>
-      <circle cx="546" cy="25" r="5.5" fill="#FFFFFF" stroke="${t.borderStrong}"/>
-      <text x="622" y="29" text-anchor="end" fill="${t.textTertiary}" font-family="${MONO_FONT}" font-size="11.5" font-weight="600">65%</text>
-      <polyline points="635 21 639 25 635 29" stroke="${t.textTertiary}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- 行 3：Microsoft Edge（待机静音常驻可控） -->
+    <g transform="translate(16, 230)">
+      <rect width="654" height="58" rx="14" fill="${t.surfaceWinCard}" stroke="${t.border}"/>
+      <circle cx="28" cy="29" r="15" fill="#0078D4"/>
+      <circle cx="28" cy="29" r="6" stroke="#FFFFFF" stroke-width="1.8"/>
+      <text x="54" y="23" fill="${t.textPrimary}" font-family="${c.sans}" font-size="13" font-weight="650">Microsoft Edge</text>
+      <circle cx="168" cy="19" r="2.6" fill="${t.textMuted}"/>
+      <text x="175" y="22.5" fill="${t.textTertiary}" font-family="${c.sans}" font-size="10.5">${c.ui.wsApp3Idle}</text>
+      <rect x="54" y="30" width="${tag3W}" height="18" rx="9" fill="${t.surfaceWinInset}"/>
+      <text x="${54 + tag3W / 2}" y="42.5" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="10.5" font-weight="600">${c.ui.wsApp3Tag}</text>
+      <text x="${62 + tag3W}" y="42.5" fill="${t.textSecondary}" font-family="${c.sans}" font-size="11.5">${c.ui.wsApp3Dev}</text>
+
+      <rect x="434" y="17" width="24" height="24" rx="7" fill="${t.redSoft}"/>
+      <path d="M 441,26 H 444 L 448,23 V 33 L 444,30 H 441 Z" stroke="${t.redText}" stroke-width="1.4" stroke-linejoin="round"/>
+      <path d="M 450.5,26 L 454,30 M 454,26 L 450.5,30" stroke="${t.redText}" stroke-width="1.4" stroke-linecap="round"/>
+      <rect x="466" y="26" width="114" height="6" rx="3" fill="${t.trackBg}"/>
+      <rect x="466" y="26" width="74" height="6" rx="3" fill="${t.mslVolMuted}"/>
+      <circle cx="540" cy="29" r="5.5" fill="#FFFFFF" stroke="${t.borderStrong}"/>
+      <text x="614" y="33" text-anchor="end" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.wsApp3Muted}</text>
+      <circle cx="626" cy="29" r="1.2" fill="${t.textTertiary}"/><circle cx="630.5" cy="29" r="1.2" fill="${t.textTertiary}"/><circle cx="635" cy="29" r="1.2" fill="${t.textTertiary}"/>
+      <polyline points="643 25 647 29 643 33" stroke="${t.textTertiary}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
 
-    <!-- 行 4：OBS Studio（未发声后台已选设备） -->
-    <g transform="translate(16, 274)">
-      <rect width="654" height="50" rx="14" fill="${t.surfaceWinCard}" stroke="${t.border}"/>
-      <circle cx="26" cy="25" r="14" fill="#5856D6"/>
-      <circle cx="26" cy="25" r="5" stroke="#FFFFFF" stroke-width="1.8"/>
-      <text x="50" y="21" fill="${t.textPrimary}" font-family="${c.sans}" font-size="13" font-weight="650">OBS Studio</text>
-      <rect x="132" y="9" width="60" height="16" rx="8" fill="${t.accentSoft}"/>
-      <text x="162" y="20.5" text-anchor="middle" fill="${t.accentText}" font-family="${c.sans}" font-size="10" font-weight="650">${c.ui.wsApp4Chip}</text>
-      <rect x="50" y="27" width="194" height="17" rx="8.5" fill="${t.accentSoft}"/>
-      <text x="60" y="39" fill="${t.accentText}" font-family="${c.sans}" font-size="10.5" font-weight="600">${c.ui.wsApp4Badge}</text>
-      <rect x="444" y="13" width="24" height="24" rx="8" fill="${t.surfaceWinInset}"/>
-      <path d="M 451,22 H 454 L 458,19 V 29 L 454,26 H 451 Z" stroke="${t.textSecondary}" stroke-width="1.4" stroke-linejoin="round"/>
-      <path d="M 460.5,22 A 3.2,3.2 0 0 1 460.5,26" stroke="${t.textSecondary}" stroke-width="1.4" stroke-linecap="round"/>
-      <rect x="476" y="22" width="112" height="6" rx="3" fill="${t.trackBg}"/>
-      <rect x="476" y="22" width="90" height="6" rx="3" fill="${t.mslVolBg}"/>
-      <circle cx="566" cy="25" r="5.5" fill="#FFFFFF" stroke="${t.borderStrong}"/>
-      <text x="622" y="29" text-anchor="end" fill="${t.textSecondary}" font-family="${MONO_FONT}" font-size="11.5" font-weight="600">84%</text>
-      <polyline points="635 21 639 25 635 29" stroke="${t.textTertiary}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- 行 4：蓝牙 A2DP 音源接收 -->
+    <g transform="translate(16, 296)">
+      <rect width="654" height="58" rx="14" fill="${t.surfaceWinCard}" stroke="${t.border}"/>
+      <rect x="13" y="14" width="30" height="30" rx="9" fill="${t.accentSoft}"/>
+      <path d="M 24,22 L 32,29 L 24,36 M 28,19 V 39 L 33,34 L 23,24" stroke="${t.accentText}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="39" cy="40" r="4" fill="${t.green}" stroke="${t.surfaceWinCard}" stroke-width="1.5"/>
+      <text x="54" y="23" fill="${t.textPrimary}" font-family="${c.sans}" font-size="13" font-weight="650">${c.ui.wsApp4Name}</text>
+      <rect x="54" y="30" width="${tag4W}" height="18" rx="9" fill="${t.accentSoft}"/>
+      <text x="${54 + tag4W / 2}" y="42.5" text-anchor="middle" fill="${t.accentText}" font-family="${c.sans}" font-size="10.5" font-weight="650">${c.ui.wsApp4Tag}</text>
+      <text x="${62 + tag4W}" y="42.5" fill="${t.textSecondary}" font-family="${c.sans}" font-size="11.5">${c.ui.wsApp4Dev}</text>
+
+      <rect x="434" y="17" width="24" height="24" rx="7" fill="${t.surfaceWinInset}"/>
+      <path d="M 441,26 H 444 L 448,23 V 33 L 444,30 H 441 Z" stroke="${t.textSecondary}" stroke-width="1.4" stroke-linejoin="round"/>
+      <rect x="466" y="26" width="114" height="6" rx="3" fill="${t.trackBg}"/>
+      <rect x="466" y="26" width="96" height="6" rx="3" fill="${t.mslVolPrimary}"/>
+      <circle cx="562" cy="29" r="5.5" fill="#FFFFFF" stroke="${t.mslVolPrimary}" stroke-width="1.6"/>
+      <text x="614" y="33" text-anchor="end" fill="${t.textSecondary}" font-family="${MONO_FONT}" font-size="11.5" font-weight="600">84%</text>
+      <circle cx="626" cy="29" r="1.2" fill="${t.textTertiary}"/><circle cx="630.5" cy="29" r="1.2" fill="${t.textTertiary}"/><circle cx="635" cy="29" r="1.2" fill="${t.textTertiary}"/>
+      <polyline points="643 25 647 29 643 33" stroke="${t.textTertiary}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
   </g>
 
   <!-- 底部资产条：三款官方图标 + 四态系统托盘 -->
-  <rect x="32" y="382" width="516" height="104" rx="20" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
-  <text x="54" y="422" fill="${t.textPrimary}" font-family="${c.sans}" font-size="15" font-weight="700">${c.ui.iconsTitle}</text>
-  <text x="54" y="446" fill="${t.textTertiary}" font-family="${c.sans}" font-size="12.5">${c.ui.iconsSub}</text>
-  <g transform="translate(338, 398)">
-    ${renderSquircleMark(squirclePath, p, 0, 0, 0.108)}
-    <text x="27" y="73" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.iconLabels[0]}</text>
+  <rect x="30" y="420" width="518" height="100" rx="20" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
+  <text x="52" y="458" fill="${t.textPrimary}" font-family="${c.sans}" font-size="15" font-weight="700">${c.ui.iconsTitle}</text>
+  <text x="52" y="482" fill="${t.textTertiary}" font-family="${c.sans}" font-size="12.5">${c.ui.iconsSub}</text>
+  <g transform="translate(338, 434)">
+    ${renderSquircleMark(squirclePath, p, 0, 0, 0.106)}
+    <text x="27" y="72" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.iconLabels[0]}</text>
   </g>
-  <g transform="translate(406, 398)">
-    <g transform="scale(0.108)">
+  <g transform="translate(406, 434)">
+    <g transform="scale(0.106)">
       <path d="${squirclePath}" fill="url(#${p}-obs)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="6"/>
       <path d="M 138,256 C 234,256 244,346 368,346" stroke="#5E5CE6" stroke-width="58" stroke-linecap="round"/>
       <path d="M 138,256 C 234,256 244,166 368,166" stroke="#5AC8FA" stroke-width="58" stroke-linecap="round"/>
       <circle cx="368" cy="256" r="29" fill="#9CE2FF"/>
     </g>
-    <text x="27" y="73" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.iconLabels[1]}</text>
+    <text x="27" y="72" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.iconLabels[1]}</text>
   </g>
-  <g transform="translate(474, 398)">
-    <g transform="scale(0.108)">
+  <g transform="translate(474, 434)">
+    <g transform="scale(0.106)">
       <path d="${squirclePath}" fill="url(#${p}-por)" stroke="#CBD5E1" stroke-width="8"/>
       <path d="M 138,256 C 234,256 244,346 368,346" stroke="#5856D6" stroke-opacity="0.72" stroke-width="58" stroke-linecap="round"/>
       <path d="M 138,256 C 234,256 244,166 368,166" stroke="#007AFF" stroke-width="58" stroke-linecap="round"/>
       <circle cx="368" cy="256" r="29" fill="#007AFF"/>
     </g>
-    <text x="27" y="73" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.iconLabels[2]}</text>
+    <text x="27" y="72" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.iconLabels[2]}</text>
   </g>
 
-  <rect x="572" y="382" width="516" height="104" rx="20" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
-  <text x="594" y="422" fill="${t.textPrimary}" font-family="${c.sans}" font-size="15" font-weight="700">${c.ui.trayTitle}</text>
-  <text x="594" y="446" fill="${t.textTertiary}" font-family="${c.sans}" font-size="12.5">${c.ui.traySub}</text>
+  <rect x="572" y="420" width="518" height="100" rx="20" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
+  <text x="594" y="458" fill="${t.textPrimary}" font-family="${c.sans}" font-size="15" font-weight="700">${c.ui.trayTitle}</text>
+  <text x="594" y="482" fill="${t.textTertiary}" font-family="${c.sans}" font-size="12.5">${c.ui.traySub}</text>
 
-  <g transform="translate(838, 397)">
+  <g transform="translate(838, 433)">
     <rect x="0" y="0" width="52" height="50" rx="12" fill="${t.surfaceSoft}" stroke="${t.border}"/>
     <g transform="translate(14, 13)">
       <path d="M 3.5,12 C 9.5,12 10.5,18 19,18" stroke="${t.textPrimary}" stroke-opacity="0.48" stroke-width="2.6" stroke-linecap="round"/>
@@ -987,16 +1313,16 @@ function buildUiShowcase(lang, mode, version, squirclePath) {
     </g>
     <text x="26" y="72" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.trayLabels[0]}</text>
   </g>
-  <g transform="translate(900, 397)">
+  <g transform="translate(900, 433)">
     <rect x="0" y="0" width="52" height="50" rx="12" fill="${t.accentSoft}" stroke="${t.borderAccent}"/>
     <g transform="translate(14, 13)">
       <path d="M 3.5,12 C 9.5,12 10.5,18 19,18" stroke="${t.accent}" stroke-opacity="0.65" stroke-width="2.6" stroke-linecap="round"/>
       <path d="M 3.5,12 C 9.5,12 10.5,6 19,6" stroke="${t.accent}" stroke-width="2.6" stroke-linecap="round"/>
-      <circle cx="19" cy="12" r="2.2" fill="#34C759"/>
+      <circle cx="19" cy="12" r="2.2" fill="${t.green}"/>
     </g>
     <text x="26" y="72" text-anchor="middle" fill="${t.greenText}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.trayLabels[1]}</text>
   </g>
-  <g transform="translate(962, 397)">
+  <g transform="translate(962, 433)">
     <rect x="0" y="0" width="52" height="50" rx="12" fill="${t.surfaceSoft}" stroke="${t.border}"/>
     <g transform="translate(14, 13)">
       <path d="M 3.5,12 C 9.5,12 10.5,18 19,18" stroke="${t.textPrimary}" stroke-opacity="0.28" stroke-width="2.5" stroke-linecap="round"/>
@@ -1004,29 +1330,30 @@ function buildUiShowcase(lang, mode, version, squirclePath) {
       <circle cx="19" cy="12" r="1.5" fill="${t.textPrimary}" fill-opacity="0.35"/>
       <path d="M 4.5,4.5 L 19.5,19.5" stroke="${t.red}" stroke-width="2.2" stroke-linecap="round"/>
     </g>
-    <text x="26" y="72" text-anchor="middle" fill="${t.red}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.trayLabels[2]}</text>
+    <text x="26" y="72" text-anchor="middle" fill="${t.redText}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.trayLabels[2]}</text>
   </g>
-  <g transform="translate(1024, 397)">
+  <g transform="translate(1024, 433)">
     <rect x="0" y="0" width="52" height="50" rx="12" fill="${t.amberSoft}" stroke="${t.amber}" stroke-opacity="0.5"/>
     <g transform="translate(14, 13)">
       <path d="M 3.5,12 C 9.5,12 10.5,18 18.5,18" stroke="${t.textPrimary}" stroke-opacity="0.4" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="2.5 3.5"/>
       <path d="M 3.5,12 C 9.5,12 10.5,6 19,6" stroke="${t.textPrimary}" stroke-width="2.6" stroke-linecap="round"/>
-      <circle cx="19" cy="12" r="2.2" fill="#FF9F0A"/>
+      <circle cx="19" cy="12" r="2.2" fill="${t.amber}"/>
     </g>
     <text x="26" y="72" text-anchor="middle" fill="${t.amberText}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.trayLabels[3]}</text>
   </g>
 </svg>`;
 }
 
-/** 5. 浓缩大字版工程架构图（显著放大字号至 14.5~20px，精简副标题） */
+/** 5. 浓缩大字版三层许可工程架构图（1120x446） */
 function buildArchitecture(lang, mode, version) {
   const t = getTheme(mode);
   const c = copy(lang, version);
   const p = `smx-ar-${lang}-${t.id}`;
-  const crateColors = [t.accentText, t.indigo, t.greenText];
+  const crateColors = [t.accentText, t.indigoText, t.greenText];
+  const subFont = lang === "en" ? 13 : 13.5;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 410" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 446" fill="none">
   <defs>
     <linearGradient id="${p}-bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="${t.bg0}"/>
@@ -1037,52 +1364,53 @@ function buildArchitecture(lang, mode, version) {
     </filter>
   </defs>
 
-  <rect x="0.5" y="0.5" width="1119" height="409" rx="26" fill="url(#${p}-bg)" stroke="${t.border}" stroke-width="1"/>
+  <rect x="0.5" y="0.5" width="1119" height="445" rx="26" fill="url(#${p}-bg)" stroke="${t.border}" stroke-width="1"/>
 
   <!-- 顶层：桌面宿主与双色界面 -->
-  <g transform="translate(34, 28)" filter="url(#${p}-sh)">
+  <g transform="translate(34, 26)" filter="url(#${p}-sh)">
     <rect width="1052" height="96" rx="18" fill="${t.surfaceCard}" stroke="${t.borderAccent}" stroke-width="1.4"/>
-    <rect x="22" y="19" width="196" height="58" rx="12" fill="${t.accentSoft}"/>
-    <text x="120" y="45" text-anchor="middle" fill="${t.accentText}" font-family="${MONO_FONT}" font-size="15.5" font-weight="700">apps/desktop</text>
-    <text x="120" y="66" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="12.5" font-weight="600">${c.arch.topLic}</text>
+    <rect x="20" y="18" width="196" height="60" rx="12" fill="${t.accentSoft}"/>
+    <text x="118" y="44" text-anchor="middle" fill="${t.accentText}" font-family="${MONO_FONT}" font-size="15.5" font-weight="700">apps/desktop</text>
+    <text x="118" y="66" text-anchor="middle" fill="${t.textSecondary}" font-family="${c.sans}" font-size="12" font-weight="650">${c.arch.topLic}</text>
 
-    <text x="242" y="44" fill="${t.textPrimary}" font-family="${c.sans}" font-size="19.5" font-weight="700">${c.arch.topTitle}</text>
-    <text x="242" y="72" fill="${t.textSecondary}" font-family="${c.sans}" font-size="15" font-weight="500">${c.arch.topSub}</text>
+    <text x="240" y="43" fill="${t.textPrimary}" font-family="${c.sans}" font-size="19" font-weight="700">${c.arch.topTitle}</text>
+    <text x="240" y="71" fill="${t.textSecondary}" font-family="${c.sans}" font-size="${lang === "en" ? "13.5" : "14.5"}" font-weight="500">${c.arch.topSub}</text>
   </g>
 
-  <path d="M 210,124 V 154 M 560,124 V 154 M 910,124 V 154" stroke="${t.accent}" stroke-width="2.2" stroke-dasharray="4 4"/>
-  <circle cx="210" cy="152" r="4" fill="${t.accent}"/>
+  <path d="M 200,122 V 154 M 560,122 V 154 M 920,122 V 154" stroke="${t.accent}" stroke-width="2.2" stroke-dasharray="4 4"/>
+  <circle cx="200" cy="152" r="4" fill="${t.accent}"/>
   <circle cx="560" cy="152" r="4" fill="${t.indigo}"/>
-  <circle cx="910" cy="152" r="4" fill="${t.green}"/>
+  <circle cx="920" cy="152" r="4" fill="${t.green}"/>
 
-  <!-- 中层：三大核心引擎 Crate -->
+  <!-- 中层：三大核心引擎 Crate（Apache-2.0） -->
   <g transform="translate(34, 154)" filter="url(#${p}-sh)">
     ${c.arch.crates
       .map((cr, idx) => {
         const cx = idx * 360;
         return `
-      <rect x="${cx}" y="0" width="332" height="114" rx="18" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
-      <text x="${cx + 22}" y="34" fill="${crateColors[idx]}" font-family="${MONO_FONT}" font-size="15" font-weight="700">${cr.path}</text>
-      <rect x="${cx + 230}" y="16" width="84" height="24" rx="12" fill="${t.greenSoft}"/>
-      <text x="${cx + 272}" y="32" text-anchor="middle" fill="${t.greenText}" font-family="${c.sans}" font-size="12" font-weight="650">${cr.lic}</text>
-      <text x="${cx + 22}" y="66" fill="${t.textPrimary}" font-family="${c.sans}" font-size="16" font-weight="700">${cr.title}</text>
-      <text x="${cx + 22}" y="92" fill="${t.textSecondary}" font-family="${c.sans}" font-size="14" font-weight="500">${cr.sub}</text>`;
+      <rect x="${cx}" y="0" width="332" height="134" rx="18" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
+      <text x="${cx + 20}" y="32" fill="${crateColors[idx]}" font-family="${MONO_FONT}" font-size="14.5" font-weight="700">${cr.path}</text>
+      <rect x="${cx + 230}" y="15" width="84" height="23" rx="11.5" fill="${t.greenSoft}"/>
+      <text x="${cx + 272}" y="30.5" text-anchor="middle" fill="${t.greenText}" font-family="${c.sans}" font-size="11.5" font-weight="650">${cr.lic}</text>
+      <text x="${cx + 20}" y="64" fill="${t.textPrimary}" font-family="${c.sans}" font-size="16" font-weight="700">${cr.title}</text>
+      <text x="${cx + 20}" y="90" fill="${t.textSecondary}" font-family="${c.sans}" font-size="${subFont}" font-weight="500">${cr.sub1}</text>
+      <text x="${cx + 20}" y="114" fill="${t.textTertiary}" font-family="${c.sans}" font-size="${subFont}" font-weight="500">${cr.sub2}</text>`;
       })
       .join("")}
   </g>
 
-  <path d="M 910,268 V 296" stroke="${t.amber}" stroke-width="2.2" stroke-dasharray="4 4"/>
-  <circle cx="910" cy="294" r="4" fill="${t.amber}"/>
+  <path d="M 920,288 V 320" stroke="${t.amber}" stroke-width="2.2" stroke-dasharray="4 4"/>
+  <circle cx="920" cy="318" r="4" fill="${t.amber}"/>
 
-  <!-- 底层：驱动与安装分发 -->
-  <g transform="translate(34, 296)" filter="url(#${p}-sh)">
-    <rect width="1052" height="88" rx="18" fill="${t.surfaceSoft}" stroke="${t.border}" stroke-width="1.2"/>
-    <rect x="22" y="15" width="196" height="58" rx="12" fill="${t.amberSoft}"/>
-    <text x="120" y="41" text-anchor="middle" fill="${t.amberText}" font-family="${MONO_FONT}" font-size="15.5" font-weight="700">installer/driver</text>
-    <text x="120" y="62" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="12.5" font-weight="600">${c.arch.botLic}</text>
+  <!-- 底层：驱动与现代安装分发 -->
+  <g transform="translate(34, 320)" filter="url(#${p}-sh)">
+    <rect width="1052" height="98" rx="18" fill="${t.surfaceSoft}" stroke="${t.border}" stroke-width="1.2"/>
+    <rect x="20" y="19" width="196" height="60" rx="12" fill="${t.amberSoft}"/>
+    <text x="118" y="45" text-anchor="middle" fill="${t.amberText}" font-family="${MONO_FONT}" font-size="15.5" font-weight="700">installer/driver</text>
+    <text x="118" y="67" text-anchor="middle" fill="${t.textSecondary}" font-family="${c.sans}" font-size="12" font-weight="650">${c.arch.botLic}</text>
 
-    <text x="242" y="41" fill="${t.textPrimary}" font-family="${c.sans}" font-size="18.5" font-weight="700">${c.arch.botTitle}</text>
-    <text x="242" y="68" fill="${t.textSecondary}" font-family="${c.sans}" font-size="14.5" font-weight="500">${c.arch.botSub}</text>
+    <text x="240" y="45" fill="${t.textPrimary}" font-family="${c.sans}" font-size="18.5" font-weight="700">${c.arch.botTitle}</text>
+    <text x="240" y="73" fill="${t.textSecondary}" font-family="${c.sans}" font-size="${lang === "en" ? "13.5" : "14.5"}" font-weight="500">${c.arch.botSub}</text>
   </g>
 </svg>`;
 }

@@ -89,22 +89,124 @@ async (sc) => {
     return "首行显示实际输出设备，勾选及取消保持原位";
   }
   if (sc.id === "meter-recovery") {
-    const { ingestMeterFrame, outputPeak, sessionPeak, POLL_MS } = await import("/src/lib/telemetry.ts?isolated");
+    const { clearMeterPeaks, ingestMeterFrame, outputPeak, micPeak, sessionPeak, POLL_MS } =
+      await import("/src/lib/telemetry.ts?isolated");
     const frame = (seq) => {
       const data = new DataView(new ArrayBuffer(24));
       data.setUint32(0, seq, true);
       data.setFloat32(4, 0.25, true);
+      data.setFloat32(8, 0.5, true);
       data.setUint32(12, 1, true);
       data.setUint32(16, 12, true);
       data.setFloat32(20, 0.75, true);
       return ingestMeterFrame(data.buffer);
     };
     assert(frame(0xffffffff) && frame(0) && !frame(0) && !frame(0xffffffff), "回绕或旧帧判断错误");
-    assert(outputPeak() === 0.25 && sessionPeak(12) === 0.75, "峰值串台");
+    assert(outputPeak() === 0.25 && micPeak() === 0.5 && sessionPeak(12) === 0.75, "峰值串台");
+    clearMeterPeaks();
+    assert(!outputPeak() && !micPeak() && !sessionPeak(12), "停止后旧峰值仍可读取");
+    assert(!frame(0) && !frame(0xffffffff) && frame(1), "清空峰值时丢失消费序号");
     await wait(POLL_MS * 4);
     assert(!outputPeak() && !sessionPeak(12), "断流后仍保留旧峰值");
-    assert(frame(1) && outputPeak() === 0.25, "断流恢复未唤醒");
+    assert(frame(2) && outputPeak() === 0.25, "断流恢复未唤醒");
     return "电平序号回绕、乱序、断流衰减与恢复通过";
+  }
+  if (sc.id === "bluetooth-resume") {
+    const { decodeMeterFrame } = await import("/src/lib/telemetry.ts");
+    const source = (await api.listApps()).find(app => app.is_bluetooth);
+    assert(source, "已连接的设备缺少蓝牙音源");
+    const meter = () => get("bt-source-meter");
+    const hasPeak = async () => decodeMeterFrame(await api.pollMeter()).sessions
+      .some(row => row.hash === source.hash && row.peak > 0);
+    const row = () => get("bt-device-row");
+    assert(meter() && await hasPeak(), "音源未生成独立电平");
+    row().querySelector("button").click();
+    await until(() => !meter() && row().innerText.includes("就绪"), "断开后未清除旧音源控件");
+    assert(!await hasPeak(), "断开后仍保留旧音源电平");
+    row().querySelector("button").click();
+    await until(() => meter() && row().innerText.includes("已连接") && !row().querySelector("button").disabled,
+      "重新连接后未恢复独立音量");
+    assert(await hasPeak(), "重新连接后没有电平");
+    return "蓝牙独立电平、断开清理与重新连接通过";
+  }
+  if (sc.id === "meter-scheduling") {
+    const { meterStore, POLL_MS } = await import("/src/lib/telemetry.ts");
+    const original = api.pollMeter;
+    const display = (show) => {
+      window.__run = window.__visible = show;
+      if (show) window.__scheduleTick();
+      else if (window.__rafId) {
+        cancelAnimationFrame(window.__rafId);
+        window.__rafId = 0;
+      }
+      for (const notify of [...window.__visListeners]) notify(show);
+    };
+    const levels = () => [...document.querySelectorAll(".msl-level")];
+    const silent = () => levels().every(el => el.style.transform === "scaleX(0)");
+    let calls = 0;
+    let release;
+    let slow = false;
+    const checkFirstPoll = (start) => {
+      const requests = window.__mockCalls.slice(start).filter(call => call.cmd === "poll_meter");
+      assert(requests[0]?.args?.fresh === true, "恢复首帧未要求重新采样");
+      assert(requests.slice(1).every(call => !call.args?.fresh), "连续取帧时重复请求强制采样");
+    };
+    api.pollMeter = async (fresh) => {
+      calls++;
+      if (!slow) return original(fresh);
+      return new Promise(resolve => { release = resolve; });
+    };
+    try {
+      display(false);
+      const initial = window.__mockCalls.length;
+      display(true);
+      display(true);
+      await until(() => levels().length > 1 && !silent(), "电平未开始显示");
+      const first = window.__frames;
+      const start = calls;
+      const t0 = performance.now();
+      await wait(POLL_MS * 12);
+      const polls = calls - start;
+      const frames = window.__frames - first;
+      assert(polls > 3 && polls <= Math.ceil((performance.now() - t0) / POLL_MS) + 1, "窗口重复轮询");
+      assert(frames > 2 && frames <= polls + 2, "同一份采样触发持续重绘");
+      checkFirstPoll(initial);
+
+      slow = true;
+      await until(() => release, "未进入慢请求");
+      const blocked = calls;
+      await until(silent, "取帧阻塞后电平没有衰减");
+      await wait(800);
+      const settled = window.__frames;
+      await wait(POLL_MS * 4);
+      assert(window.__frames === settled && calls === blocked, "静音未休眠或慢请求堆积");
+      display(false);
+      const seq = meterStore.seq;
+      release(await original());
+      await wait(POLL_MS * 3);
+      assert(meterStore.seq === seq && calls === blocked && window.__frames === settled,
+        "隐藏后仍在取帧或接收过期结果");
+      slow = false;
+      const restored = window.__mockCalls.length;
+      display(true);
+      await until(() => !silent(), "恢复后电平未唤醒");
+      checkFirstPoll(restored);
+      get("ws-nav-settings").click();
+      await until(() => !levels().length, "设置页仍保留电平条");
+      assert(!meterStore.outputPeak && !meterStore.micPeak && !meterStore.sessions.size,
+        "最后一条电平卸载后仍保留旧峰值");
+      const unloaded = calls;
+      await wait(POLL_MS * 4);
+      assert(calls === unloaded, "最后一条电平卸载后仍在轮询");
+      const remounted = window.__mockCalls.length;
+      get("ws-nav-apps").click();
+      await until(() => levels().length && !silent(), "回到应用列表后未重新取帧");
+      checkFirstPoll(remounted);
+      return `多条电平共用 ${polls} 次取帧与 ${frames} 次绘制，阻塞、隐藏和页面切换通过`;
+    } finally {
+      display(false);
+      api.pollMeter = original;
+    }
   }
   if (sc.id === "failure") {
     api.listPhysicalOutputs = async () => { throw new Error("模拟输出读取失败"); };

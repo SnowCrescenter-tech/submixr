@@ -1,10 +1,12 @@
 //! 窗口状态机常量、浮窗可见态定义与跨线程共享状态管理。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::runtime_util::lock_unpoison;
+
+use super::blur::BlurGuard;
 
 /// 浮窗逻辑宽度（380 px）。
 pub const POPOVER_WIDTH: f64 = 380.0;
@@ -49,12 +51,11 @@ pub struct WindowManager {
     pub(super) pending_workspace_tab: Mutex<String>,
     pub(super) last_tray_rect: Mutex<Option<(i32, i32, i32, i32)>>,
     pub(super) auto_hide_on_blur: AtomicBool,
-    pub(super) last_popover_show_at: Mutex<Option<Instant>>,
+    pub(super) popover_blur: Mutex<BlurGuard>,
     pub(super) last_blur_hide_at: Mutex<Option<Instant>>,
     pub(super) tray_menu_visible: AtomicBool,
-    pub(super) last_tray_menu_show_at: Mutex<Option<Instant>>,
+    pub(super) tray_menu_blur: Mutex<BlurGuard>,
     pub(super) last_tray_menu_rect: Mutex<Option<(i32, i32, i32, i32)>>,
-    pub(super) vis_wake: (Mutex<()>, Condvar),
 }
 
 impl WindowManager {
@@ -72,37 +73,15 @@ impl WindowManager {
             pending_workspace_tab: Mutex::new("apps".to_string()),
             last_tray_rect: Mutex::new(None),
             auto_hide_on_blur: AtomicBool::new(true),
-            last_popover_show_at: Mutex::new(None),
+            popover_blur: Mutex::default(),
             last_blur_hide_at: Mutex::new(None),
             tray_menu_visible: AtomicBool::new(false),
-            last_tray_menu_show_at: Mutex::new(None),
+            tray_menu_blur: Mutex::default(),
             last_tray_menu_rect: Mutex::new(None),
-            vis_wake: (Mutex::new(()), Condvar::new()),
         }
     }
 
-    /// 通知可见性等待者（托盘浮窗或工作主窗口弹出时触发）。
-    pub fn notify_visibility(&self) {
-        // 等待者检查可见性与进入休眠之间不能丢失唯一一次显示通知。
-        let _guard = lock_unpoison(&self.vis_wake.0);
-        self.vis_wake.1.notify_all();
-    }
-
-    /// 若全部窗口均隐藏，则零轮询阻塞直至任意窗口变为可见。
-    pub fn wait_until_visible(&self) {
-        if self.any_visible() {
-            return;
-        }
-        let guard = self.vis_wake.0.lock().unwrap_or_else(|p| p.into_inner());
-        drop(
-            self.vis_wake
-                .1
-                .wait_while(guard, |_| !self.any_visible())
-                .unwrap_or_else(|p| p.into_inner()),
-        );
-    }
-
-    /// 设置托盘浮窗失焦时是否自动隐藏（自动化验收与截图模式需关闭）。
+    /// 设置托盘浮窗和右键菜单失焦时是否自动隐藏（自动化验收与截图模式需关闭）。
     pub fn set_auto_hide_on_blur(&self, enabled: bool) {
         self.auto_hide_on_blur.store(enabled, Ordering::SeqCst);
     }

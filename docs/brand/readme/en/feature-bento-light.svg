@@ -1,92 +1,193 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 440" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" fill="none">
   <defs>
     <linearGradient id="smx-fb-en-l-bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#FBFBFD"/>
       <stop offset="100%" stop-color="#F4F7FC"/>
     </linearGradient>
+    <pattern id="smx-fb-en-l-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.9" fill="#0066D6" fill-opacity="0.08"/>
+    </pattern>
     <filter id="smx-fb-en-l-sh" x="-10%" y="-15%" width="120%" height="140%">
       <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0F172A" flood-opacity="0.07"/>
     </filter>
+    <clipPath id="smx-fb-en-l-clip">
+      <rect x="0.5" y="0.5" width="1119" height="619" rx="26"/>
+    </clipPath>
   </defs>
 
-  <rect x="0.5" y="0.5" width="1119" height="439" rx="26" fill="url(#smx-fb-en-l-bg)" stroke="#E2E8F0" stroke-width="1"/>
-
+  <g clip-path="url(#smx-fb-en-l-clip)">
+    <rect width="1120" height="620" fill="url(#smx-fb-en-l-bg)"/>
+    <rect width="1120" height="620" fill="url(#smx-fb-en-l-grid)"/>
+    
   <g transform="translate(28, 28)" filter="url(#smx-fb-en-l-sh)">
-    <rect width="520" height="184" rx="22" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
-    <rect x="24" y="26" width="136" height="132" rx="18" fill="#F5F7FB" stroke="#E2E8F0" stroke-width="1"/>
-    <rect x="40" y="46" width="104" height="22" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
-    <rect x="48" y="53" width="48" height="8" rx="4" fill="#007AFF"/>
-    <rect x="112" y="50" width="24" height="14" rx="7" fill="#0066D6"/>
-    <circle cx="129" cy="57" r="5" fill="#FFFFFF"/>
+    <rect width="340" height="271" rx="20" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1.2"/>
+    <text x="20" y="29" fill="#004DA8" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.5">01 · DUAL-STRATEGY SPLIT</text>
+    <g transform="translate(20, 42)">
+      <rect width="300" height="110" rx="14" fill="#F4F6FA" stroke="#DCE3EE" stroke-width="1"/>
+      
+      <rect x="14" y="12" width="132" height="24" rx="8" fill="#0066D6"/>
+      <text x="80" y="28" text-anchor="middle" fill="#FFFFFF" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="650">Virtual Cable</text>
+      <rect x="154" y="12" width="132" height="24" rx="8" fill="#FFFFFF" stroke="#67A8F7"/>
+      <text x="220" y="28" text-anchor="middle" fill="#004DA8" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="650">WASAPI Mirror</text>
 
-    <rect x="40" y="80" width="104" height="22" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
-    <rect x="48" y="87" width="60" height="8" rx="4" fill="#4F4CE0"/>
-    <rect x="112" y="84" width="24" height="14" rx="7" fill="#0066D6"/>
-    <circle cx="129" cy="91" r="5" fill="#FFFFFF"/>
+      <rect x="14" y="46" width="272" height="24" rx="8" fill="#FFFFFF" stroke="#DCE3EE"/>
+      <circle cx="28" cy="58" r="4.5" fill="#28B84C"/>
+      <rect x="40" y="54" width="110" height="8" rx="4" fill="#0066D6"/>
+      <text x="218" y="62" text-anchor="end" fill="#52525C" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="10.5" font-weight="600">0 ms</text>
+      <rect x="234" y="51" width="40" height="14" rx="7" fill="#0066D6"/>
+      <circle cx="266" cy="58" r="5" fill="#FFFFFF"/>
 
-    <rect x="40" y="114" width="104" height="22" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
-    <rect x="48" y="121" width="36" height="8" rx="4" fill="#E6EBF3"/>
-    <rect x="112" y="118" width="24" height="14" rx="7" fill="#E6EBF3"/>
-    <circle cx="119" cy="125" r="5" fill="#FFFFFF"/>
-
-    <text x="184" y="54" fill="#005EC4" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="700" letter-spacing="0.6">01 · MULTI-OUTPUT MATRIX</text>
-    <text x="184" y="85" fill="#1D1D1F" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="21" font-weight="700">One App to Multiple Devices</text>
-    <text x="184" y="117" fill="#43434A" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="500">Check any combination of speakers, headphones,</text>
-    <text x="184" y="141" fill="#43434A" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="500">and virtual endpoints with per-branch delay sync.</text>
+      <rect x="14" y="76" width="272" height="24" rx="8" fill="#FFFFFF" stroke="#DCE3EE"/>
+      <circle cx="28" cy="88" r="4.5" fill="#4F4CE0"/>
+      <rect x="40" y="84" width="88" height="8" rx="4" fill="#4F4CE0"/>
+      <text x="218" y="92" text-anchor="end" fill="#52525C" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="10.5" font-weight="600">+18 ms</text>
+      <rect x="234" y="81" width="40" height="14" rx="7" fill="#0066D6"/>
+      <circle cx="266" cy="88" r="5" fill="#FFFFFF"/>
+    
+    </g>
+    <text x="20" y="182" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="17.5" font-weight="700">Per-App Multi-Device Fanout</text>
+    <text x="20" y="210" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">Switch per app between virtual cables and</text>
+    <text x="20" y="233" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">WASAPI mirror with per-branch gain &amp; delay.</text>
   </g>
 
-  <g transform="translate(572, 28)" filter="url(#smx-fb-en-l-sh)">
-    <rect width="520" height="184" rx="22" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
-    <rect x="24" y="26" width="136" height="132" rx="18" fill="#F5F7FB" stroke="#E2E8F0" stroke-width="1"/>
-    <rect x="40" y="44" width="104" height="44" rx="12" fill="#FFFFFF" stroke="#7BB8FF"/>
-    <circle cx="62" cy="66" r="12" fill="rgba(255,59,48,0.12)"/>
-    <path d="M 56,66 L 61,62 V 70 Z M 65,62 L 69,70 M 69,62 L 65,70" stroke="#E5352B" stroke-width="1.8" stroke-linecap="round"/>
-    <rect x="82" y="58" width="48" height="6" rx="3" fill="#1D1D1F" fill-opacity="0.75"/>
-    <rect x="82" y="70" width="34" height="5" rx="2.5" fill="#28B84C"/>
+  <g transform="translate(390, 28)" filter="url(#smx-fb-en-l-sh)">
+    <rect width="340" height="271" rx="20" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1.2"/>
+    <text x="20" y="29" fill="#004DA8" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.5">02 · GROUPED TRAY POPOVER</text>
+    <g transform="translate(20, 42)">
+      <rect width="300" height="110" rx="14" fill="#F4F6FA" stroke="#DCE3EE" stroke-width="1"/>
+      
+      <rect x="14" y="10" width="272" height="62" rx="10" fill="#FFFFFF" stroke="#DCE3EE"/>
+      <rect x="14" y="16" width="3" height="50" rx="1.5" fill="#007AFF"/>
+      <text x="28" y="27" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="650">Desk Speaker A</text>
+      <rect x="28" y="34" width="244" height="5" rx="2.5" fill="#DCE3EE"/>
+      <rect x="28" y="34" width="178" height="5" rx="2.5" fill="#0066D6"/>
+      <circle cx="34" cy="54" r="6.5" fill="#1DB954"/>
+      <rect x="48" y="51.5" width="94" height="5" rx="2.5" fill="#7386A0"/>
+      <circle cx="164" cy="54" r="6.5" fill="#5865F2"/>
+      <rect x="178" y="51.5" width="94" height="5" rx="2.5" fill="#7386A0"/>
 
-    <rect x="40" y="102" width="104" height="38" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>
-    <path d="M 58,112 L 67,115 V 122 C 67,127 63,130 58,132 C 53,130 49,127 49,122 V 115 Z" fill="rgba(0,122,255,0.11)" stroke="#005EC4" stroke-width="1.6"/>
-    <rect x="76" y="118" width="54" height="6" rx="3" fill="#86868F"/>
-
-    <text x="184" y="54" fill="#187A32" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="700" letter-spacing="0.6">02 · PERSISTENT SESSION</text>
-    <text x="184" y="85" fill="#1D1D1F" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="21" font-weight="700">Stay Visible When Muted</text>
-    <text x="184" y="117" fill="#43434A" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="500">Muted or background apps stay ready to route;</text>
-    <text x="184" y="141" fill="#43434A" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="500">built-in self-loop protection excludes Submixr.</text>
+      <rect x="14" y="80" width="24" height="20" rx="6" fill="rgba(52,199,89,0.15)" stroke="#28B84C" stroke-opacity="0.4"/>
+      <rect x="24" y="85" width="4" height="7" rx="2" fill="#186C2D"/>
+      <rect x="46" y="80" width="240" height="20" rx="6" fill="rgba(0,122,255,0.12)" stroke="#67A8F7" stroke-width="0.9"/>
+      <text x="166" y="94" text-anchor="middle" fill="#004DA8" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="650">Mic Mute · Media [4]</text>
+    
+    </g>
+    <text x="20" y="182" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="17.5" font-weight="700">Tiled Devices &amp; Deep Links</text>
+    <text x="20" y="210" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">380px popover tiles devices with per-app</text>
+    <text x="20" y="233" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">faders, one-click mic mute, and deep links.</text>
   </g>
 
-  <g transform="translate(28, 228)" filter="url(#smx-fb-en-l-sh)">
-    <rect width="520" height="184" rx="22" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
-    <rect x="24" y="26" width="136" height="132" rx="18" fill="#F5F7FB" stroke="#E2E8F0" stroke-width="1"/>
-    <line x1="38" y1="104" x2="146" y2="104" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="3 3"/>
-    <rect x="44" y="64" width="6" height="68" rx="3" fill="#E6EBF3"/>
-    <rect x="64" y="64" width="6" height="68" rx="3" fill="#E6EBF3"/>
-    <rect x="84" y="64" width="6" height="68" rx="3" fill="#E6EBF3"/>
-    <rect x="104" y="64" width="6" height="68" rx="3" fill="#E6EBF3"/>
-    <rect x="124" y="64" width="6" height="68" rx="3" fill="#E6EBF3"/>
-    <path d="M 47,114 C 57,114 58,82 67,82 C 77,82 77,94 87,94 C 97,94 98,74 107,74 C 117,74 117,108 127,108" stroke="#007AFF" stroke-width="3" stroke-linecap="round"/>
-    <circle cx="67" cy="82" r="4.5" fill="#FFFFFF" stroke="#007AFF" stroke-width="2"/>
-    <circle cx="107" cy="74" r="4.5" fill="#FFFFFF" stroke="#007AFF" stroke-width="2"/>
+  <g transform="translate(752, 28)" filter="url(#smx-fb-en-l-sh)">
+    <rect width="340" height="271" rx="20" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1.2"/>
+    <text x="20" y="29" fill="#3C39C2" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.5">03 · SCENES &amp; BLACKLIST</text>
+    <g transform="translate(20, 42)">
+      <rect width="300" height="110" rx="14" fill="#F4F6FA" stroke="#DCE3EE" stroke-width="1"/>
+      
+      <rect x="14" y="12" width="84" height="32" rx="9" fill="#0066D6"/>
+      <text x="56" y="32" text-anchor="middle" fill="#FFFFFF" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="650">Cinema</text>
+      <rect x="106" y="12" width="84" height="32" rx="9" fill="#FFFFFF" stroke="#DCE3EE"/>
+      <text x="148" y="32" text-anchor="middle" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="600">Stream</text>
+      <rect x="198" y="12" width="88" height="32" rx="9" fill="rgba(79,76,224,0.11)" stroke="#4F4CE0" stroke-opacity="0.4"/>
+      <text x="242" y="32" text-anchor="middle" fill="#3C39C2" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="10.5" font-weight="650">JSON I/O</text>
 
-    <text x="184" y="54" fill="#4F4CE0" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="700" letter-spacing="0.6">03 · DSP &amp; AI DENOISE</text>
-    <text x="184" y="85" fill="#1D1D1F" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="21" font-weight="700">10-Band EQ &amp; AI Voice Denoise</text>
-    <text x="184" y="117" fill="#43434A" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="500">31Hz–16kHz parametric EQ presets paired with</text>
-    <text x="184" y="141" fill="#43434A" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="500">nnnoiseless neural suppression and VAD gate.</text>
+      <rect x="14" y="56" width="132" height="40" rx="10" fill="#FFFFFF" stroke="#DCE3EE"/>
+      <circle cx="34" cy="76" r="10" fill="rgba(255,59,48,0.12)"/>
+      <path d="M 30,72 L 38,80 M 38,72 L 30,80" stroke="#B8211A" stroke-width="1.8" stroke-linecap="round"/>
+      <rect x="52" y="70" width="76" height="5" rx="2.5" fill="#37373F" fill-opacity="0.7"/>
+      <rect x="52" y="80" width="52" height="4.5" rx="2.2" fill="#28B84C"/>
+
+      <rect x="154" y="56" width="132" height="40" rx="10" fill="#FFFFFF" stroke="#DCE3EE"/>
+      <path d="M 174,67 L 182,70 V 76 C 182,81 178,84 174,86 C 170,84 166,81 166,76 V 70 Z" fill="rgba(0,122,255,0.12)" stroke="#004DA8" stroke-width="1.5"/>
+      <rect x="192" y="70" width="76" height="5" rx="2.5" fill="#37373F" fill-opacity="0.7"/>
+      <rect x="192" y="80" width="46" height="4.5" rx="2.2" fill="#E68A00"/>
+    
+    </g>
+    <text x="20" y="182" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="17.5" font-weight="700">Full Routing Scenes &amp; Undo</text>
+    <text x="20" y="210" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">Save, switch, and import/export full routing</text>
+    <text x="20" y="233" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">scenes; muted session hold &amp; app hide undo.</text>
   </g>
 
-  <g transform="translate(572, 228)" filter="url(#smx-fb-en-l-sh)">
-    <rect width="520" height="184" rx="22" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
-    <rect x="24" y="26" width="136" height="132" rx="18" fill="#F5F7FB" stroke="#E2E8F0" stroke-width="1"/>
-    <path d="M 114,76 A 26,26 0 0 0 70,74 L 64,80" stroke="#E68A00" stroke-width="3.2" stroke-linecap="round"/>
-    <path d="M 64,68 V 80 H 76" stroke="#E68A00" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 70,108 A 26,26 0 0 0 114,110 L 120,104" stroke="#28B84C" stroke-width="3.2" stroke-linecap="round"/>
-    <path d="M 120,116 V 104 H 108" stroke="#28B84C" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="92" cy="92" r="10" fill="rgba(0,122,255,0.11)"/>
-    <circle cx="92" cy="92" r="4.5" fill="#28B84C"/>
+  <g transform="translate(28, 321)" filter="url(#smx-fb-en-l-sh)">
+    <rect width="340" height="271" rx="20" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1.2"/>
+    <text x="20" y="29" fill="#186C2D" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.5">04 · DSP &amp; AI DENOISE</text>
+    <g transform="translate(20, 42)">
+      <rect width="300" height="110" rx="14" fill="#F4F6FA" stroke="#DCE3EE" stroke-width="1"/>
+      
+      <line x1="20" y1="64" x2="188" y2="64" stroke="#C3CEDE" stroke-width="1" stroke-dasharray="3 3"/>
+      <rect x="26" y="20" width="6" height="72" rx="3" fill="#DCE3EE"/>
+      <rect x="50" y="20" width="6" height="72" rx="3" fill="#DCE3EE"/>
+      <rect x="74" y="20" width="6" height="72" rx="3" fill="#DCE3EE"/>
+      <rect x="98" y="20" width="6" height="72" rx="3" fill="#DCE3EE"/>
+      <rect x="122" y="20" width="6" height="72" rx="3" fill="#DCE3EE"/>
+      <rect x="146" y="20" width="6" height="72" rx="3" fill="#DCE3EE"/>
+      <rect x="170" y="20" width="6" height="72" rx="3" fill="#DCE3EE"/>
+      <path d="M 29,76 C 41,76 43,40 53,40 C 65,40 66,54 77,54 C 89,54 90,34 101,34 C 113,34 114,60 125,60 C 137,60 138,44 149,44 C 161,44 163,68 173,68" stroke="#007AFF" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="53" cy="40" r="4" fill="#FFFFFF" stroke="#007AFF" stroke-width="2"/>
+      <circle cx="101" cy="34" r="4" fill="#FFFFFF" stroke="#007AFF" stroke-width="2"/>
+      <circle cx="149" cy="44" r="4" fill="#FFFFFF" stroke="#007AFF" stroke-width="2"/>
 
-    <text x="184" y="54" fill="#9E5C00" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="700" letter-spacing="0.6">04 · AUTO-HEAL &amp; NATIVE UI</text>
-    <text x="184" y="85" fill="#1D1D1F" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="21" font-weight="700">Hot-Plug Auto Recovery</text>
-    <text x="184" y="117" fill="#43434A" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="500">Seamless fallback when headphones disconnect;</text>
-    <text x="184" y="141" fill="#43434A" font-family="'Noto Sans', 'Source Han Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="500">Win11 rounded solid shell with zero artifacts.</text>
+      <rect x="196" y="18" width="90" height="32" rx="9" fill="rgba(52,199,89,0.15)" stroke="#28B84C" stroke-opacity="0.35"/>
+      <text x="241" y="38" text-anchor="middle" fill="#186C2D" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="10.5" font-weight="700">nnnoiseless</text>
+      <rect x="196" y="58" width="90" height="32" rx="9" fill="#FFFFFF" stroke="#DCE3EE"/>
+      <text x="241" y="78" text-anchor="middle" fill="#37373F" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="10" font-weight="600">EqualizerAPO</text>
+    
+    </g>
+    <text x="20" y="182" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="17.5" font-weight="700">10-Band Vertical EQ &amp; VAD</text>
+    <text x="20" y="210" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">31Hz–16kHz parametric EQ with EqualizerAPO</text>
+    <text x="20" y="233" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">import, plus nnnoiseless neural suppression.</text>
   </g>
+
+  <g transform="translate(390, 321)" filter="url(#smx-fb-en-l-sh)">
+    <rect width="340" height="271" rx="20" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1.2"/>
+    <text x="20" y="29" fill="#8A4F00" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.5">05 · EXPERIMENTAL LABS</text>
+    <g transform="translate(20, 42)">
+      <rect width="300" height="110" rx="14" fill="#F4F6FA" stroke="#DCE3EE" stroke-width="1"/>
+      
+      <rect x="14" y="16" width="128" height="78" rx="12" fill="#FFFFFF" stroke="#DCE3EE"/>
+      <circle cx="42" cy="46" r="15" fill="rgba(0,122,255,0.12)"/>
+      <path d="M 38,38 L 46,45 L 38,52 M 42,35 V 57 L 47,52 L 37,42" stroke="#004DA8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="64" y="37" width="64" height="6" rx="3" fill="#0066D6"/>
+      <rect x="64" y="49" width="46" height="5" rx="2.5" fill="#28B84C"/>
+      <text x="78" y="80" text-anchor="middle" fill="#004DA8" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="650">A2DP Sink</text>
+
+      <rect x="154" y="16" width="132" height="78" rx="12" fill="#FFFFFF" stroke="#DCE3EE"/>
+      <rect x="172" y="34" width="46" height="22" rx="5" stroke="#186C2D" stroke-width="1.8"/>
+      <rect x="218" y="40" width="4" height="10" rx="1.5" fill="#186C2D"/>
+      <rect x="176" y="38" width="32" height="14" rx="2.5" fill="#28B84C"/>
+      <path d="M 236,38 Q 246,45 236,52 M 244,33 Q 258,45 244,57" stroke="#E68A00" stroke-width="2" stroke-linecap="round"/>
+      <text x="220" y="80" text-anchor="middle" fill="#8A4F00" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="11" font-weight="700">86% · 1.5s</text>
+    
+    </g>
+    <text x="20" y="182" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="17.5" font-weight="700">BT A2DP Sink &amp; Battery Info</text>
+    <text x="20" y="210" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">Native WinRT A2DP receiver with per-source</text>
+    <text x="20" y="233" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">volume, 1.5s test tone, and wireless battery.</text>
+  </g>
+
+  <g transform="translate(752, 321)" filter="url(#smx-fb-en-l-sh)">
+    <rect width="340" height="271" rx="20" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1.2"/>
+    <text x="20" y="29" fill="#186C2D" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.5">06 · RESILIENCE &amp; LOW IDLE</text>
+    <g transform="translate(20, 42)">
+      <rect width="300" height="110" rx="14" fill="#F4F6FA" stroke="#DCE3EE" stroke-width="1"/>
+      
+      <rect x="14" y="16" width="132" height="78" rx="12" fill="#FFFFFF" stroke="#DCE3EE"/>
+      <polyline points="26 66 48 64 62 36 74 62 94 65 134 65" stroke="#007AFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="134" cy="65" r="3.5" fill="#28B84C"/>
+      <text x="80" y="83" text-anchor="middle" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="600">WebView2 Sleep</text>
+
+      <rect x="154" y="16" width="132" height="78" rx="12" fill="#FFFFFF" stroke="#DCE3EE"/>
+      <path d="M 238,38 A 18,18 0 0 0 206,38 L 201,43" stroke="#E68A00" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M 201,34 V 43 H 210" stroke="#E68A00" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 206,58 A 18,18 0 0 0 238,58 L 243,53" stroke="#28B84C" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M 243,62 V 53 H 234" stroke="#28B84C" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="222" cy="48" r="5" fill="#28B84C"/>
+      <text x="220" y="83" text-anchor="middle" fill="#186C2D" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="650">1-ppm Heal</text>
+    
+    </g>
+    <text x="20" y="182" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="17.5" font-weight="700">Ultra-Low Idle &amp; Auto-Heal</text>
+    <text x="20" y="210" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">Hidden WebView2 sleep &amp; zero hot-path</text>
+    <text x="20" y="233" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">allocs, 1-ppm drift sync &amp; dropout isolation.</text>
+  </g>
+  </g>
+  <rect x="0.5" y="0.5" width="1119" height="619" rx="26" stroke="#DCE3EE" stroke-width="1"/>
 </svg>

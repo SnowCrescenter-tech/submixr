@@ -9,8 +9,6 @@
  *   偏移 16..+8N [u32 会话HashID, f32 峰值] × N
  */
 
-import { wakeAnimationLoop } from "./ticker";
-
 export interface MeterFrame {
   seq: number;
   outputPeak: number;
@@ -118,12 +116,18 @@ export const meterStore: MeterStore = {
   lastAt: 0,
 };
 
+/** 快速切页或重新显示时立即清掉旧峰值，保留序号和收帧标记以拒绝迟到帧。 */
+export function clearMeterPeaks(): void {
+  meterStore.outputPeak = 0;
+  meterStore.micPeak = 0;
+  meterStore.sessions.clear();
+}
+
 /**
  * 解一帧二进制并写入 [`meterStore`]。
  *
  * 返回 `true` 表示这一帧被接受（头部完整、N 条齐全）。
- * 空帧（`poll_meter` 在两次推送之间返回空数组）返回 `false` 且**不改动**槽位
- * —— 否则两次推送之间电平会掉回 0，视觉上闪烁。
+ * 偶发空帧返回 `false`，沿用上次有效值直到过期，避免电平闪烁。
  */
 export function ingestMeterFrame(buf: ArrayBuffer): boolean {
   if (!buf || buf.byteLength < FRAME_HEADER_BYTES) return false;
@@ -143,7 +147,6 @@ export function ingestMeterFrame(buf: ArrayBuffer): boolean {
   meterStore.hasFrame = true;
   meterStore.lastAt = performance.now();
 
-  let hasSignal = outPeak > 0.001 || mPeak > 0.001;
   // 原地解码写入 Map，零中间数组与对象分配，彻底消除 20Hz GC 抖动
   meterStore.sessions.clear();
   for (let i = 0; i < n; i++) {
@@ -151,10 +154,6 @@ export function ingestMeterFrame(buf: ArrayBuffer): boolean {
     const hash = dv.getUint32(off, true);
     const p = clamp01(dv.getFloat32(off + 4, true));
     meterStore.sessions.set(hash, p);
-    if (p > 0.001) hasSignal = true;
-  }
-  if (hasSignal) {
-    wakeAnimationLoop();
   }
   return true;
 }
@@ -194,14 +193,13 @@ function clamp01(v: number): number {
  *
  * # 这个数字与后端 `session::METER_TICK_MS` 是**同一个契约**
  *
- * 后端按这个速率采电平（20Hz），前端按同一速率取。**两边必须一致**：
- * - 前端更快 → 拿到重复帧，白花 IPC
- * - 前端更慢 → 丢帧，观感跳
+ * 只有可见窗口中存在电平条才按 20Hz 请求采样。双窗同时读取时，
+ * 后端按这一周期合并相邻请求，最后一个窗口停读后无需继续定时采样。
  *
  * # 为什么是 20Hz 而不是 60Hz
  *
  * 后端单次采样实测 52µs（15 会话）。60Hz 是单核 0.31%，会把可见态
  * 从 0.234% 顶到 0.54% —— 越过 PRD 0.5% 红线。20Hz 是 0.104%。
- * 而 20Hz + `MeterSlider` 的 0.72/0.14 包络，观感与 60Hz 无异。
+ * 电平条按实际经过时间平滑，与屏幕刷新率无关。
  */
 export const POLL_MS = 50;

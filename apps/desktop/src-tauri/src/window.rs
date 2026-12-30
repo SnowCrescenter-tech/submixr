@@ -9,6 +9,7 @@
 //! * [`popover`]：托盘浮窗开关、失焦收起、高度自适应与托盘锚定
 //! * [`workspace`]：独立工作窗口打开、隐藏、最小化与还原
 
+mod blur;
 mod dwm_backdrop;
 mod frameless;
 mod geometry;

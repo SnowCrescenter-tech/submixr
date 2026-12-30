@@ -2,7 +2,7 @@
 
 use tauri::WebviewWindow;
 
-use super::dwm_backdrop::windows_build_number;
+use super::dwm_backdrop::{needs_software_rounded_window, windows_build_number};
 
 /// 无边框窗口角色，用于区分不同窗口角色应剥离与保留的样式掩码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +94,15 @@ pub const fn frameless_ensure_style_mask(build: u32, _role: WindowRole) -> u32 {
 #[cfg(windows)]
 const FRAMELESS_SUBCLASS_ID: usize = 0x5355_424D;
 
+/// Win10 仍需向 Tao 传递激活与失焦，传 -1 只跳过系统框重绘。最小化时交回系统处理。
+pub(super) const fn activation_lparam(build: u32, minimized: bool, original: isize) -> isize {
+    if needs_software_rounded_window(build) && !minimized {
+        -1
+    } else {
+        original
+    }
+}
+
 #[cfg(windows)]
 unsafe extern "system" fn frameless_subclass_proc(
     hwnd: windows::Win32::Foundation::HWND,
@@ -103,10 +112,11 @@ unsafe extern "system" fn frameless_subclass_proc(
     uidsubclass: usize,
     dwrefdata: usize,
 ) -> windows::Win32::Foundation::LRESULT {
-    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::Foundation::{LPARAM, LRESULT};
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GWL_STYLE, STYLESTRUCT, WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING,
+        IsIconic, GWL_EXSTYLE, GWL_STYLE, STYLESTRUCT, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT,
+        WM_STYLECHANGING,
     };
 
     match umsg {
@@ -122,6 +132,11 @@ unsafe extern "system" fn frameless_subclass_proc(
                 }
             }
             DefSubclassProc(hwnd, umsg, wparam, lparam)
+        }
+        WM_NCACTIVATE => {
+            let param =
+                activation_lparam(windows_build_number(), IsIconic(hwnd).as_bool(), lparam.0);
+            DefSubclassProc(hwnd, umsg, wparam, LPARAM(param))
         }
         WM_NCPAINT => LRESULT(0),
         WM_NCDESTROY => {

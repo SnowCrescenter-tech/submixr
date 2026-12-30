@@ -173,7 +173,7 @@
             : app.route_mode === "single"
               ? `${app.display_name}（定向输出 · 点击配置路由）`
               : `${app.display_name}（点击配置输出设备）`}
-        <div class="flex items-center gap-1.5" data-testid="popover-app-row" data-app={app.exe_name} data-scope={branch ? "branch" : app.is_bluetooth ? "bluetooth" : "session"}>
+        <div class="device-app-row flex items-center gap-1.5" data-testid="popover-app-row" data-app={app.exe_name} data-scope={branch ? "branch" : app.is_bluetooth ? "bluetooth" : "session"}>
           <button
             type="button"
             class="relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-transform duration-120 active:scale-[0.97]"
@@ -210,10 +210,10 @@
 
           <div class="flex min-w-0 flex-1 flex-col gap-0.5">
             <div class="flex items-center justify-between gap-1.5 text-[length:var(--text-2xs)] leading-none">
-              <span class="truncate font-medium" style:color="var(--text-secondary)" title={appTooltip}>
+              <span class="truncate font-medium" style:color="var(--text-tertiary)" title={appTooltip}>
                 {app.display_name}
               </span>
-              <span class="shrink-0" style:color="var(--text-tertiary)" title={hint}>
+              <span class="shrink-0" class:scope-hint={!branch || !app.session_muted} style:color="var(--text-tertiary)" title={hint}>
                 {branch && app.session_muted ? "总静音 · " : ""}{scope}
               </span>
             </div>
@@ -263,19 +263,16 @@
     pointer-events: none;
   }
 
-  /* 非默认设备始终保持完整对比度可见，悬停/聚焦强化前景层级，告别 opacity 导致对比度降级 */
-  .device-set-default-btn {
-    color: var(--text-tertiary);
-    transition:
-      background-color var(--dur-fast) var(--ease-apple),
-      color var(--dur-fast) var(--ease-apple),
-      border-color var(--dur-fast) var(--ease-apple);
-  }
+  /* 鼠标移入或键盘进入时提示调整范围。触屏和分路总静音状态始终可见。 */
+  @media (hover: hover) and (pointer: fine) {
+    .device-group-card:not(:hover, :focus-within) .device-set-default-btn {
+      opacity: 0;
+    }
 
-  .device-group-card:hover .device-set-default-btn,
-  .device-group-card:focus-within .device-set-default-btn {
-    color: var(--text-primary);
-    border-color: var(--border-default);
+    /* 空闲时把整行宽度留给应用名，操作按钮仍可通过键盘聚焦。 */
+    .device-app-row:not(:hover, :focus-within) .scope-hint {
+      display: none;
+    }
   }
 
 </style>

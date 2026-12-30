@@ -196,14 +196,8 @@
   .app-shell {
     border-radius: 0;
     border-color: var(--border-default);
-    border-top-color: var(--border-highlight);
     /* 纯净不透明分层实底，不依赖透明混合与 DWM 毛玻璃 */
     background-color: var(--surface-window);
-    background-image: radial-gradient(
-      120% 90% at 0% 0%,
-      var(--window-ambient-glow) 0%,
-      transparent 62%
-    );
     transition: border-color var(--dur-fast) var(--ease-apple);
   }
 
@@ -219,16 +213,69 @@
 
   /* 安装/卸载向导使用纯净底色搭配简约品牌 SVG 动画背景 */
   .app-shell[data-view="installer"] {
-    background-image: none;
     background-color: var(--installer-bg);
     border-color: var(--installer-border);
-    border-top-color: var(--installer-border);
   }
 
   /* 自定义托盘右键菜单采用纯净卡片实底与细腻轮廓 */
   .app-shell[data-view="tray-menu"] {
-    background-image: none;
     background-color: var(--surface-card);
     border-color: var(--border-default);
+  }
+
+  /* 两个托盘窗口共用紧凑版排印，避免更改工作区和安装向导的字号。 */
+  .app-shell:is([data-view="popover"], [data-view="tray-menu"]) {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+      "Inter", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    --text-xs: 12.5px;
+    --text-sm: 13.5px;
+    --text-base: 14.5px;
+    --text-md: 16.5px;
+    font-family: var(--font-sans);
+  }
+
+  /* 系统要求增强对比度或减弱透明度时继续使用全局无障碍配色。 */
+  @media (prefers-contrast: no-preference) and (prefers-reduced-transparency: no-preference) {
+    /* 仅在音量浮窗恢复底色和音量刻度的渐变，其他窗口的选中态仍用纯色。 */
+    .app-shell[data-view="popover"] {
+      --msl-vol-bg: linear-gradient(90deg, #0070e8, #2494ff);
+      --msl-level-overlay: linear-gradient(90deg, rgb(125 216 255 / 0.72), rgb(190 238 255 / 0.92));
+      --popover-glow: rgb(0 122 255 / 0.07);
+      background-image: radial-gradient(120% 90% at 0% 0%, var(--popover-glow), transparent 62%);
+    }
+
+    :global(:root[data-theme="light"]) .app-shell[data-view="popover"] {
+      --msl-vol-bg: linear-gradient(90deg, #0066d6, #1a84ff);
+      --msl-level-overlay: linear-gradient(90deg, rgb(158 222 255 / 0.62), rgb(255 255 255 / 0.72));
+      --popover-glow: rgb(0 122 255 / 0.045);
+    }
+
+    :global(:root:not([data-theme="light"])) .app-shell:is([data-view="popover"], [data-view="tray-menu"]) {
+      --surface-window: #0e1015;
+      --surface-card: #191d26;
+      --surface-card-hover: #1f242f;
+      --surface-inset: #13171f;
+      --surface-inset-hover: #1b202b;
+      --surface-control: #1f2430;
+      --surface-control-hover: #262c3a;
+      --surface-float: #222731;
+      --border-subtle: rgb(255 255 255 / 0.07);
+      --border-card: var(--border-subtle);
+      --border-default: rgb(255 255 255 / 0.11);
+      --border-float: rgb(255 255 255 / 0.14);
+      --text-tertiary: #b2b2bc;
+      --text-quaternary: #a6a6b0;
+      --shadow-card: 0 2px 10px -2px rgb(0 0 0 / 0.36);
+      --shadow-control: 0 1px 2px rgb(0 0 0 / 0.24);
+      --shadow-float: 0 12px 32px rgb(0 0 0 / 0.45);
+    }
+
+    :global(:root[data-theme="light"]) .app-shell:is([data-view="popover"], [data-view="tray-menu"]) {
+      --text-secondary: #3a3a40;
+      --text-tertiary: #43434a;
+      --text-quaternary: #4b4b52;
+      --shadow-card: 0 1px 3px rgb(15 23 42 / 0.04);
+      --shadow-float: 0 8px 24px rgb(0 0 0 / 0.12);
+    }
   }
 </style>

@@ -1,6 +1,7 @@
 /**
  * Mock IPC：DSP 降噪/均衡器、设备配方、首次引导与自制安装/卸载向导处理器。
  */
+import desktopPkg from "../../../../package.json";
 import type {
   InstallerContext,
   InstallerProgressSnapshot,
@@ -183,11 +184,11 @@ export function handleDspProfilesAndInstallerMock(
     case "installer_get_context": {
       const ctx: InstallerContext = {
         mode: mockStore.mockInstallerMode,
-        version: "0.3.2",
+        version: desktopPkg.version,
         default_install_dir: "C:\\Program Files\\Submixr",
         existing_install_dir:
           mockStore.mockInstallerMode === "uninstall" ? "C:\\Program Files\\Submixr" : null,
-        existing_version: mockStore.mockInstallerMode === "uninstall" ? "0.3.2" : null,
+        existing_version: mockStore.mockInstallerMode === "uninstall" ? desktopPkg.version : null,
         driver_payload_available: true,
         driver_installed: mockStore.mockInstallerDriverInstalled,
         is_admin: true,

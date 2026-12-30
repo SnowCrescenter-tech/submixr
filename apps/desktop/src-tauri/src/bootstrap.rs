@@ -81,14 +81,11 @@ pub fn run(args: Vec<String>) {
     let opts = LaunchOptions::parse(&args);
     let wm = Arc::new(window::WindowManager::new());
     let router = Arc::new(Router::new());
-    let telemetry = Arc::new(ipc::Telemetry::new());
+    let telemetry = Arc::new(ipc::Telemetry::with_enabled(!opts.no_telemetry && !opts.no_session));
     let sessions = session::spawn();
 
-    if !opts.no_telemetry {
-        ipc::spawn_pusher(telemetry.clone(), wm.clone(), sessions.clone());
-    }
     if opts.no_session {
-        eprintln!("[probe] --no-session：会话线程已禁用");
+        eprintln!("[probe] --no-session 已关闭界面电平和规则引擎，保留基础会话服务");
     }
 
     let process_start = Instant::now();

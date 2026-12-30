@@ -17,7 +17,7 @@
 | `windows` crate | 0.62 | 0.61 |
 | 需要的 rustc | **1.88**（`rust-version = "1.88"`） | **≥ 1.89**（tauri-build 2.6.x / tauri-utils 2.9.x 要求） |
 | 本地工具链 | 默认 stable（当前 1.88） | **必须** `1.95-x86_64-pc-windows-msvc` |
-| 测试数 | 305 | 111 passed / 2 ignored |
+| 测试数（历史基线，随迭代持续增长） | 305（初始基线） | 111 passed / 2 ignored（初始基线） |
 
 桌面端 `Cargo.toml` 里有一个**空的 `[workspace]` 表**，这是刻意的：
 
@@ -146,6 +146,7 @@ logs/ci/20261121-000449/
 ├── 02-desktop-test.stdout.log
 ├── ...
 ├── 05-deny-desktop.stdout.log
+├── 06-script-hygiene.stdout.log
 └── summary.txt
 logs/ci/last-summary.txt        ← 最近一次的汇总，方便直接贴进报告
 ```
@@ -247,7 +248,7 @@ cd apps\desktop\src-tauri; rustup run 1.95-x86_64-pc-windows-msvc cargo test --r
 
 ### 4.1 `rustc 1.88.0 is not supported by the following packages`
 
-**位置**：`[2/5] 桌面端测试`
+**位置**：`[2/6] 桌面端测试`
 **原因**：用了默认 stable（1.88），桌面端需要 ≥ 1.89。
 **修**：
 
@@ -259,13 +260,13 @@ pwsh -File scripts\ci.ps1 -DesktopToolchain 1.95-x86_64-pc-windows-msvc
 
 ### 4.2 `The frontendDist configuration is set to "../dist" but this path doesn't exist`
 
-**位置**：`[2/5] 桌面端测试`，编译期 panic
+**位置**：`[2/6] 桌面端测试`，编译期 panic
 **原因**：干净 clone 没有 `apps/desktop/dist/`（被 gitignore），见 §1.2。
 **修**：`cd apps\desktop; npm ci; npm run build`。`ci.ps1` 通常已自动补建；若它报"自动补建前端构建失败"，看 `logs/ci/<runId>/desktop-test-frontend-dist-bootstrap.*.log`。
 
 ### 4.3 `error: no such command: deny`
 
-**位置**：`[4/5]` / `[5/5]`
+**位置**：`[4/6]` / `[5/6]`
 **原因**：没装 cargo-deny。
 **修**：
 
@@ -331,9 +332,11 @@ pwsh -File installer\build-installer.ps1
 
 ---
 
-## 7. 实测记录（2026-11-21 00:04，本机）
+## 7. 历史实测基线与当前 6 项门禁对照
 
-命令：`pwsh -File scripts\ci.ps1`
+> 说明：下方原始日志采集于 **2026-11-21（5 项门禁基线版本）**；当前 `scripts\ci.ps1` 与 `.github/workflows/ci.yml` 已扩展为 **6 项门禁**，新增 `[6/6] 脚本卫生（PowerShell BOM / 编码 / NSIS 宏用法 / 四处版本清单一致性）`，由 `scripts\check-script-hygiene.ps1` 单独耗时 `< 1s` 执行，其余 5 项顺序与机制保持不变。
+
+命令：`pwsh -File scripts\ci.ps1`（以下为 2026-11-21 历史基线实测记录）
 
 ```
 Submixr CI 门禁
@@ -369,7 +372,7 @@ Submixr CI 门禁
 | 场景 | 注入方式 | 结果 |
 |---|---|---|
 | 工具链缺失优雅报错 | `-DesktopToolchain 1.99-...` | SKIP + 「指定的工具链未安装…请运行 `rustup toolchain install`」，退出码 2，**无 cargo 乱码** |
-| 失败后继续跑完 | `-TimeoutRootTest 1` | 1/5 TIMEOUT，其余 3 项仍执行完毕，退出码 1 |
+| 失败后继续跑完 | `-TimeoutRootTest 1` | 1/5（现 1/6）TIMEOUT，其余门禁仍执行完毕，退出码 1 |
 | 超时 kill 进程树 | 同上 | 1.4s 后整树终止，无残留进程 |
 | `-Skip a,b` | `-Skip root-test,desktop-test` | 正确拆成 2 项 |
 | 只读 | 完整跑一次后 `git status` | 无受跟踪文件改动 |

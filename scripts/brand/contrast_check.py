@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Submixr v2.0 双色主题 WCAG 2.1 对比度实测门禁。
+"""Submixr v2.3 双色主题 WCAG 2.1 对比度实测门禁。
 
 用法:
     python scripts/brand/contrast_check.py
 
-覆盖深色主题与浅色主题（含浅色 95% 不透明玻璃叠加纯黑壁纸最恶劣工况）：
+覆盖深色主题与浅色主题（含纯实底令牌表面与最恶劣玻璃叠底工况）：
 - 全部正文与标签文字前景/背景对比度 >= 4.5:1
 - 全部白字实底按钮对比度 >= 4.5:1
 - 全部图形指示与状态点对比度 >= 3.0:1
@@ -70,9 +70,9 @@ def main() -> int:
         pass
 
     print("=" * 74)
-    print("Submixr v2.0 双色自适应主题 WCAG 2.1 对比度门禁校验")
-    print(f"  深色最亮卡片合成底: #{DARK_CARD_WORST[0]:02X}{DARK_CARD_WORST[1]:02X}{DARK_CARD_WORST[2]:02X}")
-    print(f"  浅色最暗卡片合成底: #{LIGHT_CARD_WORST[0]:02X}{LIGHT_CARD_WORST[1]:02X}{LIGHT_CARD_WORST[2]:02X}")
+    print("Submixr v2.3 双色自适应主题 WCAG 2.1 对比度门禁校验")
+    print(f"  深色最亮卡片合成底: #{DARK_CARD_WORST[0]:02X}{DARK_CARD_WORST[1]:02X}{DARK_CARD_WORST[2]:02X} | 实底卡片: #161B25")
+    print(f"  浅色最暗卡片合成底: #{LIGHT_CARD_WORST[0]:02X}{LIGHT_CARD_WORST[1]:02X}{LIGHT_CARD_WORST[2]:02X} | 实底窗口: #F1F3F8")
     print("=" * 74)
 
     all_ok = True
@@ -105,11 +105,11 @@ def main() -> int:
         "[2] 浅色主题文字与语义色 vs 最暗卡片/胶囊合成底",
         [
             ("--text-primary       #1D1D1F", hexrgb("#1D1D1F"), LIGHT_CARD_WORST, 4.5),
-            ("--text-secondary     #48484C", hexrgb("#48484C"), LIGHT_CARD_WORST, 4.5),
-            ("--text-tertiary      #55555B", hexrgb("#55555B"), LIGHT_CARD_WORST, 4.5),
-            ("--text-quaternary    #5C5C62", hexrgb("#5C5C62"), LIGHT_CARD_WORST, 4.5),
-            ("--color-accent-text  #005AC2 (卡片)", hexrgb("#005AC2"), LIGHT_CARD_WORST, 4.5),
-            ("--color-accent-text  #005AC2 (胶囊)", hexrgb("#005AC2"), light_accent_soft_bg, 4.5),
+            ("--text-secondary     #37373F", hexrgb("#37373F"), LIGHT_CARD_WORST, 4.5),
+            ("--text-tertiary      #52525C", hexrgb("#52525C"), LIGHT_CARD_WORST, 4.5),
+            ("--text-quaternary    #64646F (窗口)", hexrgb("#64646F"), hexrgb("#F1F3F8"), 4.5),
+            ("--color-accent-text  #004DA8 (卡片)", hexrgb("#004DA8"), LIGHT_CARD_WORST, 4.5),
+            ("--color-accent-text  #004DA8 (胶囊)", hexrgb("#004DA8"), light_accent_soft_bg, 4.5),
             ("--color-success-text #186C2D", hexrgb("#186C2D"), light_success_bg, 4.5),
             ("--color-warning-text #8A4F00", hexrgb("#8A4F00"), light_warn_bg, 4.5),
             ("--color-danger-text  #B8211A", hexrgb("#B8211A"), light_danger_bg, 4.5),

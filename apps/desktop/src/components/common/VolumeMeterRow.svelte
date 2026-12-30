@@ -91,7 +91,7 @@
   </div>
 
   <span
-    class="tnum w-11 shrink-0 text-right {labelSecondary ? 'font-medium' : 'font-semibold'} {small
+    class="tnum w-[var(--volume-value-width,2.75rem)] shrink-0 text-right {labelSecondary ? 'font-medium' : 'font-semibold'} {small
       ? 'text-[length:var(--text-2xs)]'
       : 'text-[length:var(--text-xs)]'}"
     style:color={disabled
