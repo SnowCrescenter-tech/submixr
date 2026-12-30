@@ -1,6 +1,6 @@
 {
   "productName": "Submixr",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "identifier": "app.submixr.desktop",
   "build": { "frontendDist": "../dist" },
   "app": {
