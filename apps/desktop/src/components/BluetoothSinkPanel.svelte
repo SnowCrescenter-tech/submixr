@@ -21,6 +21,7 @@
   import { inferDeviceKind } from "./icons/deviceKind";
   import UiIcon from "./icons/UiIcon.svelte";
   import { createVolumeUpdater, toggleSessionMute } from "../lib/utils/volume";
+  import { shortDeviceName } from "../lib/utils/format";
   import { bluetoothIssue, isCurrentSource } from "../lib/domain/bluetoothSource";
 
   interface Props {
@@ -100,6 +101,26 @@
   let outVolume = $state(0.8);
   let outMuted = $state(false);
   let outBusy = $state(false);
+  let outputExpanded = $state(false);
+  const defaultOutput = $derived(findOutput(defaultOutId));
+  // 只有在实际端点已知时才标注「输出至」，避免把系统默认设备误认为蓝牙路由。
+  const outputName = $derived(renderId
+    ? renderedOutput?.friendly_name ?? "未列出的设备"
+    : defaultOutput?.friendly_name ?? (defaultMissing ? "未列出的设备" : "未检测到"));
+  const outputHint = $derived([
+    renderId ? `蓝牙音频实际输出至${outputName}。` : "",
+    `Windows 默认播放设备为${defaultOutput?.friendly_name ?? "未列出"}。展开可切换默认设备或调整主音量。`,
+  ].join(""));
+  const masterHint = $derived(
+    (renderId && !routeMismatch && defaultOutId ? "蓝牙正在使用此设备。" : "") +
+    "主音量影响此设备上的所有应用。切换 Windows 默认播放设备会保留通信设备设置。",
+  );
+  const pairingHint = "每次接收一台设备的声音。请在手机蓝牙设置中开启「媒体音频」，再选择电脑播放。";
+  const broadcastHint = $derived([
+    `广播名：${btStatus?.adapter.local_name || "本机电脑"}`,
+    btStatus?.adapter.local_address,
+    "A2DP Sink · SBC 媒体接收 · 实验性",
+  ].filter(Boolean).join(" · "));
 
   const sourceVolume = createVolumeUpdater<number>(
     (hash, volume) => source?.hash === hash ? api.setSessionVolume(hash, volume) : Promise.resolve(false),
@@ -171,6 +192,10 @@
       techDetail: "Major=4, Type=1 (Wearable Headset)",
     },
   ];
+
+  const codOptions: SelectOption[] = COD_PRESETS.map(({ id, name, desc, badge }) => ({
+    value: id, label: name, sublabel: desc, badge,
+  }));
 
   // 将底层 CoD 寄存器与 Major/Type 参数收纳到悬停提示中，避免主视觉区技术噪音
   const codTechTooltip = $derived.by(() => {
@@ -273,12 +298,12 @@
 
   const stateBadge = $derived.by(() => {
     const st = btStatus?.overall_state ?? "inactive";
-    if (st === "streaming") return { cls: "chip-success", text: "音频已连接" };
-    if (st === "connecting") return { cls: "chip-accent", text: "正在连接" };
-    if (st === "listening") return { cls: "chip-accent", text: "已激活 · 等待连接" };
-    if (st === "unavailable") return { cls: "chip-warning", text: "适配器不可用" };
-    if (st === "error") return { cls: "chip-danger", text: "异常" };
-    return { cls: "chip-neutral", text: "未激活" };
+    if (st === "streaming") return { cls: "success", text: "音频已连接" };
+    if (st === "connecting") return { cls: "accent", text: "正在连接" };
+    if (st === "listening") return { cls: "accent", text: "等待连接" };
+    if (st === "unavailable") return { cls: "warning", text: "适配器不可用" };
+    if (st === "error") return { cls: "danger", text: "异常" };
+    return { cls: "secondary", text: "未激活" };
   });
 
   const adapterUsable = $derived(
@@ -531,7 +556,13 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 flex-col gap-2.5" data-testid="bt-sink-panel">
+{#snippet hint(label: string, text: string, testId?: string)}
+  <button type="button" class="hint" title={text} aria-label={`${label}。${text}`} data-testid={testId}>
+    <UiIcon name="info" size={15} />
+  </button>
+{/snippet}
+
+<div class="flex h-full min-h-0 flex-col gap-3" data-testid="bt-sink-panel">
   {#if banner}
     <AlertBanner
       kind={banner.kind}
@@ -555,273 +586,340 @@
     />
   {/if}
 
-  <ScrollFadeArea contentClass="flex flex-col gap-2.5">
-  <!-- 卡 1：虚拟蓝牙耳机接收总控 -->
-  <section class="card p-3.5" data-testid="bt-controller-card">
-    <div class="flex items-center justify-between gap-4">
-      <div class="flex min-w-0 flex-1 items-center gap-3">
-        <div
-          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
-          style:background={btStatus?.active ? "var(--color-accent-soft)" : "var(--surface-inset)"}
-          style:color={btStatus?.active ? "var(--color-accent-text)" : "var(--text-secondary)"}
-        >
-          <UiIcon name="headphones" size={18} />
-        </div>
+  <ScrollFadeArea contentClass="flex flex-col gap-3">
+    <section class="card" data-testid="bt-controller-card">
+      <div class="entry">
+        <div class="glyph bluetooth"><UiIcon name="bluetooth" size={22} /></div>
         <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <h2 class="text-[length:var(--text-base)] font-semibold" style:color="var(--text-primary)">
-              虚拟蓝牙音频接收（A2DP Sink）
-            </h2>
-            <span class="chip {stateBadge.cls}" data-testid="bt-overall-badge">
-              {stateBadge.text}
-            </span>
+          <div class="line flex-wrap">
+            <h2>虚拟蓝牙音频接收</h2>
+            <span class="status {stateBadge.cls}" data-testid="bt-overall-badge">{stateBadge.text}</span>
           </div>
-          <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
-            <span class="truncate">
-              广播名：<strong style:color="var(--text-primary)">{btStatus?.adapter.local_name || "本机电脑"}</strong>
-              {#if btStatus?.adapter.local_address}
-                <span class="tnum ml-1">({btStatus.adapter.local_address})</span>
-              {/if}
-              <span> · SBC 媒体接收 · 实验性</span>
-            </span>
+          <div class="line broadcast mt-1">
+            <span class="truncate" title={broadcastHint}>广播名 {btStatus?.adapter.local_name || "本机电脑"} · A2DP Sink · SBC</span>
             <button
               type="button"
-              class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[length:var(--text-2xs)] text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
+              class="link"
               title="Windows 原生蓝牙广播名固定跟随计算机名称，重命名此电脑并重启系统后生效"
               onclick={handleOpenSystemAbout}
             >
-              <UiIcon name="pencil" size={11} />
-              <span>重命名</span>
+              <UiIcon name="pencil" size={15} />
+              重命名
             </button>
           </div>
         </div>
-      </div>
-
         <button
           type="button"
           role="switch"
           aria-checked={btStatus?.active ?? false}
           aria-label="激活虚拟蓝牙耳机接收"
-          class="swx swx-lg shrink-0"
+          title="开启后可从手机、平板或另一台电脑接收媒体音频。一次只能连接一个音源。"
+          class="swx swx-lg"
           disabled={controlsLocked || (!btStatus?.active && !adapterUsable)}
           data-testid="bt-active-switch"
           onclick={handleToggleActive}
         ></button>
-    </div>
+      </div>
 
-    {#if source}
-      {#key source.hash}
-        {@const row = source}
-        <div class="mt-2.5 border-t pt-2.5" style:border-color="var(--border-subtle)">
-          <p class="mb-1 truncate text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
-            {row.display_name} · 蓝牙音源音量
-          </p>
-          <VolumeMeterRow
-            source={{ session: row.hash }}
-            value={row.session_volume}
-            muted={row.session_muted}
-            disabled={Boolean(pendingOp)}
-            compact
-            tier="app"
-            testId="bt-source-meter"
-            ariaLabel={`${row.display_name} 蓝牙音源音量`}
-            muteAriaLabel={row.session_muted ? "取消蓝牙音源静音" : "静音蓝牙音源"}
-            onToggleMute={() => void toggleSourceMute(row)}
-            onInput={(value) => {
-              row.session_volume = value;
-              sourceVolume.scheduleThrottled(row.hash, value);
-            }}
-            onCommit={(value) => sourceVolume.commitNow(row.hash, value)}
-          />
+      <div class="stream">
+        <div class="flex items-center justify-between gap-2">
+          {#if source}
+            <div class="line">
+              <h3 class="truncate" title={source.display_name}>{source.display_name}</h3>
+              <span class="flex shrink-0 items-center gap-1">
+                音源音量
+                {@render hint("音源音量说明", "只调整当前蓝牙音源，不影响同一设备上的其他应用。听不到声音时，请同时检查手机音量和电脑主音量。")}
+              </span>
+            </div>
+          {:else}
+            <h3 class="shrink-0">播放输出</h3>
+          {/if}
+          <button
+            type="button"
+            class="link output tnum"
+            class:warning={routeMismatch || mediaMismatch || !defaultOutId || outMuted || outVolume <= 0.01}
+            title={outputHint}
+            aria-expanded={outputExpanded}
+            data-testid="bt-output-toggle"
+            onclick={() => (outputExpanded = !outputExpanded)}
+          >
+            <span class="truncate">{renderId ? "输出至" : "默认设备"} {shortDeviceName(outputName)}</span>
+            {#if renderId && !defaultId}
+              <span>· 默认设备未知</span>
+            {:else if routeMismatch}
+              <span>· 与默认不同</span>
+            {:else if defaultOutId}
+              <span>· 主音量 {outMuted ? "已静音" : `${Math.round(outVolume * 100)}%`}</span>
+            {/if}
+            <UiIcon name="chevron-down" size={14} />
+          </button>
         </div>
-      {/key}
-    {:else if connectedId && btStatus?.overall_state === "streaming"}
-      <p class="mt-2 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
-        等待音源开始播放，识别后可独立调节音量。
-      </p>
-    {/if}
+        {#if source}
+          {#key source.hash}
+            {@const row = source}
+            <div class="meter mt-2">
+              <VolumeMeterRow
+                source={{ session: row.hash }}
+                value={row.session_volume}
+                muted={row.session_muted}
+                disabled={Boolean(pendingOp)}
+                muteTitle={row.session_muted ? "取消蓝牙音源静音" : "静音蓝牙音源"}
+                testId="bt-source-meter"
+                ariaLabel={`${row.display_name} 蓝牙音源音量`}
+                muteAriaLabel={row.session_muted ? "取消蓝牙音源静音" : "静音蓝牙音源"}
+                onToggleMute={() => void toggleSourceMute(row)}
+                onInput={(value) => {
+                  row.session_volume = value;
+                  sourceVolume.scheduleThrottled(row.hash, value);
+                }}
+                onCommit={(value) => sourceVolume.commitNow(row.hash, value)}
+              />
+            </div>
+          {/key}
+        {:else if connectedId && btStatus?.overall_state === "streaming"}
+          <p class="mt-2">等待音源开始播放，识别后可独立调节音量。</p>
+        {/if}
 
-    <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5" style:border-color="var(--border-subtle)">
-      <div class="flex flex-wrap items-center gap-2">
+        {#if outputExpanded}
+          <div class="output-details" data-testid="bt-output-card">
+            <div class="entry">
+              <div class="line shrink-0">
+                <h3>Windows 默认播放设备</h3>
+                {@render hint("主音量说明", masterHint)}
+              </div>
+              <div class="device-selector">
+                <SelectMenu
+                  options={outputOptions}
+                  value={defaultOutId}
+                  disabled={outBusy || outputs.length === 0}
+                  placeholder={outputs.length === 0 ? "未检测到物理播放设备" : defaultMissing ? "当前默认输出未列出" : "未读取到默认播放设备"}
+                  ariaLabel="选择 Windows 默认播放设备"
+                  testId="bt-output-select"
+                  onSelect={handleSelectOutputDevice}
+                />
+              </div>
+            </div>
+            <div class="meter">
+              <VolumeMeterRow
+                source="output"
+                value={outVolume}
+                muted={outMuted}
+                disabled={outBusy || !defaultOutId}
+                tone="output"
+                ariaLabel="系统默认播放设备主音量与实时电平"
+                testId="bt-output-meter"
+                muteTitle={outMuted ? "取消静音" : "静音"}
+                muteAriaLabel={outMuted ? "取消播放静音" : "静音播放输出"}
+                onToggleMute={handleToggleOutMute}
+                onInput={handleOutVolChange}
+                onCommit={handleOutVolCommit}
+              />
+            </div>
+            <!-- 一次只显示最高优先级的警告。 -->
+            {#if defaultOutId && (outMuted || outVolume <= 0.01)}
+              <AlertBanner
+                kind="warn"
+                variant="notice"
+                text="系统默认播放设备已静音或音量过低"
+                testId="bt-output-muted-alert"
+              >
+                {#snippet actions()}
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-xs shrink-0"
+                    disabled={outBusy}
+                    onclick={handleQuickUnmuteOutput}
+                  >
+                    取消静音
+                  </button>
+                {/snippet}
+              </AlertBanner>
+            {:else if defaultOutId && mediaMismatch}
+              <AlertBanner
+                kind="warn"
+                variant="notice"
+                text={`Windows 多媒体默认输出${mediaOutput ? `为「${mediaOutput.friendly_name}」` : "未列出"}，与上方设备不同。`}
+                testId="bt-output-role-alert"
+              >
+                {#snippet actions()}
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm shrink-0"
+                    disabled={outBusy}
+                    title="将 Windows 多媒体输出设为上方默认播放设备，保留通信设备"
+                    onclick={() => defaultOutId && handleSelectOutputDevice(defaultOutId)}
+                  >
+                    对齐媒体输出
+                  </button>
+                {/snippet}
+              </AlertBanner>
+            {:else if routeMismatch || (renderId && !defaultId)}
+              <AlertBanner
+                kind="warn"
+                variant="notice"
+                text={`${renderedOutput ? `蓝牙音频实际输出到「${renderedOutput.friendly_name}」。` : "蓝牙音频实际使用的端点不在当前设备列表中。"}${routeMismatch ? "如需跟随系统默认，请检查系统音量合成器输出设置后点击「重载音频」。" : ""}`}
+                testId="bt-output-route-alert"
+              />
+            {:else if defaultMissing}
+              <AlertBanner
+                kind="warn"
+                variant="notice"
+                text="系统默认输出不在物理设备列表中。若听不到声音，请检查路由或选择耳机、音箱。"
+                testId="bt-output-virtual-alert"
+              />
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      <div class="entry flex-wrap">
         <button
           type="button"
-          class="btn btn-secondary btn-sm gap-1.5"
+          class="btn btn-secondary"
           disabled={controlsLocked || !btStatus?.active}
           data-testid="bt-discoverable-btn"
+          title={btStatus?.adapter.discoverable
+            ? "其他设备现在能搜到本机。点击可提前结束，已配对的设备仍可连接。"
+            : "允许新设备在 120 秒内搜到本机。在手机蓝牙设置中找到广播名并确认配对。"}
           onclick={handleToggleDiscoverable}
         >
-          <UiIcon name="radio" size={12} />
+          <UiIcon name="radio" size={15} />
           {#if btStatus && btStatus.adapter.discoverable && btStatus.adapter.discoverable_remaining_secs > 0}
-            <span>可被发现中 ({btStatus.adapter.discoverable_remaining_secs}s)</span>
+            <span class="tnum">停止发现 · {btStatus.adapter.discoverable_remaining_secs} s</span>
           {:else if btStatus?.adapter.discoverable}
             <span>关闭可见</span>
           {:else}
-            <span>开放蓝牙发现 (120s)</span>
+            <span>开放蓝牙发现 · 120 s</span>
           {/if}
         </button>
 
         <button
           type="button"
-          class="btn btn-secondary btn-sm gap-1.5"
+          class="btn btn-secondary"
           data-testid="bt-open-settings-btn"
+          title="在 Windows 中完成配对，开启手机的「媒体音频」，然后在下方连接该音源。"
           onclick={handleOpenSystemBluetooth}
         >
-          <UiIcon name="external-link" size={12} />
+          <UiIcon name="external-link" size={15} />
           <span>Windows 蓝牙配对</span>
         </button>
-      </div>
 
-      {#if btStatus?.connected_device_id}
+        {#if btStatus?.connected_device_id}
+          <button
+            type="button"
+            class="btn btn-secondary ml-auto"
+            disabled={controlsLocked || Boolean(pendingOp)}
+            data-testid="bt-reconnect-stream-btn"
+            title="断开并重新连接当前音源，期间声音会短暂中断"
+            onclick={() => handleConnection(btStatus?.connected_device_id ?? "", "reload")}
+          >
+            <UiIcon name="refresh" size={15} />
+            <span>{reconnectingStream ? "重载中…" : "重载音频"}</span>
+          </button>
+        {/if}
+      </div>
+    </section>
+
+    <section class="card" data-testid="bt-devices-card">
+      <div class="entry">
+        <h3>已配对音频源设备</h3>
+        <span class="tnum">{btStatus?.devices.length ?? 0} 台</span>
+        {@render hint("如何连接音源", pairingHint)}
         <button
           type="button"
-          class="btn btn-secondary btn-sm gap-1.5"
-          disabled={controlsLocked || Boolean(pendingOp)}
-          data-testid="bt-reconnect-stream-btn"
-          title="断开并重新连接当前音源，期间声音会短暂中断"
-          onclick={() => handleConnection(btStatus?.connected_device_id ?? "", "reload")}
-        >
-          <UiIcon name="refresh" size={12} />
-          <span>{reconnectingStream ? "重载中..." : "重载音频"}</span>
-        </button>
-      {/if}
-    </div>
-  </section>
-
-  <!-- 卡 2：已配对蓝牙音频源设备 -->
-  <section class="card p-3.5" data-testid="bt-devices-card">
-    <div class="flex items-start justify-between gap-3">
-      <div class="min-w-0">
-        <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-          已配对音频源设备
-        </h3>
-        <p class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          每次接收一台设备的声音。请在手机蓝牙设置中开启「媒体音频」，再选择电脑播放。
-        </p>
-      </div>
-      <div class="flex shrink-0 items-center gap-2">
-        <span class="tnum chip chip-neutral">{btStatus?.devices.length ?? 0} 台</span>
-        <button
-          type="button"
-          class="btn btn-secondary btn-xs gap-1"
+          class="btn btn-secondary ml-auto"
           disabled={controlsLocked}
           data-testid="bt-refresh-btn"
-          title="重新枚举已配对的蓝牙音频源设备"
+          title="重新枚举已配对的蓝牙音频源设备。刚完成配对的设备未出现时可点击刷新。"
           onclick={handleRefresh}
         >
-          <UiIcon name="refresh" size={11} />
-          <span>刷新设备</span>
+          <UiIcon name="refresh" size={15} />
+          刷新设备
         </button>
       </div>
-    </div>
-
-    {#if !btStatus || btStatus.devices.length === 0}
-      <div
-        class="surface-well mt-2.5 rounded-xl p-3 text-[length:var(--text-xs)]"
-        style:color="var(--text-secondary)"
-      >
-        <div class="font-semibold" style:color="var(--text-primary)">尚未发现已配对的蓝牙播放设备</div>
-        <ol class="mt-2 space-y-1.5">
-          <li class="flex items-start gap-2">
-            <span
-              class="tnum mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[length:var(--text-2xs)] font-semibold"
-              style:background="var(--color-accent-soft)"
-              style:color="var(--color-accent-text)"
-            >1</span>
-            <span>点击上方「Windows 蓝牙配对」与手机、平板或另一台电脑完成配对。</span>
-          </li>
-          <li class="flex items-start gap-2">
-            <span
-              class="tnum mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[length:var(--text-2xs)] font-semibold"
-              style:background="var(--color-accent-soft)"
-              style:color="var(--color-accent-text)"
-            >2</span>
-            <span>配对后开启上方「虚拟蓝牙音频接收」开关，点击设备右侧「连接」即可开始播放。</span>
-          </li>
-          <li class="flex items-start gap-2">
-            <span
-              class="tnum mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[length:var(--text-2xs)] font-semibold"
-              style:background="var(--color-accent-soft)"
-              style:color="var(--color-accent-text)"
-            >3</span>
-            <span>手机建议保留默认设备类别。若误触发驾驶模式，请查看下方高级设置。</span>
-          </li>
-        </ol>
-      </div>
-    {:else}
-      <div class="mt-2.5 flex flex-col overflow-hidden rounded-xl border" style:border-color="var(--border-subtle)">
-        {#each btStatus.devices as dev, idx (dev.id)}
+      {#if !btStatus || btStatus.devices.length === 0}
+        <div
+          class="py-3.5 border-t border-[var(--border-subtle)]"
+          style:color="var(--text-secondary)"
+        >
+          <div class="font-semibold" style:color="var(--text-primary)">尚未发现已配对的蓝牙播放设备</div>
+          <ol class="mt-2 space-y-1.5">
+            <li class="flex items-start gap-2">
+              <span
+                class="tnum mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[length:var(--text-2xs)] font-semibold"
+                style:background="var(--color-accent-soft)"
+                style:color="var(--color-accent-text)"
+              >1</span>
+              <span>点击上方「Windows 蓝牙配对」与手机、平板或另一台电脑完成配对。</span>
+            </li>
+            <li class="flex items-start gap-2">
+              <span
+                class="tnum mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[length:var(--text-2xs)] font-semibold"
+                style:background="var(--color-accent-soft)"
+                style:color="var(--color-accent-text)"
+              >2</span>
+              <span>配对后开启上方「虚拟蓝牙音频接收」开关，点击设备右侧「连接」即可开始播放。</span>
+            </li>
+            <li class="flex items-start gap-2">
+              <span
+                class="tnum mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[length:var(--text-2xs)] font-semibold"
+                style:background="var(--color-accent-soft)"
+                style:color="var(--color-accent-text)"
+              >3</span>
+              <span>手机建议保留默认设备类别。若误触发驾驶模式，请查看下方高级设置。</span>
+            </li>
+          </ol>
+        </div>
+      {:else}
+        {#each btStatus.devices as dev (dev.id)}
           {@const isConnected = dev.state === "connected"}
           {@const isConnecting =
             dev.state === "connecting" || (pendingOp?.id === dev.id && pendingOp.kind === "connect")}
           {@const isDisconnecting = pendingOp?.id === dev.id && pendingOp.kind === "disconnect"}
           {@const devIcon = /switch|steam|deck|xbox|ps5|controller/i.test(dev.name) ? "gamepad" : "smartphone"}
-          <div
-            class="flex items-center justify-between gap-3 px-3 py-2.5 {idx > 0 ? 'border-t' : ''}"
-            style:background={isConnected ? "var(--selected-surface)" : "transparent"}
-            style:border-color="var(--border-subtle)"
-            data-testid="bt-device-row"
-          >
-            <div class="flex min-w-0 flex-1 items-center gap-2.5">
-              <div
-                class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-                style:background={isConnected ? "var(--color-accent-soft)" : "var(--surface-inset)"}
-                style:color={isConnected ? "var(--color-accent-text)" : "var(--text-secondary)"}
-              >
-                <UiIcon name={devIcon} size={14} />
-              </div>
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="truncate text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-                    {dev.name}
-                  </span>
-                  {#if isConnected}
-                    <span class="chip chip-success">已连接</span>
-                  {:else if isDisconnecting}
-                    <span class="chip chip-neutral">断开中…</span>
-                  {:else if isConnecting}
-                    <span class="chip chip-accent">连接中…</span>
-                  {:else if dev.state === "ready"}
-                    <span class="chip chip-neutral">就绪</span>
-                  {:else if dev.state === "error"}
-                    <span class="chip chip-danger">异常</span>
-                  {:else}
-                    <span class="chip chip-neutral">未激活</span>
-                  {/if}
-                  {#if dev.is_last_connected && !isConnected}
-                    <span class="chip chip-neutral">上次连接</span>
-                  {/if}
-                </div>
-                {#if dev.last_error && dev.last_error !== banner?.text && dev.last_error !== dismissedError && dev.last_error !== btStatus.adapter.adapter_error}
-                  <p class="mt-1 break-words text-[length:var(--text-2xs)]" style:color="var(--color-danger-text)">
-                    {dev.last_error}
-                  </p>
+          <div class="entry" data-testid="bt-device-row">
+            <div class="glyph" class:connected={isConnected}><UiIcon name={devIcon} size={18} /></div>
+            <div class="min-w-0 flex-1">
+              <div class="line">
+                <h3 class="truncate" title={dev.name}>{dev.name}</h3>
+                {#if isDisconnecting}
+                  <span class="status">断开中…</span>
+                {:else if isConnected}
+                  <span class="status success">已连接</span>
+                {:else if isConnecting}
+                  <span class="status accent">连接中…</span>
+                {:else if dev.state === "ready"}
+                  <span class="status">就绪</span>
+                {:else if dev.state === "error"}
+                  <span class="status danger">异常</span>
+                {:else}
+                  <span class="status">未激活</span>
+                {/if}
+                {#if dev.is_last_connected && !isConnected}
+                  <span class="status">上次连接</span>
                 {/if}
               </div>
+              {#if dev.last_error && dev.last_error !== banner?.text && dev.last_error !== dismissedError && dev.last_error !== btStatus.adapter.adapter_error}
+                <p class="danger mt-1 break-words">{dev.last_error}</p>
+              {/if}
             </div>
 
-            {#if isConnected}
+            {#if isConnected || isConnecting}
               <button
                 type="button"
-                class="btn btn-secondary btn-sm min-w-[68px] shrink-0"
+                class="btn btn-secondary min-w-[72px] shrink-0"
                 disabled={controlsLocked || isDisconnecting}
+                title={isConnected ? "仅断开当前音源，保留设备配对记录。" : "取消本次连接。"}
                 onclick={() => handleConnection(dev.id, "disconnect")}
               >
-                {isDisconnecting ? "断开中…" : "断开"}
-              </button>
-            {:else if isConnecting}
-              <button
-                type="button"
-                class="btn btn-secondary btn-sm min-w-[68px] shrink-0"
-                disabled={controlsLocked || isDisconnecting}
-                onclick={() => handleConnection(dev.id, "disconnect")}
-              >
-                取消
+                {isDisconnecting ? "断开中…" : isConnected ? "断开" : "取消"}
               </button>
             {:else}
               <button
                 type="button"
-                class="btn btn-primary btn-sm min-w-[68px] shrink-0"
+                class="btn btn-secondary min-w-[72px] shrink-0"
                 disabled={controlsLocked || Boolean(pendingOp) || !btStatus.active || !dev.is_enabled}
+                title={connectedId ? `连接 ${dev.name} 将断开当前音源。` : pairingHint}
                 onclick={() => handleConnection(dev.id, "connect")}
               >
                 连接
@@ -829,286 +927,260 @@
             {/if}
           </div>
         {/each}
-      </div>
-    {/if}
+      {/if}
+    </section>
 
-    <div class="mt-3 flex flex-col border-t pt-1" style:border-color="var(--border-subtle)">
-      <div class="flex items-center justify-between gap-3 py-2">
-        <div class="min-w-0">
-          <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
-            激活时自动开放配对发现
-          </div>
-          <div class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-            开启后允许新设备搜到本机（120 秒）
-          </div>
+    <section class="card">
+      <div class="entry justify-between">
+        <div>
+          <h3>激活时自动开放配对发现</h3>
+          <p class="mt-1">允许新设备在 120 秒内发现本机</p>
         </div>
         <button
           type="button"
           role="switch"
           aria-checked={settings.bt_sink_auto_discover}
           aria-label="激活时自动开放配对发现"
-          class="swx shrink-0"
+          title="每次开启蓝牙接收时，电脑会在 120 秒内允许新设备搜索。关闭后仍可手动开放发现。"
+          class="swx swx-lg"
           disabled={prefBusy || codBusy}
           data-testid="bt-auto-discover-switch"
           onclick={() => handleTogglePreference("auto_discover")}
         ></button>
       </div>
-
-      <div
-        class="flex items-center justify-between gap-3 border-t py-2"
-        style:border-color="var(--border-subtle)"
-      >
-        <div class="min-w-0">
-          <div class="text-[length:var(--text-xs)] font-medium" style:color="var(--text-primary)">
-            激活时自动重连上次设备
-          </div>
-          <div class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-            自动回连最近一次连接的蓝牙音源
-          </div>
-        </div>
+      <div class="entry justify-between">
+        <h3>激活时自动重连上次设备</h3>
         <button
           type="button"
           role="switch"
           aria-checked={settings.bt_sink_auto_reconnect}
           aria-label="激活时自动重连上次设备"
-          class="swx shrink-0"
+          title="下次开启接收时，优先尝试最近一次成功连接的蓝牙音源。"
+          class="swx swx-lg"
           disabled={prefBusy || codBusy}
           data-testid="bt-auto-reconnect-switch"
           onclick={() => handleTogglePreference("auto_reconnect")}
         ></button>
       </div>
-    </div>
-  </section>
-
-  <!-- 卡 3：电脑目标播放输出 -->
-  <section class="card p-3.5" data-testid="bt-output-card">
-    <div class="flex items-start justify-between gap-3">
-      <div class="min-w-0">
-        <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-          Windows 默认播放设备
-        </h3>
-        <p class="mt-0.5 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          选择设备会更改系统默认播放输出，保留原有通信设备。下方滑块控制设备主音量。
-        </p>
-      </div>
-      {#if renderId && !routeMismatch && defaultOutId}
-        <span class="chip chip-success shrink-0">蓝牙正在使用</span>
-      {/if}
-    </div>
-
-    <div class="mt-3 flex flex-col gap-2.5">
-      <SelectMenu
-        options={outputOptions}
-        value={defaultOutId}
-        disabled={outBusy || outputs.length === 0}
-        placeholder={outputs.length === 0 ? "未检测到物理播放设备" : defaultMissing ? "当前默认输出未列出" : "未读取到默认播放设备"}
-        ariaLabel="选择 Windows 默认播放设备"
-        testId="bt-output-select"
-        onSelect={handleSelectOutputDevice}
-      />
-
-      <VolumeMeterRow
-        source="output"
-        value={outVolume}
-        muted={outMuted}
-        disabled={outBusy || !defaultOutId}
-        tone="output"
-        ariaLabel="系统默认播放设备主音量与实时电平"
-        testId="bt-output-meter"
-        muteTitle={outMuted ? "取消静音" : "静音"}
-        muteAriaLabel={outMuted ? "取消播放静音" : "静音播放输出"}
-        onToggleMute={handleToggleOutMute}
-        onInput={handleOutVolChange}
-        onCommit={handleOutVolCommit}
-      />
-
-      <!-- 播放输出告警聚合：按最高优先级展示单一 AlertBanner，杜绝多条黄底块叠床架屋 -->
-      {#if defaultOutId && (outMuted || outVolume <= 0.01)}
-        <AlertBanner
-          kind="warn"
-          variant="notice"
-          text="系统默认播放设备已静音或音量过低"
-          testId="bt-output-muted-alert"
+      <div data-testid="bt-cod-card" class="advanced">
+        <button
+          type="button"
+          class="entry w-full cursor-pointer text-left"
+          title={`手机误将电脑识别为车载设备时，展开检查蓝牙设备类别。当前对外身份：${btStatus?.cod.live_cod_label ?? "未读取"}`}
+          aria-expanded={codExpanded}
+          data-testid="bt-cod-toggle"
+          onclick={() => (codExpanded = !codExpanded)}
         >
-          {#snippet actions()}
-            <button
-              type="button"
-              class="btn btn-secondary btn-xs shrink-0"
-              disabled={outBusy}
-              onclick={handleQuickUnmuteOutput}
-            >
-              取消静音
-            </button>
-          {/snippet}
-        </AlertBanner>
-      {:else if defaultOutId && mediaMismatch}
-        <AlertBanner
-          kind="warn"
-          variant="notice"
-          text={`Windows 多媒体默认输出${mediaOutput ? `为「${mediaOutput.friendly_name}」` : "未列出"}，与上方设备不同。`}
-          testId="bt-output-role-alert"
-        >
-          {#snippet actions()}
-            <button
-              type="button"
-              class="btn btn-secondary btn-sm shrink-0"
-              disabled={outBusy}
-              title="将 Windows 多媒体输出设为上方默认播放设备，保留通信设备"
-              onclick={() => defaultOutId && handleSelectOutputDevice(defaultOutId)}
-            >
-              对齐媒体输出
-            </button>
-          {/snippet}
-        </AlertBanner>
-      {:else if routeMismatch || (renderId && !defaultId)}
-        <AlertBanner
-          kind="warn"
-          variant="notice"
-          text={`${renderedOutput ? `蓝牙音频实际输出到「${renderedOutput.friendly_name}」。` : "蓝牙音频实际使用的端点不在当前设备列表中。"}${routeMismatch ? "如需跟随系统默认，请检查系统音量合成器输出设置后点击「重载音频」。" : ""}`}
-          testId="bt-output-route-alert"
-        />
-      {:else if defaultMissing}
-        <AlertBanner
-          kind="warn"
-          variant="notice"
-          text="系统默认输出不在物理设备列表中。若听不到声音，请检查路由或选择耳机、音箱。"
-          testId="bt-output-virtual-alert"
-        />
-      {/if}
-    </div>
-  </section>
-
-  <!-- 卡 4：高级 · 蓝牙耳机身份伪装（CoD） -->
-  <section class="card p-3.5" data-testid="bt-cod-card">
-    <button
-      type="button"
-      class="flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg text-left transition-opacity hover:opacity-85"
-      aria-expanded={codExpanded}
-      data-testid="bt-cod-toggle"
-      onclick={() => (codExpanded = !codExpanded)}
-    >
-      <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center gap-2">
-          <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
-            高级：蓝牙设备类别与驾驶模式排查
-          </h3>
-          {#if btStatus?.cod.pending_reload}
-            <span class="chip chip-warning">待重载适配器或重启生效</span>
-          {:else if btStatus && btStatus.cod.configured_preset !== "default"}
-            <span class="chip chip-accent">已启用伪装</span>
-          {/if}
-        </div>
-        <p class="mt-0.5 truncate text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          当前对外身份：{btStatus?.cod.live_cod_label ?? "未读取"}
-        </p>
-      </div>
-      <span
-        class="inline-flex shrink-0 transition-transform duration-150"
-        style:transform={codExpanded ? "rotate(180deg)" : "rotate(0deg)"}
-        style:color="var(--text-tertiary)"
-      >
-        <UiIcon name="chevron-down" size={15} />
-      </span>
-    </button>
-
-    {#if codExpanded}
-      <div class="mt-2.5 flex flex-col gap-2.5 border-t pt-2.5" style:border-color="var(--border-subtle)">
-        <div class="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-2xs)]" style:color="var(--text-secondary)">
-          <span class="min-w-0 flex-1 break-words">
-            若手机将电脑误识别为车载设备并触发驾驶模式，可先在手机蓝牙/驾驶模式管理中取消车载标记；电脑端建议优先保持默认类别。
+          <span class="mr-auto">
+            <strong class="block">高级选项</strong>
+            <span class="mt-1 block">蓝牙设备类别与驾驶模式排查</span>
           </span>
-          <button
-            type="button"
-            class="btn btn-ghost btn-xs shrink-0"
-            title={codTechTooltip}
-            aria-label={codTechTooltip}
-            data-testid="bt-cod-tech-tooltip"
-          >
-            <UiIcon name="info" size={11} />
-            <span>设备类别码</span>
-          </button>
-        </div>
+          {#if btStatus?.cod.pending_reload}
+            <span class="warning">待重载适配器或重启生效</span>
+          {:else if btStatus && btStatus.cod.configured_preset !== "default"}
+            <span class="accent">已启用伪装</span>
+          {/if}
+          <UiIcon name="chevron-down" size={15} />
+        </button>
 
-        <div class="grid-12-tight" role="group" aria-label="蓝牙设备类别预设">
-          {#each COD_PRESETS as item (item.id)}
-            <button
-              type="button"
-              class="option-card g-col-6 flex w-full flex-col items-start justify-start"
-              class:option-card-active={selectedCodPreset === item.id}
-              aria-pressed={selectedCodPreset === item.id}
-              disabled={codBusy}
-              onclick={() => (selectedCodPreset = item.id)}
-            >
-              <div class="flex min-h-[20px] w-full items-center justify-between gap-2">
-                <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-                  {item.name}
-                </span>
-                {#if item.badge}
-                  <span class="chip chip-accent shrink-0">{item.badge}</span>
-                {/if}
+        {#if codExpanded}
+          <div class="advanced-details">
+            <p>若手机误入驾驶模式，请先在手机蓝牙或驾驶模式设置中取消车载标记。电脑端建议使用默认类别。</p>
+            <div class="flex items-center justify-between gap-3">
+              <div class="line shrink-0">
+                <h3>设备类别</h3>
+                {@render hint("设备类别码", codTechTooltip, "bt-cod-tech-tooltip")}
               </div>
-              <p class="mt-1 text-left text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-                {item.desc}
-              </p>
-            </button>
-          {/each}
-        </div>
+              <div class="device-selector">
+                <SelectMenu
+                  options={codOptions}
+                  value={selectedCodPreset}
+                  disabled={codBusy}
+                  ariaLabel="蓝牙设备类别预设"
+                  testId="bt-cod-select"
+                  onSelect={(value) => (selectedCodPreset = value as CodProfilePreset)}
+                />
+              </div>
+            </div>
+            <AlertBanner
+              kind="info"
+              variant="notice"
+              text="重载适配器会中断本机所有蓝牙连接。更改类别后若手机仍显示旧身份，可在两端删除旧配对记录后重新配对。"
+            />
 
-        <AlertBanner
-          kind="info"
-          variant="notice"
-          text="重载适配器会中断本机所有蓝牙连接。更改类别后若手机仍显示旧身份，可在两端删除旧配对记录后重新配对。"
-        />
-
-        <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-          <div class="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              disabled={codBusy}
-              data-testid="bt-cod-apply-reload"
-              onclick={() => handleApplyCod(selectedCodPreset, true)}
-            >
-              {codBusy ? "重载中…" : "写入并重载适配器"}
-            </button>
-            <button
-              type="button"
-              class="btn btn-secondary btn-sm"
-              disabled={codBusy}
-              data-testid="bt-cod-apply-reboot"
-              onclick={() => handleApplyCod(selectedCodPreset, false)}
-            >
-              {codBusy ? "应用中…" : "仅写入，重启生效"}
-            </button>
-          </div>
-
-          {#if !adapterUsable || btStatus?.cod.has_backup || (btStatus && btStatus.cod.configured_preset !== "default")}
-            <div class="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                class="btn btn-secondary btn-sm"
-                disabled={codBusy}
-                data-testid="bt-cod-recover-btn"
-                onclick={handleRecoverAdapter}
-              >
-                恢复适配器
-              </button>
-              {#if btStatus?.cod.has_backup || (btStatus && btStatus.cod.configured_preset !== "default")}
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <div class="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  class="btn btn-ghost btn-sm"
+                  class="btn btn-primary"
                   disabled={codBusy}
-                  data-testid="bt-cod-restore-btn"
-                  onclick={() => handleApplyCod("default", true)}
+                  title="应用所选类别并重载蓝牙适配器。已连接的蓝牙键盘、鼠标和耳机也会短暂断开。"
+                  data-testid="bt-cod-apply-reload"
+                  onclick={() => handleApplyCod(selectedCodPreset, true)}
                 >
-                  还原默认并重载
+                  {codBusy ? "重载中…" : "写入并重载适配器"}
                 </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary"
+                  disabled={codBusy}
+                  title="先保存设备类别，等下次重启电脑时再应用。"
+                  data-testid="bt-cod-apply-reboot"
+                  onclick={() => handleApplyCod(selectedCodPreset, false)}
+                >
+                  {codBusy ? "应用中…" : "仅写入，重启生效"}
+                </button>
+              </div>
+
+              {#if !adapterUsable || btStatus?.cod.has_backup || (btStatus && btStatus.cod.configured_preset !== "default")}
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="btn btn-secondary"
+                    disabled={codBusy}
+                    title="遇到蓝牙异常时恢复适配器并重新加载。"
+                    data-testid="bt-cod-recover-btn"
+                    onclick={handleRecoverAdapter}
+                  >
+                    恢复适配器
+                  </button>
+                  {#if btStatus?.cod.has_backup || (btStatus && btStatus.cod.configured_preset !== "default")}
+                    <button
+                      type="button"
+                      class="btn btn-ghost"
+                      disabled={codBusy}
+                      title="恢复 Windows 原有的蓝牙设备类别，所有蓝牙连接会短暂中断。"
+                      data-testid="bt-cod-restore-btn"
+                      onclick={() => handleApplyCod("default", true)}
+                    >
+                      还原默认并重载
+                    </button>
+                  {/if}
+                </div>
               {/if}
             </div>
-          {/if}
-        </div>
+          </div>
+        {/if}
       </div>
-    {/if}
-  </section>
+    </section>
   </ScrollFadeArea>
 </div>
+
+<style>
+  .card {
+    --row-gap: 10px;
+    padding-inline: 18px;
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+  }
+  .entry, .line {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: var(--row-gap);
+  }
+  .entry, .stream {
+    padding-block: 14px;
+    min-height: 56px;
+  }
+  .card > :not(:first-child), .output-details, .advanced-details {
+    border-top: 1px solid var(--border-default);
+  }
+  .card h2, .card h3, .card strong {
+    color: var(--text-primary);
+    font-size: var(--text-base);
+    font-weight: 600;
+  }
+  .card h2 { font-size: 15px; }
+  .broadcast { min-height: 24px; }
+  .card .btn:not(.btn-xs) {
+    font-size: var(--text-sm);
+    gap: 6px;
+  }
+  .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .glyph {
+    display: grid;
+    width: 36px;
+    height: 36px;
+    place-items: center;
+    flex-shrink: 0;
+    background: var(--surface-control);
+    border-radius: 50%;
+  }
+  .glyph.bluetooth {
+    color: var(--color-accent-text);
+    background: var(--color-accent-soft);
+  }
+  .glyph.connected {
+    color: var(--color-success-text);
+    background: var(--color-success-soft);
+  }
+  .status.success { color: var(--color-success-text); }
+  .status.success::before {
+    content: "";
+    height: 6px;
+    width: 6px;
+    background: currentColor;
+    border-radius: 50%;
+  }
+  .warning { color: var(--color-warning-text); }
+  .danger { color: var(--color-danger-text); }
+  .link, .hint {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    white-space: nowrap;
+    cursor: pointer;
+    border-radius: var(--radius-xs);
+  }
+  .hint {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    color: var(--text-tertiary);
+    cursor: help;
+  }
+  .output {
+    min-width: 0;
+    min-height: 25px;
+    max-width: 55%;
+  }
+  .accent, .link:hover, .hint:is(:hover, :focus-visible), .output[aria-expanded="true"] {
+    color: var(--color-accent-text);
+  }
+  button[aria-expanded="true"] > :global(svg) { transform: rotate(180deg); }
+  .meter > :global(div) { gap: var(--row-gap); }
+  .meter :global(.btn-icon) { width: 36px; height: 30px; }
+  .meter :global(svg) { width: 16px; height: 16px; }
+  .meter :global(.tnum) { font-size: var(--text-base); }
+  .output-details, .advanced-details {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-top: 14px;
+  }
+  .output-details { margin-top: 14px; }
+  .output-details .entry {
+    justify-content: space-between;
+    min-height: 0;
+    padding: 0;
+  }
+  .advanced-details { padding-bottom: 14px; }
+  .device-selector {
+    min-width: 0;
+    width: min(58%, 360px);
+  }
+  @media (max-width: 720px) {
+    .card {
+      --row-gap: 8px;
+      padding-inline: 14px;
+    }
+    .card .btn:not(.btn-xs) { padding-inline: 9px; }
+  }
+</style>

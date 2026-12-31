@@ -4,6 +4,7 @@
   import { outputOptions, snapshotOutputs, validateSelection } from "../../lib/domain/outputSelection";
   import { toast } from "../../lib/toast";
   import { splitDeviceName } from "../../lib/utils/format";
+  import AppAvatarBadge from "../common/AppAvatarBadge.svelte";
   import DeviceIcon from "../icons/DeviceIcon.svelte";
   import { inferDeviceKind } from "../icons/deviceKind";
 
@@ -86,7 +87,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <dialog
   bind:this={dialog}
-  class="card m-auto w-[388px] max-w-[90%]"
+  class="card m-auto w-[396px] max-w-[90%]"
   aria-labelledby="{idPrefix}-title"
   data-testid="grid-output-picker"
   onclose={onClose}
@@ -99,16 +100,21 @@
   }}
 >
   <div class="flex max-h-[90vh] flex-col gap-3 p-4">
-    <h2 id="{idPrefix}-title" class="truncate text-[length:var(--text-base)] font-semibold" title={app.display_name}>
-      {app.display_name} · 输出设备
-    </h2>
-    <div class="min-h-0 overflow-y-auto">
+    <div class="flex shrink-0 items-center gap-2.5">
+      <AppAvatarBadge displayName={app.display_name} iconDataUrl={app.icon_data_url} size="xs" />
+      <h2 id="{idPrefix}-title" class="flex min-w-0 items-center gap-2" title={app.display_name}>
+        <span class="truncate font-semibold">{app.display_name}</span>
+        <span class="shrink-0 text-[length:var(--text-sm)]" style:color="var(--text-secondary)">· 输出设备</span>
+      </h2>
+    </div>
+    <div class="picker-list min-h-0 overflow-y-auto">
       {#each options as device (device.id)}
         {@const name = splitDeviceName(device.name)}
         {@const isChecked = selected.includes(device.id)}
         <label
           class="picker-row"
           class:picker-row-selected={isChecked}
+          class:picker-row-offline={!device.online}
           title={device.name}
           data-testid="grid-output-option"
         >
@@ -120,11 +126,11 @@
             disabled={busy}
             onchange={() => toggle(device.id, device.name)}
           />
-          <DeviceIcon kind={inferDeviceKind(device.name)} size={15} />
+          <DeviceIcon kind={inferDeviceKind(device.name)} size={17} />
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-[length:var(--text-sm)] font-medium">{name.primary}</span>
+            <span class="block truncate text-[length:var(--text-base)] font-semibold">{name.primary}</span>
             {#if name.detail}
-              <span class="block truncate text-[length:var(--text-2xs)]" style:color="var(--text-secondary)">
+              <span class="block truncate text-[length:var(--text-sm)]" style:color="var(--text-secondary)">
                 {name.detail}
               </span>
             {/if}
@@ -146,9 +152,9 @@
         {error || issue}
       </p>
     {/if}
-    <div class="flex items-center gap-2">
-      <span class="tnum mr-auto text-[length:var(--text-xs)]" style:color="var(--text-secondary)" aria-live="polite">
-        {selected.length ? `已选 ${selected.length} 台` : "未勾选时跟随系统默认"}
+    <div class="flex shrink-0 items-center gap-2.5">
+      <span class="tnum mr-auto text-[length:var(--text-sm)]" style:color="var(--text-secondary)" aria-live="polite">
+        {selected.length ? `已选 ${selected.length} 台` : "跟随系统默认"}
       </span>
       <button type="button" class="btn btn-secondary" disabled={busy} onclick={() => dialog.close()}>取消</button>
       <button
@@ -167,33 +173,52 @@
 <style>
   dialog {
     color: var(--text-primary);
-    background: var(--surface-float);
+    background: var(--surface-card);
     border-color: var(--border-float);
     box-shadow: var(--shadow-float);
+  }
+
+  h2 {
+    font-size: calc(var(--text-base) + 3px);
+  }
+
+  .picker-list {
+    border-block: 1px solid var(--border-default);
+    overscroll-behavior: contain;
   }
   .picker-row {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: var(--space-3);
-    border: 1px solid transparent;
-    border-radius: var(--radius-md);
+    gap: var(--space-4);
+    min-height: 58px;
+    padding: 7px 4px;
     cursor: pointer;
-    transition:
-      background-color var(--dur-instant) var(--ease-out-expo),
-      border-color var(--dur-instant) var(--ease-out-expo);
+    transition: background-color var(--dur-instant) var(--ease-out-expo);
   }
   .picker-row + .picker-row {
-    margin-top: 2px;
+    border-top: 1px solid var(--border-default);
   }
   .picker-row:hover,
   .picker-row:focus-within {
     background: var(--surface-inset-hover);
-    border-color: var(--border-subtle);
   }
-  .picker-row-selected,
-  .picker-row-selected:hover {
-    background: var(--row-selected-bg);
-    border-color: var(--row-selected-border);
+  .picker-row .cbx {
+    width: 16px;
+    height: 16px;
+    border-color: var(--text-tertiary);
+  }
+  .picker-row-selected .cbx {
+    border-color: var(--color-accent);
+  }
+  .picker-row-selected :global(svg) {
+    color: var(--color-accent-text);
+  }
+  .picker-row-offline .cbx:checked {
+    background: var(--msl-thumb-core-secondary);
+    border-color: var(--msl-thumb-core-secondary);
+  }
+  .btn {
+    min-width: 66px;
+    font-size: var(--text-sm);
   }
 </style>

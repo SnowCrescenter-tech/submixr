@@ -467,7 +467,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
                     "apps-grid-default",
                     "04-workspace-apps",
                     "多媒体控制-网格卡片视图",
-                    note="双列卡片排版，呈现图标、音量条与设备路由徽章",
+                    note="按窗口宽度分列，呈现图标、音量条与设备摘要",
                 ),
                 _shot(
                     "comp-app-tile-chrome",
@@ -483,6 +483,8 @@ def build_capture_flows() -> list[dict[str, Any]]:
                     kind="component",
                     selector='[data-testid="app-tile-Discord.exe"]',
                 ),
+                {"type": "click", "selector": '[data-testid="grid-output-trigger-Spotify.exe"]', "wait": 0.25},
+                _shot("apps-grid-output-picker", "04-workspace-apps", "输出快选-多设备勾选窗口"),
             ],
         },
         {
@@ -766,6 +768,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
                     selector='[data-testid="bt-devices-card"]',
                 ),
                 # 滚到目标输出卡并展开输出下拉菜单
+                {"type": "click", "selector": '[data-testid="bt-output-toggle"]', "wait": 0.25},
                 {"type": "scroll_to", "selector": '[data-testid="bt-output-card"]', "wait": 0.2},
                 {"type": "click", "selector": '[data-testid="bt-output-select-trigger"]', "wait": 0.25},
                 _shot(
@@ -882,19 +885,21 @@ def build_capture_flows() -> list[dict[str, Any]]:
                 # 退出录制态，滚动到软件黑名单与可视化进程列表
                 {"type": "click", "selector": '[data-testid="hotkey-mic-recorder-cancel"]', "wait": 0.18},
                 {"type": "scroll_to", "selector": '[data-testid="settings-blacklist-card"]', "wait": 0.22},
+                {"type": "click", "selector": '[data-testid="btn-manage-blacklist"]', "wait": 0.25},
                 _shot(
                     "settings-general-blacklist-picker",
                     "08-workspace-settings-general",
                     "设置常规-软件黑名单与可视化运行中进程列表",
-                    note="展示置顶已屏蔽标签、合并单输入框与带图标的运行中进程列表",
+                    note="展示独立管理窗口、搜索与手动添加、运行中进程和仅看已选筛选",
                 ),
                 _shot(
                     "comp-settings-blacklist-card",
                     "14-components/settings-and-dsp",
                     "组件-软件黑名单卡片（含进程选择器展开）",
                     kind="component",
-                    selector='[data-testid="settings-blacklist-card"]',
+                    selector='[data-testid="blacklist-dialog"]',
                 ),
+                {"type": "click", "selector": '[data-testid="btn-cancel-blacklist"]', "wait": 0.25},
                 # 触发清空黑名单二次确认
                 {"type": "click", "selector": '[data-testid="btn-clear-blacklist"]', "wait": 0.2},
                 _shot(
@@ -1088,7 +1093,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
                 _shot(
                     "comp-settings-brand-icons",
                     "14-components/settings-and-dsp",
-                    "组件-品牌主图标三风格选择矩阵",
+                    "组件-品牌图标自动跟随与三种固定样式",
                     kind="component",
                     selector='[data-testid="settings-brand-icons"]',
                 ),
@@ -1096,7 +1101,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
                 _shot(
                     "settings-appearance-icon-ocean",
                     "11-workspace-settings-appearance",
-                    "设置外观-切换深海蓝品牌图标选中态",
+                    "设置外观-切换海洋蓝品牌图标选中态",
                 ),
             ],
         },
@@ -1304,9 +1309,20 @@ def build_capture_flows() -> list[dict[str, Any]]:
             ],
         },
         {
+            "id": "installer-uninstall-progress",
+            "group": "installer",
+            "themes": ["dark", "light"],
+            "w": 720,
+            "h": 540,
+            "q": "?view=installer&mode=uninstall&step=2",
+            "steps": [
+                _shot("uninstall-step2-progress", "12-installer", "卸载向导-步骤2卸载进度"),
+            ],
+        },
+        {
             "id": "installer-uninstall-done",
             "group": "installer",
-            "themes": ["dark"],
+            "themes": ["dark", "light"],
             "w": 720,
             "h": 540,
             "q": "?view=installer&mode=uninstall&step=3",

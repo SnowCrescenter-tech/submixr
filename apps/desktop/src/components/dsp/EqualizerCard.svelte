@@ -7,7 +7,7 @@
   import type { DspSettings } from "../../lib/api";
   import { toast } from "../../lib/toast";
   import { createKeyedUpdater, createLatestUpdater } from "../../lib/utils/debounce";
-  import { clampRange, formatSignedDb } from "../../lib/utils/format";
+  import { clampRange } from "../../lib/utils/format";
   import { createSvgId } from "../icons/svgId";
   import UiIcon from "../icons/UiIcon.svelte";
 
@@ -20,9 +20,9 @@
 
   let { settings, onSettingsUpdated, onReloadSettings, onError }: Props = $props();
 
-  const TRACK_HEIGHT = 144;
-  const THUMB_RADIUS = 7;
-  const HALF_TRAVEL = TRACK_HEIGHT / 2 - THUMB_RADIUS; // 65px 精准锚定 14x14px 圆形节点圆心
+  // SVG 纵轴以实际可滑动的行程归一化，不包含滑块上下两个半径。
+  const TRACK_HEIGHT = 100;
+  const HALF_TRAVEL = TRACK_HEIGHT / 2;
   const CURVE_WIDTH = 1000;
   const MAX_IMPORT_BYTES = 512 * 1024;
 
@@ -35,7 +35,6 @@
 
   const idPrefix = $props.id();
   const curveStrokeId = createSvgId("eq-curve-stroke");
-  const areaFillId = createSvgId("eq-area-fill");
 
   let liveGains = $state<number[]>([]);
   let livePreamp = $state(0);
@@ -43,7 +42,9 @@
   let draggingPreamp = $state(false);
   let toggleBusy = $state(false);
   let presetBusy = $state(false);
-  let activeRangeMax = $state<12 | 24>(12);
+  let wideRange = $state(false);
+  const needsWideRange = $derived(liveGains.some((g) => Math.abs(g) > 12));
+  const activeRangeMax = $derived(wideRange || needsWideRange ? 24 : 12);
   let activePreampMax = $state<12 | 20>(12);
 
   let eqapoFormOpen = $state(false);
@@ -57,18 +58,11 @@
   // 同步外部配置到本地实时渲染数组，使用 untrack 避免读写同一状态引发自触发循环
   $effect(() => {
     const incoming = settings.band_gains;
-    const peak = Math.max(0, ...incoming.map((g) => Math.abs(g)));
     untrack(() => {
       if (draggingBand === null || liveGains.length !== incoming.length) {
         liveGains = [...incoming];
       } else {
         liveGains = incoming.map((v, idx) => (idx === draggingBand ? liveGains[idx] : v));
-      }
-
-      if (peak > 12) {
-        activeRangeMax = 24;
-      } else if (draggingBand === null) {
-        activeRangeMax = 12;
       }
     });
   });
@@ -107,19 +101,16 @@
   });
 
   // 使用 Catmull-Rom 转三次贝塞尔平滑路径，并钳位控制点防止极端峰谷过冲
-  const curvePaths = $derived.by(() => {
+  const curvePath = $derived.by(() => {
     const pts = curvePoints;
-    if (pts.length === 0) return { line: "", area: "" };
+    if (pts.length === 0) return "";
     if (pts.length === 1) {
       const p = pts[0];
-      return {
-        line: `M 0 ${p.y} L ${CURVE_WIDTH} ${p.y}`,
-        area: `M 0 ${p.y} L ${CURVE_WIDTH} ${p.y} L ${CURVE_WIDTH} ${TRACK_HEIGHT / 2} L 0 ${TRACK_HEIGHT / 2} Z`,
-      };
+      return `M 0 ${p.y} L ${CURVE_WIDTH} ${p.y}`;
     }
 
-    const minY = 4;
-    const maxY = TRACK_HEIGHT - 4;
+    const minY = 0;
+    const maxY = TRACK_HEIGHT;
     let d = `M ${pts[0].x} ${pts[0].y}`;
     for (let i = 0; i < pts.length - 1; i++) {
       const p0 = pts[Math.max(0, i - 1)];
@@ -135,10 +126,7 @@
       d += ` C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${p2.x} ${p2.y}`;
     }
 
-    const zeroY = TRACK_HEIGHT / 2;
-    const last = pts[pts.length - 1];
-    const area = `${d} L ${last.x} ${zeroY} L ${pts[0].x} ${zeroY} Z`;
-    return { line: d, area };
+    return d;
   });
 
   // Preamp 横向双向滑块渐变定位（以 50% 为 0 dB 中位向两侧延展着色）
@@ -193,13 +181,14 @@
     }
   }
 
-  function barScaleY(db: number): number {
-    // 严格锚定至 144px 轨道与 14px 圆形节点的真实物理圆心位移，走纯合成层 scaleY
-    if (Math.abs(db) < 0.05) return 0;
-    const norm = Math.min(Math.abs(db) / activeRangeMax, 1);
-    const halfRatio = (norm * HALF_TRAVEL) / (TRACK_HEIGHT / 2);
-    const clamped = Number(Math.min(1, halfRatio).toFixed(4));
-    return db >= 0 ? -clamped : clamped;
+  function formatBand(db: number): string {
+    const value = Math.round(db * 10) / 10;
+    return `${value > 0 ? "+" : ""}${value}`;
+  }
+
+  function stepPreamp(delta: number) {
+    livePreamp = clampRange(livePreamp + delta, -activePreampMax, activePreampMax);
+    preampUpdater.commitNow(livePreamp);
   }
 
   function onBandKeyDown(index: number, e: KeyboardEvent) {
@@ -227,9 +216,6 @@
     const v = Number((e.currentTarget as HTMLInputElement).value);
     liveGains[index] = v;
     draggingBand = null;
-    if (Math.max(0, ...liveGains.map((g) => Math.abs(g))) <= 12) {
-      activeRangeMax = 12;
-    }
     bandUpdater.commitNow(index, v);
   }
 
@@ -237,9 +223,6 @@
     if (!settings.eq_enabled) return;
     liveGains[index] = 0;
     draggingBand = null;
-    if (Math.max(0, ...liveGains.map((g) => Math.abs(g))) <= 12) {
-      activeRangeMax = 12;
-    }
     bandUpdater.commitNow(index, 0);
   }
 
@@ -381,28 +364,18 @@
   }
 </script>
 
-<section class="card p-4">
-  <div class="flex items-start justify-between gap-3">
-    <div class="min-w-0 flex-1">
-      <div class="flex flex-wrap items-center gap-2">
-        <h3 class="dsp-card-title">10 段均衡器</h3>
-        {#if settings.eq_enabled}
-          <span class="chip chip-success">已开启</span>
-        {:else}
-          <span class="chip chip-neutral">已关闭</span>
-        {/if}
-        {#if activeRangeMax === 24}
-          <span class="chip chip-neutral tnum">扩展量程 ±24 dB</span>
-        {/if}
-      </div>
-      <p class="dsp-subtitle mt-1">
-        麦克风 10 段参量均衡 · 作用于当前麦克风链路（输出至虚拟麦克风）
-      </p>
-    </div>
+<section class="card eq-card">
+  <div class="eq-head">
+    <h3 class="dsp-card-title" title="作用于当前麦克风链路，输出至虚拟麦克风">10 段均衡器</h3>
+    {#if settings.eq_enabled}
+      <span class="chip chip-success">已开启</span>
+    {:else}
+      <span class="chip chip-neutral">已关闭</span>
+    {/if}
 
     <button
       type="button"
-      class="swx swx-lg mt-0.5 shrink-0"
+      class="swx swx-lg ml-auto shrink-0"
       role="switch"
       aria-checked={settings.eq_enabled}
       aria-label="均衡器开关"
@@ -411,32 +384,57 @@
     ></button>
   </div>
 
-  <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
-    {#each Object.keys(PRESETS) as name}
+  <div class="eq-toolbar">
+    <div class="eq-presets" role="group" aria-label="均衡器预设">
+      {#each Object.keys(PRESETS) as name}
+        <button
+          type="button"
+          onclick={() => applyPreset(name)}
+          disabled={!settings.eq_enabled || presetBusy}
+          class="preset-chip"
+          aria-pressed={settings.eq_enabled && isPresetActive(name)}
+          title={name === "平直" ? "将所有频段恢复至 0 dB" : `应用「${name}」均衡器预设`}
+          class:preset-chip-active={settings.eq_enabled && isPresetActive(name)}
+        >
+          {name}
+        </button>
+      {/each}
+      {#if settings.eq_enabled && !anyPresetActive}
+        <span class="preset-chip preset-chip-active">自定义曲线</span>
+      {/if}
+    </div>
+    {#if !eqapoFormOpen}
       <button
         type="button"
-        onclick={() => applyPreset(name)}
-        disabled={!settings.eq_enabled || presetBusy}
-        class="preset-chip"
-        aria-pressed={settings.eq_enabled && isPresetActive(name)}
-        title={name === "平直" ? "将所有频段恢复至 0 dB" : `应用「${name}」均衡器预设`}
-        class:preset-chip-active={settings.eq_enabled && isPresetActive(name)}
+        onclick={openEqapoForm}
+        class="btn btn-secondary"
+        data-testid="eqapo-trigger"
       >
-        {name}
+        <UiIcon name="download" size={12} />
+        <span>导入 EqualizerAPO</span>
       </button>
-    {/each}
-    {#if settings.eq_enabled && !anyPresetActive}
-      <span class="chip chip-accent">自定义曲线</span>
+    {:else}
+      <button
+        type="button"
+        onclick={() => {
+          eqapoFormOpen = false;
+          eqapoDraft = "";
+          eqapoDragOver = false;
+        }}
+        class="btn btn-secondary"
+      >
+        <UiIcon name="chevron-up" size={12} />
+        <span>收起导入面板</span>
+      </button>
     {/if}
   </div>
 
-  <!-- 10 段参量均衡器矩阵：左侧参考刻度 + SVG 平滑贝塞尔曲线 + 14x14px 圆形节点与双向填充条 -->
   <div
-    class="eq-stage-shell mt-3 rounded-xl px-2.5 py-3"
+    class="eq-stage-shell"
     class:is-disabled={!settings.eq_enabled}
   >
     <div class="eq-matrix-layout">
-      <!-- 左侧纵向参考刻度（顶部 +12/+24、中位 0 dB、底部 -12/-24，严格对齐 144px 轨道） -->
+      <!-- 参考刻度和 SVG 共用轨道的有效行程。 -->
       <div class="eq-scale-col" aria-hidden="true">
         <span class="eq-scale-spacer"></span>
         <div class="eq-scale-axis">
@@ -449,7 +447,7 @@
 
       <!-- 10 频段均匀网格：列间 0 gap，确保 SVG 节点中心 (i + 0.5) * 100 与滑块像素级重合 -->
       <div class="eq-bands-wrap">
-        <!-- 轨道区背景层（贯穿 0 dB 虚线 + 平滑曲线与淡彩渐变面积），固定定位在 144px 轨道带内 -->
+        <!-- 正负增益在零点切换颜色，不填充曲线下方。 -->
         <div class="eq-curve-layer" aria-hidden="true">
           <div class="eq-matrix-zero-line"></div>
           <svg
@@ -462,35 +460,19 @@
                 id={curveStrokeId}
                 gradientUnits="userSpaceOnUse"
                 x1="0"
-                y1={THUMB_RADIUS}
+                y1="0"
                 x2="0"
-                y2={TRACK_HEIGHT - THUMB_RADIUS}
+                y2={TRACK_HEIGHT}
               >
                 <stop offset="0%" stop-color="var(--color-warning)" />
-                <stop offset="48%" stop-color="var(--color-warning)" />
-                <stop offset="52%" stop-color="var(--color-accent)" />
+                <stop offset="50%" stop-color="var(--color-warning)" />
+                <stop offset="50%" stop-color="var(--color-accent)" />
                 <stop offset="100%" stop-color="var(--color-accent)" />
               </linearGradient>
-              <linearGradient
-                id={areaFillId}
-                gradientUnits="userSpaceOnUse"
-                x1="0"
-                y1={THUMB_RADIUS}
-                x2="0"
-                y2={TRACK_HEIGHT - THUMB_RADIUS}
-              >
-                <stop offset="0%" stop-color="var(--color-warning)" stop-opacity="0.2" />
-                <stop offset="50%" stop-color="var(--color-warning)" stop-opacity="0.02" />
-                <stop offset="50%" stop-color="var(--color-accent)" stop-opacity="0.02" />
-                <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.2" />
-              </linearGradient>
             </defs>
-            {#if curvePaths.area}
-              <path d={curvePaths.area} fill={`url(#${areaFillId})`} />
-            {/if}
-            {#if curvePaths.line}
+            {#if curvePath}
               <path
-                d={curvePaths.line}
+                d={curvePath}
                 fill="none"
                 stroke={`url(#${curveStrokeId})`}
                 stroke-width="1.75"
@@ -504,7 +486,7 @@
 
         <div class="eq-bands-grid">
           {#each liveGains as gain, i}
-            {@const scaleY = barScaleY(gain)}
+            {@const scaleY = -clampRange(gain / activeRangeMax, -1, 1)}
             <div class="eq-band-col">
               <span
                 class="dsp-db tnum"
@@ -517,7 +499,7 @@
                     ? "var(--color-accent-text)"
                     : "var(--text-secondary)"}
               >
-                {formatSignedDb(gain)}
+                {formatBand(gain)}
               </span>
 
               <div class="eq-fader-stage">
@@ -548,7 +530,7 @@
                   class:is-cut={gain < -0.05}
                   aria-orientation="vertical"
                   aria-label="{fmtFreq(settings.band_freqs[i])} Hz 增益"
-                  aria-valuetext={`${formatSignedDb(gain)} dB`}
+                  aria-valuetext={`${formatBand(gain)} dB`}
                   title="拖动调节增益，双击或按 Backspace / 0 归零"
                 />
               </div>
@@ -561,16 +543,12 @@
     </div>
   </div>
 
-  <!-- 底部栏：可调节预放大迷你滑块（支持双击归零） + EqualizerAPO 导入触发按钮 -->
-  <div
-    class="mt-3 flex flex-wrap items-center justify-between gap-2.5 border-t pt-2.5"
-    style:border-color="var(--border-subtle)"
-  >
+  <div class="eq-bottom">
     <div
-      class="eq-preamp-bar flex flex-wrap items-center gap-2.5"
+      class="eq-preamp-bar flex flex-wrap items-center gap-2"
       class:is-muted={!settings.eq_enabled}
     >
-      <label for="{idPrefix}-preamp" class="dsp-label shrink-0">预放大 (Preamp)</label>
+      <label for="{idPrefix}-preamp" class="dsp-label shrink-0">预放大</label>
       <div class="eq-preamp-slider-wrap">
         <span class="eq-preamp-zero" aria-hidden="true"></span>
         <input
@@ -591,11 +569,18 @@
           class:is-cut={livePreamp < -0.05}
           style={preampFillStyle}
           aria-label="预放大增益 (dB)"
-          aria-valuetext={`${formatSignedDb(livePreamp)} dB`}
+          aria-valuetext={fmtPreamp(livePreamp)}
           title="拖动调节预放大，双击或按 Backspace / 0 归零 (0.0 dB)"
           data-testid="eq-preamp-slider"
         />
       </div>
+      <button
+        class="btn btn-ghost btn-icon"
+        type="button"
+        aria-label="预放大降低 0.5 dB"
+        disabled={!settings.eq_enabled || livePreamp <= -activePreampMax}
+        onclick={() => stepPreamp(-0.5)}
+      ><UiIcon name="minimize" size={14} /></button>
       <span
         class="eq-preamp-val dsp-value tnum"
         role="presentation"
@@ -609,32 +594,28 @@
       >
         {fmtPreamp(livePreamp)}
       </span>
+      <button
+        class="btn btn-ghost btn-icon"
+        type="button"
+        aria-label="预放大增加 0.5 dB"
+        disabled={!settings.eq_enabled || livePreamp >= activePreampMax}
+        onclick={() => stepPreamp(0.5)}
+      ><UiIcon name="plus" size={14} /></button>
     </div>
 
-    {#if !eqapoFormOpen}
+    <label class="range-setting" title={needsWideRange ? "当前增益超出 ±12 dB，调回标准范围后即可收起" : "扩大频段增益的调节范围"}>
+      {needsWideRange ? "当前增益需 ±24 dB" : "扩展至 ±24 dB"}
       <button
         type="button"
-        onclick={openEqapoForm}
-        class="btn btn-secondary btn-sm"
-        data-testid="eqapo-trigger"
-      >
-        <UiIcon name="code" size={12} />
-        <span>导入 EqualizerAPO 配置</span>
-      </button>
-    {:else}
-      <button
-        type="button"
-        onclick={() => {
-          eqapoFormOpen = false;
-          eqapoDraft = "";
-          eqapoDragOver = false;
-        }}
-        class="btn btn-secondary btn-sm"
-      >
-        <UiIcon name="chevron-up" size={12} />
-        <span>收起导入面板</span>
-      </button>
-    {/if}
+        role="switch"
+        class="swx"
+        aria-label="扩展均衡器量程至正负 24 dB"
+        aria-checked={activeRangeMax === 24}
+        disabled={needsWideRange || draggingBand !== null}
+        data-testid="eq-range-toggle"
+        onclick={() => (wideRange = !wideRange)}
+      ></button>
+    </label>
   </div>
 
   {#if eqapoFormOpen}
@@ -726,17 +707,69 @@
 </section>
 
 <style>
-  .dsp-card-title {
+  .eq-card {
+    --eq-travel: clamp(72px, calc(100vh - 488px), 144px);
+    --eq-thumb: 12px;
+    --label-height: 16px;
+    --label-gap: 6px;
+    padding-inline: clamp(14px, calc(3vw - 5px), 18px);
+  }
+
+  .eq-head,
+  .eq-toolbar,
+  .eq-bottom,
+  .range-setting {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .eq-head {
+    min-height: 40px;
+    padding-block: 8px;
+  }
+  .eq-toolbar,
+  .eq-bottom {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .eq-toolbar .btn {
     font-size: var(--text-sm);
+    padding-inline: 10px;
+  }
+  .eq-bottom {
+    padding-block: 7px;
+    border-top: 1px solid var(--border-default);
+  }
+  .eq-presets {
+    display: flex;
+    align-items: stretch;
+    min-height: var(--ctrl-h-md);
+    gap: 2px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-default);
+    padding: 3px;
+    background: var(--surface-window);
+  }
+  .eq-head .chip {
+    gap: 5px;
+    background: transparent;
+    padding: 0;
+    font-size: var(--text-xs);
+  }
+  .eq-head .chip::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    background: currentColor;
+    border-radius: 50%;
+  }
+  .dsp-card-title {
+    font-size: var(--text-base);
     font-weight: 600;
     letter-spacing: var(--tracking-heading);
     color: var(--text-primary);
   }
-  .dsp-subtitle {
-    font-size: var(--text-2xs);
-    line-height: 1.45;
-    color: var(--text-tertiary);
-  }
+  .range-setting,
   .dsp-label {
     font-size: var(--text-xs);
     font-weight: 500;
@@ -749,28 +782,30 @@
     color: var(--text-primary);
   }
   .dsp-freq {
-    height: 14px;
-    line-height: 14px;
-    font-size: var(--text-2xs);
+    height: var(--label-height);
+    line-height: var(--label-height);
+    font-size: var(--text-xs);
     color: var(--text-tertiary);
   }
   .dsp-db {
-    height: 14px;
-    line-height: 14px;
-    font-size: var(--text-2xs);
+    height: var(--label-height);
+    line-height: var(--label-height);
+    font-size: var(--text-xs);
     font-weight: 600;
     cursor: default;
     user-select: none;
   }
 
   .preset-chip {
-    padding: 4px 11px;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-pill);
-    background: var(--surface-inset);
+    display: inline-flex;
+    align-items: center;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
     color: var(--text-secondary);
     font-family: var(--font-sans);
-    font-size: var(--text-2xs);
+    font-size: var(--text-sm);
     font-weight: 500;
     cursor: pointer;
     transition:
@@ -783,9 +818,10 @@
     color: var(--text-primary);
   }
   .preset-chip-active {
-    background: var(--color-accent-soft);
-    border-color: var(--color-accent);
-    color: var(--color-accent-text);
+    background: var(--seg-active-bg);
+    border-color: var(--seg-active-border);
+    color: var(--seg-active-text);
+    cursor: default;
     font-weight: 600;
   }
   .preset-chip:disabled {
@@ -794,7 +830,7 @@
   }
 
   .eq-stage-shell {
-    background: var(--surface-inset);
+    margin-block: 12px 10px;
     transition:
       opacity var(--dur-fast) var(--ease-apple),
       filter var(--dur-fast) var(--ease-apple);
@@ -810,36 +846,37 @@
     gap: 6px;
   }
 
-  /* 左侧 dB 参考刻度列：上下占位与 14px 读数/频率标签完全一致，确保 0 dB 与中线重合 */
+  /* 纵轴刻度与推子共用尺寸，窗口高度变化时始终保持一致。 */
   .eq-scale-col {
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--label-gap);
     width: 28px;
     flex-shrink: 0;
     user-select: none;
   }
   .eq-scale-spacer {
-    height: 14px;
+    height: var(--label-height);
     flex-shrink: 0;
   }
   .eq-scale-axis {
     position: relative;
-    height: 144px;
+    height: var(--eq-travel);
     flex-shrink: 0;
   }
   .eq-scale-tick {
     position: absolute;
     right: 2px;
-    font-size: 10px;
+    font-size: var(--text-2xs);
     line-height: 1;
     color: var(--text-tertiary);
     opacity: 0.72;
     white-space: nowrap;
   }
   .eq-scale-tick.is-top {
-    top: 2px;
+    top: 0;
+    transform: translateY(-50%);
   }
   .eq-scale-tick.is-mid {
     top: 50%;
@@ -847,7 +884,8 @@
     opacity: 0.88;
   }
   .eq-scale-tick.is-bottom {
-    bottom: 2px;
+    bottom: 0;
+    transform: translateY(50%);
   }
 
   .eq-bands-wrap {
@@ -855,15 +893,20 @@
     flex: 1;
     min-width: 0;
   }
-  /* 精确锚定在 14px(顶部 dB 读数) + 8px(gap) = 22px 偏移处，高度与轨道一致为 144px */
   .eq-curve-layer {
     position: absolute;
     left: 0;
     right: 0;
-    top: 22px;
-    height: 144px;
+    top: calc(var(--label-height) + var(--label-gap));
+    height: var(--eq-travel);
     pointer-events: none;
     z-index: 0;
+  }
+  .eq-curve-layer::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-block: 1px dashed var(--border-default);
   }
   .eq-matrix-zero-line {
     position: absolute;
@@ -871,7 +914,7 @@
     right: 4px;
     top: 50%;
     height: 1px;
-    border-top: 1px dashed var(--eq-zero-line);
+    border-top: 1px solid var(--eq-zero-line);
     transform: translateY(-50%);
   }
   .eq-curve-svg {
@@ -894,7 +937,7 @@
     min-width: 0;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
+    gap: var(--label-gap);
   }
 
   .eq-fader-stage {
@@ -903,11 +946,11 @@
     align-items: center;
     justify-content: center;
     width: 24px;
-    height: 144px;
+    height: var(--eq-travel);
   }
   .eq-vtrack {
     position: relative;
-    width: 5px;
+    width: 4px;
     height: 100%;
     border-radius: var(--radius-pill);
     background: var(--eq-track-bg);
@@ -937,7 +980,7 @@
     -webkit-appearance: none;
     appearance: none;
     position: absolute;
-    width: 144px;
+    width: calc(var(--eq-travel) + var(--eq-thumb));
     height: 24px;
     margin: 0;
     background: transparent;
@@ -950,47 +993,23 @@
     height: 5px;
     background: transparent;
   }
-  /* 精致 14x14px 圆形节点推子：释放彩色填充条，悬停放大并呈现柔和光环 */
   .eq-vrange::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 14px;
-    height: 14px;
-    margin-top: -4.5px;
+    width: var(--eq-thumb);
+    height: var(--eq-thumb);
+    margin-top: calc((5px - var(--eq-thumb)) / 2);
     border-radius: 50%;
-    border: 1px solid var(--border-strong);
-    background: radial-gradient(
-      circle,
-      var(--text-tertiary) 0%,
-      var(--text-tertiary) 30%,
-      var(--control-thumb) 36%,
-      var(--control-thumb) 100%
-    );
+    border: 3px solid var(--control-thumb);
+    background: var(--text-tertiary);
     box-shadow: var(--shadow-thumb);
-    transition:
-      transform var(--dur-instant) var(--ease-apple),
-      box-shadow var(--dur-fast) var(--ease-apple),
-      border-color var(--dur-fast) var(--ease-apple);
+    transition: transform var(--dur-instant) var(--ease-apple);
   }
   .eq-vrange.is-boost::-webkit-slider-thumb {
-    border-color: var(--color-warning);
-    background: radial-gradient(
-      circle,
-      var(--color-warning) 0%,
-      var(--color-warning) 34%,
-      var(--control-thumb) 40%,
-      var(--control-thumb) 100%
-    );
+    background: var(--color-warning);
   }
   .eq-vrange.is-cut::-webkit-slider-thumb {
-    border-color: var(--color-accent);
-    background: radial-gradient(
-      circle,
-      var(--color-accent) 0%,
-      var(--color-accent) 34%,
-      var(--control-thumb) 40%,
-      var(--control-thumb) 100%
-    );
+    background: var(--color-accent);
   }
   .eq-vrange:hover:not(:disabled)::-webkit-slider-thumb {
     transform: scale(1.16);
@@ -1030,7 +1049,7 @@
     position: relative;
     display: flex;
     align-items: center;
-    width: 156px;
+    width: clamp(94px, 18vw, 156px);
     height: 20px;
   }
   .eq-preamp-zero {
@@ -1051,6 +1070,7 @@
     height: 4px;
   }
   .eq-preamp-rng::-webkit-slider-runnable-track {
+    background: transparent;
     height: 4px;
   }
   .eq-preamp-rng::-webkit-slider-thumb {
@@ -1077,12 +1097,21 @@
     );
   }
   .eq-preamp-val {
-    min-width: 50px;
+    min-width: 64px;
+    text-align: center;
     cursor: default;
     user-select: none;
   }
 
+  .eq-preamp-bar .btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-color: var(--border-default);
+  }
+
   .eqapo-box {
+    margin-bottom: 12px;
     padding: 10px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);

@@ -84,11 +84,7 @@
   --surface-menu-hover: rgb(255 255 255 / 0.07);
   --surface-audit-backdrop: #18181b;
 
-  /* 品牌蓝聚焦高亮体系：主导航深海蓝浮片 + 次级分段浅蓝提亮，摆脱纯黑灰扁平堆叠 */
-  --nav-active-bg: #162e4d;
-  --nav-active-border: rgb(64 176 255 / 0.44);
-  --nav-active-text: #ffffff;
-
+  /* 次级分段控件的激活状态 */
   --seg-active-bg: #1b2c44;
   --seg-active-border: rgb(64 176 255 / 0.34);
   --seg-active-text: #7cc4ff;
@@ -269,9 +265,6 @@
   --selected-border: rgb(0 102 214 / 0.52);
   --row-selected-bg: color-mix(in srgb, var(--color-accent) 9%, var(--surface-card));
   --row-selected-border: color-mix(in srgb, var(--color-accent) 34%, transparent);
-  --nav-active-bg: #e7f1ff;
-  --nav-active-border: rgb(0 102 214 / 0.28);
-  --nav-active-text: #004da8;
   --seg-active-bg: #ffffff;
   --seg-active-border: rgb(0 102 214 / 0.26);
   --seg-active-text: #004da8;

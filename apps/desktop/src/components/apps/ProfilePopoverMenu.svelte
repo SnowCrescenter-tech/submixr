@@ -26,20 +26,15 @@
   <button
     bind:this={triggerEl}
     type="button"
-    class="btn btn-secondary gap-1.5 px-2.5"
+    class="btn btn-secondary scene-trigger"
     data-testid="profile-menu-btn"
     aria-haspopup="dialog"
     aria-expanded={drawerOpen}
     onclick={() => (drawerOpen = !drawerOpen)}
     title={activeProfile ? `当前场景方案：${activeProfile}（点击打开方案抽屉）` : "打开全路由场景方案抽屉"}
   >
-    <UiIcon name="layers" size={13} />
+    <UiIcon name="layers" size={15} />
     <span class="max-w-[118px] truncate">{activeProfile ?? "场景方案"}</span>
-    <UiIcon
-      name="chevron-down"
-      size={11}
-      class="transition-transform duration-150 {drawerOpen ? 'rotate-180' : ''}"
-    />
   </button>
 
   <SceneDrawer
@@ -49,3 +44,10 @@
     {onApplied}
   />
 </div>
+
+<style>
+  .scene-trigger {
+    font-size: var(--text-sm);
+    gap: var(--space-2);
+  }
+</style>

@@ -3,7 +3,7 @@
    * 全路由场景方案右侧滑出抽屉（Slide-over Drawer）。
    *
    * 脱离主区 overflow-hidden 裁切，以固定定位覆盖窗口并带柔和暗色蒙层；
-   * 方案操作采用卡片内联展开面板，彻底消除嵌套 fixed 菜单溢出底边的问题。
+   * 表单与方案列表共用滚动区，行内展开管理操作和详情，避免小窗口裁切。
    */
   import { formatDetailLine, readSceneConfig } from "../../lib/domain/sceneConfig";
   import { tick } from "svelte";
@@ -69,12 +69,18 @@
   function summarizeSceneMeta(item: ProfileSummary): string {
     const parts: string[] = [];
     if (item.apply_routes) {
-      parts.push(item.app_route_count > 0 ? `${item.app_route_count} 项路由` : "还原默认输出");
+      parts.push(item.app_route_count > 0 ? `${item.app_route_count} 项路由` : "还原默认路由");
     } else {
-      parts.push("仅调音效");
+      parts.push("路由不变");
     }
     if (item.default_output_label) {
-      parts.push(`默认：${item.default_output_label}`);
+      parts.push(`默认 ${item.default_output_label}`);
+    }
+    if (item.default_input_label) {
+      parts.push(`录音 ${item.default_input_label}`);
+    }
+    if (item.include_dsp && !item.denoise_mix && !item.eq_enabled) {
+      parts.push("关闭降噪与均衡器");
     }
     if (item.denoise_mix > 0) {
       parts.push(`降噪 ${item.denoise_mix}%`);
@@ -157,11 +163,11 @@
     if (e.shiftKey) {
       if (!active || active === first || !panelEl?.contains(active)) {
         e.preventDefault();
-        last.focus({ preventScroll: true });
+        last.focus();
       }
     } else if (!active || active === last || !panelEl?.contains(active)) {
       e.preventDefault();
-      first.focus({ preventScroll: true });
+      first.focus();
     }
   }
 
@@ -192,6 +198,16 @@
     expandedActionName = expandedActionName === item.name ? null : item.name;
   }
 
+  // 从列表底部展开时，让方案名称和新操作一起进入视野。
+  function revealSceneRow(node: HTMLElement) {
+    const row = node.parentElement;
+    if (!row) return;
+    const viewport = row.closest(".scene-list-scroll");
+    row.scrollIntoView({
+      block: viewport && row.offsetHeight > viewport.clientHeight ? "start" : "nearest",
+    });
+  }
+
   function handleRowContextMenu(e: MouseEvent, item: ProfileSummary) {
     e.preventDefault();
     e.stopPropagation();
@@ -206,7 +222,7 @@
     pendingDeleteName = name;
     expandedActionName = null;
     await tick();
-    cancelConfirmBtnEl?.focus({ preventScroll: true });
+    cancelConfirmBtnEl?.focus();
   }
 
   async function promptOverwrite(name: string) {
@@ -214,7 +230,7 @@
     pendingOverwriteName = name;
     expandedActionName = null;
     await tick();
-    cancelConfirmBtnEl?.focus({ preventScroll: true });
+    cancelConfirmBtnEl?.focus();
   }
 
   async function applyScene(name: string) {
@@ -480,28 +496,28 @@
   >
       <!-- 抽屉顶栏：语义标题 + 数量 + 关闭键 -->
       <header class="scene-drawer-header">
-        <div class="flex min-w-0 items-center gap-2">
-          <h2 id="{idPrefix}-title" class="truncate text-[length:var(--text-base)] font-semibold" style:color="var(--text-primary)">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <h2 id="{idPrefix}-title" class="truncate text-[17px] font-bold">
             全路由场景方案
           </h2>
           {#if profiles.length > 0}
-            <span class="tnum chip chip-neutral shrink-0">{profiles.length}</span>
+            <span class="tnum shrink-0 text-[length:var(--text-sm)] text-[var(--text-secondary)]">{profiles.length} 个</span>
           {/if}
         </div>
         <button
           type="button"
-          class="btn btn-ghost btn-icon h-7 w-7 shrink-0"
+          class="btn btn-ghost btn-icon-md shrink-0"
           aria-label="关闭场景方案面板"
           bind:this={closeBtnEl}
           title="关闭（Esc）"
           onclick={closeDrawer}
         >
-          <UiIcon name="close" size={14} />
+          <UiIcon name="close" size={16} />
         </button>
       </header>
 
       {#if failure}
-        <AlertBanner kind="danger" role="alert" text={failure} extraClass="mx-3 mt-2 shrink-0"
+        <AlertBanner kind="danger" role="alert" text={failure} extraClass="mx-5 mb-3 shrink-0"
           onDismiss={() => (failure = null)}>
           {#snippet actions()}
             {#if listFailure}
@@ -515,141 +531,141 @@
       <div class="scene-drawer-actions">
         <button
           type="button"
-          class="btn btn-primary btn-sm flex-1"
+          class="btn btn-primary flex-1"
           data-testid="scene-save-trigger"
           onclick={openSaveForm}
         >
-          <UiIcon name="plus" size={12} />
+          <UiIcon name="plus" size={14} />
           <span>保存当前</span>
         </button>
         <button
           type="button"
-          class="btn btn-secondary btn-sm shrink-0"
+          class="btn btn-secondary shrink-0"
           title="导入分享配置（支持粘贴文本或拖入文件）"
           onclick={openImportForm}
         >
-          <UiIcon name="download" size={12} />
+          <UiIcon name="download" size={14} />
           <span>导入</span>
         </button>
       </div>
 
-      {#if saveFormOpen}
-        <div class="scene-drawer-subform" data-testid="scene-save-form">
-          <div class="surface-well flex flex-col gap-2.5 rounded-xl p-3">
-            <label for="{idPrefix}-save-name" class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-              保存当前场景方案
-            </label>
-            <input
-              id="{idPrefix}-save-name"
-              bind:this={saveInputEl}
-              bind:value={saveDraftName}
-              type="text"
-              maxlength={64}
-              placeholder="方案名称（如：下班听歌 / 游戏开黑）"
-              class="inpx"
-              onkeydown={(e) => {
-                if (e.isComposing || e.keyCode === 229) return;
-                if (e.key === "Enter") void submitSaveScene();
-                if (e.key === "Escape") {
-                  e.stopPropagation();
-                  saveFormOpen = false;
-                }
-              }}
-            />
-            <label class="flex cursor-pointer items-center gap-2 text-[length:var(--text-2xs)]" style:color="var(--text-secondary)">
-              <input type="checkbox" bind:checked={saveIncludeDsp} class="cbx" />
-              <span>同时记录当前 AI 降噪与 10 段均衡器</span>
-            </label>
-            <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-              将完整保存当前默认播放/录音设备与全部应用分流配置
-            </div>
-            <div class="flex justify-end gap-1.5">
-              <button type="button" class="btn btn-ghost btn-xs" onclick={() => (saveFormOpen = false)}>
-                取消
-              </button>
-              <button
-                type="button"
-                class="btn btn-primary btn-xs"
-                disabled={!saveDraftName.trim() || busy}
-                onclick={submitSaveScene}
-              >
-                保存场景
-              </button>
-            </div>
-          </div>
-        </div>
-      {/if}
-
-      {#if importFormOpen}
-        <div class="scene-drawer-subform" data-testid="scene-import-form">
-          <div
-            class="scene-import-dropzone surface-well flex flex-col gap-2.5 rounded-xl p-3"
-            class:is-drag-over={isDragOver}
-            role="region"
-            aria-label="导入配置区域"
-            ondragenter={handleImportDragEnter}
-            ondragover={handleImportDragOver}
-            ondragleave={handleImportDragLeave}
-            ondrop={handleImportDrop}
-          >
-            <div class="flex items-center justify-between gap-2">
-              <label for="{idPrefix}-import-json" class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-                导入配置（支持粘贴文本或拖入文件）
+      <div class="scene-list-scroll min-h-0 flex-1 overflow-y-auto">
+        {#if saveFormOpen}
+          <div class="scene-drawer-subform" data-testid="scene-save-form">
+            <div class="surface-well flex flex-col gap-2.5 rounded-xl p-3">
+              <label for="{idPrefix}-save-name" class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+                保存当前场景方案
               </label>
-              <button
-                type="button"
-                class="btn btn-ghost btn-xs shrink-0"
-                onclick={() => fileInputEl?.click()}
-              >
-                <UiIcon name="folder" size={11} />
-                <span>选文件</span>
-              </button>
               <input
-                bind:this={fileInputEl}
-                type="file"
-                accept=".json,application/json,text/plain"
-                class="hidden"
-                onchange={handleFileInputChange}
-              />
-            </div>
-
-            <textarea
-              id="{idPrefix}-import-json"
-              bind:this={importInputEl}
-              bind:value={importJsonText}
-              rows="4"
-              placeholder={isDragOver
-                ? "松开鼠标即可载入该配置文件…"
-                : "粘贴分享配置文本，或直接将 .json 配置文件拖入此处…"}
-              class="inpx min-h-[84px] font-mono text-[length:var(--text-2xs)]"
-            ></textarea>
-
-            <div class="flex justify-end gap-1.5">
-              <button
-                type="button"
-                class="btn btn-ghost btn-xs"
-                onclick={() => {
-                  importFormOpen = false;
-                  dragDepth = 0;
+                id="{idPrefix}-save-name"
+                bind:this={saveInputEl}
+                bind:value={saveDraftName}
+                type="text"
+                maxlength={64}
+                placeholder="方案名称（如：下班听歌 / 游戏开黑）"
+                class="inpx"
+                onkeydown={(e) => {
+                  if (e.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter") void submitSaveScene();
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    saveFormOpen = false;
+                  }
                 }}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                class="btn btn-primary btn-xs"
-                disabled={!importJsonText.trim() || busy}
-                onclick={submitImportJson}
-              >
-                确认导入
-              </button>
+              />
+              <label class="flex cursor-pointer items-center gap-2 text-[length:var(--text-xs)]" style:color="var(--text-secondary)">
+                <input type="checkbox" bind:checked={saveIncludeDsp} class="cbx" />
+                <span>同时记录当前 AI 降噪与 10 段均衡器</span>
+              </label>
+              <div class="text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
+                将完整保存当前默认播放/录音设备与全部应用分流配置
+              </div>
+              <div class="flex justify-end gap-1.5">
+                <button type="button" class="btn btn-ghost btn-xs" onclick={() => (saveFormOpen = false)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-primary btn-xs"
+                  disabled={!saveDraftName.trim() || busy}
+                  onclick={submitSaveScene}
+                >
+                  保存场景
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      {/if}
+        {/if}
 
-      <!-- 方案列表滚动区：设置上下留白避让边缘圆角 -->
-      <div class="scene-list-scroll min-h-0 flex-1 overflow-y-auto px-3">
+        {#if importFormOpen}
+          <div class="scene-drawer-subform" data-testid="scene-import-form">
+            <div
+              class="scene-import-dropzone surface-well flex flex-col gap-2.5 rounded-xl p-3"
+              class:is-drag-over={isDragOver}
+              role="region"
+              aria-label="导入配置区域"
+              ondragenter={handleImportDragEnter}
+              ondragover={handleImportDragOver}
+              ondragleave={handleImportDragLeave}
+              ondrop={handleImportDrop}
+            >
+              <div class="flex items-center justify-between gap-2">
+                <label for="{idPrefix}-import-json" class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+                  导入配置（支持粘贴文本或拖入文件）
+                </label>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-xs shrink-0"
+                  onclick={() => fileInputEl?.click()}
+                >
+                  <UiIcon name="folder" size={14} />
+                  <span>选文件</span>
+                </button>
+                <input
+                  bind:this={fileInputEl}
+                  type="file"
+                  accept=".json,application/json,text/plain"
+                  class="hidden"
+                  onchange={handleFileInputChange}
+                />
+              </div>
+
+              <textarea
+                id="{idPrefix}-import-json"
+                bind:this={importInputEl}
+                bind:value={importJsonText}
+                rows="4"
+                placeholder={isDragOver
+                  ? "松开鼠标即可载入该配置文件…"
+                  : "粘贴分享配置文本，或直接将 .json 配置文件拖入此处…"}
+                class="inpx min-h-[84px] font-mono text-[length:var(--text-xs)]"
+              ></textarea>
+
+              <div class="flex justify-end gap-1.5">
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-xs"
+                  onclick={() => {
+                    importFormOpen = false;
+                    dragDepth = 0;
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-primary btn-xs"
+                  disabled={!importJsonText.trim() || busy}
+                  onclick={submitImportJson}
+                >
+                  确认导入
+                </button>
+              </div>
+            </div>
+          </div>
+        {/if}
+
         {#if loadingList && profiles.length === 0}
           <div class="py-10 text-center text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
             正在加载场景方案…
@@ -669,7 +685,7 @@
             </button>
           </div>
         {:else}
-          <div class="flex flex-col gap-2 py-1">
+          <div class="scene-list">
             {#each profiles as item, idx (item.name)}
               {@const isExpanded = expandedDetailName === item.name}
               {@const isActionsOpen = expandedActionName === item.name}
@@ -685,7 +701,7 @@
                 oncontextmenu={(e) => handleRowContextMenu(e, item)}
               >
                 {#if isRenaming}
-                  <div class="flex items-center gap-1.5">
+                  <div class="flex min-h-[72px] items-center gap-1.5">
                     <input
                       bind:this={renameInputEl}
                       bind:value={renameDraft}
@@ -693,11 +709,12 @@
                       maxlength={64}
                       aria-label={`重命名方案 ${item.name}`}
                       placeholder="输入新方案名称"
-                      class="inpx h-7 flex-1 text-[length:var(--text-xs)]"
+                      class="inpx min-w-0 flex-1 text-[length:var(--text-sm)]"
                       onkeydown={(e) => {
                         if (e.isComposing || e.keyCode === 229) return;
                         if (e.key === "Enter") void submitRename(item.name);
                         if (e.key === "Escape") {
+                          e.preventDefault();
                           e.stopPropagation();
                           renamingName = null;
                         }
@@ -720,24 +737,25 @@
                     </button>
                   </div>
                 {:else}
-                  <div class="flex items-start gap-2">
+                  <div class="scene-main-row">
                     <button
                       type="button"
                       class="flex min-w-0 flex-1 cursor-pointer flex-col items-start gap-1 text-left"
                       disabled={busy}
+                      aria-current={activeProfile === item.name ? "true" : undefined}
                       title={`点击应用「${item.name}」`}
                       onclick={() => void applyScene(item.name)}
                     >
-                      <div class="flex w-full items-center gap-1.5">
+                      <div class="flex min-h-[22px] w-full items-center gap-2.5">
                         <span
-                          class="truncate text-[length:var(--text-sm)] font-semibold"
+                          class="truncate text-[length:var(--text-base)] font-semibold"
                           title={item.name}
                           style:color="var(--text-primary)"
                         >
                           {item.name}
                         </span>
                         {#if item.is_builtin}
-                          <span class="chip chip-neutral shrink-0">内置</span>
+                          <span class="chip chip-accent shrink-0">内置</span>
                         {/if}
                         {#if activeProfile === item.name}
                           <UiIcon name="check" size={13} class="ml-auto shrink-0 text-[var(--color-accent-text)]" />
@@ -745,15 +763,15 @@
                       </div>
 
                       <div
-                        class="tnum w-full truncate text-[length:var(--text-2xs)] leading-snug"
-                        style:color="var(--text-tertiary)"
+                        class="tnum w-full truncate text-[length:var(--text-sm)] leading-[18px]"
+                        style:color="var(--text-secondary)"
                         title={metaSummary}
                       >
                         {metaSummary}
                       </div>
                     </button>
 
-                    <div class="flex shrink-0 items-center gap-1 pt-0.5">
+                    <div class="flex shrink-0 items-center gap-1">
                       {#if pendingDeleteName === item.name && !item.is_builtin}
                         <button
                           type="button"
@@ -789,7 +807,7 @@
                       {:else}
                         <button
                           type="button"
-                          class="btn btn-ghost btn-icon h-7 w-7"
+                          class="btn btn-ghost btn-icon-md"
                           class:scene-more-active={isActionsOpen}
                           title="管理此方案"
                           aria-label={`管理方案 ${item.name}`}
@@ -801,7 +819,7 @@
                             toggleItemActions(item);
                           }}
                         >
-                          <UiIcon name="more-horizontal" size={15} />
+                          <UiIcon name="more-horizontal" size={16} />
                         </button>
                       {/if}
                     </div>
@@ -811,6 +829,7 @@
                   {#if isActionsOpen}
                     <div
                       id={actionsId}
+                      use:revealSceneRow
                       class="scene-inline-actions"
                       role="group"
                       aria-label={`管理方案 ${item.name}`}
@@ -869,7 +888,7 @@
                       {#if !item.is_builtin}
                         <button
                           type="button"
-                          class="scene-action-btn scene-action-danger col-span-2"
+                          class="scene-action-btn scene-action-danger"
                           onclick={() => void promptDelete(item.name)}
                         >
                           <UiIcon name="trash" size={12} />
@@ -881,7 +900,8 @@
 
                   {#if isExpanded}
                     <div
-                      class="scene-detail-list mt-2 flex flex-col gap-1 border-t pt-2 text-[length:var(--text-2xs)]"
+                      use:revealSceneRow
+                      class="scene-detail-list flex flex-col gap-1.5 border-t py-3 text-[length:var(--text-sm)]"
                       style:border-color="var(--border-subtle)"
                       style:color="var(--text-secondary)"
                       data-testid="scene-detail-box"
@@ -954,12 +974,11 @@
     z-index: 1;
     display: flex;
     flex-direction: column;
-    width: min(392px, calc(100vw - 44px));
+    width: min(391px, calc(100vw - 44px));
     height: 100%;
     overflow: hidden;
-    background: var(--surface-float);
+    background: var(--surface-window);
     border-left: 1px solid var(--border-float);
-    box-shadow: var(--shadow-float);
     transform: translateX(32px);
     transition: transform 170ms var(--ease-out-expo);
   }
@@ -987,28 +1006,40 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 12px 14px;
-    border-bottom: 1px solid var(--border-subtle);
+    padding: 20px 20px 11px;
   }
 
   .scene-drawer-actions {
     display: flex;
     flex-shrink: 0;
     align-items: center;
-    gap: 8px;
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--border-subtle);
+    gap: 10px;
+    padding: 0 20px 12px;
   }
 
-  :global(:root[data-theme="light"]) .scene-drawer-actions :global(.btn-secondary) {
+  .scene-drawer-actions .btn {
+    font-size: var(--text-sm);
+    gap: 6px;
+  }
+  .scene-drawer-actions .btn-primary {
+    font-weight: 600;
+  }
+  .scene-drawer-actions .btn-secondary {
     box-shadow: none;
     border-color: var(--border-default);
   }
 
   .scene-drawer-subform {
-    flex-shrink: 0;
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--border-subtle);
+    margin-bottom: 12px;
+  }
+  .scene-drawer-subform .surface-well {
+    padding: 14px 16px;
+    background: var(--surface-card);
+    border: 1px solid var(--border-card);
+  }
+  .scene-drawer-panel .btn-xs {
+    height: var(--ctrl-h-sm);
+    font-size: var(--text-xs);
   }
 
   .scene-import-dropzone {
@@ -1022,10 +1053,15 @@
     background: var(--color-accent-softer);
   }
 
-  /* 滚动区上下留白 8px，避免滚动条贴边压到抽屉边缘或圆角 */
+  /* 右侧预留滚动条，长列表和短列表都与标题、操作栏对齐。 */
   .scene-list-scroll {
-    margin-block: 8px;
+    --scroll-width: 5px;
+    padding: 0 calc(20px - var(--scroll-width)) 20px 20px;
+    scroll-padding-bottom: 20px;
     scrollbar-gutter: stable;
+  }
+  .scene-list-scroll::-webkit-scrollbar {
+    width: var(--scroll-width);
   }
   .scene-list-scroll::-webkit-scrollbar-track {
     margin-block: 8px;
@@ -1034,22 +1070,47 @@
     background-color: var(--scrollbar-thumb);
   }
 
-  .scene-item-card {
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    padding: 10px 11px;
+  .scene-list {
     background: var(--surface-card);
-    transition:
-      background-color var(--dur-instant) var(--ease-apple),
-      border-color var(--dur-instant) var(--ease-apple);
+    border: 1px solid var(--border-card);
+    border-radius: var(--radius-card);
+  }
+  .scene-item-card {
+    position: relative;
+    padding-inline: 16px;
+    transition: background-color var(--dur-instant) var(--ease-apple);
+  }
+  .scene-item-card:first-child {
+    border-top-left-radius: inherit;
+    border-top-right-radius: inherit;
+  }
+  .scene-item-card:last-child {
+    border-bottom-left-radius: inherit;
+    border-bottom-right-radius: inherit;
+  }
+  .scene-item-card + .scene-item-card::before {
+    content: "";
+    position: absolute;
+    inset: 0 16px auto;
+    border-top: 1px solid var(--border-default);
+  }
+  .scene-main-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 72px;
+  }
+  .scene-main-row > button {
+    padding-block: 14px;
+  }
+  .scene-main-row .chip {
+    font-size: var(--text-xs);
   }
   .scene-item-card:hover {
     background: var(--surface-card-hover);
-    border-color: var(--border-default);
   }
-  .scene-item-active {
+  .scene-item-card.scene-item-active {
     background: var(--selected-surface);
-    border-color: var(--selected-border);
   }
 
   .scene-more-active {
@@ -1061,8 +1122,7 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 4px;
-    margin-top: 8px;
-    padding-top: 8px;
+    padding-block: 8px;
     border-top: 1px solid var(--border-subtle);
   }
 
@@ -1075,14 +1135,14 @@
     align-items: center;
     gap: 6px;
     width: 100%;
-    min-height: 28px;
-    padding: 4px 8px;
+    min-height: 32px;
+    padding: 4px 6px;
     border: none;
     border-radius: var(--radius-xs);
     background: transparent;
     color: var(--text-secondary);
     font-family: var(--font-sans);
-    font-size: var(--text-2xs);
+    font-size: var(--text-sm);
     font-weight: 500;
     line-height: 1.3;
     text-align: left;

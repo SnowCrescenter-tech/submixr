@@ -1,6 +1,6 @@
 //! 隐藏与撤销只在持有设置、路由两把锁时修改副本，持久化成功后再发布。
 use super::{AppCustomRoute, AppRouteManager};
-use crate::app_settings::{save_settings_to, AppSettings};
+use crate::app_settings::{save_settings_to, AppSettings, MAX_BLACKLIST_APPS};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,8 +20,8 @@ impl AppRouteManager {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         self.forget_hidden(key);
-        // 同时显示的撤销提示最多三条，另留一些余量给在途请求。
-        if self.hidden.len() >= 8 {
+        // 管理窗口可以一次隐藏整批应用，最先隐藏的离线路由也要能撤销。
+        if self.hidden.len() >= MAX_BLACKLIST_APPS {
             self.hidden.pop_front();
         }
         self.hidden.push_back(HiddenApp {
@@ -105,6 +105,19 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn full_blacklist_batch_preserves_first_route_for_undo() {
+        let mut mgr = AppRouteManager::new(2);
+        mgr.set_route("first.exe", targets()).unwrap();
+        let before = mgr.all_routes();
+        let first = mgr.hide_app("first.exe");
+        for i in 1..MAX_BLACKLIST_APPS {
+            mgr.hide_app(&format!("app-{i}.exe"));
+        }
+        assert!(mgr.undo_hide("first.exe", first).unwrap());
+        assert_eq!(mgr.all_routes(), before);
     }
 
     #[test]

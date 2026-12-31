@@ -224,17 +224,8 @@
     if (!rootPanelEl || BROWSER_MOCK) return;
     let needed = 340;
     if (showOnboarding) {
-      const obPanel = rootPanelEl.querySelector<HTMLElement>('[data-testid="onboarding-panel"]');
-      const obScroll = obPanel?.querySelector<HTMLElement>(".ob-scroll");
-      const rootStyle = window.getComputedStyle(rootPanelEl);
-      const padY =
-        (parseFloat(rootStyle.paddingTop) || 0) + (parseFloat(rootStyle.paddingBottom) || 0);
-      if (obPanel && obScroll) {
-        const chromeH = obPanel.offsetHeight - obScroll.clientHeight;
-        needed = Math.max(410, Math.ceil(padY + chromeH + obScroll.scrollHeight + 8));
-      } else {
-        needed = Math.max(410, rootPanelEl.scrollHeight + 8);
-      }
+      // 两步共用同一窗口高度，长设备列表在内容区滚动，避免切换时浮窗跳动。
+      needed = 480;
     } else if (headerEl && contentEl && footerEl) {
       const rootStyle = window.getComputedStyle(rootPanelEl);
       const padY =
@@ -583,7 +574,7 @@
 
 <div
   bind:this={rootPanelEl}
-  class="flex h-full w-full flex-col gap-2 px-3 py-2.5 select-none"
+  class="flex h-full w-full flex-col gap-2.5 px-3 py-2.5 select-none"
   data-testid="main-panel"
 >
   {#if showOnboarding}

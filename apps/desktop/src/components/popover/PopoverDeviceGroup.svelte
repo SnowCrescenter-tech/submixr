@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * 托盘左键浮窗中的单个输出设备分组卡片：
-   * 顶部展示设备图标、名称、右侧默认状态/悬停切换按钮与分级主音量滑块；
+   * 顶部展示设备图标、名称、右侧默认状态/切换按钮与分级主音量滑块；
    * 下方子应用区采用紧凑双行（滑块正上方 11px 应用名 + 实时响度滑块），支持父设备静音联动。
    */
   import type { PopoverDeviceGroup } from "../../lib/api";
@@ -73,7 +73,7 @@
   <div class="flex items-center justify-between gap-2">
     <div class="flex min-w-0 flex-1 items-center gap-2">
       <div
-        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
         style:background={group.is_default ? "var(--color-accent-soft)" : "var(--surface-inset)"}
         style:color={group.is_default ? "var(--color-accent-text)" : "var(--text-secondary)"}
       >
@@ -105,7 +105,7 @@
       {:else if canSetDefault}
         <button
           type="button"
-          class="device-set-default-btn btn btn-secondary btn-xs"
+          class="device-set-default-btn btn btn-ghost btn-xs"
           disabled={busy}
           title="将此设备设为系统默认播放设备"
           onclick={() => onSetDefault(group.endpoint_id)}
@@ -154,7 +154,7 @@
 
   {#if !collapsed && group.apps.length > 0}
     <div
-      class="device-apps-list mt-2 flex flex-col gap-1.5 border-t pt-2"
+      class="device-apps-list mt-2 flex flex-col border-t pt-1"
       style:border-color="var(--border-subtle)"
       data-testid="popover-device-apps"
     >
@@ -173,7 +173,7 @@
             : app.route_mode === "single"
               ? `${app.display_name}（定向输出 · 点击配置路由）`
               : `${app.display_name}（点击配置输出设备）`}
-        <div class="device-app-row flex items-center gap-1.5" data-testid="popover-app-row" data-app={app.exe_name} data-scope={branch ? "branch" : app.is_bluetooth ? "bluetooth" : "session"}>
+        <div class="device-app-row flex min-h-9 items-center gap-1.5" data-testid="popover-app-row" data-app={app.exe_name} data-scope={branch ? "branch" : app.is_bluetooth ? "bluetooth" : "session"}>
           <button
             type="button"
             class="relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-transform duration-120 active:scale-[0.97]"
@@ -217,7 +217,7 @@
                 {branch && app.session_muted ? "总静音 · " : ""}{scope}
               </span>
             </div>
-            <div class="flex items-center gap-1.5">
+            <div class="flex items-center gap-2">
               <div class="min-w-0 flex-1" title={hint}>
                 <!-- 输出方式发生切换时销毁旧滑块，避免同一次拖动切到另一类控制目标。 -->
                 {#key scope}
@@ -236,7 +236,7 @@
               </div>
 
               <span
-                class="tnum w-9 shrink-0 text-right text-[length:var(--text-2xs)] font-medium"
+                class="tnum w-[var(--volume-value-width)] shrink-0 text-right text-[length:var(--text-2xs)] font-medium"
                 style:color={muted ? "var(--text-tertiary)" : "var(--text-secondary)"}
               >
                 {muted ? "静音" : `${Math.round(Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0)) * 100)}%`}
@@ -265,11 +265,6 @@
 
   /* 鼠标移入或键盘进入时提示调整范围。触屏和分路总静音状态始终可见。 */
   @media (hover: hover) and (pointer: fine) {
-    .device-group-card:not(:hover, :focus-within) .device-set-default-btn {
-      opacity: 0;
-    }
-
-    /* 空闲时把整行宽度留给应用名，操作按钮仍可通过键盘聚焦。 */
     .device-app-row:not(:hover, :focus-within) .scope-hint {
       display: none;
     }

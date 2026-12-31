@@ -10,8 +10,6 @@
   import { shortDeviceName } from "../../lib/utils/format";
   import AppAvatarBadge from "../common/AppAvatarBadge.svelte";
   import VolumeMeterRow from "../common/VolumeMeterRow.svelte";
-  import DeviceIcon from "../icons/DeviceIcon.svelte";
-  import { inferDeviceKind } from "../icons/deviceKind";
   import UiIcon from "../icons/UiIcon.svelte";
 
   interface Props {
@@ -244,20 +242,33 @@
       onSelectApp(app.exe_name, app.is_bluetooth);
     }
   }
+
+  const grid = $derived(viewMode === "grid");
+  // 网格只预告首选设备，其余名称仍在悬停说明与搜索索引中。
+  const deviceSummary = $derived(grid && app.effective_targets.length > 1
+    ? `${shortDeviceName(app.effective_targets[0].label)} 等`
+    : routeInfo.devices);
 </script>
 
-{#if viewMode === "list"}
-  <!-- 外层仅作为返回详情页时的编程聚焦锚点（tabindex=-1 不进入 Tab 序），常规键盘交互由内部原生按钮承担 -->
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
-  <article
-    bind:this={cardEl}
-    class="app-pill app-card-host"
-    tabindex="-1"
-    data-testid="app-row-{app.exe_name}"
-    onclick={handleContainerClick}
-    onkeydown={handleContainerKeyDown}
-    oncontextmenu={handleCardContextMenu}
-  >
+{#snippet routeSummary()}
+  <span class="chip shrink-0 {chipClass}">{routeInfo.tag}</span>
+  <span class="min-w-0 truncate">{deviceSummary}</span>
+{/snippet}
+
+<!-- 返回详情页时保留卡片聚焦锚点，正常的 Tab 顺序由内部按钮承担。 -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
+<article
+  bind:this={cardEl}
+  class="app-card-host"
+  class:app-pill={!grid}
+  class:app-tile={grid}
+  tabindex="-1"
+  data-testid="{grid ? 'app-tile' : 'app-row'}-{app.exe_name}"
+  onclick={handleContainerClick}
+  onkeydown={handleContainerKeyDown}
+  oncontextmenu={handleCardContextMenu}
+>
+  <div class="app-avatar">
     <AppAvatarBadge
       displayName={app.display_name}
       iconDataUrl={app.icon_data_url}
@@ -265,220 +276,89 @@
       muted={app.session_muted}
       size="sm"
     />
+  </div>
+  <div class="app-name flex min-w-0 items-center gap-1.5">
+    <button
+      type="button"
+      class="app-card-primary-btn flex min-w-0 max-w-full items-center text-left font-semibold"
+      title={nameTitle}
+      onclick={() => onSelectApp(app.exe_name, app.is_bluetooth)}
+    >
+      <span class="block min-w-0 truncate">{app.display_name}</span>
+    </button>
+    {#if app.session_state === "inactive"}
+      <span class="app-idle-tag shrink-0" title="当前无音频输出，处于待机状态">待机</span>
+    {:else if !app.has_session}
+      <span class="app-idle-tag shrink-0">已选设备</span>
+    {/if}
+  </div>
 
-    <div class="min-w-0 flex-1">
-      <div class="flex min-w-0 items-center gap-1.5">
-        <button
-          type="button"
-          class="app-card-primary-btn flex min-w-0 max-w-full items-center text-left text-[length:var(--text-sm)] font-semibold"
-          style:color="var(--text-primary)"
-          title={nameTitle}
-          onclick={() => onSelectApp(app.exe_name, app.is_bluetooth)}
-        >
-          <span class="block min-w-0 truncate">{app.display_name}</span>
-        </button>
-        {#if app.session_state === "inactive"}
-          <span class="app-idle-tag shrink-0" title="当前无音频输出，处于待机状态">待机</span>
-        {:else if !app.has_session}
-          <span class="chip chip-info shrink-0">已选设备</span>
-        {/if}
-      </div>
-      <div class="mt-1 flex min-w-0 items-center gap-1.5" title={routeInfo.fullTitle}>
-        <span class="chip shrink-0 {chipClass}">{routeInfo.tag}</span>
-        {#if onPickOutputs && !app.is_bluetooth && app.pid !== 0}
-          <button
-            type="button"
-            class="list-output-trigger min-w-0 truncate"
-            data-stop-detail
-            data-testid="list-output-trigger-{app.exe_name}"
-            aria-haspopup="dialog"
-            aria-label="选择 {app.display_name} 的输出设备，{routeInfo.fullTitle}"
-            title="点击快速选择输出设备 · {routeInfo.fullTitle}"
-            onclick={() => onPickOutputs?.(app.exe_name)}
-          >
-            <span class="min-w-0 truncate">{routeInfo.devices}</span>
-            <UiIcon name="chevron-down" size={11} class="shrink-0 opacity-75" />
-          </button>
-        {:else}
-          <span
-            class="min-w-0 truncate text-[length:var(--text-xs)]"
-            style:color="var(--text-secondary)"
-          >
-            {routeInfo.devices}
-          </span>
-        {/if}
-      </div>
+  {#if onPickOutputs && !app.is_bluetooth && app.pid !== 0}
+    <button
+      type="button"
+      class="output-summary app-card-interactive"
+      class:list-output-trigger={!grid}
+      class:tile-outputs={grid}
+      data-stop-detail
+      data-testid="{viewMode}-output-trigger-{app.exe_name}"
+      aria-haspopup="dialog"
+      aria-label="选择 {app.display_name} 的输出设备，{routeInfo.fullTitle}"
+      title="选择输出设备 · {routeInfo.fullTitle}"
+      onclick={() => onPickOutputs?.(app.exe_name)}
+    >
+      {@render routeSummary()}
+      <UiIcon name="chevron-down" size={13} class="shrink-0 opacity-75" />
+    </button>
+  {:else}
+    <div class="output-summary" title={routeInfo.fullTitle}>
+      {@render routeSummary()}
     </div>
+  {/if}
 
-    <div class="app-list-vol app-card-interactive shrink-0" data-stop-detail>
-      <VolumeMeterRow
-        source={{ session: app.hash }}
-        value={app.session_volume}
-        muted={app.session_muted}
-        disabled={!app.has_session}
-        compact={true}
-        mutedLabel="静音"
-        labelSecondary={true}
-        ariaLabel="{app.display_name} 会话音量与响度"
-        muteTitle={!app.has_session
-          ? "应用暂未发声，可点击卡片预先切换输出设备"
-          : app.session_muted
-            ? "取消静音"
-            : "静音此应用"}
-        muteAriaLabel="静音 {app.display_name}"
-        onToggleMute={(e) => onToggleMute(app, e)}
-        onInput={(v) => onSessionVolChange(app, v)}
-        onCommit={(v) => onSessionVolCommit(app, v)}
-      />
-    </div>
+  <div class="app-volume app-card-interactive" class:app-list-vol={!grid} data-stop-detail>
+    <VolumeMeterRow
+      source={{ session: app.hash }}
+      value={app.session_volume}
+      muted={app.session_muted}
+      disabled={!app.has_session}
+      compact={true}
+      mutedLabel="静音"
+      ariaLabel="{app.display_name} 会话音量与响度"
+      muteTitle={!app.has_session
+        ? "应用暂未发声，可点击卡片预先切换输出设备"
+        : app.session_muted
+          ? "取消静音"
+          : "静音此应用"}
+      muteAriaLabel="静音 {app.display_name}"
+      onToggleMute={(e) => onToggleMute(app, e)}
+      onInput={(v) => onSessionVolChange(app, v)}
+      onCommit={(v) => onSessionVolCommit(app, v)}
+    />
+  </div>
 
-    <div class="app-card-interactive flex shrink-0 items-center gap-0.5">
-      <button
-        type="button"
-        class="app-more-trigger btn btn-ghost btn-icon h-7 w-7 shrink-0"
-        bind:this={moreBtnEl}
-        class:is-open={menuOpen}
-        data-stop-detail
-        data-testid="app-more-btn-{app.exe_name}"
-        title="更多操作（右键卡片也可打开）"
-        aria-label="更多操作：{app.display_name}"
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
-        onclick={handleMoreBtnClick}
-      >
-        <UiIcon name="more-horizontal" size={14} />
-      </button>
-
-      <span class="shrink-0 pl-0.5" style:color="var(--text-secondary)" aria-hidden="true">
-        <UiIcon name="chevron-right" size={14} />
+  <div class="app-actions app-card-interactive flex items-center">
+    <button
+      type="button"
+      class="app-more-trigger btn btn-ghost btn-icon"
+      bind:this={moreBtnEl}
+      class:is-open={menuOpen}
+      data-stop-detail
+      data-testid="app-more-btn-{app.exe_name}"
+      title="更多操作（右键卡片也可打开）"
+      aria-label="更多操作：{app.display_name}"
+      aria-haspopup="menu"
+      aria-expanded={menuOpen}
+      onclick={handleMoreBtnClick}
+    >
+      <UiIcon name="more-horizontal" size={17} />
+    </button>
+    {#if !grid}
+      <span class="grid h-7 w-7 place-items-center" style:color="var(--text-secondary)" aria-hidden="true">
+        <UiIcon name="chevron-right" size={16} />
       </span>
-    </div>
-  </article>
-{:else}
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
-  <article
-    bind:this={cardEl}
-    class="app-tile app-card-host"
-    tabindex="-1"
-    data-testid="app-tile-{app.exe_name}"
-    onclick={handleContainerClick}
-    onkeydown={handleContainerKeyDown}
-    oncontextmenu={handleCardContextMenu}
-  >
-    <div class="flex flex-col gap-2">
-      <div class="flex items-start justify-between gap-2">
-        <div class="flex min-w-0 flex-1 items-start gap-2.5">
-          <AppAvatarBadge
-            displayName={app.display_name}
-            iconDataUrl={app.icon_data_url}
-            active={app.active}
-            muted={app.session_muted}
-            size="sm"
-          />
-          <div class="min-w-0 flex-1">
-            <div class="flex min-w-0 items-center gap-1.5">
-              <button
-                type="button"
-                class="app-card-primary-btn flex min-w-0 max-w-full items-center text-left text-[length:var(--text-sm)] font-semibold leading-snug"
-                style:color="var(--text-primary)"
-                title={nameTitle}
-                onclick={() => onSelectApp(app.exe_name, app.is_bluetooth)}
-              >
-                <span class="block min-w-0 truncate">{app.display_name}</span>
-              </button>
-            </div>
-            <div class="mt-1 flex flex-wrap items-center gap-1.5">
-              <span class="chip shrink-0 {chipClass}">{routeInfo.tag}</span>
-              {#if app.session_state === "inactive"}
-                <span class="app-idle-tag shrink-0" title="当前无音频输出，处于待机状态">待机</span>
-              {:else if !app.has_session}
-                <span class="chip chip-info shrink-0">已选设备</span>
-              {/if}
-            </div>
-          </div>
-        </div>
-
-        <div class="app-card-interactive flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            class="app-more-trigger btn btn-ghost btn-icon h-6 w-6"
-            bind:this={moreBtnEl}
-            class:is-open={menuOpen}
-            data-stop-detail
-            data-testid="app-more-btn-{app.exe_name}"
-            title="更多操作（右键卡片也可打开）"
-            aria-label="更多操作：{app.display_name}"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            onclick={handleMoreBtnClick}
-          >
-            <UiIcon name="more-horizontal" size={13} />
-          </button>
-          <span style:color="var(--text-secondary)" aria-hidden="true">
-            <UiIcon name="chevron-right" size={14} />
-          </span>
-        </div>
-      </div>
-
-      {#if onPickOutputs && !app.is_bluetooth && app.pid !== 0}
-        <button
-          type="button"
-          class="tile-outputs app-card-interactive"
-          data-stop-detail
-          data-testid="grid-output-trigger-{app.exe_name}"
-          aria-haspopup="dialog"
-          aria-label="选择 {app.display_name} 的输出设备，{routeInfo.fullTitle}"
-          title="选择输出设备 · {routeInfo.fullTitle}"
-          onclick={() => onPickOutputs?.(app.exe_name)}
-        >
-          <span class="min-w-0 flex-1">
-            {#each app.effective_targets.slice(0, 2) as target, index (target.endpoint_id)}
-              <span class="flex items-center gap-1.5">
-                <DeviceIcon kind={inferDeviceKind(target.label)} size={13} />
-                <span class="min-w-0 truncate">{shortDeviceName(target.label)}</span>
-                {#if index === 1 && app.effective_targets.length > 2}
-                  <span class="shrink-0 tnum" style:color="var(--text-tertiary)">
-                    +{app.effective_targets.length - 2}
-                  </span>
-                {/if}
-              </span>
-            {:else}
-              {routeInfo.devices}
-            {/each}
-          </span>
-          <UiIcon name="chevron-down" size={12} />
-        </button>
-      {:else}
-        <div class="truncate text-[length:var(--text-xs)]" style:color="var(--text-secondary)" title={routeInfo.fullTitle}>
-          {routeInfo.devices}
-        </div>
-      {/if}
-    </div>
-
-    <div class="app-card-interactive" data-stop-detail>
-      <VolumeMeterRow
-        source={{ session: app.hash }}
-        value={app.session_volume}
-        muted={app.session_muted}
-        disabled={!app.has_session}
-        compact={true}
-        small={true}
-        mutedLabel="静音"
-        labelSecondary={true}
-        ariaLabel="{app.display_name} 会话音量与响度"
-        muteTitle={!app.has_session
-          ? "应用暂未发声，可点击卡片预先切换输出设备"
-          : app.session_muted
-            ? "取消静音"
-            : "静音此应用"}
-        muteAriaLabel="静音 {app.display_name}"
-        onToggleMute={(e) => onToggleMute(app, e)}
-        onInput={(v) => onSessionVolChange(app, v)}
-        onCommit={(v) => onSessionVolCommit(app, v)}
-      />
-    </div>
-  </article>
-{/if}
+    {/if}
+  </div>
+</article>
 
 {#if menuOpen}
   <div
@@ -545,10 +425,6 @@
 {/if}
 
 <style>
-  .app-card-host {
-    position: relative;
-  }
-
   /* 语义原生主入口按钮，通过伪元素延展至整卡点击面，避免 role="button" 嵌套滑块和按钮 */
   .app-card-primary-btn {
     padding: 0;
@@ -573,79 +449,113 @@
     outline-offset: -2px;
   }
 
-  .app-card-interactive,
-  .list-output-trigger {
+  .app-card-interactive {
     position: relative;
     z-index: 1;
   }
 
-  .list-output-trigger {
-    display: inline-flex;
+  /* 两种布局复用同一套交互和电平订阅，让状态标签数量不影响音量列。 */
+  .app-card-host {
+    position: relative;
+    display: grid;
     align-items: center;
-    gap: 4px;
-    max-width: 100%;
-    padding: 1px 6px;
-    margin-left: -6px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: var(--text-secondary);
-    font-family: var(--font-sans);
-    font-size: var(--text-xs);
-    line-height: 1.35;
-    cursor: pointer;
-    transition:
-      background-color var(--dur-instant) var(--ease-out-expo),
-      color var(--dur-instant) var(--ease-out-expo),
-      border-color var(--dur-instant) var(--ease-out-expo),
-      transform var(--dur-instant) var(--ease-out-expo);
-  }
-  .list-output-trigger:hover {
+    min-width: 0;
     color: var(--text-primary);
-    background: var(--surface-inset);
-    border-color: var(--border-subtle);
-  }
-  .list-output-trigger:active {
-    transform: scale(0.98);
-  }
-  .list-output-trigger:focus-visible {
-    outline: 2px solid var(--color-accent);
-    outline-offset: 1px;
+    box-shadow: none;
   }
 
-  /* 同一列等宽，窄窗将更多空间让给设备名，不依赖最小窗口以下的断点。 */
-  .app-list-vol {
-    width: clamp(11.5rem, calc(50% - 6.5rem), 18rem);
+  .app-avatar { grid-area: avatar; }
+  .app-name { grid-area: name; }
+  .app-actions { grid-area: actions; }
+  .app-volume {
+    grid-area: volume;
+    min-width: 0;
+    --volume-value-width: 46px;
   }
-  .tile-outputs {
+  .app-volume :global(.tnum) {
+    font-size: var(--text-base);
+  }
+  .app-card-primary-btn {
+    font-size: var(--text-base);
+    line-height: 1.4;
+    color: var(--text-primary);
+  }
+
+  .app-pill {
+    grid-template-areas:
+      "avatar name volume actions"
+      "avatar route volume actions";
+    grid-template-columns: 36px minmax(0, 1fr) minmax(180px, 36%) 56px;
+    gap: 2px var(--space-4);
+    align-content: center;
+    min-height: 64px;
+    padding: 6px 12px 6px 14px;
+    flex: none;
+  }
+  .app-tile {
+    grid-template-areas:
+      "avatar name actions"
+      "route route route"
+      "volume volume volume";
+    grid-template-columns: 36px minmax(0, 1fr) 28px;
+    gap: var(--space-4) var(--space-3);
+    padding: 14px;
+  }
+  .app-tile .app-volume {
+    margin-inline-start: -6px;
+    --volume-value-width: 42px;
+  }
+
+  .output-summary {
+    grid-area: route;
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 7px;
-    min-height: 40px;
-    line-height: 16px;
+    gap: var(--space-2);
+    min-width: 0;
+    min-height: 22px;
     color: var(--text-secondary);
-    background: var(--surface-inset);
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
+    font: inherit;
+    font-size: var(--text-sm);
+    line-height: 1.35;
     text-align: left;
-    font-size: var(--text-xs);
+    border-radius: var(--radius-xs);
+  }
+  .list-output-trigger {
+    justify-self: start;
+    max-width: 100%;
+  }
+  .tile-outputs {
+    height: 24px;
+    padding-inline-end: 7px;
+  }
+  .tile-outputs :global(svg) { margin-inline-start: auto; }
+  button.output-summary {
     cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-out-expo),
-      color var(--dur-fast) var(--ease-out-expo),
-      transform var(--dur-instant) var(--ease-out-expo);
+    transition: color var(--dur-fast) var(--ease-out-expo);
   }
-  .tile-outputs:hover {
-    color: var(--text-primary);
-    background: var(--surface-inset-hover);
+  button.output-summary:hover,
+  .app-card-primary-btn:hover {
+    color: var(--color-accent-text);
   }
-  .tile-outputs:active {
-    transform: scale(0.985);
-  }
-  .tile-outputs:focus-visible {
+  button.output-summary:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;
+  }
+  .output-summary .chip {
+    font-size: var(--text-xs);
+    letter-spacing: normal;
+  }
+
+  @media (max-width: 740px) {
+    .app-pill {
+      grid-template-columns: 36px minmax(0, 1fr) 32% 48px;
+      column-gap: var(--space-3);
+      padding-inline: 12px 8px;
+    }
+    .app-pill .app-actions > * { width: 24px; }
+    .app-pill .app-volume > :global(div) { gap: 4px; }
+    .app-pill .app-volume :global(.btn-icon) { width: 24px; }
+    .app-tile { padding: var(--space-4); row-gap: 10px; }
   }
 
   /* 轻量运行态标签（无实底胶囊），与实底路由标签 [系统默认] 明确分层 */
@@ -653,7 +563,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    font-size: var(--text-2xs);
+    font-size: var(--text-xs);
     font-weight: 400;
     line-height: 1.3;
     color: var(--text-tertiary);
@@ -670,7 +580,7 @@
 
   /* 更多操作按钮保持低存在感可见，悬停/聚焦/触控时完全显现 */
   .app-more-trigger {
-    opacity: 0.48;
+    opacity: 0.8;
     transition:
       opacity var(--dur-fast) var(--ease-apple),
       background-color var(--dur-fast) var(--ease-apple),
