@@ -15,7 +15,7 @@ use crate::audio_common::{
 use super::dsp::{apply_gain, BranchControl, DelayLine, GAIN_UNITY_Q16};
 use super::dto::AudioBranchStatusDto;
 use super::engine::AudioEngine;
-use super::mic::{pick_microphone, MicChainStatusDto};
+use super::mic::{pick_microphone, MicChainStatusDto, MicPreview};
 use super::monitor::{BRANCH_RETRY_DELAYS_MS, FAILED_RETRY_INTERVAL};
 use super::persistence::{
     load_targets, persist_path, resolve_saved_targets, save_targets, PersistedTarget,
@@ -48,6 +48,41 @@ mod mic_tests {
             mix_format: AudioFormat::cd_quality(),
             buffer_frames: 0,
         }
+    }
+
+    #[test]
+    fn idle_preview_rechecks_default_without_polling_all_devices_every_tick() {
+        use crate::device_events::DeviceEventSignal;
+
+        let mut cache = None;
+        let now = Instant::now();
+        let listener = Arc::new(DeviceEventSignal::default());
+        let mut calls = 0;
+        for tick in 0..100 {
+            let at = now + Duration::from_millis(600 * tick);
+            let result = MicPreview::read(&mut cache, Some(listener.clone()), at, || {
+                calls += 1;
+                Some((vec![cap("主麦")], Some("{cap-主麦}".into())))
+            });
+            assert_eq!(result.1, "主麦");
+        }
+        assert_eq!(calls, 8);
+
+        // 重启监听后即使事件序号碰巧相同，也必须丢弃旧端点。临时备用设备不能被缓存。
+        let at = now + Duration::from_secs(60);
+        let signal = Some(Arc::new(DeviceEventSignal::default()));
+        let alt = MicPreview::read(&mut cache, signal.clone(), at, || {
+            Some((vec![cap("备用")], Some("{cap-主麦}".into())))
+        });
+        assert_eq!(alt.1, "备用");
+        assert!(cache.is_none());
+        let failed = MicPreview::read(&mut cache, signal, at, || None);
+        assert!(failed.0.is_empty());
+        assert!(cache.is_none());
+        MicPreview::read(&mut cache, None, at, || {
+            Some((vec![cap("主麦")], Some("{cap-主麦}".into())))
+        });
+        assert!(cache.is_none());
     }
 
     #[test]

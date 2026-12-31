@@ -654,6 +654,53 @@ fn route_only_audio_hosts_and_prefer_primary_session() {
     assert!(session_pids(0, &[]).is_empty());
 }
 
+/// 自定义路由优先使用首个可读进程，系统路由还需核对路径，避免误选同名程序。
+fn standby_process(
+    pids: &[u32],
+    nt_path: Option<&str>,
+    mut read_path: impl FnMut(u32) -> Option<String>,
+) -> Option<(u32, Option<String>)> {
+    let mut fallback = Some((*pids.first()?, None));
+    for &pid in pids {
+        if let Some(path) = read_path(pid) {
+            if nt_path.is_none_or(|expected| policy::same_nt_and_dos_exe_path(expected, &path)) {
+                return Some((pid, Some(path)));
+            }
+            // 只有全部路径都不可读时才允许按名称回退。
+            fallback = None;
+        }
+    }
+    fallback
+}
+
+#[test]
+fn standby_process_reuses_the_first_readable_path() {
+    let mut reads = Vec::new();
+    let result = standby_process(&[1, 2, 3], None, |pid| {
+        reads.push(pid);
+        (pid >= 2).then(|| r"C:\Apps\player.exe".to_string())
+    });
+    assert_eq!(result, Some((2, Some(r"C:\Apps\player.exe".to_string()))));
+    assert_eq!(reads, [1, 2]);
+}
+
+#[test]
+fn standby_process_respects_persisted_paths_and_unreadable_processes() {
+    let expected = Some(r"\Device\HarddiskVolume4\Apps\player.exe");
+    let read = |pid| match pid {
+        2 => Some(r"C:\Other\player.exe".to_string()),
+        3 => Some(r"C:\Apps\player.exe".to_string()),
+        _ => None,
+    };
+    assert_eq!(standby_process(&[], expected, read), None);
+    assert_eq!(standby_process(&[1, 4], expected, read), Some((1, None)));
+    assert_eq!(standby_process(&[1, 2], expected, read), None);
+    assert_eq!(
+        standby_process(&[1, 2, 3], expected, read),
+        Some((3, Some(r"C:\Apps\player.exe".to_string())))
+    );
+}
+
 /// 获取在线物理设备与默认物理设备快照并生成全部应用行视图（合并 WASAPI 会话与后台已选输出设备待机应用）。
 #[must_use]
 pub fn build_current_app_rows(state: &Arc<AppState>) -> Vec<AppRow> {
@@ -707,7 +754,8 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
     }
 
     if include_standby {
-        let running_map = collect_running_exe_pids();
+        // 两种路由共用本次快照。没有待机候选时无需遍历系统进程。
+        let running_map = std::cell::LazyCell::new(collect_running_exe_pids);
 
         // 补充通道 A：已在 Submixr 配置自定义输出路线且当前在后台运行的应用（即使尚未开始发声）
         for route in mgr.all_routes() {
@@ -722,12 +770,9 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
             let Some((live_name, pids)) = running_map.get(&key) else {
                 continue;
             };
-            let pid = pids
-                .iter()
-                .copied()
-                .find(|&p| exe_path_for_pid(p).is_some())
-                .unwrap_or(pids[0]);
-            let exe_path = exe_path_for_pid(pid);
+            let Some((pid, exe_path)) = standby_process(pids, None, exe_path_for_pid) else {
+                continue;
+            };
             let synthetic = AggregatedApp {
                 bluetooth_source: None,
                 exe_name: if route.exe_name.trim().is_empty() {
@@ -774,29 +819,17 @@ fn build_current_app_rows_inner(state: &Arc<AppState>, include_standby: bool) ->
             {
                 continue;
             }
-            let Some((live_name, pids)) = running_map.get(&key) else {
-                continue;
-            };
-            let mut matched_pid: Option<(u32, Option<String>)> = None;
-            let mut any_path_readable = false;
-            for &p in pids {
-                if let Some(dos_path) = exe_path_for_pid(p) {
-                    any_path_readable = true;
-                    if policy::same_nt_and_dos_exe_path(&entry.nt_exe_path, &dos_path) {
-                        matched_pid = Some((p, Some(dos_path)));
-                        break;
-                    }
-                }
-            }
-            if matched_pid.is_none() && !any_path_readable {
-                matched_pid = Some((pids[0], None));
-            }
-            let Some((pid, exe_path)) = matched_pid else {
-                continue;
-            };
             let Some(dev) = online_phys
                 .iter()
                 .find(|d| d.fingerprint.endpoint_id.eq_ignore_ascii_case(&entry.endpoint_id))
+            else {
+                continue;
+            };
+            let Some((live_name, pids)) = running_map.get(&key) else {
+                continue;
+            };
+            let Some((pid, exe_path)) =
+                standby_process(pids, Some(&entry.nt_exe_path), exe_path_for_pid)
             else {
                 continue;
             };
@@ -1230,6 +1263,9 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
             st_watch.registrations.wake.bind(tx.clone());
             st_watch.matrix_engine.bind_failure_wake(tx);
             let mut retry_at = None;
+            // 属性通知不会单独触发路由协调，下一次会话变更仍需带上已改变的设备信息。
+            let endpoint_revision = || engine_watch.device_event_signal().map(|s| s.endpoint_revision());
+            let mut last_outputs = endpoint_revision();
             // 在订阅完成后建立初始快照，启动时的策略调用也留在后台线程。
             reconcile_routes_inner(&st_watch, true);
             let _ = h_watch.emit("routes-updated", ());
@@ -1311,7 +1347,14 @@ pub fn spawn_route_watcher(app: &tauri::AppHandle, state: &Arc<AppState>) {
                     }
                     last_sess_seq = st_watch.sessions.change_seq();
                     reconcile_routes_inner(&st_watch, refresh);
-                    let _ = h_watch.emit("routes-updated", ());
+                    let outputs = endpoint_revision();
+                    if !refresh && outputs.is_some() && outputs == last_outputs {
+                        // 纯会话变化不需要工作区再次激活每个物理端点。
+                        let _ = h_watch.emit("routes-updated", "sessions");
+                    } else {
+                        let _ = h_watch.emit("routes-updated", ());
+                    }
+                    last_outputs = outputs;
                     let _ = h_watch.emit("apps-updated", ());
                     sync_tray_icon(&h_watch);
                 }

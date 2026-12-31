@@ -330,13 +330,30 @@ async (scenario) => {
       check(held > initial + 10 && read() === held && writes.at(-1) === held, "F10 长按松手步进错误");
       plus().click();
       await until(() => writes.at(-1) === held + 5, "F10 键盘等价点击未步进 5 毫秒");
-      return "快速离页、长按松手与单步延迟通过";
+      for (const event of ["blur", "hide"]) {
+        const before = read();
+        plus().dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true }));
+        await until(() => read() >= before + 10, "F10 未进入持续步进");
+        if (event === "blur") window.dispatchEvent(new Event("blur"));
+        else for (const notify of [...window.__visListeners]) notify(false);
+        const stopped = read();
+        await wait(220);
+        check(read() === stopped && writes.at(-1) === stopped, "F10 失焦或隐藏后仍在步进");
+        if (event === "hide") for (const notify of [...window.__visListeners]) notify(true);
+      }
+      return "快速离页、长按松手、失焦与隐藏停止步进通过";
     }
 
     if (scenario === "tray-menu") {
       const items = [...get("tray-context-menu").querySelectorAll('[role="menuitem"]')];
       check(get("tray-item-bluetooth")?.innerText.includes("播放中"), "右键菜单缺少蓝牙播放状态");
       check(items.every(item => item.offsetHeight === 33), "右键菜单行高异常");
+      const before = window.__mockCalls.length;
+      for (const notify of [...window.__visListeners]) notify(true);
+      await wait(100);
+      const refreshes = cmd => window.__mockCalls.slice(before).filter(item => item.cmd === cmd).length;
+      check(refreshes("get_app_settings") === 1 && refreshes("get_bt_sink_status") === 1
+        && !refreshes("get_app_version"), "右键菜单重复查询或未刷新");
       const calls = [];
       api.trayMenuAction = async action => { calls.push(action); };
       api.hideTrayMenu = async () => { calls.push("close"); };
@@ -362,6 +379,8 @@ async (scenario) => {
         check(window.__mockCalls.slice(count).filter((item) => item.cmd === cmd).length === 1,
           "E02 托盘通知未合并 " + cmd);
       }
+      check(!window.__mockCalls.slice(count).some(item => item.cmd === "probe_system_audio"),
+        "浮窗重复探测进程级系统音频能力");
       const spotify = () => row("Spotify.exe");
       const before = await spotify();
       const branches = document.querySelectorAll('[data-app="Spotify.exe"][data-scope="branch"]');

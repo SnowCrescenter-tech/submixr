@@ -5,6 +5,10 @@ use std::collections::{HashMap, HashSet};
 /// 峰值保持的帧间衰减系数。
 pub const PEAK_DECAY: f32 = 0.85;
 
+// 与前端 controllers\meter.ts 的 METER_SILENCE_THRESHOLD 对齐。
+// 0.0005 的 f32 表示略大于前端的双精度值，因此仅清理严格小于它的残值。
+const METER_SILENCE_THRESHOLD: f32 = 0.0005;
+
 /// 单通道峰值平滑器：瞬时 attack + 每帧乘法衰减 peak-hold。
 #[derive(Debug, Clone, Copy)]
 pub struct PeakSmoother {
@@ -30,7 +34,13 @@ impl PeakSmoother {
         };
 
         let held = self.prev * self.decay;
-        let v = if raw >= held { raw } else { held.max(raw) };
+        // 纯静音时乘法衰减可能停在非零尾数，使窗口永远无法合并静音帧。
+        // 仅显示和诊断的衰减尾部提前归零，实际非零读数仍按原包络处理。
+        let v = if raw == 0.0 && held < METER_SILENCE_THRESHOLD {
+            0.0
+        } else {
+            held.max(raw)
+        };
         self.prev = v;
         v
     }
@@ -65,6 +75,20 @@ impl PeakSmoothers {
             .entry(hash)
             .or_insert_with(|| PeakSmoother::new(self.output.decay))
             .update(raw)
+    }
+
+    /// 未订阅的端点清除旧包络，防止再次切入时显示上一次的峰值。
+    pub(super) fn endpoints(&mut self, output: Option<f32>, mic: Option<f32>) -> (f32, f32) {
+        if output.is_none() {
+            self.output.prev = 0.0;
+        }
+        if mic.is_none() {
+            self.mic.prev = 0.0;
+        }
+        (
+            self.output(output.unwrap_or_default()),
+            self.mic(mic.unwrap_or_default()),
+        )
     }
 
     /// 喂一帧默认输出端点峰值。

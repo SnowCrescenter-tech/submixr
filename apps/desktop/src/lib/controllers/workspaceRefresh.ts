@@ -106,7 +106,11 @@ export function createWorkspaceRefresh(
   function mount() {
     void request(...all);
     const offEvents = subscribeTauriEvents([
-      ["routes-updated", () => void request("apps", "matrix", "outputs", "virtual")],
+      ["routes-updated", (scope) => {
+        // 只有宿主确认设备未变才能省去枚举。保留待处理的热插拔，以及上次失败的重试。
+        if (scope !== "sessions" || failures.has(readers.outputs[0])) pending.add("outputs");
+        void request("apps", "matrix", "virtual");
+      }],
       ["apps-updated", () => void request("apps")],
       ["settings-updated", () => void request("settings")],
       ["target-volume-updated", (payload) => {

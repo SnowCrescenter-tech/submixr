@@ -48,6 +48,16 @@ pub struct AudioRing {
 }
 
 impl AudioRing {
+    /// 单向设备不会启用另一条流，仅保留空状态以共用重置逻辑。
+    pub(crate) fn disabled() -> Self {
+        Self {
+            buf: Box::default(),
+            read_pos: 0,
+            write_pos: 0,
+            len: 0,
+        }
+    }
+
     /// 按字节容量创建。
     ///
     /// 容量会被向上取整到 `BYTES_PER_MS` 的整数倍，保证每次读写都是
@@ -57,9 +67,7 @@ impl AudioRing {
         let aligned = capacity.div_ceil(BYTES_PER_MS) * BYTES_PER_MS;
         Self {
             buf: vec![0u8; aligned].into_boxed_slice(),
-            read_pos: 0,
-            write_pos: 0,
-            len: 0,
+            ..Self::disabled()
         }
     }
 
@@ -165,6 +173,9 @@ impl AudioRing {
     /// 丢弃指定字节数（用于下游不需要但需要腾出空间的场景）。
     pub fn discard(&mut self, bytes: usize) -> usize {
         let n = bytes.min(self.len);
+        if n == 0 {
+            return 0;
+        }
         self.read_pos = (self.read_pos + n) % self.buf.len();
         self.len -= n;
         n
@@ -172,6 +183,9 @@ impl AudioRing {
 
     /// 当前水位（占容量的比例，0.0..=1.0）。供 PI 控制器使用。
     pub fn fill_ratio(&self) -> f32 {
+        if self.buf.is_empty() {
+            return 0.0;
+        }
         self.len as f32 / self.buf.len() as f32
     }
 }
@@ -179,6 +193,20 @@ impl AudioRing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_ring_has_no_storage_or_stale_data() {
+        let mut ring = AudioRing::disabled();
+        assert_eq!(ring.capacity(), 0);
+        assert_eq!(ring.write(&[1; BYTES_PER_MS]), 0);
+        assert_eq!(ring.discard(BYTES_PER_MS), 0);
+        assert_eq!(ring.fill_ratio(), 0.0);
+        let mut out = [0xFF; BYTES_PER_MS];
+        assert_eq!(ring.read(&mut out), 0);
+        assert_eq!(ring.read_silence(&mut out), 0);
+        assert_eq!(out, [0; BYTES_PER_MS]);
+        assert_eq!(AudioRing::new(0).capacity(), BYTES_PER_MS);
+    }
 
     #[test]
     fn new_aligns_capacity() {

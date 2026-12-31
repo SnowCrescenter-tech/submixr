@@ -23,6 +23,45 @@ fn smoother_decay_is_per_frame_multiplier() {
 }
 
 #[test]
+fn smoother_reaches_exact_silence_after_visible_decay() {
+    let mut meters = PeakSmoothers::new(PEAK_DECAY);
+    for level in [1.0, 0.125, 0.00051] {
+        meters.output(level);
+        meters.mic(level);
+        meters.session(7, level);
+        let mut expected = level;
+        for _ in 0..100 {
+            expected *= PEAK_DECAY;
+            let displayed = if f64::from(expected) > 0.0005 {
+                expected
+            } else {
+                0.0
+            };
+            assert_eq!(meters.output(0.0), displayed);
+            assert_eq!(meters.mic(0.0), displayed);
+            assert_eq!(meters.session(7, 0.0), displayed);
+            assert_eq!(meters.group_peak(&[7]), displayed);
+        }
+    }
+}
+
+#[test]
+fn smoother_preserves_real_subthreshold_peaks_even_after_silence() {
+    let mut s = PeakSmoother::new(PEAK_DECAY);
+    for level in [0.0005, 1e-8, f32::MIN_POSITIVE] {
+        assert_eq!(s.update(level), level);
+        assert_eq!(s.update(level), level);
+        assert_eq!(s.update(0.0), 0.0);
+        assert_eq!(s.value(), 0.0);
+    }
+    // 单精度舍入后的 0.0005 在前端仍会唤醒动画。
+    let mut edge = PeakSmoother::new(0.5);
+    edge.update(0.001);
+    assert_eq!(edge.update(0.0), 0.0005);
+    assert_eq!(edge.update(0.0), 0.0);
+}
+
+#[test]
 fn smoother_follows_real_signal_down() {
     let mut s = PeakSmoother::new(0.85);
     assert_eq!(s.update(1.0), 1.0);

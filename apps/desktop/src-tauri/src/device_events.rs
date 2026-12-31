@@ -117,6 +117,8 @@ impl DeviceEvent {
 pub struct DeviceEventSignal {
     /// 累计事件数（单调递增）。
     seq: AtomicU64,
+    /// 设备名称等属性变化只使展示信息失效，不触发音频路由重建。
+    properties: AtomicU64,
     /// 各类事件的细分计数（仅用于诊断/报告，不参与控制流）。
     added: AtomicU64,
     state_changed: AtomicU64,
@@ -152,6 +154,10 @@ impl DeviceEventSignal {
     #[must_use]
     pub fn seq(&self) -> u64 {
         self.seq.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn endpoint_revision(&self) -> (u64, u64) {
+        (self.seq(), self.properties.load(Ordering::Acquire))
     }
 
     /// 仅当默认播放端点 ID 真正发生变化时推进 `default_render_changed`，过滤重复与无效回调。
@@ -245,8 +251,7 @@ impl IMMNotificationClient_Impl for DeviceEventSink_Impl {
         _pwstrdeviceid: &PCWSTR,
         _key: &windows::Win32::Foundation::PROPERTYKEY,
     ) -> windows::core::Result<()> {
-        // 属性变化（改名、换图标）不需要重连。
-        // 故意不投递事件 —— 否则系统改个设备名就会触发一轮重建。
+        self.signal.properties.fetch_add(1, Ordering::Release);
         Ok(())
     }
 }
@@ -382,6 +387,21 @@ fn run_listener(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn property_changes_invalidate_display_without_waking_routes() {
+        let signal = Arc::new(DeviceEventSignal::default());
+        let sink: IMMNotificationClient = DeviceEventSink {
+            signal: signal.clone(),
+        }
+        .into();
+        // 安全性：仅调用上面的本地实现，回调不解引用传入的设备 ID。
+        unsafe { sink.OnPropertyValueChanged(PCWSTR::null(), Default::default()) }.unwrap();
+        assert_eq!(signal.endpoint_revision(), (0, 1));
+        assert_eq!(signal.seq(), 0);
+        signal.post(DeviceEvent::DefaultChanged);
+        assert_eq!(signal.endpoint_revision(), (1, 1));
+    }
 
     /// 移除事件**不该**触发重连：设备更少了，重连只会再失败一次。
     #[test]

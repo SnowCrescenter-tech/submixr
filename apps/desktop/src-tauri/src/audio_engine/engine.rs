@@ -25,7 +25,7 @@ use crate::runtime_util::{lock_unpoison, sleep_interruptible};
 
 use super::dsp::{BranchControl, FillState};
 use super::dto::{AudioBranchStatusDto, AudioEngineStatusDto};
-use super::mic::{pick_microphone, DspParams, MicChainStatusDto, MicRuntime};
+use super::mic::{pick_microphone, DspParams, MicChainStatusDto, MicPreview, MicRuntime};
 use super::monitor::{
     set_state, BranchRuntime, EngineState, LiveEngine, BRANCH_RETRY_DELAYS_MS,
     FAILED_RETRY_INTERVAL, MONITOR_SLICE, MONITOR_TICK,
@@ -43,6 +43,7 @@ pub struct AudioEngine {
     monitor_stop: Arc<AtomicBool>,
     monitor_wake: Arc<(Mutex<()>, std::sync::Condvar)>,
     mic: Mutex<Option<MicRuntime>>,
+    mic_preview: Mutex<Option<MicPreview>>,
     mic_reason: Mutex<Option<String>>,
     device_events: Mutex<Option<Arc<DeviceEventListener>>>,
 }
@@ -79,6 +80,7 @@ impl AudioEngine {
             monitor_stop: Arc::new(AtomicBool::new(false)),
             monitor_wake: Arc::new((Mutex::new(()), std::sync::Condvar::new())),
             mic: Mutex::new(None),
+            mic_preview: Mutex::new(None),
             mic_reason: Mutex::new(None),
             device_events: Mutex::new(None),
         }
@@ -392,15 +394,17 @@ impl AudioEngine {
                 last_vad: rt.stats.last_vad(),
             },
             None => {
-                // 链路未启动时仍探测当前默认物理麦克风友好名，便于设置页明确标注 DSP 生效目标
-                let (endpoint_id, endpoint_label) = enumerate_capture_endpoints()
-                    .ok()
-                    .and_then(|caps| {
-                        let sys_def = crate::system_audio::get_default_capture();
-                        pick_microphone(&caps, sys_def.as_deref())
-                    })
-                    .map(|m| (m.device.endpoint_id, m.device.friendly_name))
-                    .unwrap_or_default();
+                // 枚举可能等待驱动响应，不能占用麦克风的启停锁。
+                drop(guard);
+                let (endpoint_id, endpoint_label) = MicPreview::read(
+                    &mut lock_unpoison(&self.mic_preview),
+                    self.device_event_signal(),
+                    Instant::now(),
+                    || {
+                        let caps = enumerate_capture_endpoints().ok()?;
+                        Some((caps, crate::system_audio::get_default_capture()))
+                    },
+                );
                 MicChainStatusDto {
                     running: false,
                     reason,
@@ -919,16 +923,12 @@ fn spawn_render_branch(
                         let available = consumer.slots();
                         let want = (max_bytes.min(available) / frame_bytes) * frame_bytes;
 
-                        let mut got = 0usize;
-                        while got < want {
-                            match consumer.pop() {
-                                Ok(v) => {
-                                    out[got] = v;
-                                    got += 1;
-                                }
-                                Err(_) => break,
-                            }
-                        }
+                        // 单消费者已确认整帧余量，整块拷贝只需发布一次读游标。
+                        let got = if want > 0 && consumer.pop_entire_slice(&mut out[..want]).is_ok() {
+                            want
+                        } else {
+                            0
+                        };
                         if got > 0 {
                             ctr.report_consumed(got);
                         }

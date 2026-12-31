@@ -97,9 +97,8 @@ export function createVolumeUpdater<K>(
   const latest = new Map<K, { value: number; committed: boolean; event?: VolumeEvent }>();
   const writing = new Set<K>();
   const timers = new Map<K, number>();
-  // 独立隔离并发后台读取快照，防止旧读取结束时清掉较新读取期间的本地覆盖值
+  // 多次刷新可能逆序完成，覆盖表必须由创建它的读取释放。
   const activeReads = new Set<Map<K, number>>();
-  const readQueue: Map<K, number>[] = [];
   let disposed = false;
 
   function recordReadOverride(key: K, value: number) {
@@ -168,17 +167,16 @@ export function createVolumeUpdater<K>(
     beginRead() {
       const applied = new Map<K, number>();
       activeReads.add(applied);
-      readQueue.push(applied);
-      return (key: K) => latest.get(key)?.value ?? applied.get(key);
-    },
-    endRead() {
-      const finished = readQueue.shift();
-      if (finished) activeReads.delete(finished);
+      return {
+        get: (key: K) => latest.get(key)?.value ?? applied.get(key),
+        close: () => { activeReads.delete(applied); },
+      };
     },
     // 失焦或切换页面时可能收不到原生 change 事件，保留最后一次有效输入。
     flushAll,
     dispose() {
       disposed = true;
+      activeReads.clear();
       flushAll();
     },
   };

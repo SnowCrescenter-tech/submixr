@@ -91,14 +91,20 @@ impl Device {
         }
 
         let latency = latency_ms.clamp(MIN_LATENCY_MS, MAX_LATENCY_MS);
-        let capacity_bytes = FRAME_BYTES * latency as usize;
+        let stream_buffer = |enabled: bool| {
+            if enabled {
+                AudioRing::new(FRAME_BYTES * latency as usize)
+            } else {
+                AudioRing::disabled()
+            }
+        };
 
         Ok(Self {
             number,
             bus_id: format!("1-{number}"),
             descriptors: Descriptors::with_direction(number, direction)?,
-            playback_ring: AudioRing::new(capacity_bytes),
-            capture_ring: AudioRing::new(capacity_bytes),
+            playback_ring: stream_buffer(direction.playback()),
+            capture_ring: stream_buffer(direction.capture()),
             configuration: 0,
             alt_setting: [0; 3],
             sample_rate: SAMPLE_RATE_48K,
@@ -255,27 +261,30 @@ impl Device {
             return out.len();
         }
 
-        let mut written = 0usize;
-        while written < out.len() {
-            if !self.capture_has_frame || self.capture_carry >= FRAME_BYTES {
-                self.capture_frame = self.fill_capture_frame();
-                self.capture_carry = 0;
-                self.capture_has_frame = true;
-            }
-            let take = (FRAME_BYTES - self.capture_carry).min(out.len() - written);
-            let from = self.capture_carry;
-            out[written..written + take].copy_from_slice(&self.capture_frame[from..from + take]);
+        // 上次请求若只取了部分帧，已补入的静音也必须原样交付。
+        let mut remaining = &mut out[..];
+        if self.capture_has_frame {
+            let pending = &self.capture_frame[self.capture_carry..];
+            let take = pending.len().min(remaining.len());
+            remaining[..take].copy_from_slice(&pending[..take]);
             self.capture_carry += take;
-            written += take;
+            self.capture_has_frame = self.capture_carry < FRAME_BYTES;
+            remaining = &mut remaining[take..];
+        }
+
+        // 整个请求独占设备，中途不会有新样本写入，整帧可直接批量读取并补零。
+        let full = remaining.len() / FRAME_BYTES * FRAME_BYTES;
+        let (frames, tail) = remaining.split_at_mut(full);
+        if !frames.is_empty() {
+            self.capture_ring.read_silence(frames);
+        }
+        if !tail.is_empty() {
+            self.capture_ring.read_silence(&mut self.capture_frame);
+            tail.copy_from_slice(&self.capture_frame[..tail.len()]);
+            self.capture_carry = tail.len();
+            self.capture_has_frame = true;
         }
         out.len()
-    }
-
-    /// 从录音缓冲取满一帧（不足部分填充数字静音 0）。
-    fn fill_capture_frame(&mut self) -> [u8; FRAME_BYTES] {
-        let mut frame = [0u8; FRAME_BYTES];
-        self.capture_ring.read_silence(&mut frame);
-        frame
     }
 }
 

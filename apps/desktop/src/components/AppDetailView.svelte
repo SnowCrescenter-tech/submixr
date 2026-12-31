@@ -629,7 +629,7 @@
 
         <div class="min-w-0 flex-1">
           <VolumeMeterRow
-            source={{ session: app.hash }}
+            source={app.has_session ? { session: app.hash } : "none"}
             value={app.session_volume}
             muted={app.session_muted}
             disabled={!app.has_session}

@@ -10,7 +10,9 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITH
 use crate::platform::process::is_current_app_process;
 
 use super::bluetooth::{BluetoothMatcher, Candidate, HostIdentity};
-use super::dto::{AggregatedApp, MeterSample, MeterWindow, SessionCmd, SessionState, RAMP_MS};
+use super::dto::{
+    AggregatedApp, MeterDemand, MeterSample, MeterWindow, SessionCmd, SessionState, RAMP_MS,
+};
 use super::lifecycle::{transition, SessionSubscriptions};
 use super::smoother::{PeakSmoothers, PEAK_DECAY};
 use super::wasapi_enum::{activate_endpoint_meter, enumerate_sessions};
@@ -171,6 +173,21 @@ fn endpoint_peak(meter: &Option<IAudioMeterInformation>) -> f32 {
     meter
         .as_ref()
         .map_or(0.0, |m| unsafe { m.GetPeakValue().unwrap_or(0.0) })
+}
+
+/// 同一设备只读一次。仅浮窗订阅共享设备时，接口仍由工作区持有。
+fn requested_peaks(
+    workspace: bool,
+    popover: bool,
+    shared: bool,
+    read_workspace: impl FnOnce() -> f32,
+    read_popover: impl FnOnce() -> f32,
+) -> (Option<f32>, Option<f32>) {
+    if shared {
+        let peak = (workspace || popover).then(read_workspace);
+        return (peak.filter(|_| workspace), peak.filter(|_| popover));
+    }
+    (workspace.then(read_workspace), popover.then(read_popover))
 }
 
 /// 会话管理器（COM 指针全部驻留本结构内部，严禁跨线程传递）。
@@ -352,29 +369,43 @@ impl SessionManager {
 
     /// 采一帧电平并经过轻量去抖平滑（纯热路径，无新分配或重枚举）。
     pub(super) fn sample_meters(&mut self, sample: &mut MeterSample) {
-        let (ws, pop) = (&mut self.workspace, &mut self.popover);
-        let output = endpoint_peak(&ws.output);
-        let mic = endpoint_peak(&ws.mic);
-        let pop_output = if pop.output_id == ws.output_id {
-            output
-        } else {
-            endpoint_peak(&pop.output)
-        };
-        let pop_mic = if pop.input_id == ws.input_id {
-            mic
-        } else {
-            endpoint_peak(&pop.mic)
-        };
-        sample.output_peak = ws.smoothers.output(output);
-        sample.mic_peak = ws.smoothers.mic(mic);
-        sample.popover_output_peak = pop.smoothers.output(pop_output);
-        sample.popover_mic_peak = pop.smoothers.mic(pop_mic);
+        self.sample_requested_meters(sample, MeterDemand::ALL);
+    }
 
+    pub(super) fn sample_requested_meters(
+        &mut self,
+        sample: &mut MeterSample,
+        demand: MeterDemand,
+    ) {
+        let (ws, pop) = (&mut self.workspace, &mut self.popover);
+        let (output, pop_output) = requested_peaks(
+            demand.output,
+            demand.popover_output,
+            pop.output_id == ws.output_id,
+            || endpoint_peak(&ws.output),
+            || endpoint_peak(&pop.output),
+        );
+        let (mic, pop_mic) = requested_peaks(
+            demand.mic,
+            demand.popover_mic,
+            pop.input_id == ws.input_id,
+            || endpoint_peak(&ws.mic),
+            || endpoint_peak(&pop.mic),
+        );
+        sample.demand = demand;
+        (sample.output_peak, sample.mic_peak) = ws.smoothers.endpoints(output, mic);
+        (sample.popover_output_peak, sample.popover_mic_peak) =
+            pop.smoothers.endpoints(pop_output, pop_mic);
+
+        sample.sessions.clear();
+        if !demand.sessions {
+            self.smoothers.by_hash.clear();
+            return;
+        }
         // 活跃集合只在聚合重建时变化。复用平滑器中的最新值，避免逐帧构建索引。
         for &(idx, hash) in &self.active_meters {
             self.smoothers.session(hash, self.live[idx].current_peak());
         }
-        sample.sessions.clear();
         sample.sessions.extend(self.aggregated.iter().map(|row| {
             let peak = self.smoothers.group_peak(&row.child_hashes);
             (row.primary_hash, peak)
@@ -670,6 +701,66 @@ mod meter_tests {
         fn QueryHardwareSupport(&self) -> windows::core::Result<u32> {
             Ok(0)
         }
+    }
+
+    #[test]
+    fn only_requested_endpoints_are_read_once_even_when_shared() {
+        for shared in [true, false] {
+            for workspace in [true, false] {
+                for popover in [true, false] {
+                    let (mut a, mut b) = (0, 0);
+                    let peaks = requested_peaks(
+                        workspace,
+                        popover,
+                        shared,
+                        || {
+                            a += 1;
+                            0.75
+                        },
+                        || {
+                            b += 1;
+                            0.25
+                        },
+                    );
+                    assert_eq!(
+                        peaks,
+                        (
+                            workspace.then_some(0.75),
+                            popover.then_some(if shared { 0.75 } else { 0.25 })
+                        )
+                    );
+                    assert_eq!(a, i32::from(workspace || (shared && popover)));
+                    assert_eq!(b, i32::from(!shared && popover));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn switching_meter_sources_clears_stale_envelopes() {
+        let mut mgr = SessionManager::empty();
+        mgr.workspace.output = Some(TestMeter(0.25).into());
+        mgr.workspace.smoothers.output(1.0);
+        mgr.smoothers.session(3, 0.5);
+        let mut sample = MeterSample::default();
+        mgr.sample_requested_meters(
+            &mut sample,
+            MeterDemand {
+                sessions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(sample.output_peak, 0.0);
+        mgr.sample_requested_meters(
+            &mut sample,
+            MeterDemand {
+                output: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(sample.output_peak, 0.25);
+        assert_eq!(mgr.smoothers.group_peak(&[3]), 0.0);
+        assert!(sample.sessions.is_empty());
     }
 
     #[test]

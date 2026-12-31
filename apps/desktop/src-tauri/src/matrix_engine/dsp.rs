@@ -114,12 +114,18 @@ impl BranchResampler {
         }
     }
 
-    /// 将输入立体声浮点样本 `input` 按 `ratio`（输出帧数/输入帧数）写入 `out`。
-    pub(crate) fn process(&mut self, input: &[f32], ratio: f64, out: &mut Vec<f32>) {
+    /// 仅需插值时才写工作区，等比且无相位偏移时直接借用输入的完整立体声帧。
+    #[must_use]
+    pub(crate) fn process<'a>(
+        &mut self,
+        input: &'a [f32],
+        ratio: f64,
+        out: &'a mut Vec<f32>,
+    ) -> &'a [f32] {
         out.clear();
         let in_frames = input.len() / STEREO_CH;
         if in_frames == 0 {
-            return;
+            return &[];
         }
 
         let ratio = if ratio.is_finite() {
@@ -131,11 +137,10 @@ impl BranchResampler {
         // 比例以整数 ppm 下发。用容差判等会吞掉 +1 ppm，让亚帧偏移无法累积。
         if ratio == 1.0 && self.phase == 0.0 {
             let len = in_frames * STEREO_CH;
-            out.extend_from_slice(&input[..len]);
             self.last_l = input[len - 2];
             self.last_r = input[len - 1];
             self.has_prev = true;
-            return;
+            return &input[..len];
         }
 
         if !self.has_prev {
@@ -174,6 +179,7 @@ impl BranchResampler {
         self.last_l = input[end - 2];
         self.last_r = input[end - 1];
         self.phase = pos - in_frames as f64;
+        out
     }
 }
 
@@ -186,14 +192,38 @@ fn one_ppm_adjustments_accumulate_across_packets_in_both_directions() {
         let mut resampler = BranchResampler::new();
         let mut frames = 0;
         for _ in 0..5000 {
-            resampler.process(&input, ppm as f64 / 1_000_000.0, &mut out);
-            frames += out.len() / STEREO_CH;
+            let samples = resampler.process(&input, ppm as f64 / 1_000_000.0, &mut out);
+            frames += samples.len() / STEREO_CH;
         }
         assert_eq!(frames, expected, "比例 {ppm} ppm");
     }
 }
 
-/// 纯函数：将多条虚拟线缆的归一化 48kHz/2ch `f32` 样本混音并限幅至 `[-1.0, 1.0]`。
+/// 仅供线缆的 i16 / 32768 输入使用。单路原增益时样本已有限且在范围内，
+/// 可直接交给有状态的重采样器。环回浮点输入可能超幅，仍需单独限幅。
+pub(super) fn mix_pcm16_feeds<'a>(
+    cable_pcm: &'a HashMap<usize, Vec<f32>>,
+    feeds: &[MatrixFeed],
+    delays: &mut HashMap<usize, FeedDelayLine>,
+    scratch: &'a mut Vec<f32>,
+) -> &'a [f32] {
+    if let [feed] = feeds {
+        if feed.gain == 1.0 && feed.delay_ms == 0 {
+            let src = cable_pcm.get(&feed.cable_idx).map_or(&[][..], Vec::as_slice);
+            // 缺包时不推进状态。收到直通数据后清理旧延迟，防止切回时重放尾音。
+            if !src.is_empty() {
+                if let Some(line) = delays.get_mut(&feed.cable_idx) {
+                    line.set_delay_ms(0);
+                }
+            }
+            return src;
+        }
+    }
+    mix_cable_feeds_f32(cable_pcm, feeds, delays, scratch);
+    scratch
+}
+
+/// 将多条虚拟线缆的归一化 48kHz/2ch `f32` 样本混音并限幅至 `[-1.0, 1.0]`。
 ///
 /// 延迟线直接归属当前分支按 `cable_idx: usize` 索引，热路径零 `String` 堆分配。
 pub(super) fn mix_cable_feeds_f32(

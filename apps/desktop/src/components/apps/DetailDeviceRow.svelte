@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { platform } from "../../lib/platform";
+  import { onVisibilityChange } from "../../lib/ticker";
   /**
    * 应用详情页 · 单个物理输出设备勾选行（含离线态/待驱动态视觉联动、主副设备名拆分、分路音量与防抖延迟步进器）。
    */
@@ -328,7 +329,14 @@
   });
 
   $effect(() => {
+    // 原生窗口收起或失焦后可能收不到 pointerup，不能让连调继续改写延迟。
+    const off = onVisibilityChange((shown) => {
+      if (!shown) onStepPointerEnd();
+    });
+    window.addEventListener("blur", onStepPointerEnd);
     return () => {
+      off();
+      window.removeEventListener("blur", onStepPointerEnd);
       clearHoldTimers();
     };
   });

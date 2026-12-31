@@ -6,10 +6,74 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+// 进程列表可能遍历大量短命程序。字节预算限制路径和图标内容，条数预算也覆盖失败记录。
+const MAX_ICON_ENTRIES: usize = 512;
+const MAX_ICON_BYTES: usize = 2 * 1024 * 1024;
+
+struct CachedIcon {
+    url: Option<Box<str>>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct IconEntries {
+    icons: HashMap<Box<str>, CachedIcon>,
+    bytes: usize,
+    clock: u64,
+}
+
+impl IconEntries {
+    fn get(&mut self, key: &str) -> Option<&CachedIcon> {
+        let icon = self.icons.get_mut(key)?;
+        self.clock += 1;
+        icon.last_used = self.clock;
+        Some(icon)
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some(icon) = self.icons.remove(key) {
+            self.bytes -= key.len() + icon.url.as_deref().map_or(0, str::len);
+        }
+    }
+
+    fn insert(&mut self, key: String, url: Option<&str>) {
+        let size = key.len() + url.map_or(0, str::len);
+        if size > MAX_ICON_BYTES {
+            return;
+        }
+        // 提取在锁外执行，并发返回的失败结果不能覆盖已成功提取的图标。
+        if url.is_none() && self.icons.contains_key(key.as_str()) {
+            return;
+        }
+        self.remove(&key);
+        // 命中只需更新序号，达到上限时才扫描有限条目淘汰最久未用的一项。
+        while self.icons.len() >= MAX_ICON_ENTRIES || self.bytes + size > MAX_ICON_BYTES {
+            let Some(oldest) = self
+                .icons
+                .iter()
+                .min_by_key(|(_, icon)| icon.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.remove(&oldest);
+        }
+        self.clock += 1;
+        self.icons.insert(
+            key.into_boxed_str(),
+            CachedIcon {
+                url: url.map(Box::<str>::from),
+                last_used: self.clock,
+            },
+        );
+        self.bytes += size;
+    }
+}
+
 /// 应用图标内存缓存（键为小写的 `exe_path`）。
 #[derive(Default)]
 pub struct IconCache {
-    entries: Mutex<HashMap<String, Option<String>>>,
+    entries: Mutex<IconEntries>,
 }
 
 impl IconCache {
@@ -26,15 +90,15 @@ impl IconCache {
             return None;
         }
         let key = path.to_ascii_lowercase();
-        if let Ok(g) = self.entries.lock() {
+        if let Ok(mut g) = self.entries.lock() {
             if let Some(cached) = g.get(&key) {
-                return cached.clone();
+                return cached.url.as_deref().map(str::to_owned);
             }
         }
 
         let extracted = extract_exe_icon_data_url(path);
         if let Ok(mut g) = self.entries.lock() {
-            g.insert(key, extracted.clone());
+            g.insert(key, extracted.as_deref());
         }
         extracted
     }
@@ -67,13 +131,7 @@ fn extract_exe_icon_data_url(path: &str) -> Option<String> {
             sfi.hIcon
         } else {
             let mut large = HICON::default();
-            let count = ExtractIconExW(
-                PCWSTR(wide.as_ptr()),
-                0,
-                Some(&mut large),
-                None,
-                1,
-            );
+            let count = ExtractIconExW(PCWSTR(wide.as_ptr()), 0, Some(&mut large), None, 1);
             if count > 0 && !large.is_invalid() {
                 large
             } else {
@@ -201,94 +259,37 @@ fn hicon_to_png_data_url(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) 
     }
 }
 
-/// 纯 Rust 无压缩 PNG 编码器（RFC 2083 + zlib stored block），零外部依赖。
+/// 保留全部 RGBA 通道，用快速无损压缩降低缓存、会话快照和 IPC 的图标开销。
 pub fn encode_rgba_to_png_data_url(width: u32, height: u32, rgba: &[u8]) -> Option<String> {
-    if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+    let png = encode_rgba_to_png(width, height, rgba)?;
+    Some(png_data_url(&png))
+}
+
+fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if expected == 0 || rgba.len() != expected {
         return None;
     }
 
-    let raw_row_len = 1 + (width as usize) * 4;
-    let mut raw_scanlines = Vec::with_capacity(raw_row_len * (height as usize));
-    for y in 0..height as usize {
-        raw_scanlines.push(0); // filter = None
-        let start = y * (width as usize) * 4;
-        let end = start + (width as usize) * 4;
-        raw_scanlines.extend_from_slice(&rgba[start..end]);
-    }
-
-    // 构造 zlib 流（CMF=0x78, FLG=0x01, 无压缩 stored blocks + Adler32）
-    let mut zlib = Vec::with_capacity(raw_scanlines.len() + 64);
-    zlib.push(0x78);
-    zlib.push(0x01);
-    let mut pos = 0usize;
-    while pos < raw_scanlines.len() {
-        let remaining = raw_scanlines.len() - pos;
-        let chunk_len = remaining.min(65_535);
-        let is_final = pos + chunk_len == raw_scanlines.len();
-        zlib.push(if is_final { 0x01 } else { 0x00 });
-        let len_u16 = chunk_len as u16;
-        let nlen_u16 = !len_u16;
-        zlib.extend_from_slice(&len_u16.to_le_bytes());
-        zlib.extend_from_slice(&nlen_u16.to_le_bytes());
-        zlib.extend_from_slice(&raw_scanlines[pos..pos + chunk_len]);
-        pos += chunk_len;
-    }
-    zlib.extend_from_slice(&adler32(&raw_scanlines).to_be_bytes());
-
-    let mut png = Vec::with_capacity(zlib.len() + 64);
-    png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
-
-    let mut ihdr = [0u8; 13];
-    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
-    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
-    ihdr[8] = 8; // bit depth = 8
-    ihdr[9] = 6; // color type = RGBA
-    ihdr[10] = 0; // compression = deflate
-    ihdr[11] = 0; // filter = adaptive
-    ihdr[12] = 0; // interlace = none
-    write_png_chunk(&mut png, b"IHDR", &ihdr);
-    write_png_chunk(&mut png, b"IDAT", &zlib);
-    write_png_chunk(&mut png, b"IEND", &[]);
-
-    Some(format!("data:image/png;base64,{}", base64_encode(&png)))
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(rgba).ok()?;
+    writer.finish().ok()?;
+    Some(bytes)
 }
 
-fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    out.extend_from_slice(chunk_type);
-    out.extend_from_slice(data);
-    let mut crc_input = Vec::with_capacity(4 + data.len());
-    crc_input.extend_from_slice(chunk_type);
-    crc_input.extend_from_slice(data);
-    out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
-}
+const PNG_URL_PREFIX: &str = "data:image/png;base64,";
 
-fn adler32(data: &[u8]) -> u32 {
-    const MOD_ADLER: u32 = 65_521;
-    let mut a: u32 = 1;
-    let mut b: u32 = 0;
-    for &byte in data {
-        a = (a + byte as u32) % MOD_ADLER;
-        b = (b + a) % MOD_ADLER;
-    }
-    (b << 16) | a
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for &byte in data {
-        crc ^= byte as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
-fn base64_encode(input: &[u8]) -> String {
+fn png_data_url(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let mut out = String::with_capacity(PNG_URL_PREFIX.len() + input.len().div_ceil(3) * 4);
+    out.push_str(PNG_URL_PREFIX);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -315,16 +316,28 @@ fn base64_encode(input: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    fn decode_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+        let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        let mut reader = decoder.read_info().expect("应能读取 PNG 头");
+        let size = reader.output_buffer_size().expect("图标缓冲区大小应有效");
+        let mut rgba = vec![0; size];
+        let frame = reader.next_frame(&mut rgba).expect("应能解码 PNG 像素");
+        assert_eq!(frame.color_type, png::ColorType::Rgba);
+        assert_eq!(frame.bit_depth, png::BitDepth::Eight);
+        rgba.truncate(frame.buffer_size());
+        (frame.width, frame.height, rgba)
+    }
+
     #[test]
     fn encodes_valid_png_data_url() {
-        // 2x2 RGBA（蓝/绿/红/透明）
+        // 透明像素的隐藏颜色与半透明边缘都要逐字节保留。
         let rgba = [
-            0, 122, 255, 255, 52, 199, 89, 255, // row 0
-            255, 59, 48, 255, 0, 0, 0, 0, // row 1
+            0, 122, 255, 255, 52, 199, 89, 127, 255, 59, 48, 1, 9, 7, 5, 0,
         ];
+        let png = encode_rgba_to_png(2, 2, &rgba).expect("编码不应失败");
+        assert_eq!(decode_rgba(&png), (2, 2, rgba.to_vec()));
         let url = encode_rgba_to_png_data_url(2, 2, &rgba).expect("编码不应失败");
-        assert!(url.starts_with("data:image/png;base64,"));
-        // 2x2 PNG 签名在 Base64 下前 11 位固定对应 89 50 4E 47 0D 0A 1A 0A -> iVBORw0KGgo
+        assert_eq!(url, png_data_url(&png));
         assert!(url.starts_with("data:image/png;base64,iVBORw0KGgo"));
     }
 
@@ -332,5 +345,83 @@ mod tests {
     fn rejects_mismatched_buffer() {
         assert!(encode_rgba_to_png_data_url(2, 2, &[0u8; 4]).is_none());
         assert!(encode_rgba_to_png_data_url(0, 2, &[]).is_none());
+        assert!(encode_rgba_to_png_data_url(u32::MAX, u32::MAX, &[]).is_none());
+    }
+
+    #[test]
+    fn duplicate_insert_replaces_size_and_preserves_success() {
+        let mut cache = IconEntries::default();
+        cache.insert("app".into(), None);
+        assert!(cache.get("app").unwrap().url.is_none());
+        cache.insert("app".into(), Some("longer"));
+        cache.insert("app".into(), Some("ok"));
+        cache.insert("app".into(), None);
+        assert_eq!(cache.icons.len(), 1);
+        assert_eq!(cache.bytes, "app".len() + "ok".len());
+        assert_eq!(cache.get("app").unwrap().url.as_deref(), Some("ok"));
+    }
+
+    #[test]
+    fn failed_lookups_are_bounded_and_hits_refresh_lru() {
+        let mut cache = IconEntries::default();
+        for id in 0..MAX_ICON_ENTRIES {
+            cache.insert(id.to_string(), None);
+        }
+        assert!(cache.get("0").unwrap().url.is_none());
+        cache.insert("new".into(), Some("icon"));
+        assert_eq!(cache.icons.len(), MAX_ICON_ENTRIES);
+        assert!(cache.get("0").is_some());
+        assert!(cache.get("1").is_none());
+        assert!(cache.get("new").is_some());
+    }
+
+    #[test]
+    fn byte_budget_includes_paths_and_evicts_only_as_needed() {
+        let mut cache = IconEntries::default();
+        let half = "a".repeat(MAX_ICON_BYTES / 2 - 1);
+        cache.insert("a".into(), Some(&half));
+        cache.insert("b".into(), Some(&half));
+        assert_eq!(cache.bytes, MAX_ICON_BYTES);
+        cache.insert("a".into(), Some(&half));
+        assert_eq!(cache.icons.len(), 2);
+        cache.insert("c".into(), None);
+        assert!(cache.get("b").is_none());
+        assert_eq!(cache.bytes, MAX_ICON_BYTES / 2 + 1);
+        let oversized = "d".repeat(MAX_ICON_BYTES);
+        cache.insert("d".into(), Some(&oversized));
+        assert!(cache.get("d").is_none());
+        assert!(cache.get("a").is_some());
+        assert!(cache.get("c").is_some());
+        assert_eq!(cache.bytes, MAX_ICON_BYTES / 2 + 1);
+    }
+
+    #[test]
+    #[ignore = "手动对照仓库内代表图标的无损压缩体积"]
+    fn bench_icon_png_sizes() {
+        let samples: &[(&str, &[u8])] = &[
+            ("托盘", include_bytes!("../icons/tray/active-32-dark.png")),
+            ("静音", include_bytes!("../icons/tray/muted-48-dark.png")),
+            ("应用", include_bytes!("../icons/32x32.png")),
+            ("应用", include_bytes!("../icons/64x64.png")),
+            ("应用", include_bytes!("../icons/128x128.png")),
+            ("应用", include_bytes!("../icons/128x128@2x.png")),
+        ];
+        let mut old_total = 0;
+        let mut new_total = 0;
+        for &(label, data) in samples {
+            let (width, height, rgba) = decode_rgba(data);
+            let png = encode_rgba_to_png(width, height, &rgba).expect("编码不应失败");
+            assert_eq!(decode_rgba(&png), (width, height, rgba));
+            // 旧编码器包含 57 字节 PNG 容器、6 字节 zlib 头尾及每块 5 字节头。
+            let raw = (width as usize * 4 + 1) * height as usize;
+            let old_png = 63 + raw + 5 * raw.div_ceil(65_535);
+            let old = PNG_URL_PREFIX.len() + old_png.div_ceil(3) * 4;
+            let new = png_data_url(&png).len();
+            old_total += old;
+            new_total += new;
+            println!("{label} {width}×{height} 图标地址由 {old} 字节降至 {new} 字节");
+        }
+        println!("图标地址合计由 {old_total} 字节降至 {new_total} 字节");
+        assert!(new_total < old_total);
     }
 }

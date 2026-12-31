@@ -148,24 +148,24 @@ Check '自有虚拟设备被排除标记' {
 # ===========================================================================
 Write-Host "`n=== 第 4 组：资源红线 ===" -ForegroundColor Yellow
 
-Check '常驻 CPU < 0.5% 单核' {
-    $p = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
-    if (-not $p) { return $false }
-    $c1 = $p.TotalProcessorTime.TotalMilliseconds
-    Start-Sleep -Seconds 20
-    $p.Refresh()
-    $c2 = $p.TotalProcessorTime.TotalMilliseconds
-    $cpu = ((($c2 - $c1) / 10000.0) / 20.0) * 100
-    Write-Host ("  CPU = {0:N3}%（红线 0.5%）" -f $cpu)
+$usage = $null
+try {
+    $usage = & "$PSScriptRoot\measure-desktop.ps1" -ProcessId $proc.Id -Seconds 20
+} catch {
+    # 即使性能计数器不可用，也要继续执行其余验证及末尾的清理。
+    Write-Warning "资源采样失败，相关检查将标为失败。$($_.Exception.Message)"
+}
+Check '常驻 CPU < 0.5% 单核（含子进程）' {
+    if (-not $usage) { return $false }
+    $cpu = $usage.进程树单核百分比
+    Write-Host ("  主进程 {0:N3}%，进程树 {1:N3}%（单核）" -f $usage.主进程单核百分比, $cpu)
     $cpu -lt 0.5
 }
 
-Check '私有工作集 < 120 MB' {
-    $p = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
-    if (-not $p) { return $false }
-    $w = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($proc.Id)" -ErrorAction SilentlyContinue
-    $mb = $w.WorkingSetPrivate / 1MB
-    Write-Host ("  私有 {0:N2} MB（红线 120MB）" -f $mb)
+Check '私有工作集 < 120 MiB（含子进程）' {
+    if (-not $usage) { return $false }
+    $mb = $usage.进程树私有工作集MiB
+    Write-Host ("  主进程 {0:N2} MiB，进程树 {1:N2} MiB" -f $usage.主进程私有工作集MiB, $mb)
     $mb -lt 120
 }
 

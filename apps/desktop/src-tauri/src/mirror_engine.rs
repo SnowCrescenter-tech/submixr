@@ -429,18 +429,16 @@ fn run_capture_worker(
                     }
 
                     let ratio = b.drift.target_ratio(0);
-                    b.resampler.process(&accum, ratio, &mut resampled);
+                    let samples = b.resampler.process(&accum, ratio, &mut resampled);
 
-                    let out_aligned = (resampled.len() / STEREO_CH) * STEREO_CH;
+                    let out_aligned = (samples.len() / STEREO_CH) * STEREO_CH;
                     if out_aligned == 0 {
                         continue;
                     }
                     let free = (b.producer.slots() / STEREO_CH) * STEREO_CH;
                     let to_write = out_aligned.min(free);
                     if to_write > 0 {
-                        if let Ok(chunk) = b.producer.write_chunk_uninit(to_write) {
-                            chunk.fill_from_iter(resampled[..to_write].iter().copied());
-                        }
+                        let _ = b.producer.push_entire_slice(&samples[..to_write]);
                     }
                     let fill = b.cap_samples.saturating_sub(b.producer.slots());
                     b.fill_samples.store(fill as u32, Ordering::Relaxed);

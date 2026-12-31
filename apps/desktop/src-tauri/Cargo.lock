@@ -2951,7 +2951,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "submixr-audio"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "rtrb",
  "rubato",
@@ -2965,9 +2965,10 @@ dependencies = [
 
 [[package]]
 name = "submixr-desktop"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cc",
+ "png 0.18.1",
  "serde",
  "serde_json",
  "submixr-audio",
@@ -2975,6 +2976,7 @@ dependencies = [
  "submixr-virt",
  "tauri",
  "tauri-build",
+ "tokio",
  "webview2-com",
  "windows 0.61.3",
  "windows-core 0.61.2",
@@ -2983,14 +2985,14 @@ dependencies = [
 
 [[package]]
 name = "submixr-dsp"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "nnnoiseless",
 ]
 
 [[package]]
 name = "submixr-virt"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "swift-rs"
