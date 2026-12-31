@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// 软件黑名单的容量，同时限制批量隐藏时需要保留的撤销记录数。
+pub(crate) const MAX_BLACKLIST_APPS: usize = 256;
+
 /// 最小虚拟线缆数量。
 pub const MIN_CABLE_COUNT: usize = 2;
 /// 最大虚拟线缆数量（受 `usbip-win2` UDE 默认 30 端口限制收窄到实用范围）。
@@ -242,12 +245,20 @@ impl AppSettings {
         if self.band_gains.len() != 10 {
             let mut normalized = vec![0.0; 10];
             for (dst, src) in normalized.iter_mut().zip(self.band_gains.iter()) {
-                *dst = if src.is_nan() { 0.0 } else { src.clamp(-24.0, 24.0) };
+                *dst = if src.is_nan() {
+                    0.0
+                } else {
+                    src.clamp(-24.0, 24.0)
+                };
             }
             self.band_gains = normalized;
         } else {
             for g in &mut self.band_gains {
-                *g = if g.is_nan() { 0.0 } else { g.clamp(-24.0, 24.0) };
+                *g = if g.is_nan() {
+                    0.0
+                } else {
+                    g.clamp(-24.0, 24.0)
+                };
             }
         }
         self.startup_delay_secs = normalize_delay_secs(self.startup_delay_secs);
@@ -256,7 +267,8 @@ impl AppSettings {
         self.glass_opacity = if self.glass_opacity.is_nan() || !self.glass_opacity.is_finite() {
             DEFAULT_GLASS_OPACITY
         } else {
-            self.glass_opacity.clamp(MIN_GLASS_OPACITY, MAX_GLASS_OPACITY)
+            self.glass_opacity
+                .clamp(MIN_GLASS_OPACITY, MAX_GLASS_OPACITY)
         };
         self.debug_log_level = normalize_debug_log_level(&self.debug_log_level);
 
@@ -269,7 +281,7 @@ impl AppSettings {
                 && seen_bl.insert(norm.clone())
             {
                 clean_bl.push(norm);
-                if clean_bl.len() >= 256 {
+                if clean_bl.len() >= MAX_BLACKLIST_APPS {
                     break;
                 }
             }
@@ -478,8 +490,7 @@ mod tests {
 
     #[test]
     fn roundtrip_preserves_experimental_audio_devices_flag() {
-        let dir =
-            std::env::temp_dir().join(format!("submixr-exp-devices-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("submixr-exp-devices-{}", std::process::id()));
         let path = dir.join("app_settings.json");
         let mut s = AppSettings::default();
         assert!(!s.experimental_audio_devices);
