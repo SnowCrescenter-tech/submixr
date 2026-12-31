@@ -2968,6 +2968,7 @@ name = "submixr-desktop"
 version = "0.5.0"
 dependencies = [
  "cc",
+ "png 0.18.1",
  "serde",
  "serde_json",
  "submixr-audio",
@@ -2975,6 +2976,7 @@ dependencies = [
  "submixr-virt",
  "tauri",
  "tauri-build",
+ "tokio",
  "webview2-com",
  "windows 0.61.3",
  "windows-core 0.61.2",

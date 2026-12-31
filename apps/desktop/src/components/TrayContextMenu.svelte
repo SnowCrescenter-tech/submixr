@@ -79,7 +79,7 @@
   async function refreshState() {
     try {
       const [ver, cfg, bt] = await Promise.all([
-        api.getAppVersion().catch(() => version),
+        version || api.getAppVersion().catch(() => ""),
         api.getAppSettings().catch(() => null),
         platform.bluetoothSink ? api.getBtSinkStatus().catch(() => null) : null,
       ]);
@@ -172,13 +172,6 @@
 
     const offEvents = subscribeTauriEvents([
       [
-        "tray-menu-opened",
-        () => {
-          focusedIndex = -1;
-          void refreshState().then(scheduleSyncHeight);
-        },
-      ],
-      [
         "settings-updated",
         () => {
           if (!visible()) return;
@@ -204,6 +197,7 @@
 
     const offVis = onVisibilityChange((v) => {
       if (v) {
+        focusedIndex = -1;
         void refreshState().then(scheduleSyncHeight);
       }
     });

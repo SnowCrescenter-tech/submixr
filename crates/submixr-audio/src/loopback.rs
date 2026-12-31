@@ -345,8 +345,28 @@ pub(crate) fn decode_captured_to_stereo_48k(
         return;
     }
 
-    stereo_scratch.clear();
-    stereo_scratch.reserve(frames * CHANNELS as usize);
+    // 进程环回和设备环回均优先请求此格式。保留有限超幅值，限幅仍由下游混音负责。
+    if src_fmt == AudioFormat::float32_stereo() {
+        let (samples, _) = raw[..needed_bytes].as_chunks::<4>();
+        out_48k.extend(samples.iter().map(|&bytes| {
+            let sample = f32::from_le_bytes(bytes);
+            if sample.is_finite() {
+                sample
+            } else {
+                0.0
+            }
+        }));
+        return;
+    }
+
+    // 只有重采样需要同时保留输入和输出，同采样率的其他格式可直接解码到输出。
+    let stereo = if src_fmt.sample_rate == SAMPLE_RATE {
+        &mut *out_48k
+    } else {
+        stereo_scratch.clear();
+        &mut *stereo_scratch
+    };
+    stereo.reserve(frames * CHANNELS as usize);
 
     for f in 0..frames {
         let frame_off = f * ch * bps;
@@ -366,12 +386,11 @@ pub(crate) fn decode_captured_to_stereo_48k(
 
         let l = read_sample(0);
         let r = if ch >= 2 { read_sample(1) } else { l };
-        stereo_scratch.push(if l.is_finite() { l } else { 0.0 });
-        stereo_scratch.push(if r.is_finite() { r } else { 0.0 });
+        stereo.push(if l.is_finite() { l } else { 0.0 });
+        stereo.push(if r.is_finite() { r } else { 0.0 });
     }
 
     if src_fmt.sample_rate == SAMPLE_RATE {
-        out_48k.extend_from_slice(stereo_scratch);
         return;
     }
 
@@ -442,7 +461,11 @@ where
 
         let frame_bytes = stream_fmt.frame_bytes().max(1);
         let silence_48k_samples = (SAMPLE_RATE as usize / 100) * CHANNELS as usize;
-        let mut stereo_scratch: Vec<f32> = Vec::with_capacity(silence_48k_samples * 2);
+        let mut stereo_scratch = if stream_fmt.sample_rate == SAMPLE_RATE {
+            Vec::new()
+        } else {
+            Vec::with_capacity(silence_48k_samples * 2)
+        };
         let mut out_48k: Vec<f32> = Vec::with_capacity(silence_48k_samples * 2);
         // 连续静默帧计数：排空约 250ms 延迟线尾音后直接短路跳过下游全零 DSP、加锁与重采样
         const SILENT_TAIL_FLUSH_FRAMES: usize = SAMPLE_RATE as usize / 4;
@@ -548,6 +571,43 @@ mod tests {
     }
 
     #[test]
+    fn decode_stereo_48k_preserves_finite_bits_without_scratch() {
+        let fmt = AudioFormat::float32_stereo();
+        let mut samples = vec![
+            -0.0,
+            0.0,
+            f32::from_bits(1),
+            f32::MAX,
+            -2.5,
+            1.75,
+            f32::NAN,
+            f32::from_bits(0xff80_0001),
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        samples.extend((0..4096u32).map(|i| f32::from_bits(i.wrapping_mul(0x9e37_79b9))));
+        let raw: Vec<_> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let mut scratch = Vec::new();
+        let mut out = Vec::with_capacity(samples.len());
+        for frames in [samples.len() / 2, 480, 1, 7, 0] {
+            decode_captured_to_stereo_48k(&raw, frames, fmt, &mut scratch, &mut out);
+            assert_eq!(out.len(), frames * 2);
+            for (actual, original) in out.iter().zip(&samples) {
+                let expected = if original.is_finite() {
+                    original.to_bits()
+                } else {
+                    0
+                };
+                assert_eq!(actual.to_bits(), expected);
+            }
+        }
+        out.push(1.0);
+        decode_captured_to_stereo_48k(&raw[..7], 1, fmt, &mut scratch, &mut out);
+        assert!(out.is_empty(), "短包不能重复投递旧样本");
+        assert_eq!(scratch.capacity(), 0, "同采样率解码无需中间缓冲");
+    }
+
+    #[test]
     fn decode_int16_mono_48k_duplicates_to_stereo_f32() {
         let fmt = AudioFormat::new(48_000, 1, SampleBits::Int16).unwrap();
         let raw_samples = [16_384i16, -16_384i16];
@@ -558,6 +618,7 @@ mod tests {
         let mut scratch = Vec::new();
         let mut out = Vec::new();
         decode_captured_to_stereo_48k(&raw, 2, fmt, &mut scratch, &mut out);
+        assert_eq!(scratch.capacity(), 0);
         assert_eq!(out.len(), 4);
         assert!((out[0] - 0.5).abs() < 1e-4);
         assert!((out[1] - 0.5).abs() < 1e-4);

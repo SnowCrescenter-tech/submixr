@@ -2,12 +2,61 @@
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use submixr_audio::endpoint::EndpointInfo;
 use submixr_audio::mic_chain::MicChainStats;
 
 use crate::audio_common::is_target_endpoint;
+use crate::device_events::DeviceEventSignal;
+
+/// 仅复用设置页显示的默认输入名称和 ID。启动采集仍会独立枚举并验证格式。
+pub(super) struct MicPreview {
+    signal: Arc<DeviceEventSignal>,
+    revision: (u64, u64),
+    sampled_at: Instant,
+    endpoint: (String, String),
+}
+
+impl MicPreview {
+    pub(super) fn read(
+        cache: &mut Option<Self>,
+        signal: Option<Arc<DeviceEventSignal>>,
+        now: Instant,
+        probe: impl FnOnce() -> Option<(Vec<EndpointInfo>, Option<String>)>,
+    ) -> (String, String) {
+        // 驱动可能漏发通知。只在设置页有读者时定期复核，不增加后台定时器。
+        let source = signal.map(|s| (s.endpoint_revision(), s));
+        if let (Some(entry), Some((revision, signal))) = (cache.as_ref(), &source) {
+            if Arc::ptr_eq(&entry.signal, signal)
+                && entry.revision == *revision
+                && now.duration_since(entry.sampled_at) < Duration::from_secs(8)
+            {
+                return entry.endpoint.clone();
+            }
+        }
+        *cache = None;
+        let Some((caps, default)) = probe() else {
+            return Default::default();
+        };
+        let Some(mic) = pick_microphone(&caps, default.as_deref()) else {
+            return Default::default();
+        };
+        let endpoint = (mic.device.endpoint_id, mic.device.friendly_name);
+        // 驱动暂时拒绝激活时可能选中备用麦克风，下一次请求仍需重试默认设备。
+        if default.as_ref() == Some(&endpoint.0) && !endpoint.0.is_empty() && !endpoint.1.is_empty()
+        {
+            *cache = source.map(|(revision, signal)| Self {
+                signal,
+                revision,
+                sampled_at: now,
+                endpoint: endpoint.clone(),
+            });
+        }
+        endpoint
+    }
+}
 
 /// 传给麦克风链路的 DSP 参数快照。
 #[derive(Debug, Clone)]

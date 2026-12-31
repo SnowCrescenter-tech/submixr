@@ -575,6 +575,8 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default().invoke_handler(tauri::generate_handler![
         window_perf::get_perf,
         window_perf::poll_meter,
+        window_perf::stream_meter,
+        window_perf::update_meter_stream,
         window_perf::hide_popover,
         window_perf::hide_tray_menu,
         window_perf::set_tray_menu_height,

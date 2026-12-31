@@ -317,7 +317,7 @@
 
   <div class="app-volume app-card-interactive" class:app-list-vol={!grid} data-stop-detail>
     <VolumeMeterRow
-      source={{ session: app.hash }}
+      source={app.has_session ? { session: app.hash } : "none"}
       value={app.session_volume}
       muted={app.session_muted}
       disabled={!app.has_session}

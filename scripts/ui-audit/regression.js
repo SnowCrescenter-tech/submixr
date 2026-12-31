@@ -138,6 +138,7 @@ async (sc) => {
   if (sc.id === "meter-scheduling") {
     const { meterStore, POLL_MS } = await import("/src/lib/telemetry.ts");
     const original = api.pollMeter;
+    const originalStream = api.streamMeter;
     const display = (show) => {
       window.__run = window.__visible = show;
       if (show) window.__scheduleTick();
@@ -178,6 +179,33 @@ async (sc) => {
       assert(frames > 2 && frames <= polls + 2, "同一份采样触发持续重绘");
       checkFirstPoll(initial);
 
+      const readApps = api.listApps;
+      const changed = () => window.dispatchEvent(new CustomEvent("submixr-mock:apps-updated"));
+      const app = (await readApps()).find(row => row.exe_name === "Discord.exe");
+      const row = () => get("app-row-Discord.exe");
+      try {
+        api.listApps = async () => [{ ...app, hash: 0, session_count: 0, active: false,
+          has_session: false, session_state: "standby" }];
+        changed();
+        await until(() => levels().length === 1 && row()?.querySelector("input[type=range]")?.disabled,
+          "未进入待机应用列表");
+        const last = calls;
+        await wait(POLL_MS * 3);
+        row().click();
+        await until(() => get("detail-session-volume")?.querySelector("input")?.disabled, "未进入待机详情");
+        await wait(POLL_MS * 3);
+        assert(calls === last, "待机列表或详情仍在取帧");
+        const restarted = window.__mockCalls.length;
+        api.listApps = readApps;
+        changed();
+        await until(() => calls > last && !silent(), "待机转有声时未恢复");
+        checkFirstPoll(restarted);
+        get("detail-back-btn").click();
+        await until(() => levels().length > 1 && !silent(), "未回到列表");
+      } finally {
+        api.listApps = readApps;
+      }
+
       slow = true;
       await until(() => release, "未进入慢请求");
       const blocked = calls;
@@ -204,14 +232,99 @@ async (sc) => {
       const unloaded = calls;
       await wait(POLL_MS * 4);
       assert(calls === unloaded, "最后一条电平卸载后仍在轮询");
+
+      const focusStart = window.__mockCalls.length;
+      await Promise.all([api.setMeterFocus("a", null), api.setMeterFocus("a", null)]);
+      await api.setMeterFocus("a", null);
+      await api.setMeterFocus("a", "b");
+      const focus = window.__mockCalls.slice(focusStart).filter(call => call.cmd === "set_meter_focus");
+      assert(focus.length === 2 && focus[1].args.inputId === "b", "重复监测请求未合并或输入切换丢失");
+      await api.setMeterFocus(null, null);
+
+      // 让旧请求跨过一次定时轮询和窗口隐藏，确认恢复后的新状态不会被覆盖。
+      const readMic = api.getMicChainStatus;
+      const sample = await readMic();
+      let micCalls = 0;
+      let finishOld;
+      api.getMicChainStatus = async () => {
+        if (++micCalls === 1) return new Promise(resolve => { finishOld = resolve; });
+        return { ...sample, endpoint_label: "恢复后的输入" };
+      };
+      try {
+        get("settings-tab-denoise").click();
+        await until(() => finishOld, "降噪页未立即获取麦克风状态");
+        await wait(700);
+        assert(micCalls === 1, "重复首帧或慢请求堆积");
+        display(false);
+        display(true);
+        const fresh = () => get("dsp-panel")?.innerText.includes("恢复后的输入");
+        await until(fresh, "重显后没有立即恢复麦克风状态");
+        finishOld({ ...sample, endpoint_label: "过期的输入" });
+        await wait(50);
+        assert(fresh(), "迟到的麦克风状态覆盖了新状态");
+      } finally {
+        api.getMicChainStatus = readMic;
+      }
       const remounted = window.__mockCalls.length;
       get("ws-nav-apps").click();
       await until(() => levels().length && !silent(), "回到应用列表后未重新取帧");
       checkFirstPoll(remounted);
+      display(false);
+      const streams = [];
+      api.streamMeter = (send, end, idle, sources) => {
+        const stream = { send, end, idle, sources, closed: false };
+        streams.push(stream);
+        return () => { stream.closed = true; };
+      };
+      const beforeStream = calls;
+      display(true);
+      display(true);
+      assert(streams.length === 1, "重复创建电平通道");
+      const sources = streams[0].sources;
+      assert(sources.sessions && !sources.output && !sources.mic, "应用列表不应订阅麦克风或输出端点");
+      streams[0].send(await original(true));
+      await until(() => !silent(), "通道首帧未显示");
+      const zeroFrame = async () => {
+        const frame = await original();
+        const bytes = new DataView(frame);
+        bytes.setFloat32(4, 0, true);
+        bytes.setFloat32(8, 0, true);
+        for (let offset = 20; offset < frame.byteLength; offset += 8) bytes.setFloat32(offset, 0, true);
+        streams[0].send(frame);
+      };
+      await zeroFrame();
+      assert(!streams[0].idle(), "峰值尚在衰减时不应合并帧");
+      for (let i = 0; i < 50 && !streams[0].idle(); i++) {
+        await wait(POLL_MS);
+        await zeroFrame();
+      }
+      assert(streams[0].idle() && silent(), "峰值归零后未进入空闲状态");
+      const atRest = window.__frames;
+      await wait(POLL_MS * 3);
+      await zeroFrame();
+      assert(!streams[0].closed && window.__frames === atRest, "静音保活引发断流或重绘");
+      streams[0].send(await original());
+      await until(() => !silent(), "静音后首个有声帧未及时唤醒电平");
+      assert(calls === beforeStream, "通道正常时仍在单帧轮询");
+      display(false);
+      display(true);
+      const last = meterStore.seq;
+      streams[0].send(await original());
+      streams[0].end();
+      assert(streams[0].closed && !streams[1].closed && meterStore.seq === last && calls === beforeStream,
+        "旧通道的帧或关闭通知干扰了恢复后的窗口");
+      streams[1].send(await original());
+      streams[1].end();
+      await until(() => streams[1].closed && calls > beforeStream, "断流没有回退到逐帧读取");
+      display(false);
+      const beforeStall = calls;
+      display(true);
+      await until(() => streams[2].closed && calls > beforeStall, "通道无响应后未能主动恢复");
       return `多条电平共用 ${polls} 次取帧与 ${frames} 次绘制，阻塞、隐藏和页面切换通过`;
     } finally {
       display(false);
       api.pollMeter = original;
+      api.streamMeter = originalStream;
     }
   }
   if (sc.id === "failure") {
@@ -335,6 +448,22 @@ async (sc) => {
       "list_physical_outputs", "get_matrix_status", "get_virtual_audio_status", "get_bt_sink_status"];
     const counts = expected.map((cmd) => calls.slice(start).filter((v) => v.cmd === cmd).length);
     assert(counts.every((count) => count === 1), `场景调用数异常 ${counts}`);
+    const routeUpdate = detail => window.dispatchEvent(new CustomEvent("submixr-mock:routes-updated", { detail }));
+    const beforeSessions = calls.length;
+    const countSince = cmd => calls.slice(beforeSessions).filter(v => v.cmd === cmd).length;
+    routeUpdate("sessions");
+    routeUpdate("sessions");
+    await until(() => countSince("get_matrix_status"), "会话变更未刷新通道");
+    assert(countSince("list_physical_outputs") === 0 && countSince("list_apps") === 1,
+      "纯会话变更重复枚举了设备或遗漏应用");
+    await wait(80);
+    routeUpdate("sessions");
+    routeUpdate();
+    routeUpdate("sessions");
+    await until(() => countSince("list_physical_outputs"), "合并事件时丢失设备变更");
+    await wait(80);
+    assert(countSince("list_physical_outputs") === 1 && countSince("list_apps") === 2,
+      "会话和设备合并刷新次数异常");
     const read = api.listApps;
     let resume;
     let seen = 0;

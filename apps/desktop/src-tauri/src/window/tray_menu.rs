@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 use crate::runtime_util::lock_unpoison;
 
@@ -81,10 +81,9 @@ pub fn show_tray_menu(app: &tauri::AppHandle, tray_rect: &tauri::Rect) {
     let _ = w.show();
     super::dwm_backdrop::refresh_window_corners(&w);
     let _ = w.set_focus();
+    // 恢复可见性时前端会重置焦点和刷新菜单，避免再次通知引发重复查询。
     resume_webview(&w);
     wm.tray_menu_visible.store(true, Ordering::SeqCst);
-
-    let _ = app.emit_to("tray-menu", "tray-menu-opened", ());
 }
 
 /// 前端测量菜单项总高后动态贴合窗口尺寸并保持贴底对齐托盘上方（不设固定像素上限，仅防超屏）。

@@ -2,9 +2,96 @@
 
 use std::collections::HashMap;
 
-use super::dsp::{mix_cable_feeds_f32, BranchResampler, FeedDelayLine};
+use super::dsp::{mix_cable_feeds_f32, mix_pcm16_feeds, BranchResampler, FeedDelayLine};
 use super::dto::MatrixFeed;
-use super::runtime::evaluate_render_step;
+use super::runtime::{copy_f32_samples_to_wasapi_bytes, evaluate_render_step};
+
+#[test]
+fn passthrough_matches_mixer_across_delay_changes_and_missing_input() {
+    let mut pcm = HashMap::from([(
+        0,
+        (i16::MIN..=i16::MAX)
+            .map(|s| s as f32 / 32_768.0)
+            .collect::<Vec<_>>(),
+    )]);
+    let mut feeds = vec![MatrixFeed {
+        cable_idx: 0,
+        gain: 1.0,
+        delay_ms: 0,
+    }];
+    let (mut delays, mut reference) = (HashMap::new(), HashMap::new());
+    let (mut scratch, mut expected) = (Vec::new(), Vec::new());
+    let direct = mix_pcm16_feeds(&pcm, &feeds, &mut delays, &mut scratch);
+    assert_eq!(direct.as_ptr(), pcm[&0].as_ptr());
+    mix_cable_feeds_f32(&pcm, &feeds, &mut reference, &mut expected);
+    assert_eq!(direct.len(), expected.len());
+    assert!(direct
+        .iter()
+        .zip(&expected)
+        .all(|(a, b)| a.to_bits() == b.to_bits()));
+
+    pcm.insert(1, vec![0.75; 192]);
+    for (delay_ms, gain, len, dual) in [
+        (1, 1.0, 192, false),
+        (0, 1.0, 0, false),
+        (1, 1.0, 96, false),
+        (0, 1.0, 96, false),
+        (1, 1.0, 96, false),
+        (-2, 1.0, 48, false),
+        (0, 1.0, 192, false),
+        (-2, 1.0, 192, false),
+        (0, 0.999_999, 192, false),
+        (0, 1.0, 192, true),
+    ] {
+        feeds[0].gain = gain;
+        feeds[0].delay_ms = delay_ms;
+        if dual {
+            feeds.push(MatrixFeed {
+                cable_idx: 1,
+                ..feeds[0].clone()
+            });
+        }
+        pcm.insert(0, vec![0.5; len]);
+        let mixed = mix_pcm16_feeds(&pcm, &feeds, &mut delays, &mut scratch);
+        mix_cable_feeds_f32(&pcm, &feeds, &mut reference, &mut expected);
+        assert_eq!(mixed, expected);
+    }
+}
+
+#[test]
+fn wasapi_copy_preserves_bits_across_wrap_without_touching_padding() {
+    use submixr_audio::rtrb::RingBuffer;
+
+    let (mut writer, mut reader) = RingBuffer::<f32>::new(8);
+    writer.push_entire_slice(&[0.0; 6]).unwrap();
+    reader.read_chunk(6).unwrap().commit_all();
+    let samples = [
+        -0.0,
+        f32::INFINITY,
+        f32::from_bits(0xffc0_0033),
+        -0.75,
+        0.125,
+    ];
+    writer.push_entire_slice(&samples).unwrap();
+    let mut bytes = [0x55; 23];
+    assert_eq!(
+        copy_f32_samples_to_wasapi_bytes(&mut reader, &mut bytes[..15], 4),
+        0
+    );
+    assert_eq!(
+        copy_f32_samples_to_wasapi_bytes(&mut reader, &mut bytes[1..], 4),
+        4
+    );
+    let expected: Vec<_> = samples[..4].iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(&bytes[1..17], expected);
+    assert_eq!(bytes[0], 0x55);
+    assert_eq!(&bytes[17..], &[0x55; 6]);
+    assert_eq!(
+        copy_f32_samples_to_wasapi_bytes(&mut reader, &mut bytes, 2),
+        0
+    );
+    assert_eq!(reader.pop().unwrap(), samples[4]);
+}
 
 #[test]
 fn drift_sampling_averages_callback_midpoints_and_skips_silence() {
@@ -59,8 +146,7 @@ fn long_running_outputs_track_independent_clocks_after_interruptions() {
                 }
                 continue;
             }
-            resampler.process(&input, ratio, &mut output);
-            queued += output.len();
+            queued += resampler.process(&input, ratio, &mut output).len();
             assert!(queued <= cap, "{ppm} ppm 第 {tick} 块上溢");
             if !primed && queued < preroll {
                 continue;
@@ -354,10 +440,111 @@ fn bench_feed_delay() {
 #[test]
 fn resampler_identity_passthrough_is_bit_exact() {
     let mut res = BranchResampler::new();
-    let input: Vec<f32> = (0..960).map(|i| (i as f32 * 0.01).sin()).collect();
-    let mut out = Vec::new();
-    res.process(&input, 1.0, &mut out);
-    assert_eq!(out, input);
+    let input = [-0.0, 0.0, f32::from_bits(1), 0.75, -0.5];
+    let mut scratch = vec![9.0; 2];
+    for ratio in [1.0, f64::NAN, f64::INFINITY] {
+        let actual = res.process(&input, ratio, &mut scratch);
+        assert!(std::ptr::eq(actual, &input[..4]));
+        assert!(scratch.is_empty());
+        assert!(res.process(&[], ratio, &mut scratch).is_empty());
+        assert!(res.process(&input[..1], ratio, &mut scratch).is_empty());
+    }
+}
+
+#[test]
+fn resampler_matches_continuous_interpolation_across_ratio_changes() {
+    let mut res = BranchResampler::new();
+    let mut scratch = Vec::new();
+    let mut previous = [0.0_f32; 2];
+    let mut phase = 0.0_f64;
+    // 回到等比后仍可能需要跨包插值。用逐帧参考实现核对帧数和每个声道的位型。
+    let blocks = [
+        (1.0, 960),
+        (1.000001, 193),
+        (1.0, 0),
+        (1.0, 1),
+        (1.0, 2),
+        (0.999999, 961),
+        (1.0, 96),
+        (1.005, 384),
+        (0.995, 960),
+        (1.0, 192),
+    ];
+    for (block, (ratio, len)) in blocks.into_iter().enumerate() {
+        let input: Vec<_> = (0..len)
+            .map(|i| ((block * 17 + i * 37) % 257) as f32 / 128.0 - 1.0)
+            .collect();
+        let (frames, _) = input.as_chunks::<2>();
+        let mut expected = Vec::new();
+        if let Some(&last) = frames.last() {
+            if ratio == 1.0 && phase == 0.0 {
+                expected.extend_from_slice(frames.as_flattened());
+            } else {
+                while phase < frames.len() as f64 - 1.0 {
+                    let base = phase.floor();
+                    let left = if base < 0.0 {
+                        previous
+                    } else {
+                        frames[base as usize]
+                    };
+                    let right = frames[(base + 1.0) as usize];
+                    let fraction = (phase - base) as f32;
+                    for ch in 0..2 {
+                        expected.push(left[ch] + (right[ch] - left[ch]) * fraction);
+                    }
+                    phase += 1.0 / ratio;
+                }
+                phase -= frames.len() as f64;
+            }
+            previous = last;
+        }
+        let actual = res.process(&input, ratio, &mut scratch);
+        assert_eq!(actual.len(), expected.len(), "第 {block} 块");
+        for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "第 {block} 块第 {i} 个样本");
+        }
+    }
+}
+
+#[test]
+#[ignore = "发布模式下对比等比零相位时先复制再入队与直接借用入队的耗时"]
+fn bench_resampler_identity_queue() {
+    use std::hint::black_box;
+    use std::time::Instant;
+    use submixr_audio::rtrb::RingBuffer;
+
+    for len in [96, 192, 960, 5760] {
+        let input: Vec<_> = (0..len).map(|i| (i % 127) as f32 / 128.0).collect();
+        let mut res = BranchResampler::new();
+        let mut scratch = Vec::with_capacity(len);
+        let mut staging = Vec::with_capacity(len);
+        let (mut writer, mut reader) = RingBuffer::<f32>::new(2 * len);
+        let iterations = 20_000_000 / len;
+        for copy in [true, false] {
+            let mut elapsed = [0; 5];
+            for sample in &mut elapsed {
+                let start = Instant::now();
+                for _ in 0..iterations {
+                    let pcm = res.process(black_box(&input), black_box(1.0), &mut scratch);
+                    let pcm = if copy {
+                        staging.clear();
+                        staging.extend_from_slice(pcm);
+                        staging.as_slice()
+                    } else {
+                        pcm
+                    };
+                    writer.push_entire_slice(black_box(pcm)).unwrap();
+                    let chunk = reader.read_chunk(len).unwrap();
+                    black_box(chunk.as_slices());
+                    chunk.commit_all();
+                }
+                *sample = start.elapsed().as_nanos() / iterations as u128;
+            }
+            elapsed.sort_unstable();
+            let mode = if copy { "复制入队" } else { "借用入队" };
+            println!("等比{mode}，{len} 样本，每块中位数 {} ns", elapsed[2]);
+        }
+    }
 }
 
 #[test]
@@ -377,9 +564,9 @@ fn resampler_produces_more_or_fewer_frames_continuously_across_chunks() {
             input.push(-val);
         }
 
-        up.process(&input, 1.005, &mut out);
-        up_total_frames += out.len() / 2;
-        for frame in out.chunks_exact(2) {
+        let samples = up.process(&input, 1.005, &mut out);
+        up_total_frames += samples.len() / 2;
+        for frame in samples.chunks_exact(2) {
             assert!(
                 frame[0] >= prev_ramp - 1e-6,
                 "跨块重采样发现非单调跳变：{prev_ramp} -> {}",
@@ -388,8 +575,7 @@ fn resampler_produces_more_or_fewer_frames_continuously_across_chunks() {
             prev_ramp = frame[0];
         }
 
-        down.process(&input, 0.995, &mut out);
-        down_total_frames += out.len() / 2;
+        down_total_frames += down.process(&input, 0.995, &mut out).len() / 2;
     }
 
     assert!(

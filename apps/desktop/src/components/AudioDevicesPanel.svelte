@@ -188,7 +188,7 @@
       if (seq !== loadSeq) return;
       devices = resp.devices.map((dev) => ({
         ...dev,
-        volume: volumeOverride(dev.endpoint_id) ?? dev.volume,
+        volume: volumeOverride.get(dev.endpoint_id) ?? dev.volume,
       }));
       otherBatteries = resp.other_batteries;
       batteryUpdatedAtMs = resp.battery_updated_at_ms;
@@ -205,10 +205,8 @@
         notifyError(`加载音频设备失败：${String(e)}`);
       }
     } finally {
-      if (seq === loadSeq) {
-        volumeUpdater.endRead();
-        loading = false;
-      }
+      volumeOverride.close();
+      if (seq === loadSeq) loading = false;
     }
   }
 

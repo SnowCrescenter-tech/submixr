@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use crate::runtime_util::lock_unpoison;
 
 use super::dto::{
-    MeterSample, SessionChanges, SessionCmd, SessionHandle, SessionSender, SessionSnapshot,
-    METER_TICK_MS,
+    MeterDemand, MeterSample, SessionChanges, SessionCmd, SessionHandle, SessionSender,
+    SessionSnapshot, METER_TICK_MS,
 };
 use super::manager::{SessionManager, RAMP_INTERVAL};
 
@@ -64,6 +64,7 @@ fn session_thread(
     let mut pending_refresh = false;
     let mut visible = false;
     let mut last_meter = None;
+    let mut last_demand = MeterDemand::default();
     let mut scratch = MeterSample::default();
     let mut ramps = Vec::new();
     let mut replies = std::collections::HashMap::<u32, Sender<bool>>::new();
@@ -130,21 +131,27 @@ fn session_thread(
             SessionCmd::DebouncedRefresh => pending_refresh = true,
             SessionCmd::MeterTick => {
                 // 命令行诊断不依赖界面是否可见。
-                last_meter = Some(publish_meters(&snap, &mut mgr, &mut scratch));
+                last_demand = MeterDemand::ALL;
+                last_meter = Some(publish_meters(&snap, &mut mgr, &mut scratch, last_demand));
             }
             SessionCmd::ReadMeters {
                 requested,
                 fresh,
+                demand,
                 reply,
             } => {
                 if !visible || reply.is_closed() || requested.elapsed() >= METER_EXPIRY {
                     continue;
                 }
-                if mgr.endpoint_meters_dirty || needs_sample(last_meter, requested, fresh) {
+                if (mgr.endpoint_meters_dirty && demand.endpoints())
+                    || !last_demand.covers(demand)
+                    || needs_sample(last_meter, requested, fresh)
+                {
                     if last_meter.is_none_or(|at| at.elapsed() >= METER_EXPIRY) {
                         mgr.reset_meter_peaks();
                     }
-                    last_meter = Some(publish_meters(&snap, &mut mgr, &mut scratch));
+                    last_demand = demand;
+                    last_meter = Some(publish_meters(&snap, &mut mgr, &mut scratch, demand));
                 }
                 if let Some(at) = last_meter {
                     let _ = reply.try_send(at);
@@ -214,7 +221,7 @@ fn publish(
         s.ok = mgr.refresh_error.is_none();
         s.error.clone_from(&mgr.refresh_error);
         s.meter_error.clone_from(&mgr.meter_error);
-        if mgr.endpoint_meters_dirty {
+        if mgr.endpoint_meters_dirty && s.meters.demand.endpoints() {
             s.meters.sampled_at = None;
         }
         if s.ok {
@@ -266,13 +273,14 @@ fn publish_meters(
     snap: &Arc<Mutex<SessionSnapshot>>,
     mgr: &mut SessionManager,
     scratch: &mut MeterSample,
+    demand: MeterDemand,
 ) -> Instant {
-    let refresh_endpoints = mgr.endpoint_meters_dirty;
+    let refresh_endpoints = mgr.endpoint_meters_dirty && demand.endpoints();
     if refresh_endpoints {
         mgr.refresh_endpoint_meters();
     }
     // 双缓冲交替复用，避免采样期间持有跨线程快照锁。
-    mgr.sample_meters(scratch);
+    mgr.sample_requested_meters(scratch, demand);
     let at = Instant::now();
     scratch.sampled_at = Some(at);
     let mut snapshot = lock_unpoison(snap);

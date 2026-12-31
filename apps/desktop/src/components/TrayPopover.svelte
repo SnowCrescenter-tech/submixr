@@ -272,7 +272,8 @@
     try {
       const [snap, sup, mx, bt, cfg] = await Promise.all([
         api.getPopoverMixerSnapshot(),
-        api.probeSystemAudio().catch(() => null),
+        // 宿主按进程缓存能力探测，只有首次请求失败时才需要重试。
+        sysAudio ?? api.probeSystemAudio().catch(() => null),
         api.getMatrixStatus().catch(() => null),
         platform.bluetoothSink ? api.getBtSinkStatus().catch(() => null) : null,
         api.getAppSettings().catch(() => null),
@@ -282,16 +283,16 @@
       // 后台刷新可能早于本次拖动写入，保留各自尚未确认的音量。
       for (const group of snap.device_groups) {
         group.apps = group.apps.filter((row) => !row.is_bluetooth || isCurrentSource(row, bt));
-        group.volume = deviceOverride(group.endpoint_id) ?? group.volume;
+        group.volume = deviceOverride.get(group.endpoint_id) ?? group.volume;
         for (const app of group.apps) {
-          app.session_volume = appOverride(app.hash) ?? app.session_volume;
-          const sessionMuted = appMuteOverride(app.hash);
+          app.session_volume = appOverride.get(app.hash) ?? app.session_volume;
+          const sessionMuted = appMuteOverride.get(app.hash);
           if (sessionMuted !== undefined) app.session_muted = Boolean(sessionMuted);
           for (const target of app.effective_targets) {
             if (!target.independent) continue;
             const key = branchKey(app.exe_name, target.endpoint_id);
-            target.gain = gainOverride(key) ?? target.gain;
-            const muted = muteOverride(key);
+            target.gain = gainOverride.get(key) ?? target.gain;
+            const muted = muteOverride.get(key);
             if (muted !== undefined) target.muted = Boolean(muted);
           }
         }
@@ -300,8 +301,8 @@
       ungroupedBluetooth = isCurrentSource(candidate, bt) ? candidate : null;
       if (ungroupedBluetooth) {
         ungroupedBluetooth.session_volume =
-          appOverride(ungroupedBluetooth.hash) ?? ungroupedBluetooth.session_volume;
-        const sessionMuted = appMuteOverride(ungroupedBluetooth.hash);
+          appOverride.get(ungroupedBluetooth.hash) ?? ungroupedBluetooth.session_volume;
+        const sessionMuted = appMuteOverride.get(ungroupedBluetooth.hash);
         if (sessionMuted !== undefined) ungroupedBluetooth.session_muted = Boolean(sessionMuted);
       }
       allOutputs = snap.all_outputs;
@@ -329,15 +330,15 @@
     } catch (e) {
       if (seq === refreshSeq) actionError = String(e);
     } finally {
+      deviceOverride.close();
+      appOverride.close();
+      appMuteOverride.close();
+      gainOverride.close();
+      muteOverride.close();
       if (seq === refreshSeq) {
-        deviceVolume.endRead();
-        appVolume.endRead();
-        appMute.endRead();
-        branchVolume.endRead();
-        branchMute.endRead();
+        syncPopoverHeight();
+        schedulePopoverScroll();
       }
-      syncPopoverHeight();
-      schedulePopoverScroll();
     }
   }
 

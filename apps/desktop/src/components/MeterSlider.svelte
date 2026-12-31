@@ -8,7 +8,7 @@
    * - 实时响度流：onTick 直接计算 `shown * currentScale` 写入 GPU transform，严格等比例约束在设定音量内
    */
   import { createVolumeWheel, wheelStep } from "../lib/utils/volume";
-  import { onMeterTick } from "../lib/controllers/meter";
+  import { METER_SILENCE_THRESHOLD, onMeterTick } from "../lib/controllers/meter";
   import { wakeAnimationLoop } from "../lib/ticker";
   import { outputPeak, micPeak, sessionPeak } from "../lib/telemetry";
 
@@ -69,18 +69,13 @@
   let currentScale = 1;
   $effect(() => {
     currentScale = muted ? 0 : Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
-    if (shown > 0.0005 || peak > 0.0005) {
+    if (shown > METER_SILENCE_THRESHOLD || peak > METER_SILENCE_THRESHOLD) {
       wakeAnimationLoop();
     }
   });
 
-  function readPeak(): number {
-    const s = source;
-    if (s === "none") return 0;
-    if (s === "output") return outputPeak();
-    if (s === "mic") return micPeak();
-    return sessionPeak(s.session);
-  }
+  // 会话列表刷新会替换对象。只在实际音源改变时重新订阅，避免打断唯一电平条的取帧时钟。
+  const meterKey = $derived(typeof source === "object" ? source.session : source);
 
   // svelte-ignore non_reactive_update
   let levelEl: HTMLDivElement | undefined;
@@ -99,22 +94,29 @@
   let lastPeakVisible = false;
 
   $effect(() => {
-    if (source === "none") {
+    const key = meterKey;
+    if (key === "none") {
       shown = 0;
       peak = 0;
       lastTickAt = 0;
       lastScaled = 0;
       lastPeakScaled = 0;
       lastPeakVisible = false;
-      if (levelEl) levelEl.style.transform = "scaleX(0)";
+      if (levelEl) {
+        levelEl.style.transform = "scaleX(0)";
+        levelEl.style.willChange = "";
+      }
       if (peakEl) peakEl.style.opacity = "0";
       return;
     }
-    return onMeterTick(() => currentScale <= 0.002 ? 0 : readPeak(), (now, raw) => {
+    const readPeak = key === "output" ? outputPeak : key === "mic" ? micPeak : () => sessionPeak(key);
+    const kind = typeof key === "number" ? "sessions" : key;
+    return onMeterTick(kind, () => currentScale <= 0.002 ? 0 : readPeak(), (now, raw) => {
       // 完全静音且残影与峰值线均已归零时主动返回 false，令受控 rAF 休眠至 0 FPS
-      if (raw <= 0.0005 && shown < 0.001 && peak <= 0.008) {
+      if (raw <= METER_SILENCE_THRESHOLD && shown < 0.001 && peak <= 0.008) {
         shown = 0;
         peak = 0;
+        if (levelEl && lastTickAt) levelEl.style.willChange = "";
         lastTickAt = 0;
         if (levelEl && lastScaled !== 0) {
           lastScaled = 0;
@@ -145,6 +147,8 @@
         return true;
       }
 
+      // 只为活动中的电平条提示合成，避免长列表里静止的滑块一直占用图层。
+      if (levelEl && !lastTickAt) levelEl.style.willChange = "transform";
       // 基于真实帧间隔做指数包络平滑，确保 60Hz/120Hz/240Hz 显示器下落速度一致
       const dt = lastTickAt > 0 ? Math.min(100, Math.max(4, now - lastTickAt)) : 16.67;
       lastTickAt = now;
@@ -313,7 +317,8 @@
     height: var(--msl-track-h);
     border-radius: var(--radius-pill);
     background: var(--msl-track-bg);
-    overflow: hidden;
+    contain: paint;
+    overflow: clip;
     pointer-events: none;
   }
 

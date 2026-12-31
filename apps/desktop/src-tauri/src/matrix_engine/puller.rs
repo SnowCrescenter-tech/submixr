@@ -15,7 +15,7 @@ use submixr_virt::MAX_CABLE_COUNT;
 
 use crate::runtime_util::lock_unpoison;
 
-use super::dsp::{mix_cable_feeds_f32, BranchResampler, FeedDelayLine};
+use super::dsp::{mix_pcm16_feeds, BranchResampler, FeedDelayLine};
 use super::dto::{
     MatrixPlan, OutStats, PullerCmd, MAX_PULL_BYTES, PCM_FRAME_BYTES, SPACE_GRACE, STEREO_CH,
 };
@@ -62,12 +62,12 @@ fn push_branch_samples(branch: &mut PullerBranch, samples: &[f32]) {
 
     let free = (branch.producer.slots() / STEREO_CH) * STEREO_CH;
     let to_write = aligned.min(free);
-    if to_write > 0 {
-        if let Ok(chunk) = branch.producer.write_chunk_uninit(to_write) {
-            chunk.fill_from_iter(samples[..to_write].iter().copied());
-        }
-    }
-    if aligned > to_write {
+    let failed = to_write > 0
+        && branch
+            .producer
+            .push_entire_slice(&samples[..to_write])
+            .is_err();
+    if failed || aligned > to_write {
         branch.stats.overflows.fetch_add(1, Ordering::Relaxed);
     }
     let fill = (branch.stats.cap_samples as usize).saturating_sub(branch.producer.slots());
@@ -497,16 +497,14 @@ pub(super) fn run_puller_loop(
                 if branch.producer.is_abandoned() {
                     continue;
                 }
-                let n =
-                    mix_cable_feeds_f32(&cable_pcm, &plan[id], &mut branch.delays, &mut accum_buf);
-                if n == 0 {
+                let mixed =
+                    mix_pcm16_feeds(&cable_pcm, &plan[id], &mut branch.delays, &mut accum_buf);
+                if mixed.is_empty() {
                     continue;
                 }
                 let ratio = branch.stats.ratio_ppm.load(Ordering::Relaxed) as f64 / 1_000_000.0;
-                branch
-                    .resampler
-                    .process(&accum_buf, ratio, &mut resampled_buf);
-                push_branch_samples(branch, &resampled_buf);
+                let samples = branch.resampler.process(mixed, ratio, &mut resampled_buf);
+                push_branch_samples(branch, samples);
             }
         }
 

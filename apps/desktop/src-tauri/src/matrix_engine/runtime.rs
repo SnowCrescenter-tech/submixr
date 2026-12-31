@@ -24,17 +24,23 @@ pub(crate) fn copy_f32_samples_to_wasapi_bytes(
     out_bytes: &mut [u8],
     want_samples: usize,
 ) -> usize {
-    let mut written_samples = 0usize;
-    if let Ok(chunk) = consumer.read_chunk(want_samples) {
-        let (s1, s2) = chunk.as_slices();
-        for &sample in s1.iter().chain(s2.iter()) {
-            let off = written_samples * 4;
-            out_bytes[off..off + 4].copy_from_slice(&sample.to_le_bytes());
-            written_samples += 1;
-        }
-        chunk.commit_all();
+    let (out, _) = out_bytes.as_chunks_mut::<4>();
+    if want_samples > out.len() {
+        return 0;
     }
-    written_samples
+    let Ok(chunk) = consumer.read_chunk(want_samples) else {
+        return 0;
+    };
+    // 环形队列至多分两段。分段连续写入，保留浮点位型且不要求驱动缓冲按 f32 对齐。
+    let (first, second) = chunk.as_slices();
+    let (head, tail) = out[..want_samples].split_at_mut(first.len());
+    for (dst, src) in [(head, first), (tail, second)] {
+        for (bytes, sample) in dst.iter_mut().zip(src) {
+            *bytes = sample.to_le_bytes();
+        }
+    }
+    chunk.commit_all();
+    want_samples
 }
 
 pub(super) fn set_branch_state(slot: &Arc<Mutex<BranchState>>, next: BranchState) {

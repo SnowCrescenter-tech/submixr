@@ -54,6 +54,40 @@ pub async fn poll_meter(
 }
 
 #[tauri::command]
+pub async fn stream_meter(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    frames: tauri::ipc::Channel<tauri::ipc::Response>,
+    sources: Option<crate::ipc::MeterSources>,
+) -> Result<(), ()> {
+    let reader = MeterWindow::from_label(window.label()).ok_or(())?;
+    state
+        .telemetry
+        .stream(
+            &state.sessions,
+            &state.wm,
+            reader,
+            frames,
+            sources.unwrap_or_default(),
+        )
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn update_meter_stream(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: u32,
+    active: bool,
+    idle: bool,
+) {
+    if let Some(reader) = MeterWindow::from_label(window.label()) {
+        state.telemetry.update_stream(reader, id, active, idle);
+    }
+}
+
+#[tauri::command]
 pub fn hide_popover(app: tauri::AppHandle) {
     window::hide_popover(&app);
 }
