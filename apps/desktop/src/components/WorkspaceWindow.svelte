@@ -1,12 +1,6 @@
 <script lang="ts">
   import { platform } from "../lib/platform";
-  /**
-   * 独立主工作区窗口（780×560 可调节，绝不从托盘浮窗右侧强行展开溢出）。
-   *
-   * 承载两枚顶层视图：
-   * - 多媒体控制（默认核心页：列表胶囊 / 网格卡片 / 设备配方 -> 点击进入每应用详细多设备与独立音量页）
-   * - 设置（AI 降噪模型与 VAD 门控参数 / 10 段均衡器 / 延迟缓冲与虚拟通道上限 / 外观品牌图标）
-   */
+  import { underline } from "../lib/underline";
   import { onMount } from "svelte";
   import { api } from "../lib/api";
   import type {
@@ -160,7 +154,45 @@
   let hideDialog: HideAppDialog;
   let hiding = false;
 
-  async function handleBlacklistApp(exeName: string): Promise<boolean> {
+  type Hidden = { exeName: string; label: string; undoId: number };
+
+  function showUndo(items: Hidden[]) {
+    if (!items.length) return;
+    const summary = items.length === 1 ? "「" + items[0].label + "」" : items.length + " 个应用";
+    void refreshData(false, false);
+    toast.ok("已隐藏" + summary, {
+      action: {
+        label: "撤销",
+        onClick: async () => {
+          let failures = 0;
+          let firstError = "";
+          for (const { exeName, undoId } of items) {
+            try {
+              patchSettings(await api.removeBlacklistedApp(exeName, undoId));
+            } catch (error) {
+              failures++;
+              firstError ||= String(error);
+            }
+          }
+          await refreshData(false);
+          if (failures) toast.error(failures + " 项撤销失败：" + firstError);
+          else toast.info("已撤销对" + summary + "的隐藏");
+        },
+      },
+    });
+  }
+
+  function beginBlacklistEdit() {
+    // 一次编辑只占用一个撤销入口，避免前几项的通知在弹窗关闭前消失。
+    const hidden = new Map<string, Hidden>();
+    return {
+      add: (name: string) => handleBlacklistApp(name, hidden),
+      removed: (name: string) => hidden.delete(name.toLowerCase()),
+      finish: () => showUndo([...hidden.values()]),
+    };
+  }
+
+  async function handleBlacklistApp(exeName: string, batch?: Map<string, Hidden>): Promise<boolean> {
     if (hiding) return false;
     hiding = true;
     const lower = exeName.toLowerCase();
@@ -177,21 +209,9 @@
       patchSettings(settings);
       if (selectedExe?.toLowerCase() === lower) selectedExe = null;
       apps = apps.filter((a) => a.exe_name.toLowerCase() !== lower);
-      void refreshData(false, false);
-      toast.ok(`已隐藏「${label}」`, {
-        action: {
-          label: "撤销",
-          onClick: async () => {
-            try {
-              patchSettings(await api.removeBlacklistedApp(exeName, undo_id));
-              await refreshData(false);
-              toast.info(`已撤销对「${label}」的隐藏`);
-            } catch (error) {
-              toast.error(`撤销失败：${String(error)}`);
-            }
-          },
-        },
-      });
+      const entry = { exeName, label, undoId: undo_id };
+      if (batch) batch.set(lower, entry);
+      else showUndo([entry]);
       return true;
     } catch (error) {
       toast.error(`隐藏失败：${String(error)}`);
@@ -258,7 +278,7 @@
     }
 
     const onWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.altKey || !e.ctrlKey || e.metaKey) return;
+      if (e.defaultPrevented || e.altKey || !e.ctrlKey || e.metaKey || document.querySelector("dialog[open]")) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
         return;
@@ -319,7 +339,7 @@
   <!-- 可拖拽无边框顶栏（三栏对称，窄窗自动收紧导航避免挤出右侧窗口控制键） -->
   <header
     data-control-side={platform.controls}
-    class="ws-header grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 border-b px-3.5 py-2.5"
+    class="ws-header grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 border-b px-4"
     style:border-color="var(--border-subtle)"
     data-tauri-drag-region
   >
@@ -330,42 +350,36 @@
       </span>
     </div>
 
-    <!-- 主导航分段：居中放置 + 宽裕左右留白呼吸感 + 中性提亮激活态 -->
-    <nav class="seg-ctrl seg-ctrl-nav justify-self-center" aria-label="主工作区导航" data-testid="ws-top-nav">
+    <!-- 每项固定留足选中后的宽度，实验性入口变化时整体保持居中。 -->
+    <nav class="tab-strip ws-tabs justify-self-center" use:underline={activeTab} aria-label="主工作区导航" data-testid="ws-top-nav">
       <button
         type="button"
-        class="seg-btn seg-btn-nav"
-        class:seg-btn-active={activeTab === "apps"}
         aria-current={activeTab === "apps" ? "page" : undefined}
         data-testid="ws-nav-apps"
         onclick={() => handleTabSwitch("apps")}
       >
-        <UiIcon name="sliders" size={13} />
+        <UiIcon name="sliders" size={16} />
         <span>多媒体控制</span>
       </button>
       {#if appSettings.experimental_audio_devices}
         <button
           type="button"
-          class="seg-btn seg-btn-nav"
-          class:seg-btn-active={activeTab === "devices"}
           aria-current={activeTab === "devices" ? "page" : undefined}
           data-testid="ws-nav-devices"
           onclick={() => handleTabSwitch("devices")}
         >
-          <UiIcon name="speaker-wave" size={13} />
+          <UiIcon name="speaker-wave" size={16} />
           <span>设备管理</span>
         </button>
       {/if}
       {#if platform.bluetoothSink && appSettings.experimental_bt_sink}
         <button
           type="button"
-          class="seg-btn seg-btn-nav relative"
-          class:seg-btn-active={activeTab === "bluetooth"}
           aria-current={activeTab === "bluetooth" ? "page" : undefined}
           data-testid="ws-nav-bluetooth"
           onclick={() => handleTabSwitch("bluetooth")}
         >
-          <UiIcon name="bluetooth" size={13} />
+          <UiIcon name="bluetooth" size={16} />
           <span>蓝牙接收</span>
           {#if btStatus?.overall_state === "streaming"}
             <span
@@ -384,15 +398,14 @@
       {/if}
       <button
         type="button"
-        class="seg-btn seg-btn-nav"
-        class:seg-btn-active={activeTab === "settings"}
         aria-current={activeTab === "settings" ? "page" : undefined}
         data-testid="ws-nav-settings"
         onclick={() => handleTabSwitch("settings")}
       >
-        <UiIcon name="settings" size={13} />
+        <UiIcon name="settings" size={16} />
         <span>设置</span>
       </button>
+      <span class="tab-ink" aria-hidden="true"></span>
     </nav>
 
     <div class="flex shrink-0 items-center gap-1 justify-self-end">
@@ -542,7 +555,7 @@
       />
     {:else if activeTab === "settings"}
       <SettingsPanel
-        onBlacklistApp={handleBlacklistApp}
+        {beginBlacklistEdit}
         initialSection={settingsSection}
         sectionNonce={settingsSectionNonce}
         settings={appSettings}
@@ -567,13 +580,31 @@
     flex-direction: row-reverse;
   }
 
-  /* 蓝牙接收 Tab 右上角状态指示点（常驻语义绿，浅色激活白底仍保持清晰辨识） */
+  .ws-header {
+    height: 57px;
+  }
+
+  .ws-tabs {
+    height: 100%;
+    --tab-width: 110px;
+  }
+
+  .ws-tabs button {
+    width: var(--tab-width);
+  }
+
+  .ws-tabs button:first-child {
+    width: 120px;
+  }
+
+  .ws-tabs button:last-of-type {
+    width: 76px;
+  }
+
   .bt-nav-dot {
-    position: absolute;
-    top: 4px;
-    right: 5px;
     width: 6px;
     height: 6px;
+    flex: none;
     border-radius: var(--radius-pill);
     pointer-events: none;
   }
@@ -587,9 +618,31 @@
   }
 
   @media (max-width: 720px) {
+    .ws-header {
+      padding-inline: 12px;
+      gap: 4px;
+    }
+
+    .ws-tabs {
+      gap: 4px;
+      --tab-width: 99px;
+    }
+
+    .ws-tabs button:first-child {
+      width: 110px;
+    }
+
+    .ws-tabs button:last-of-type {
+      width: 64px;
+    }
+
+    .ws-tabs button {
+      gap: 4px;
+    }
+
     .bt-nav-dot {
-      top: 3px;
-      right: 3px;
+      width: 4px;
+      height: 4px;
     }
   }
 

@@ -1,8 +1,10 @@
 <script lang="ts">
+  import type { BeginBlacklistEdit } from "./settings/BlacklistDialog.svelte";
   import { platform } from "../lib/platform";
   /**
    * 全局设置中心壳容器：管理二级分类导航、状态通知栏并分派子视图。
    */
+  import { underline } from "../lib/underline";
   import { api } from "../lib/api";
   import type {
     AppSettings,
@@ -26,7 +28,7 @@
   export type SettingsSection = "general" | "denoise" | "engine" | "appearance";
 
   interface Props {
-    onBlacklistApp: (exeName: string) => Promise<boolean>;
+    beginBlacklistEdit: BeginBlacklistEdit;
     initialSection?: SettingsSection;
     sectionNonce?: number;
     settings: AppSettings;
@@ -37,7 +39,7 @@
   }
 
   let {
-    onBlacklistApp,
+    beginBlacklistEdit,
     initialSection = "general",
     sectionNonce = 0,
     settings,
@@ -150,7 +152,7 @@
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="settings-panel">
   <!-- 设置二级导航（WAI-ARIA Tablist + 方向键循环切换） -->
-  <div class="sub-tabs shrink-0" role="tablist" aria-label="设置分类">
+  <div class="tab-strip settings-tabs shrink-0" use:underline={section} role="tablist" aria-label="设置分类">
     {#each TABS as tab, idx (tab.id)}
       <button
         bind:this={tabButtons[idx]}
@@ -160,16 +162,15 @@
         aria-selected={section === tab.id}
         aria-controls="{tabIdPrefix}-panel-{tab.id}"
         tabindex={section === tab.id ? 0 : -1}
-        class="sub-tab"
-        class:sub-tab-active={section === tab.id}
         data-testid="settings-tab-{tab.id}"
         onclick={() => selectSection(tab.id)}
         onkeydown={(e) => handleTabKeyDown(e, idx)}
       >
-        <UiIcon name={tab.icon} size={13} />
+        <UiIcon name={tab.icon} size={15} />
         <span>{tab.label}</span>
       </button>
     {/each}
+    <span class="tab-ink" aria-hidden="true"></span>
   </div>
 
   {#if statusNotice}
@@ -189,10 +190,10 @@
       aria-labelledby="{tabIdPrefix}-tab-{section}"
       class="flex min-h-0 flex-1 flex-col"
     >
-      <ScrollFadeArea>
+      <ScrollFadeArea contentClass="settings-content">
         {#if section === "general"}
           <SettingsGeneralTab
-            {onBlacklistApp}
+            {beginBlacklistEdit}
             {settings}
             {startupStatus}
             {hotkeyStatus}
@@ -231,3 +232,29 @@
     </div>
   {/key}
 </div>
+
+<style>
+  .settings-tabs {
+    height: 40px;
+    margin-top: -8px;
+    justify-content: center;
+    border-bottom: 1px solid var(--border-card);
+    --tab-active-size: 15px;
+  }
+
+  .settings-tabs button {
+    width: 100px;
+  }
+
+  .settings-tabs button:nth-child(2) {
+    width: 156px;
+  }
+
+  .settings-tabs button:nth-child(3) {
+    width: 140px;
+  }
+
+  [role="tabpanel"] :global(.settings-content) {
+    padding-bottom: 0;
+  }
+</style>

@@ -12,6 +12,7 @@
     type ResolvedTheme,
     type ThemePreference,
   } from "../../lib/theme";
+  import UiIcon from "../icons/UiIcon.svelte";
   import BrandIcon from "../icons/BrandIcon.svelte";
   import { createSvgId } from "../icons/svgId";
 
@@ -43,139 +44,64 @@
   }));
 </script>
 
-<div class="flex flex-col gap-3" data-testid="settings-appearance-view">
+{#snippet preview(light: boolean)}
+  <rect width="196" height="100" fill={light ? "#F1F3F8" : "#0D1017"} />
+  <circle cx="12" cy="12" r="3" fill={light ? "#0066D6" : "#5EB8FF"} />
+  <rect x="20" y="10" width="36" height="4" rx="2" fill={light ? "#B5C2D4" : "#545F71"} />
+  <rect x="168" y="10" width="18" height="4" rx="2" fill={light ? "#CFD8E5" : "#343D4C"} />
+  {#each [24, 62] as y, index}
+    <rect x="10" {y} width="176" height="30" rx="6"
+      fill={light ? "#FFFFFF" : "#161B25"} stroke={light ? "#D9E1EF" : "#2A3446"} />
+    <rect x="18" y={y + 9} width="12" height="12" rx="3" fill={light ? "#E0E7F2" : "#313B4A"} />
+    <rect x="40" y={y + 14} width="126" height="3" rx="1.5" fill={light ? "#D3DBE8" : "#3E4857"} />
+    <rect x="40" y={y + 14} width={index ? 52 : 75} height="3" rx="1.5"
+      fill={index ? (light ? "#1B8A39" : "#24A948") : (light ? "#0066D6" : "#0070E8")} />
+  {/each}
+{/snippet}
+
+{#snippet optionLabel(label: string, checked: boolean)}
+  <span class="flex items-center gap-2 whitespace-nowrap font-medium">
+    {label}
+    {#if checked}<UiIcon name="check" />{/if}
+  </span>
+{/snippet}
+
+<div class="appearance flex flex-col gap-3" data-testid="settings-appearance-view">
   <!-- 主题配色模式 -->
   <section class="card p-4">
     <div class="flex items-center justify-between gap-2">
-      <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+      <h3 class="font-semibold">
         主题配色
       </h3>
-      {#if themePref === "auto"}
-        <span class="chip chip-neutral">
-          跟随系统（当前{resolvedTheme === "light" ? "浅色" : "深色"}）
-        </span>
-      {/if}
+      <span class="secondary">
+        当前生效　{resolvedTheme === "light" ? "浅色" : "深色"}
+      </span>
     </div>
 
-    <div class="mt-3 grid grid-cols-3 gap-2.5" role="group" aria-label="主题配色">
+    <div class="mt-3 grid grid-cols-3" role="group" aria-label="主题配色">
       {#each THEME_OPTIONS as opt (opt.id)}
         <button
           type="button"
-          class="option-card flex flex-col items-center gap-2.5 p-2.5 text-center"
+          class="option-card"
           class:option-card-active={themePref === opt.id}
           aria-pressed={themePref === opt.id}
           data-testid="settings-theme-{opt.id}"
           onclick={() => setThemePreference(opt.id)}
         >
-          <!-- 迷你窗口缩略图：真实映射 Submixr 无边框顶栏（左品牌点 + 中分段胶囊 + 右窗口控制微标） -->
           <div class="theme-thumb-frame" aria-hidden="true">
-            <svg viewBox="0 0 144 86" class="block h-full w-full" fill="none">
-              {#if opt.id === "dark"}
-                <rect width="144" height="86" fill="#0E1015" />
-                <rect x="0" y="0" width="144" height="17" fill="#14171F" />
-                <rect x="8" y="5.5" width="6" height="6" rx="2" fill="#0A84FF" />
-                <rect x="17" y="7" width="16" height="3" rx="1.5" fill="#E5E7EB" fill-opacity="0.55" />
-                <rect x="48" y="4.5" width="48" height="8" rx="4" fill="#1F2430" />
-                <rect x="50" y="5.8" width="22" height="5.4" rx="2.7" fill="#2F3646" />
-                <rect x="122" y="8" width="5" height="1.4" rx="0.7" fill="#6B7280" />
-                <path d="M131.5 6.5L135.5 10.5M135.5 6.5L131.5 10.5" stroke="#6B7280" stroke-width="1.2" stroke-linecap="round" />
-                <line x1="0" y1="17" x2="144" y2="17" stroke="#FFFFFF" stroke-opacity="0.08" />
-
-                <rect x="10" y="25" width="124" height="23" rx="6" fill="#191D26" stroke="#FFFFFF" stroke-opacity="0.08" />
-                <rect x="17" y="31.5" width="10" height="10" rx="3" fill="#2A3140" />
-                <rect x="32" y="33" width="32" height="3" rx="1.5" fill="#E5E7EB" fill-opacity="0.72" />
-                <rect x="32" y="39" width="84" height="3" rx="1.5" fill="#FFFFFF" fill-opacity="0.14" />
-                <rect x="32" y="39" width="54" height="3" rx="1.5" fill="#0A84FF" />
-                <circle cx="86" cy="40.5" r="3" fill="#FFFFFF" />
-
-                <rect x="10" y="54" width="124" height="23" rx="6" fill="#191D26" stroke="#FFFFFF" stroke-opacity="0.08" />
-                <rect x="17" y="60.5" width="10" height="10" rx="3" fill="#2A3140" />
-                <rect x="32" y="62" width="26" height="3" rx="1.5" fill="#E5E7EB" fill-opacity="0.6" />
-                <rect x="32" y="68" width="84" height="3" rx="1.5" fill="#FFFFFF" fill-opacity="0.14" />
-                <rect x="32" y="68" width="38" height="3" rx="1.5" fill="#34C759" />
-                <circle cx="70" cy="69.5" r="3" fill="#FFFFFF" />
-              {:else if opt.id === "light"}
-                <rect width="144" height="86" fill="#F2F4F8" />
-                <rect x="0" y="0" width="144" height="17" fill="#FFFFFF" />
-                <rect x="8" y="5.5" width="6" height="6" rx="2" fill="#0066D6" />
-                <rect x="17" y="7" width="16" height="3" rx="1.5" fill="#1E293B" fill-opacity="0.45" />
-                <rect x="48" y="4.5" width="48" height="8" rx="4" fill="#ECEFF5" />
-                <rect x="50" y="5.8" width="22" height="5.4" rx="2.7" fill="#FFFFFF" />
-                <rect x="122" y="8" width="5" height="1.4" rx="0.7" fill="#94A3B8" />
-                <path d="M131.5 6.5L135.5 10.5M135.5 6.5L131.5 10.5" stroke="#94A3B8" stroke-width="1.2" stroke-linecap="round" />
-                <line x1="0" y1="17" x2="144" y2="17" stroke="#0F172A" stroke-opacity="0.08" />
-
-                <rect x="10" y="25" width="124" height="23" rx="6" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.08" />
-                <rect x="17" y="31.5" width="10" height="10" rx="3" fill="#E6ECF5" />
-                <rect x="32" y="33" width="32" height="3" rx="1.5" fill="#1E293B" fill-opacity="0.72" />
-                <rect x="32" y="39" width="84" height="3" rx="1.5" fill="#0F172A" fill-opacity="0.12" />
-                <rect x="32" y="39" width="54" height="3" rx="1.5" fill="#007AFF" />
-                <circle cx="86" cy="40.5" r="3" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.16" />
-
-                <rect x="10" y="54" width="124" height="23" rx="6" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.08" />
-                <rect x="17" y="60.5" width="10" height="10" rx="3" fill="#E6ECF5" />
-                <rect x="32" y="62" width="26" height="3" rx="1.5" fill="#1E293B" fill-opacity="0.58" />
-                <rect x="32" y="68" width="84" height="3" rx="1.5" fill="#0F172A" fill-opacity="0.12" />
-                <rect x="32" y="68" width="38" height="3" rx="1.5" fill="#28B44D" />
-                <circle cx="70" cy="69.5" r="3" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.16" />
-              {:else}
+            <svg viewBox="0 0 196 100" width="100%" height="100%" preserveAspectRatio="none" fill="none">
+              {#if opt.id === "auto"}
                 <defs>
-                  <clipPath id="{clipPrefix}-left">
-                    <rect x="0" y="0" width="72" height="86" />
-                  </clipPath>
-                  <clipPath id="{clipPrefix}-right">
-                    <rect x="72" y="0" width="72" height="86" />
-                  </clipPath>
+                  <clipPath id="{clipPrefix}-right"><rect x="98" width="98" height="100" /></clipPath>
                 </defs>
-                <!-- 左半深色 -->
-                <g clip-path="url(#{clipPrefix}-left)">
-                  <rect width="144" height="86" fill="#0E1015" />
-                  <rect x="0" y="0" width="144" height="17" fill="#14171F" />
-                  <rect x="8" y="5.5" width="6" height="6" rx="2" fill="#0A84FF" />
-                  <rect x="17" y="7" width="16" height="3" rx="1.5" fill="#E5E7EB" fill-opacity="0.55" />
-                  <rect x="48" y="4.5" width="48" height="8" rx="4" fill="#1F2430" />
-                  <rect x="50" y="5.8" width="22" height="5.4" rx="2.7" fill="#2F3646" />
-                  <line x1="0" y1="17" x2="144" y2="17" stroke="#FFFFFF" stroke-opacity="0.08" />
-
-                  <rect x="10" y="25" width="124" height="23" rx="6" fill="#191D26" stroke="#FFFFFF" stroke-opacity="0.08" />
-                  <rect x="17" y="31.5" width="10" height="10" rx="3" fill="#2A3140" />
-                  <rect x="32" y="33" width="32" height="3" rx="1.5" fill="#E5E7EB" fill-opacity="0.72" />
-                  <rect x="32" y="39" width="84" height="3" rx="1.5" fill="#FFFFFF" fill-opacity="0.14" />
-                  <rect x="32" y="39" width="54" height="3" rx="1.5" fill="#0A84FF" />
-
-                  <rect x="10" y="54" width="124" height="23" rx="6" fill="#191D26" stroke="#FFFFFF" stroke-opacity="0.08" />
-                  <rect x="17" y="60.5" width="10" height="10" rx="3" fill="#2A3140" />
-                  <rect x="32" y="62" width="26" height="3" rx="1.5" fill="#E5E7EB" fill-opacity="0.6" />
-                  <rect x="32" y="68" width="84" height="3" rx="1.5" fill="#FFFFFF" fill-opacity="0.14" />
-                  <rect x="32" y="68" width="38" height="3" rx="1.5" fill="#34C759" />
-                  <circle cx="70" cy="69.5" r="3" fill="#FFFFFF" />
-                </g>
-                <!-- 右半浅色 -->
-                <g clip-path="url(#{clipPrefix}-right)">
-                  <rect width="144" height="86" fill="#F2F4F8" />
-                  <rect x="0" y="0" width="144" height="17" fill="#FFFFFF" />
-                  <rect x="48" y="4.5" width="48" height="8" rx="4" fill="#ECEFF5" />
-                  <rect x="72" y="5.8" width="22" height="5.4" rx="2.7" fill="#FFFFFF" />
-                  <rect x="122" y="8" width="5" height="1.4" rx="0.7" fill="#94A3B8" />
-                  <path d="M131.5 6.5L135.5 10.5M135.5 6.5L131.5 10.5" stroke="#94A3B8" stroke-width="1.2" stroke-linecap="round" />
-                  <line x1="0" y1="17" x2="144" y2="17" stroke="#0F172A" stroke-opacity="0.08" />
-
-                  <rect x="10" y="25" width="124" height="23" rx="6" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.08" />
-                  <rect x="32" y="39" width="84" height="3" rx="1.5" fill="#0F172A" fill-opacity="0.12" />
-                  <rect x="32" y="39" width="54" height="3" rx="1.5" fill="#007AFF" />
-                  <circle cx="86" cy="40.5" r="3" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.16" />
-
-                  <rect x="10" y="54" width="124" height="23" rx="6" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.08" />
-                  <rect x="32" y="68" width="84" height="3" rx="1.5" fill="#0F172A" fill-opacity="0.12" />
-                </g>
-                <line x1="72" y1="0" x2="72" y2="86" stroke="#64748B" stroke-opacity="0.35" stroke-width="1" />
+                {@render preview(false)}
+                <g clip-path="url(#{clipPrefix}-right)">{@render preview(true)}</g>
+              {:else}
+                {@render preview(opt.id === "light")}
               {/if}
             </svg>
           </div>
-
-          <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-            {opt.label}
-          </span>
+          {@render optionLabel(opt.label, themePref === opt.id)}
         </button>
       {/each}
     </div>
@@ -184,21 +110,21 @@
   <!-- 应用图标样式（四选一：自动跟随主题 + 三款固定图标） -->
   <section class="card p-4" data-testid="settings-brand-icons">
     <div class="flex items-center justify-between gap-2">
-      <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+      <h3 class="font-semibold">
         应用图标
       </h3>
       {#if brandIconPref === "auto"}
-        <span class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+        <span class="secondary">
           当前生效：{resolvedTheme === "light" ? "陶瓷白" : "黑曜石"}
         </span>
       {/if}
     </div>
 
-    <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="应用图标样式">
-      <!-- 第 4 语义选项：自动跟随主题（左右对半深浅图标） -->
+    <div class="mt-3 grid grid-cols-4" role="group" aria-label="应用图标样式">
+      <!-- 自动跟随始终预览两款真实图标，切换主题只影响顶部生效说明。 -->
       <button
         type="button"
-        class="option-card flex flex-col items-center py-3 text-center"
+        class="option-card"
         class:option-card-active={brandIconPref === "auto"}
         aria-pressed={brandIconPref === "auto"}
         data-testid="settings-icon-auto"
@@ -212,15 +138,13 @@
             <BrandIcon variant="light" size={40} />
           </span>
         </span>
-        <span class="mt-2.5 whitespace-nowrap text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-          自动跟随主题
-        </span>
+        {@render optionLabel("自动跟随主题", brandIconPref === "auto")}
       </button>
 
       {#each BRAND_ICONS as icon (icon.id)}
         <button
           type="button"
-          class="option-card flex flex-col items-center py-3 text-center"
+          class="option-card"
           class:option-card-active={brandIconPref === icon.id}
           aria-pressed={brandIconPref === icon.id}
           data-testid="settings-icon-{icon.id}"
@@ -229,9 +153,7 @@
           <span class="icon-float-wrap">
             <BrandIcon variant={icon.id} size={40} />
           </span>
-          <span class="mt-2.5 whitespace-nowrap text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-            {icon.title}
-          </span>
+          {@render optionLabel(icon.title, brandIconPref === icon.id)}
         </button>
       {/each}
     </div>
@@ -239,24 +161,58 @@
 </div>
 
 <style>
-  .theme-thumb-frame {
-    width: 100%;
-    max-width: 164px;
-    aspect-ratio: 144 / 86;
-    overflow: hidden;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-default);
-    box-shadow: 0 3px 10px -4px rgb(0 0 0 / 0.28);
+  .appearance {
+    font-size: var(--text-sm);
+    --inset: clamp(14px, 2.3vw, 18px);
   }
 
-  /* 去掉外层灰框，仅用柔和轮廓投影托起圆角品牌图标 */
+  section.card {
+    padding-inline: var(--inset);
+    box-shadow: none;
+  }
+
+  h3 {
+    font-size: calc(var(--text-base) + 1px);
+    line-height: var(--leading-heading);
+  }
+
+  .secondary { color: var(--text-secondary); }
+  .grid { gap: clamp(10px, 1.8vw, 14px); }
+
+  .option-card {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: clamp(10px, calc(4vw - 15px), 16px);
+    background: transparent;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+  }
+
+  .option-card:hover { background: var(--surface-card-hover); }
+  .option-card-active,
+  .option-card-active:hover {
+    color: var(--color-accent-text);
+    border-color: var(--color-accent);
+    box-shadow: inset 0 0 0 0.5px var(--color-accent);
+  }
+
+  .theme-thumb-frame {
+    width: 100%;
+    height: 100px;
+    overflow: hidden;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-default);
+  }
+
   .icon-float-wrap {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     width: 40px;
     height: 40px;
-    filter: drop-shadow(0 4px 10px rgb(15 23 42 / 0.2));
   }
 
   .icon-split-wrap {

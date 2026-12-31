@@ -9,9 +9,10 @@
   interface Props {
     theme: ResolvedTheme;
     active?: boolean;
+    welcome?: boolean;
   }
 
-  let { theme, active = false }: Props = $props();
+  let { theme, active = false, welcome = false }: Props = $props();
   let pageVisible = $state(visible());
 
   $effect(() => onVisibilityChange((show) => (pageVisible = show)));
@@ -20,7 +21,8 @@
 <div
   class="installer-bg-wrap"
   class:is-light={theme === "light"}
-  class:is-active={active}
+  class:is-active={active || welcome}
+  class:is-welcome={welcome}
   class:is-paused={!pageVisible}
   data-testid="installer-svg-backdrop"
   aria-hidden="true"
@@ -189,6 +191,20 @@
   .is-active .wave-pulse-3 {
     stroke-opacity: 0.5;
     animation: wiz-flow 6.4s linear -3.9s infinite;
+  }
+
+  /* 欢迎页保留蓝色声波，与任务运行时的绿色快速脉冲区分。 */
+  .is-welcome .wave-pulse {
+    stroke-opacity: 0.32;
+    animation-duration: 8s;
+  }
+  .is-welcome .wave-pulse-2 {
+    stroke-opacity: 0.25;
+    animation-duration: 10s;
+  }
+  .is-welcome .wave-pulse-3 {
+    stroke-opacity: 0.23;
+    animation-duration: 11s;
   }
 
   .is-paused .orb-drift-a,

@@ -157,13 +157,13 @@
     <div class="apps-search-wrap min-w-[136px] flex-1">
       <div class="search-field">
         <span class="search-field-icon" aria-hidden="true">
-          <UiIcon name="search" size={13} />
+          <UiIcon name="search" size={16} />
         </span>
         <input
           bind:this={search}
           bind:value={query}
           type="text"
-          placeholder="搜索应用或设备..."
+          placeholder="搜索应用或设备"
           class="inpx inpx-search"
           class:apps-search-has-count={!query}
           aria-label="搜索音频应用"
@@ -180,14 +180,13 @@
           </button>
         {:else}
           <span class="apps-search-count tnum" aria-live="polite">
-            <span class="count-full">共 {filteredApps.length} 个应用</span>
-            <span class="count-short">{filteredApps.length} 项</span>
+            共 {filteredApps.length} 个应用
           </span>
         {/if}
       </div>
     </div>
 
-    <div class="ml-auto flex shrink-0 items-center gap-1.5">
+    <div class="ml-auto flex shrink-0 items-center gap-2">
       <ProfilePopoverMenu
         bind:activeProfile
         onApplied={(_, report) => {
@@ -206,7 +205,7 @@
           title="列表视图"
           aria-pressed={viewMode === "list"}
         >
-          <UiIcon name="list" size={12} />
+          <UiIcon name="list" size={15} />
           <span>列表</span>
         </button>
         <button
@@ -218,7 +217,7 @@
           title="网格卡片视图"
           aria-pressed={viewMode === "grid"}
         >
-          <UiIcon name="grid" size={12} />
+          <UiIcon name="grid" size={15} />
           <span>网格</span>
         </button>
       </div>
@@ -315,33 +314,40 @@
 <style>
   .apps-search-wrap {
     container-type: inline-size;
-    max-width: 340px;
+  }
+
+  .apps-toolbar .inpx-search,
+  .apps-toolbar .seg-ctrl {
+    background: var(--surface-card);
+    border-color: var(--border-card);
+    font-size: var(--text-sm);
+  }
+
+  .apps-toolbar .seg-btn {
+    min-width: 66px;
+    padding-inline: 8px;
+    font-size: var(--text-sm);
+  }
+
+  .apps-toolbar .seg-btn.seg-btn-active {
+    background: var(--surface-control);
+    border-color: var(--border-default);
+    color: var(--color-accent-text);
+  }
+
+  @media (max-width: 740px) {
+    .apps-toolbar .seg-btn {
+      min-width: 62px;
+      padding-inline: 6px;
+    }
   }
 
   .apps-search-has-count {
     padding-right: 84px;
   }
-  .count-short {
-    display: none;
-  }
-  @container (max-width: 240px) {
-    .count-full {
-      display: none;
-    }
-    .count-short {
-      display: inline;
-    }
-    .apps-search-has-count {
-      padding-right: 52px;
-    }
-  }
-  @container (max-width: 184px) {
-    .apps-search-count {
-      display: none;
-    }
-    .apps-search-has-count {
-      padding-right: 10px;
-    }
+  @container (max-width: 320px) {
+    .apps-search-count { display: none; }
+    .apps-search-has-count { padding-right: 10px; }
   }
 
   .apps-search-count {
@@ -350,8 +356,8 @@
     top: 50%;
     transform: translateY(-50%);
     pointer-events: none;
-    font-size: var(--text-2xs);
-    color: var(--text-quaternary);
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
     white-space: nowrap;
   }
 
@@ -376,7 +382,7 @@
   :global(.apps-grid) {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 234px), 1fr));
-    gap: 0.625rem;
+    gap: var(--space-4);
   }
   @media (min-width: 1100px) {
     :global(.apps-grid) {

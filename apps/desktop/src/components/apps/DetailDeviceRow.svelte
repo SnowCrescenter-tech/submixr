@@ -356,7 +356,7 @@
         }}
       />
       <span class="inline-flex shrink-0" style:opacity={dev.online ? 1 : 0.55}>
-        <DeviceIcon kind={inferDeviceKind(dev.label)} size={14} />
+        <DeviceIcon kind={inferDeviceKind(dev.label)} size={17} />
       </span>
       <div class="dev-name-group" title={dev.label}>
         <span
@@ -371,7 +371,7 @@
       </div>
     </div>
 
-    <div class="flex shrink-0 items-center gap-1.5">
+    <div class="route-state flex shrink-0 items-center gap-1.5">
       {#if dev.isDefault}
         <span class="chip chip-neutral">系统默认</span>
       {/if}
@@ -380,7 +380,7 @@
       {/if}
       {#if !dev.online}
         <span class="chip chip-warning">
-          <UiIcon name="link-off" size={10} />
+          <UiIcon name="warning" size={15} />
           <span>已断开 · 等待重连</span>
         </span>
       {:else if dev.checked}
@@ -410,11 +410,10 @@
       </div>
     {:else}
       <div
-        class="mt-1.5 flex flex-col gap-1 pl-6"
-        style:border-color="var(--border-subtle)"
+        class="route-controls mt-1 flex flex-col gap-1"
       >
         <div class="flex items-center gap-2.5">
-          <span class="w-16 shrink-0 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+          <span class="route-gain-label shrink-0 text-[length:var(--text-sm)]" style:color="var(--text-tertiary)">
             分路音量
           </span>
           <input
@@ -433,19 +432,19 @@
             aria-valuetext={`${gainPct}%`}
           />
           <span
-            class="tnum w-11 shrink-0 text-right text-[length:var(--text-xs)] font-semibold"
+            class="tnum w-[var(--volume-value-width)] shrink-0 text-right text-[length:var(--text-base)] font-semibold"
             style:color={controlsDisabled ? "var(--text-tertiary)" : "var(--text-primary)"}
           >
             {gainPct}%
           </span>
         </div>
 
-        <div class="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-sm)]" style:color="var(--text-tertiary)">
           <span
             class="tnum"
             title="实际输出 = 应用总音量 × 本设备分路音量"
           >
-            实际输出：{!dev.online ? "已断开" : isWaitingActive ? "待驱动就绪" : dev.muted ? `分路已静音，可在${platform.panel}解除` : `${effectivePct}%`}
+            {!dev.online ? "输出已中断，保留音量设置" : isWaitingActive ? "待驱动就绪" : dev.muted ? `分路已静音，可在${platform.panel}解除` : `实际输出 ${effectivePct}%`}
           </span>
 
           {#if desiredCount >= 2}
@@ -573,37 +572,38 @@
 </div>
 
 <style>
-  /* 选中在线行：克制的微蓝底 + 细灰蓝边，全部走语义令牌 */
-  .target-row.target-row-selected {
-    background: var(--row-selected-bg);
-    border-color: var(--row-selected-border);
-    box-shadow: none;
+  .target-row {
+    --route-inset: 26px;
+    padding: 12px 0;
+    background: transparent;
+    border: 0;
+    border-top: 1px solid var(--border-default);
+    border-radius: 0;
   }
-
-  /* 离线与待驱动行：采用中性底色 + 左侧 3px 琥珀细竖条，不套整块土黄底与黄框 */
-  .target-row.target-row-offline,
-  .target-row.target-row-waiting {
-    position: relative;
-    background: var(--surface-inset);
-    border-color: var(--border-subtle);
-    box-shadow: none;
+  .target-row .cbx {
+    width: 16px;
+    height: 16px;
   }
-
-  .target-row.target-row-offline::before,
-  .target-row.target-row-waiting::before {
+  .target-row .cbx:not(:checked) { border-color: var(--text-tertiary); }
+  .route-state .chip {
+    padding: 0;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    background: transparent;
+  }
+  .route-state .chip-success::before {
     content: "";
-    position: absolute;
-    left: -1px;
-    top: -1px;
-    bottom: -1px;
-    width: 3px;
-    border-radius: var(--radius-md) 0 0 var(--radius-md);
-    background: var(--color-warning);
-    pointer-events: none;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-pill);
+    background: var(--color-success);
   }
 
-  .target-row.target-row-waiting::before {
-    opacity: 0.72;
+  .route-controls {
+    padding-left: var(--route-inset);
+  }
+  .route-gain-label {
+    width: calc(var(--detail-rail-start) - var(--route-inset) - var(--detail-gap));
   }
 
   /* 断开或待驱动时复选框降饱和变中性灰，仍保持可点击取消勾选 */
@@ -618,26 +618,14 @@
   }
 
   /* 断开或待驱动时滑块轨道降饱和变中性灰，圆点停留在原记忆位置 */
-  .rng.rng-inactive {
-    opacity: 0.72;
-    background: linear-gradient(
-      90deg,
-      var(--msl-vol-muted-bg) 0%,
-      var(--msl-vol-muted-bg) var(--range-pct, 0%),
-      var(--control-range-track) var(--range-pct, 0%),
-      var(--control-range-track) 100%
-    );
+  .rng.rng-inactive { opacity: 1; }
+  .rng.rng-inactive::-webkit-slider-runnable-track {
+    background: var(--control-range-track);
   }
-
   .rng.rng-inactive::-webkit-slider-thumb {
-    background: radial-gradient(
-      circle,
-      var(--msl-thumb-core-muted) 0%,
-      var(--msl-thumb-core-muted) 34%,
-      var(--control-thumb) 39%,
-      var(--control-thumb) 100%
-    );
-    box-shadow: var(--shadow-switch-thumb);
+    background: var(--surface-card);
+    border: 2px solid var(--msl-thumb-core-secondary);
+    box-shadow: none;
   }
 
   /* 设备主名与去括号驱动名并排，窄屏优先收缩驱动名避免型号折断 */
@@ -656,7 +644,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--text-xs);
+    font-size: calc(var(--text-base) + 1px);
     font-weight: 600;
   }
 
@@ -666,7 +654,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--text-2xs);
+    font-size: var(--text-sm);
     font-weight: 400;
     color: var(--text-tertiary);
   }
@@ -682,7 +670,7 @@
   .delay-stepper {
     display: inline-flex;
     align-items: center;
-    height: 24px;
+    height: var(--ctrl-h-sm);
     border: 1px solid var(--border-default);
     border-radius: var(--radius-xs);
     background: var(--surface-control);
@@ -699,7 +687,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
+    width: 29px;
     height: 100%;
     padding: 0;
     border: none;
@@ -736,7 +724,7 @@
   }
 
   .delay-step-val {
-    min-width: 56px;
+    min-width: 70px;
     height: 100%;
     padding: 0 7px;
     border: none;
@@ -745,7 +733,7 @@
     background: transparent;
     text-align: center;
     font-family: var(--font-sans);
-    font-size: var(--text-2xs);
+    font-size: var(--text-sm);
     line-height: 22px;
     cursor: pointer;
     transition:
@@ -775,7 +763,7 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    min-width: 56px;
+    min-width: 70px;
     height: 100%;
     padding: 0 5px;
     border-left: 1px solid var(--border-subtle);

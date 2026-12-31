@@ -438,7 +438,7 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="audio-devices-panel">
-  <!-- 顶部弹性等高工具栏：对称短文案防跳变、全员严格 32px 等高、窄屏左对齐紧凑换行 -->
+  <!-- 方向切换时保留工具栏宽度，避免搜索框和操作组移动。 -->
   <div class="devices-toolbar shrink-0" data-testid="devices-toolbar">
     <div
       class="seg-ctrl seg-ctrl-sub shrink-0"
@@ -524,7 +524,7 @@
         onclick={toggleIncludeInactive}
       >
         <UiIcon name={includeInactive ? "eye" : "eye-off"} size={13} />
-        <span>显示已禁用</span>
+        <span>{includeInactive ? "隐藏已禁用" : "显示已禁用"}</span>
       </button>
 
       <button
@@ -569,7 +569,7 @@
   {/if}
 
   <!-- 单列宽列表手风琴滚动区 -->
-  <ScrollFadeArea class="min-h-0 flex-1" contentClass="flex flex-col gap-3 pr-1 pb-3">
+  <ScrollFadeArea class="min-h-0 flex-1" contentClass="flex flex-col gap-3">
     {#if loading && devices.length === 0}
       <div
         class="card card-pad flex items-center justify-center py-10 text-[length:var(--text-xs)]"
@@ -621,6 +621,8 @@
         role="tabpanel"
         aria-labelledby="{tabIdPrefix}-tab-{flow}"
         class="devices-accordion-list"
+        class:playback-list={flow === "render"}
+        class:with-battery={filteredDevices.some((d) => d.battery)}
         data-testid="devices-grid"
       >
         {#each filteredDevices as dev, devIdx (dev.endpoint_id)}
@@ -645,7 +647,7 @@
             data-meter-focused={isFocused}
             onclick={(e) => handleCardTogglePin(dev, e)}
           >
-            <!-- 主行：独立语义展开按钮（含图标/名称/徽章） + 兄弟音量条 + 电池与展开箭头 -->
+            <!-- 电量栏在同组设备之间共享宽度，防止个别设备的电量挤短滑轨。 -->
             <div class="device-tile-head">
               <button
                 type="button"
@@ -661,7 +663,7 @@
                   class:device-icon-default={isActive && dev.is_default}
                   class:device-icon-comm={isActive && !dev.is_default && dev.is_default_comm}
                 >
-                  <DeviceIcon kind={inferDeviceKind(dev.friendly_name, dev.flow)} size={16} />
+                  <DeviceIcon kind={inferDeviceKind(dev.friendly_name, dev.flow)} size={18} />
                 </div>
 
                 <div class="min-w-0 flex-1 text-left">
@@ -699,6 +701,11 @@
                 </div>
               </button>
 
+              {#if dev.battery}
+                <div class="device-battery">
+                  <BatteryBadge battery={dev.battery} testId="device-battery-pill" />
+                </div>
+              {/if}
               {#if isActive}
                 <div
                   class="device-inline-volume"
@@ -716,8 +723,6 @@
                     tier={dev.is_default ? "primary" : "secondary"}
                     wheelEnabled
                     iconKind={flow === "capture" ? "mic" : "volume"}
-                    compact
-                    small
                     ariaLabel={`${dev.friendly_name} 音量`}
                     muteTitle={dev.muted ? "取消静音" : "静音"}
                     muteAriaLabel={dev.muted
@@ -731,10 +736,6 @@
               {/if}
 
               <div class="device-row-tail">
-                {#if dev.battery}
-                  <BatteryBadge battery={dev.battery} testId="device-battery-pill" />
-                {/if}
-
                 <span
                   class="device-tile-chevron inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md"
                   class:is-rotated={isExpanded}
@@ -821,11 +822,13 @@
                         </button>
                       {/if}
 
-                      <span class="device-action-divider" aria-hidden="true"></span>
+                      {#if dev.format}
+                        <span class="device-format tnum">{dev.format}</span>
+                      {/if}
 
                       <button
                         type="button"
-                        class="btn btn-secondary btn-sm"
+                        class="btn btn-secondary btn-sm ml-auto"
                         disabled={isBusy || !policyConfigAvailable}
                         data-testid="btn-disable-device"
                         title="禁用该音频端点（可随时重新启用）"
@@ -1014,18 +1017,31 @@
 </div>
 
 <style>
-  /* 顶部弹性工具栏：全员严格 32px 等高，窄屏左对齐紧凑换行 */
+  /* 640px 工作区保留单排工具栏，继续缩小时允许换行。 */
   .devices-toolbar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     min-height: var(--ctrl-h-md);
   }
 
   .devices-search-slot {
-    flex: 1 1 140px;
-    min-width: 120px;
+    flex: 1 1 110px;
+    min-width: 108px;
+  }
+
+  .devices-toolbar :is(.btn, .seg-btn, .inpx),
+  .device-actions-bar .btn {
+    font-size: var(--text-sm);
+  }
+
+  .devices-toolbar .seg-btn {
+    padding-inline: 8px;
+  }
+
+  .devices-toolbar .inpx {
+    background: var(--surface-card);
   }
 
   .devices-toolbar-actions {
@@ -1060,7 +1076,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    padding: 11px 14px;
+    padding: 0 14px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-card);
     background: var(--surface-card);
@@ -1100,6 +1116,8 @@
 
   .device-tile-head {
     display: flex;
+    min-height: 62px;
+    padding-block: 8px;
     align-items: center;
     gap: 12px;
     min-width: 0;
@@ -1133,8 +1151,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     flex-shrink: 0;
     border-radius: 999px;
     background: var(--surface-inset);
@@ -1173,14 +1191,96 @@
     color: var(--color-success-text);
   }
 
+  .devices-accordion-list[role="tabpanel"] .device-tile-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(186px, 34%, 268px) 28px;
+    grid-template-areas: "label volume tail";
+  }
+
+  .devices-accordion-list.with-battery .device-tile-head {
+    grid-template-columns: minmax(0, 1fr) 66px clamp(186px, 33%, 268px) 28px;
+    grid-template-areas: "label battery volume tail";
+  }
+
+  .playback-list {
+    gap: 0;
+    padding-inline: 18px;
+    border: 1px solid var(--border-card);
+    border-radius: var(--radius-card);
+    background: var(--surface-card);
+  }
+
+  .playback-list .device-tile {
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  /* 分隔线不占行高，首行与其余设备的按钮和滑轨共用同一中心线。 */
+  .playback-list .device-tile + .device-tile {
+    box-shadow: inset 0 1px 0 var(--border-default);
+  }
+
+  .playback-list .device-tile-head {
+    min-height: 76px;
+  }
+
+  .device-row-identity {
+    grid-area: label;
+  }
+
+  .device-row-identity .device-name {
+    font-size: var(--text-base);
+  }
+
+  .device-row-identity div.device-name {
+    font-size: var(--text-sm);
+    margin-top: 4px;
+    line-height: 1.4;
+  }
+
   .device-inline-volume {
-    flex: 0 0 clamp(176px, 28%, 240px);
+    grid-area: volume;
     min-width: 0;
     cursor: default;
   }
 
+  .device-inline-volume :global(.tnum) {
+    font-size: var(--text-base);
+  }
+
+  .device-battery {
+    grid-area: battery;
+    min-width: 0;
+    text-align: right;
+  }
+
+  .device-battery :global(.battery-badge) {
+    max-width: 100%;
+    padding-inline: 0;
+    border: 0;
+    background: transparent;
+    font-size: var(--text-xs);
+  }
+
+  .device-battery :global(.battery-badge > span) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .device-tile-expanded .device-battery :global(.battery-badge) {
+    height: auto;
+    line-height: 1.4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .device-row-tail {
     display: flex;
+    grid-area: tail;
     align-items: center;
     gap: 8px;
     flex: 0 0 auto;
@@ -1233,7 +1333,7 @@
     cursor: default;
   }
 
-  /* 展开态底部操作栏：左对齐紧凑排布，避免宽屏下禁用按钮被甩向极远右下角 */
+  /* 设备停用与日常操作分开，降低误触概率。 */
   .device-actions-bar {
     display: flex;
     flex-wrap: wrap;
@@ -1242,12 +1342,13 @@
     gap: 8px;
   }
 
-  .device-action-divider {
-    width: 1px;
-    height: 16px;
-    margin: 0 2px;
-    background: var(--border-default);
-    flex-shrink: 0;
+  .device-format {
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
+  }
+
+  .device-actions-bar .btn {
+    height: var(--ctrl-h-md);
   }
 
   /* 原地双向 CSS Grid Row 手风琴展开：零内容缩放畸变、可随时中断反转 */
@@ -1271,8 +1372,7 @@
   }
 
   .device-collapse-body {
-    margin-top: 10px;
-    padding-top: 10px;
+    padding-block: 10px;
     border-top: 1px solid var(--border-subtle);
     transform: translateY(-4px);
     transition: transform 220ms var(--ease-apple);
@@ -1282,7 +1382,31 @@
     transform: translateY(0);
   }
 
-  @media (max-width: 719px) {
+  @media (max-width: 720px) {
+    .devices-toolbar :is(.btn:not(.btn-icon-md), .seg-btn),
+    .device-actions-bar .btn {
+      padding-inline: 7px;
+    }
+
+    .playback-list {
+      padding-inline: 14px;
+    }
+
+    .devices-accordion-list[role="tabpanel"] .device-tile-head {
+      grid-template-columns: minmax(0, 1fr) 32% 24px;
+      gap: 6px;
+    }
+
+    .devices-accordion-list.with-battery .device-tile-head {
+      grid-template-columns: minmax(0, 1fr) 60px 31% 24px;
+    }
+
+    .device-row-identity {
+      gap: 6px;
+    }
+  }
+
+  @media (max-width: 605px) {
     .devices-toolbar-actions {
       width: 100%;
       justify-content: flex-start;
@@ -1290,8 +1414,8 @@
       gap: 8px;
     }
 
-    /* 640px 最小工作区下自动折行，确保设备名+徽章+电量与滑块互不挤压 */
-    .device-tile-head {
+    .devices-accordion-list[role="tabpanel"] .device-tile-head {
+      display: flex;
       flex-wrap: wrap;
       row-gap: 8px;
     }
@@ -1301,6 +1425,7 @@
       flex: 1 1 0%;
     }
 
+    .device-battery,
     .device-row-tail {
       order: 2;
       margin-left: 0;
