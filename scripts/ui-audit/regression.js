@@ -127,6 +127,12 @@ async (sc) => {
     await until(() => meter() && row().innerText.includes("已连接") && !row().querySelector("button").disabled,
       "重新连接后未恢复独立音量");
     assert(await hasPeak(), "重新连接后没有电平");
+    // 连接提示刚挂载时仍处于透明的起始帧，待淡入完成后再审计文字对比度。
+    await until(() => {
+      const toast = get("toast-item");
+      return toast?.innerText.includes("蓝牙音频已连接") && getComputedStyle(toast).opacity === "1" &&
+        !toast.getAnimations().length;
+    }, "蓝牙重连成功提示未完整显示");
     return "蓝牙独立电平、断开清理与重新连接通过";
   }
   if (sc.id === "meter-scheduling") {

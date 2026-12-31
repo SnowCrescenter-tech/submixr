@@ -773,6 +773,11 @@ def main() -> int:
                   }} else {{
                     delete document.documentElement.dataset.reducedTransparency;
                   }}
+                  // 原生窗口显示事件负责启动电平轮询，截图时在模拟环境补发。
+                  if (window.__visListeners && !window.__TAURI_INTERNALS__) {{
+                    window.__run = window.__visible = true;
+                    for (const notify of [...window.__visListeners]) notify(true);
+                  }}
                   if (typeof window.__setTheme === 'function') {{
                     await window.__setTheme({json.dumps(theme)});
                   }}
