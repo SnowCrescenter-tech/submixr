@@ -50,6 +50,7 @@ windows = { version = "0.61", features = [
     # WASAPI 会话控音
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Threading",
@@ -88,6 +89,7 @@ windows = { version = "0.61", features = [
     "Win32_Devices_Bluetooth",
 ] }
 windows-core = "0.61"
+windows-collections = "0.2"
 windows-future = "0.2"
 
 # ---- 仓库内部 crate ----

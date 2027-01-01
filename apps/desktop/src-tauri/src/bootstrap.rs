@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 use crate::commands::{
+    bluetooth_audio as cmd_bt_audio,
     bluetooth_sink as cmd_bt_sink, dsp_profiles, legacy_routing, onboarding, routing,
     settings_ops, system_audio as cmd_sysaudio, window_perf,
 };
@@ -688,6 +689,8 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         cmd_sysaudio::get_endpoint_mute,
         cmd_sysaudio::probe_system_audio,
         cmd_sysaudio::list_managed_audio_devices,
+        cmd_bt_audio::list_bluetooth_audio_devices,
+        cmd_bt_audio::set_bluetooth_audio_connected,
         cmd_sysaudio::set_device_default_role,
         cmd_sysaudio::set_audio_device_enabled,
         cmd_sysaudio::open_windows_sound_panel,
