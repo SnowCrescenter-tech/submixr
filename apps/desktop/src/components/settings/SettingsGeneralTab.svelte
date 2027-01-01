@@ -65,7 +65,6 @@
   let expandBlacklist = $state(false);
   let blacklistBusy = $state(false);
   let confirmClearBlacklist = $state(false);
-  let expBusy = $state(false);
   let appVersion = $state<string>("");
 
   const MIC_HOTKEY_PRESETS = ["Ctrl+Shift+M", "Ctrl+Alt+M", "F9"];
@@ -256,36 +255,6 @@
       onNotify("danger", String(e));
     } finally {
       blacklistBusy = false;
-    }
-  }
-
-  async function handleToggleExperimentalBtSink() {
-    if (expBusy) return;
-    expBusy = true;
-    onClearNotice();
-    const nextEnabled = !settings.experimental_bt_sink;
-    try {
-      const updated = await api.setExperimentalBtSink(nextEnabled);
-      onSettingsUpdated(updated);
-    } catch (e) {
-      onNotify("danger", String(e));
-    } finally {
-      expBusy = false;
-    }
-  }
-
-  async function handleToggleExperimentalAudioDevices() {
-    if (expBusy) return;
-    expBusy = true;
-    onClearNotice();
-    const nextEnabled = !settings.experimental_audio_devices;
-    try {
-      const updated = await api.setExperimentalAudioDevices(nextEnabled);
-      onSettingsUpdated(updated);
-    } catch (e) {
-      onNotify("danger", String(e));
-    } finally {
-      expBusy = false;
     }
   }
 </script>
@@ -530,64 +499,12 @@
   {/if}
 
   <!-- 卡片 4：实验性功能 -->
-  <section class="card" data-testid="settings-experimental-card">
+  <section class="card" data-testid="settings-experimental-card" aria-labelledby="settings-experimental-title">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex items-center gap-2">
-        <h3 class="font-semibold" style:color="var(--text-primary)">
-          实验性功能
-        </h3>
-        <span class="chip chip-warning">实验性</span>
-      </div>
-    </div>
-
-    {#if platform.bluetoothSink}
-      <div
-        class="flex items-center justify-between gap-3 border-t"
-        style:border-color="var(--border-subtle)"
-      >
-        <div class="min-w-0">
-          <div class="text-[length:var(--text-base)] font-medium" style:color="var(--text-primary)">
-            虚拟蓝牙音频接收（A2DP Sink）
-          </div>
-          <div class="mt-0.5 text-[length:var(--text-sm)] leading-relaxed" style:color="var(--text-secondary)">
-            开启后在顶部导航与{platform.panel}菜单显示「蓝牙接收」入口，支持将手机、平板或游戏机声音经蓝牙传入电脑播放；关闭时自动停用接收。
-          </div>
-        </div>
-        <button
-          type="button"
-          class="swx swx-lg shrink-0"
-          role="switch"
-          aria-checked={settings.experimental_bt_sink}
-          aria-label="开启实验性虚拟蓝牙音频接收"
-          disabled={expBusy}
-          data-testid="switch-experimental-bt-sink"
-          onclick={handleToggleExperimentalBtSink}
-        ></button>
-      </div>
-    {/if}
-
-    <div
-      class="flex items-center justify-between gap-3 border-t"
-      style:border-color="var(--border-subtle)"
-    >
-      <div class="min-w-0">
-        <div class="text-[length:var(--text-base)] font-medium" style:color="var(--text-primary)">
-          设备管理与无线电量监测
-        </div>
-        <div class="mt-0.5 text-[length:var(--text-sm)] leading-relaxed" style:color="var(--text-secondary)">
-          开启后在顶部导航与{platform.panel}菜单显示「设备管理」入口，轻量化管理播放/录音设备默认角色、一键启停、实时电平与蓝牙/无线外设电量（低频按需采集，未开启不占用外设通信）。
-        </div>
-      </div>
-      <button
-        type="button"
-        class="swx swx-lg shrink-0"
-        role="switch"
-        aria-checked={settings.experimental_audio_devices}
-        aria-label="开启实验性设备管理"
-        disabled={expBusy}
-        data-testid="switch-experimental-audio-devices"
-        onclick={handleToggleExperimentalAudioDevices}
-      ></button>
+      <h3 id="settings-experimental-title" class="font-semibold" style:color="var(--text-primary)">
+        实验性功能
+      </h3>
+      <span class="secondary" data-testid="settings-experimental-empty">暂无可体验的功能</span>
     </div>
   </section>
 

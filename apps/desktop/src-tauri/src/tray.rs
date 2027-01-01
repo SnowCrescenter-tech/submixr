@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager,
+    Manager,
 };
 
 use crate::art_tokens;
@@ -108,13 +108,12 @@ pub fn sync_tray_icon(app: &tauri::AppHandle) {
     let next_state = compute_tray_state(&st);
     let next_theme =
         art_tokens::TaskbarTheme::from_system_uses_light(theme::system_uses_light_theme());
-    let bt_enabled = lock_unpoison(&st.settings).experimental_bt_sink;
     let bt_snap = st.bt_sink.snapshot();
     let tip: String = match next_state {
         art_tokens::TrayState::Heal => "Submixr - 连接异常恢复中".to_string(),
         art_tokens::TrayState::Muted => "Submixr - 已静音".to_string(),
         art_tokens::TrayState::Active => {
-            if bt_enabled && bt_snap.overall_state == "streaming" {
+            if bt_snap.overall_state == "streaming" {
                 let dev = bt_snap
                     .connected_device_name
                     .as_deref()
@@ -125,13 +124,13 @@ pub fn sync_tray_icon(app: &tauri::AppHandle) {
             }
         }
         art_tokens::TrayState::Idle => {
-            if bt_enabled && bt_snap.overall_state == "streaming" {
+            if bt_snap.overall_state == "streaming" {
                 let dev = bt_snap
                     .connected_device_name
                     .as_deref()
                     .unwrap_or("蓝牙设备");
                 format!("Submixr - 蓝牙音频已连接（{dev}）")
-            } else if bt_enabled && bt_snap.active {
+            } else if bt_snap.active {
                 "Submixr - 蓝牙接收待命".to_string()
             } else {
                 "Submixr - 待机".to_string()
@@ -184,11 +183,6 @@ pub fn sync_tray_icon(app: &tauri::AppHandle) {
             let _ = tray.set_tooltip(Some(tip.as_str()));
         }
     }
-}
-
-/// 根据设置中“实验性功能”开关动态通知自定义右键菜单刷新条目。
-pub fn sync_tray_menu(app: &tauri::AppHandle) {
-    let _ = app.emit_to("tray-menu", "settings-updated", ());
 }
 
 /// 注册系统托盘图标：左键弹出主浮窗，右键弹出自研奢石美学右键菜单（彻底替代旧式 Win32 菜单）。

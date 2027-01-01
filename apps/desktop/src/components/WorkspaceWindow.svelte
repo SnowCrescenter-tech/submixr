@@ -33,6 +33,14 @@
 
   type WorkspaceTab = "apps" | "devices" | "bluetooth" | "settings";
 
+  const tabs: WorkspaceTab[] = platform.bluetoothSink
+    ? ["apps", "devices", "bluetooth", "settings"]
+    : ["apps", "devices", "settings"];
+
+  function tabShortcut(tab: WorkspaceTab) {
+    return `Control+${tabs.indexOf(tab) + 1}`;
+  }
+
   interface Props {
     initialTab: WorkspaceTab;
     activeTab: WorkspaceTab;
@@ -82,7 +90,6 @@
   let matrixStatus = $state<MatrixStatus | null>(null);
   let virtualStatus = $state<VirtualAudioStatus | null>(null);
   let loading = $state(false);
-  let settingsLoaded = $state(false);
   let selectedExe = $state<string | null>(null);
   let settingsSection = $state<SettingsSection>("general");
   let settingsSectionNonce = $state(0);
@@ -124,13 +131,9 @@
       : null,
   );
 
-  // 实验性开关关闭时，若当前停留在对应实验页签，自动切回多媒体控制页（等待设置完成加载后判断，避免冷启动误跳）
+  // 不支持蓝牙接收的平台仍需处理外部传入的页签路由。
   $effect(() => {
-    if (!settingsLoaded) return;
-    if (
-      ((!platform.bluetoothSink || !appSettings.experimental_bt_sink) && activeTab === "bluetooth") ||
-      (!appSettings.experimental_audio_devices && activeTab === "devices")
-    ) {
+    if (!platform.bluetoothSink && activeTab === "bluetooth") {
       activeTab = "apps";
     }
   });
@@ -235,14 +238,11 @@
         if (selectedExe && !selectedApp) selectedExe = null;
       }
       if (snapshot.outputs) outputs = snapshot.outputs;
-      if (snapshot.settings) {
-        appSettings = snapshot.settings;
-        settingsLoaded = true;
-      }
+      if (snapshot.settings) appSettings = snapshot.settings;
       if (snapshot.matrix) matrixStatus = snapshot.matrix;
       if (snapshot.virtual) virtualStatus = snapshot.virtual;
       if (snapshot.bluetooth) btStatus = snapshot.bluetooth;
-      failedSources = failures.filter((name) => name !== "蓝牙状态" || appSettings.experimental_bt_sink);
+      failedSources = failures;
     },
     (busy) => (loading = busy),
     () => apps,
@@ -283,10 +283,6 @@
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
         return;
       }
-      const tabs: WorkspaceTab[] = ["apps"];
-      if (appSettings.experimental_audio_devices) tabs.push("devices");
-      if (platform.bluetoothSink && appSettings.experimental_bt_sink) tabs.push("bluetooth");
-      tabs.push("settings");
       const digit = Number.parseInt(e.key, 10);
       if (digit >= 1 && digit <= tabs.length) {
         e.preventDefault();
@@ -320,10 +316,7 @@
   }
 
   function handleTabSwitch(tab: WorkspaceTab) {
-    if (tab === "bluetooth" && (!platform.bluetoothSink || !appSettings.experimental_bt_sink)) {
-      return;
-    }
-    if (tab === "devices" && !appSettings.experimental_audio_devices) {
+    if (tab === "bluetooth" && !platform.bluetoothSink) {
       return;
     }
     activeTab = tab;
@@ -350,32 +343,36 @@
       </span>
     </div>
 
-    <!-- 每项固定留足选中后的宽度，实验性入口变化时整体保持居中。 -->
+    <!-- 每项固定留足选中后的宽度，各平台的导航整体保持居中。 -->
     <nav class="tab-strip ws-tabs justify-self-center" use:underline={activeTab} aria-label="主工作区导航" data-testid="ws-top-nav">
       <button
         type="button"
         aria-current={activeTab === "apps" ? "page" : undefined}
+        aria-keyshortcuts={tabShortcut("apps")}
         data-testid="ws-nav-apps"
         onclick={() => handleTabSwitch("apps")}
       >
         <UiIcon name="sliders" size={16} />
         <span>多媒体控制</span>
       </button>
-      {#if appSettings.experimental_audio_devices}
-        <button
-          type="button"
-          aria-current={activeTab === "devices" ? "page" : undefined}
-          data-testid="ws-nav-devices"
-          onclick={() => handleTabSwitch("devices")}
-        >
-          <UiIcon name="speaker-wave" size={16} />
-          <span>设备管理</span>
-        </button>
-      {/if}
-      {#if platform.bluetoothSink && appSettings.experimental_bt_sink}
+      <button
+        type="button"
+        aria-current={activeTab === "devices" ? "page" : undefined}
+        aria-keyshortcuts={tabShortcut("devices")}
+        data-testid="ws-nav-devices"
+        onclick={() => handleTabSwitch("devices")}
+      >
+        <UiIcon name="speaker-wave" size={16} />
+        <span>设备管理</span>
+      </button>
+      {#if platform.bluetoothSink}
         <button
           type="button"
           aria-current={activeTab === "bluetooth" ? "page" : undefined}
+          aria-keyshortcuts={tabShortcut("bluetooth")}
+          aria-label={btStatus?.overall_state === "streaming"
+            ? "蓝牙接收，已连接"
+            : btStatus?.active ? "蓝牙接收，已开启" : "蓝牙接收"}
           data-testid="ws-nav-bluetooth"
           onclick={() => handleTabSwitch("bluetooth")}
         >
@@ -399,6 +396,7 @@
       <button
         type="button"
         aria-current={activeTab === "settings" ? "page" : undefined}
+        aria-keyshortcuts={tabShortcut("settings")}
         data-testid="ws-nav-settings"
         onclick={() => handleTabSwitch("settings")}
       >
@@ -536,13 +534,13 @@
           onBlacklistApp={handleBlacklistApp}
         />
       {/if}
-    {:else if activeTab === "devices" && appSettings.experimental_audio_devices}
+    {:else if activeTab === "devices"}
       <AudioDevicesPanel
         onDevicesChanged={() => {
           void refreshData(false);
         }}
       />
-    {:else if activeTab === "bluetooth" && platform.bluetoothSink && appSettings.experimental_bt_sink}
+    {:else if activeTab === "bluetooth" && platform.bluetoothSink}
       <BluetoothSinkPanel
         {btStatus}
         sourceApp={apps.find((a) => a.is_bluetooth) ?? null}

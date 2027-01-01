@@ -557,7 +557,6 @@ export function initMockBrowserEnvironment() {
   const btState = sp.get("btState");
   if (btState === "streaming" || btState === "listening") {
     const isStreaming = btState === "streaming";
-    mockStore.settings.experimental_bt_sink = true;
     mockStore.settings.bt_sink_enabled = true;
     mockStore.btSink = {
       ...mockStore.btSink,

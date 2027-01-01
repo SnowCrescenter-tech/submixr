@@ -115,30 +115,8 @@ pub fn tray_menu_action(
             window::show_popover(&app);
             crate::tray::sync_tray_icon(&app);
         }
-        "apps" => {
-            window::open_workspace(&app, "apps");
-            crate::tray::sync_tray_icon(&app);
-        }
-        "devices" => {
-            let target = if lock_unpoison(&state.settings).experimental_audio_devices {
-                "devices"
-            } else {
-                "apps"
-            };
-            window::open_workspace(&app, target);
-            crate::tray::sync_tray_icon(&app);
-        }
-        "bluetooth" => {
-            let target = if lock_unpoison(&state.settings).experimental_bt_sink {
-                "bluetooth"
-            } else {
-                "apps"
-            };
-            window::open_workspace(&app, target);
-            crate::tray::sync_tray_icon(&app);
-        }
-        "settings" => {
-            window::open_workspace(&app, "settings");
+        "apps" | "devices" | "bluetooth" | "settings" => {
+            window::open_workspace(&app, &action);
             crate::tray::sync_tray_icon(&app);
         }
         "hide" => {

@@ -119,7 +119,7 @@
   const broadcastHint = $derived([
     `广播名：${btStatus?.adapter.local_name || "本机电脑"}`,
     btStatus?.adapter.local_address,
-    "A2DP Sink · SBC 媒体接收 · 实验性",
+    "A2DP Sink · SBC 媒体接收",
   ].filter(Boolean).join(" · "));
 
   const sourceVolume = createVolumeUpdater<number>(

@@ -119,7 +119,6 @@ pub fn run(args: Vec<String>) {
     let loaded_routes =
         app_routing::AppRouteManager::load_from(&app_routing::routes_path(), initial_cable_limit);
 
-    let initial_experimental_bt = loaded_settings.experimental_bt_sink;
     let initial_bt_enabled = loaded_settings.bt_sink_enabled;
     let initial_bt_auto_discover = loaded_settings.bt_sink_auto_discover;
     let initial_bt_auto_reconnect = loaded_settings.bt_sink_auto_reconnect;
@@ -218,7 +217,7 @@ pub fn run(args: Vec<String>) {
                     let _ = h_bt.emit("bt-sink-updated", snap.clone().with_session(&st_bt_cb.sessions));
                     tray::sync_tray_icon(&h_bt);
                 }));
-                if initial_experimental_bt && initial_bt_enabled && !no_audio {
+                if initial_bt_enabled && !no_audio {
                     let bt_mgr = Arc::clone(&st_bt.bt_sink);
                     let last_id = initial_bt_last_id.clone();
                     std::thread::Builder::new()

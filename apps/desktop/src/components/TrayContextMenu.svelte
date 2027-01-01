@@ -3,7 +3,7 @@
   /** 常驻菜单按可用能力呈现入口，并支持键盘导航。 */
   import { onMount, tick } from "svelte";
   import { api, BROWSER_MOCK } from "../lib/api";
-  import type { AppSettings, BluetoothSinkStatus } from "../lib/api";
+  import type { BluetoothSinkStatus } from "../lib/api";
   import { subscribeTauriEvents } from "../lib/tauri-events";
   import { onVisibilityChange, visible } from "../lib/ticker";
   import { subscribeBrandIcon, type BrandIconVariant } from "../lib/theme";
@@ -25,7 +25,6 @@
 
   let brandIcon = $state<BrandIconVariant>("dark");
   let version = $state("");
-  let settings = $state<AppSettings | null>(null);
   let btStatus = $state<BluetoothSinkStatus | null>(null);
   let focusedIndex = $state(-1);
   let menuContainerEl: HTMLDivElement | undefined = $state();
@@ -41,11 +40,9 @@
     const items: MenuItemDef[] = [
       { id: "show", label: "显示音量面板", icon: "volume-on", group: "main" },
       { id: "apps", label: "多媒体控制", icon: "sliders", group: "main" },
+      { id: "devices", label: "设备管理", icon: "speaker-wave", group: "main" },
     ];
-    if (settings?.experimental_audio_devices) {
-      items.push({ id: "devices", label: "设备管理", icon: "speaker-wave", group: "main" });
-    }
-    if (platform.bluetoothSink && settings?.experimental_bt_sink) {
+    if (platform.bluetoothSink) {
       items.push({
         id: "bluetooth",
         label: "蓝牙接收",
@@ -78,13 +75,11 @@
 
   async function refreshState() {
     try {
-      const [ver, cfg, bt] = await Promise.all([
+      const [ver, bt] = await Promise.all([
         version || api.getAppVersion().catch(() => ""),
-        api.getAppSettings().catch(() => null),
         platform.bluetoothSink ? api.getBtSinkStatus().catch(() => null) : null,
       ]);
       if (ver) version = ver;
-      if (cfg) settings = cfg;
       if (bt) btStatus = bt;
     } catch {
       /* ignore */
@@ -172,22 +167,9 @@
 
     const offEvents = subscribeTauriEvents([
       [
-        "settings-updated",
-        () => {
-          if (!visible()) return;
-          void api
-            .getAppSettings()
-            .then((s) => {
-              settings = s;
-              scheduleSyncHeight();
-            })
-            .catch(() => {});
-        },
-      ],
-      [
         "bt-sink-updated",
         (payload) => {
-          if (!visible()) return;
+          if (!platform.bluetoothSink || !visible()) return;
           if (payload && typeof payload === "object" && "adapter" in payload) {
             btStatus = payload as BluetoothSinkStatus;
           }

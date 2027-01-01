@@ -34,6 +34,7 @@ export interface AppSettings {
   debug_logging: boolean;
   debug_log_level: DebugLogLevel;
   blacklisted_apps: string[];
+  /** 兼容旧版配置，以下两项不影响正式功能的显示和运行。 */
   experimental_bt_sink: boolean;
   experimental_audio_devices: boolean;
   bt_sink_enabled: boolean;

@@ -49,7 +49,6 @@
   let btStatus = $state<BluetoothSinkStatus | null>(null);
   let ungroupedBluetooth = $state<AppRow | null>(null);
   let refreshSeq = 0;
-  let experimentalBtSink = $state(false);
 
   let rootPanelEl: HTMLElement | undefined = $state();
   let headerEl: HTMLElement | undefined = $state();
@@ -177,14 +176,14 @@
   );
 
   const isBtStreaming = $derived(
-    experimentalBtSink && btStatus?.overall_state === "streaming",
+    platform.bluetoothSink && btStatus?.overall_state === "streaming",
   );
   const bluetoothOutputName = $derived(
     allOutputs.find((o) => o.endpoint_id.toLowerCase() === btStatus?.render_endpoint_id?.toLowerCase())?.friendly_name,
   );
 
   const hasBtCard = $derived(
-    Boolean(experimentalBtSink && btStatus && (btStatus.active || btStatus.overall_state === "streaming"
+    Boolean(platform.bluetoothSink && btStatus && (btStatus.active || btStatus.overall_state === "streaming"
       || btStatus.overall_state === "error" || btStatus.overall_state === "unavailable")),
   );
 
@@ -270,13 +269,12 @@
     const gainOverride = branchVolume.beginRead();
     const muteOverride = branchMute.beginRead();
     try {
-      const [snap, sup, mx, bt, cfg] = await Promise.all([
+      const [snap, sup, mx, bt] = await Promise.all([
         api.getPopoverMixerSnapshot(),
         // 宿主按进程缓存能力探测，只有首次请求失败时才需要重试。
         sysAudio ?? api.probeSystemAudio().catch(() => null),
         api.getMatrixStatus().catch(() => null),
         platform.bluetoothSink ? api.getBtSinkStatus().catch(() => null) : null,
-        api.getAppSettings().catch(() => null),
       ]);
 
       if (seq !== refreshSeq) return;
@@ -317,7 +315,6 @@
       if (sup) sysAudio = sup;
       if (mx) matrixStatus = mx;
       if (bt) btStatus = bt;
-      if (cfg) experimentalBtSink = platform.bluetoothSink && cfg.experimental_bt_sink;
 
       const nextFocus =
         focusedOutId && snap.device_groups.some((g) => g.endpoint_id === focusedOutId)
@@ -371,38 +368,22 @@
     }
     schedulePopoverScroll();
 
-    // 一次场景切换会连续发出三类通知。快照已包含设置，合并后无需再次查询。
+    // 场景切换会同时更新路由与应用列表，合并为一次混音快照读取。
     let refreshTimer: number | undefined;
-    let needsSnapshot = false;
-    let settingsRevision = 0;
-    function queueRefresh(full: boolean) {
+    function queueRefresh() {
       if (!visible() && !BROWSER_MOCK) return;
-      needsSnapshot ||= full;
-      const revision = ++settingsRevision;
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(() => {
         refreshTimer = undefined;
-        const snapshot = needsSnapshot;
-        needsSnapshot = false;
         if (!visible() && !BROWSER_MOCK) return;
-        if (snapshot) {
-          void refreshAll();
-          return;
-        }
-        const seq = refreshSeq;
-        void api.getAppSettings().then((s) => {
-          if (revision !== settingsRevision || seq !== refreshSeq) return;
-          experimentalBtSink = platform.bluetoothSink && s.experimental_bt_sink;
-          syncPopoverHeight();
-        }).catch(() => {});
+        void refreshAll();
       }, 16);
     }
 
     const offEvents = subscribeTauriEvents([
       ["target-volume-updated", applyPeerVolume],
-      ["routes-updated", () => queueRefresh(true)],
-      ["apps-updated", () => queueRefresh(true)],
-      ["settings-updated", () => queueRefresh(false)],
+      ["routes-updated", queueRefresh],
+      ["apps-updated", queueRefresh],
       [
         "bt-sink-updated",
         (payload) => {
@@ -447,7 +428,6 @@
     });
 
     return () => {
-      settingsRevision++;
       window.clearTimeout(refreshTimer);
       window.clearTimeout(heightSyncTimer);
       if (popScrollRaf !== null) window.cancelAnimationFrame(popScrollRaf);
@@ -564,7 +544,7 @@
   }
 
   function openAppsWorkspace(exeName?: string, bluetooth?: boolean) {
-    if (bluetooth && experimentalBtSink) {
+    if (bluetooth && platform.bluetoothSink) {
       void api.openWorkspace("bluetooth");
       return;
     }
