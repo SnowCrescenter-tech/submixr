@@ -15,78 +15,50 @@ use crate::routing_coordinator::{
 use crate::runtime_util::lock_unpoison;
 use crate::session::SessionState;
 use crate::state::AppState;
-use crate::tray::{sync_tray_icon, sync_tray_menu};
+use crate::tray::sync_tray_icon;
 use crate::{
     app_routing, app_settings, debug_log, driver_repair, driver_status, hotkeys, matrix_engine,
     platform, system_startup,
 };
 
-/// 开关“虚拟蓝牙音频接收（实验性功能）”入口；关闭时同步停用蓝牙接收并回收连接。
+/// 兼容旧版设置调用，仅保存标志，避免旧界面意外中断接收或释放外设会话。
+async fn save_legacy_experiment(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    update: impl FnOnce(&mut app_settings::AppSettings) + Send + 'static,
+) -> Result<app_settings::AppSettings, String> {
+    let st = Arc::clone(&state);
+    let snapshot = tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = lock_unpoison(&st.settings);
+        let mut next = cfg.clone();
+        update(&mut next);
+        app_settings::save_settings_to(&app_settings::settings_path(), &next)?;
+        *cfg = next.clone();
+        Ok::<_, String>(next)
+    })
+    .await
+    .map_err(|e| format!("保存旧版实验配置失败：{e}"))??;
+
+    let _ = app.emit("settings-updated", ());
+    Ok(snapshot)
+}
+
 #[tauri::command]
 pub async fn set_experimental_bt_sink(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     enabled: bool,
 ) -> Result<app_settings::AppSettings, String> {
-    let st = Arc::clone(&state);
-    let snapshot = tauri::async_runtime::spawn_blocking(move || -> Result<app_settings::AppSettings, String> {
-        if !enabled {
-            let _ = st.bt_sink.deactivate();
-        }
-        let mut cfg = lock_unpoison(&st.settings);
-        cfg.experimental_bt_sink = enabled;
-        if !enabled {
-            cfg.bt_sink_enabled = false;
-        }
-        cfg.sanitize();
-        app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
-        Ok(cfg.clone())
-    })
-    .await
-    .map_err(|e| format!("更新实验性蓝牙开关失败：{e}"))??;
-
-    debug_log::info(
-        "settings",
-        format!("实验性功能「虚拟蓝牙音频接收」已{}", if enabled { "开启" } else { "关闭" }),
-    );
-    sync_tray_menu(&app);
-    sync_tray_icon(&app);
-    let _ = app.emit("settings-updated", ());
-    Ok(snapshot)
+    save_legacy_experiment(app, state, move |cfg| cfg.experimental_bt_sink = enabled).await
 }
 
-/// 开关“音频设备管理（实验性功能）”入口；关闭时同步隐藏顶栏与托盘菜单入口。
 #[tauri::command]
 pub async fn set_experimental_audio_devices(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     enabled: bool,
 ) -> Result<app_settings::AppSettings, String> {
-    let st = Arc::clone(&state);
-    let snapshot =
-        tauri::async_runtime::spawn_blocking(move || -> Result<app_settings::AppSettings, String> {
-            if !enabled {
-                st.wireless_battery.release_native_resources();
-            }
-            let mut cfg = lock_unpoison(&st.settings);
-            cfg.experimental_audio_devices = enabled;
-            cfg.sanitize();
-            app_settings::save_settings_to(&app_settings::settings_path(), &cfg)?;
-            Ok(cfg.clone())
-        })
-        .await
-        .map_err(|e| format!("更新实验性音频设备管理开关失败：{e}"))??;
-
-    debug_log::info(
-        "settings",
-        format!(
-            "实验性功能「音频设备管理」已{}",
-            if enabled { "开启" } else { "关闭" }
-        ),
-    );
-    sync_tray_menu(&app);
-    let _ = app.emit("settings-updated", ());
-    Ok(snapshot)
+    save_legacy_experiment(app, state, move |cfg| cfg.experimental_audio_devices = enabled).await
 }
 
 /// 读取当前编译期嵌入的应用版本号（来自 `Cargo.toml`）。

@@ -161,7 +161,7 @@
       <text x="28" y="16" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700">Submixr</text>
     </g>
 
-    <!-- 居中四段导航胶囊（含实验性解锁后的设备管理与蓝牙接收） -->
+    <!-- 居中四段导航胶囊（含设备管理与蓝牙接收） -->
     <rect x="152" y="8" width="382" height="30" rx="9" fill="#E9EEF5" stroke="#DCE3EE"/>
     
       <rect x="155" y="11" width="106" height="24" rx="7" fill="#E7F1FF" stroke="#8ABBF5" stroke-width="1"/>

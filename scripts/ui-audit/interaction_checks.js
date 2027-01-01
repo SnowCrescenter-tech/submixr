@@ -346,13 +346,14 @@ async (scenario) => {
 
     if (scenario === "tray-menu") {
       const items = [...get("tray-context-menu").querySelectorAll('[role="menuitem"]')];
+      check(get("tray-item-devices"), "托盘菜单缺少正式设备管理入口");
       check(get("tray-item-bluetooth")?.innerText.includes("播放中"), "右键菜单缺少蓝牙播放状态");
       check(items.every(item => item.offsetHeight === 33), "右键菜单行高异常");
       const before = window.__mockCalls.length;
       for (const notify of [...window.__visListeners]) notify(true);
       await wait(100);
       const refreshes = cmd => window.__mockCalls.slice(before).filter(item => item.cmd === cmd).length;
-      check(refreshes("get_app_settings") === 1 && refreshes("get_bt_sink_status") === 1
+      check(!refreshes("get_app_settings") && refreshes("get_bt_sink_status") === 1
         && !refreshes("get_app_version"), "右键菜单重复查询或未刷新");
       const calls = [];
       api.trayMenuAction = async action => { calls.push(action); };
@@ -375,7 +376,9 @@ async (scenario) => {
         window.dispatchEvent(new CustomEvent("submixr-mock:" + event));
       }
       await wait(200);
-      for (const cmd of ["get_popover_mixer_snapshot", "get_app_settings"]) {
+      check(!window.__mockCalls.slice(count).some(({ cmd }) => cmd === "get_app_settings"),
+        "浮窗仍在查询旧实验开关");
+      for (const cmd of ["get_popover_mixer_snapshot", "get_bt_sink_status"]) {
         check(window.__mockCalls.slice(count).filter((item) => item.cmd === cmd).length === 1,
           "E02 托盘通知未合并 " + cmd);
       }

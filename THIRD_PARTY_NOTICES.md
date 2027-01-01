@@ -126,7 +126,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 为 Submixr 桌面端实验性「音频设备管理」页面提供蓝牙耳机/音箱、2.4GHz 无线耳机与常见无线外设（鼠标、键盘、手柄等）的电池电量及充电状态探测核心 |
+| 用途 | 为 Submixr 桌面端「音频设备管理」页面提供蓝牙耳机/音箱、2.4GHz 无线耳机与常见无线外设（鼠标、键盘、手柄等）的电池电量及充电状态探测核心 |
 | 作者 | krisgfx9 及上游贡献者 |
 | 项目地址 | <https://github.com/krisgfx9/Wireless-Device-Battery-Monitor> |
 | 引入版本 | 上游 `main` 分支提交 `8e7c79c1cacff2ed69a838b0a7ef1b9c64e9ba0a`（2026-12-08） |

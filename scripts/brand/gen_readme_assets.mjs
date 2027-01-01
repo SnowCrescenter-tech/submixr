@@ -243,10 +243,10 @@ function copy(lang, version) {
           m2: "nnnoiseless",
         },
         {
-          tag: "05 · EXPERIMENTAL LABS",
+          tag: "05 · DEVICES &amp; BLUETOOTH",
           title: "BT A2DP Sink &amp; Battery Info",
           line1: "Native WinRT A2DP receiver with per-source",
-          line2: "volume, 1.5s test tone, and wireless battery.",
+          line2: "volume, headset controls and battery levels.",
           m1: "A2DP Sink",
           m2: "86% · 1.5s",
         },
@@ -399,10 +399,10 @@ function copy(lang, version) {
         m2: "nnnoiseless",
       },
       {
-        tag: "05 · 实验性蓝牙与设备页",
+        tag: "05 · 设备管理与蓝牙音频",
         title: "A2DP 蓝牙接收与外设电量",
         line1: "电脑变身免驱蓝牙音频接收端并独立调音；",
-        line2: "设备页支持 1.5s 测试音与无线外设电量探测。",
+        line2: "连接蓝牙耳机与音箱，查看电量和试听测试音。",
         m1: "A2DP 接收",
         m2: "86% · 1.5s",
       },
@@ -1154,7 +1154,7 @@ function buildUiShowcase(lang, mode, version, squirclePath) {
       <text x="28" y="16" fill="${t.textPrimary}" font-family="${SANS_EN}" font-size="14" font-weight="700">Submixr</text>
     </g>
 
-    <!-- 居中四段导航胶囊（含实验性解锁后的设备管理与蓝牙接收） -->
+    <!-- 居中四段导航胶囊（含设备管理与蓝牙接收） -->
     <rect x="${navX}" y="8" width="${navW}" height="30" rx="9" fill="${t.surfaceWinInset}" stroke="${t.border}"/>
     ${navTabNodes.join("\n")}
 

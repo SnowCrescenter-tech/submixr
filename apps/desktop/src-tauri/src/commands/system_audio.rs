@@ -272,7 +272,7 @@ pub async fn probe_system_audio() -> Result<SystemAudioSupport, String> {
     .map_err(|e| format!("探测系统音频能力失败：{e}"))
 }
 
-/// 枚举实验性“音频设备管理”页面所需的全状态音频设备列表与关联无线电量。
+/// 枚举设备管理页所需的全状态音频设备列表与关联无线电量。
 #[tauri::command]
 pub async fn list_managed_audio_devices(
     state: tauri::State<'_, Arc<AppState>>,
@@ -292,13 +292,8 @@ pub async fn list_managed_audio_devices(
         let raw_list = system_audio::list_managed_endpoints(&normalized_flow, include_inactive)?;
         let (policy_ok, _) = system_audio::probe_capabilities();
 
-        // 惰性原则：仅在用户开启实验性音频设备管理功能后才触发无线外设电量探测
-        let exp_enabled = lock_unpoison(&st.settings).experimental_audio_devices;
-        let bat_snap = if exp_enabled {
-            st.wireless_battery.snapshot_or_poll(force_battery)
-        } else {
-            wireless_battery::BatteryCacheSnapshot::default()
-        };
+        // 仅在设备管理页请求列表时按需采样，避免在常驻混音路径上访问外设。
+        let bat_snap = st.wireless_battery.snapshot_or_poll(force_battery);
 
         let mut matched_keys: HashSet<String> = HashSet::new();
         let mut devices = Vec::with_capacity(raw_list.len());

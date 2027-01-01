@@ -140,7 +140,7 @@
 
   <g transform="translate(390, 321)" filter="url(#smx-fb-zh-l-sh)">
     <rect width="340" height="271" rx="20" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1.2"/>
-    <text x="20" y="29" fill="#8A4F00" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.5">05 · 实验性蓝牙与设备页</text>
+    <text x="20" y="29" fill="#8A4F00" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.5">05 · 设备管理与蓝牙音频</text>
     <g transform="translate(20, 42)">
       <rect width="300" height="110" rx="14" fill="#F4F6FA" stroke="#DCE3EE" stroke-width="1"/>
       
@@ -161,7 +161,7 @@
     </g>
     <text x="20" y="182" fill="#1D1D1F" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="17.5" font-weight="700">A2DP 蓝牙接收与外设电量</text>
     <text x="20" y="210" fill="#37373F" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">电脑变身免驱蓝牙音频接收端并独立调音；</text>
-    <text x="20" y="233" fill="#37373F" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">设备页支持 1.5s 测试音与无线外设电量探测。</text>
+    <text x="20" y="233" fill="#37373F" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">连接蓝牙耳机与音箱，查看电量和试听测试音。</text>
   </g>
 
   <g transform="translate(752, 321)" filter="url(#smx-fb-zh-l-sh)">

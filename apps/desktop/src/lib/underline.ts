@@ -1,6 +1,6 @@
 import { tick } from "svelte";
 
-/** 主导航和设置页签共用。切换时回弹，窗口缩放与实验入口增减时直接归位。 */
+/** 主导航和设置页签共用。切换时回弹，窗口缩放与页签增减时直接归位。 */
 export function underline(node: HTMLElement, value: string) {
   const ink = node.querySelector<HTMLElement>(".tab-ink")!;
   let current = value;

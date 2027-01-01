@@ -19,15 +19,7 @@ pub fn open_workspace(app: &tauri::AppHandle, tab: &str) {
     };
     install_workspace_animation(&w, &wm);
 
-    let mut safe_route = WindowManager::normalize_workspace_route(tab);
-    let safe_base = WindowManager::normalize_workspace_tab(&safe_route);
-    let (exp_bt, exp_devices) = {
-        let cfg = crate::runtime_util::lock_unpoison(&st.settings);
-        (cfg.experimental_bt_sink, cfg.experimental_audio_devices)
-    };
-    if (safe_base == "bluetooth" && !exp_bt) || (safe_base == "devices" && !exp_devices) {
-        safe_route = "apps".to_string();
-    }
+    let safe_route = WindowManager::normalize_workspace_route(tab);
     wm.set_workspace_tab(&safe_route);
 
     let first_open = !wm.workspace_positioned.load(Ordering::SeqCst);

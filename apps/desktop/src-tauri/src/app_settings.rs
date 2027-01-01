@@ -147,10 +147,10 @@ pub struct AppSettings {
     /// 应用黑名单（小写可执行文件名列表，如 `["nahimicsvc64.exe"]`）。
     #[serde(default)]
     pub blacklisted_apps: Vec<String>,
-    /// 实验性功能：是否在界面与托盘菜单中开放“蓝牙接收（A2DP Sink）”入口。
+    /// 保留旧版蓝牙入口配置，接收服务的启停仅由 `bt_sink_enabled` 决定。
     #[serde(default)]
     pub experimental_bt_sink: bool,
-    /// 实验性功能：是否在界面与托盘菜单中开放“音频设备管理”入口。
+    /// 保留旧版设备入口配置，设备管理与按需电量采样不读取此标志。
     #[serde(default)]
     pub experimental_audio_devices: bool,
     /// 是否默认开启蓝牙音频接收（A2DP Sink）。
@@ -474,6 +474,24 @@ mod tests {
     }
 
     #[test]
+    fn legacy_entry_flags_are_independent_of_receiver_preferences() {
+        let legacy_json = r#"{
+            "experimental_bt_sink": false,
+            "experimental_audio_devices": false,
+            "bt_sink_enabled": true,
+            "bt_sink_auto_discover": false,
+            "bt_sink_auto_reconnect": false,
+            "bt_sink_last_device_id": "phone-1"
+        }"#;
+        let mut parsed: AppSettings = serde_json::from_str(legacy_json).expect("应兼容旧版配置");
+        parsed.sanitize();
+        assert!(parsed.bt_sink_enabled);
+        assert!(!parsed.bt_sink_auto_discover);
+        assert!(!parsed.bt_sink_auto_reconnect);
+        assert_eq!(parsed.bt_sink_last_device_id, "phone-1");
+    }
+
+    #[test]
     fn roundtrip_preserves_experimental_bt_sink_flag() {
         let dir = std::env::temp_dir().join(format!("submixr-exp-bt-{}", std::process::id()));
         let path = dir.join("app_settings.json");
@@ -484,6 +502,7 @@ mod tests {
         save_settings_to(&path, &s).expect("写盘应成功");
         let loaded = load_settings_from(&path);
         assert!(loaded.experimental_bt_sink);
+        assert!(!loaded.bt_sink_enabled);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

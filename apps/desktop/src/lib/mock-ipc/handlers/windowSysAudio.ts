@@ -4,13 +4,57 @@
 import type {
   AudioDefaultRole,
   AudioDeviceFlow,
+  BluetoothAudioSnapshot,
   EndpointItem,
   ManagedAudioDevice,
   ManagedAudioDevicesResponse,
   WirelessBatteryInfo,
 } from "../../api/types";
-import { buildMockInputs, MOCK_PHYS_DEVICES, PHYS_C_ID } from "../fixtures/devices";
+import { BT_MIC_ID, BT_SPEAKER_ID, buildMockInputs, MOCK_PHYS_DEVICES, PHYS_A_ID, PHYS_C_ID } from "../fixtures/devices";
 import { mockStore, UNHANDLED } from "../state";
+
+// 仅供开发预览。断开后保留配对数据，播放与通话端点跟随同一台耳机切换。
+const paired = [
+  { id: "bt-headset", name: "WH-1000XM5", is_headset: true, endpoint_ids: [PHYS_C_ID, BT_MIC_ID], connected: true },
+  { id: "bt-speaker", name: "JBL Charge 5", is_headset: false, endpoint_ids: [BT_SPEAKER_ID], connected: false },
+];
+
+function mockBluetoothSnapshot(): BluetoothAudioSnapshot {
+  return {
+    radio_available: true,
+    devices: paired.map((item) => ({
+      ...item,
+      container_id: MOCK_PHYS_DEVICES.find((dev) => item.endpoint_ids.includes(dev.endpoint_id))!.container_id,
+      can_connect: true,
+      can_disconnect: true,
+    }))
+      .sort((a, b) => Number(b.connected) - Number(a.connected)),
+  };
+}
+
+async function changeBluetoothConnection(id: string, connected: boolean): Promise<void> {
+  const target = paired.find((item) => item.id === id);
+  if (!target) throw new Error("找不到已配对的蓝牙音频设备");
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  target.connected = connected;
+  for (const endpoint of target.endpoint_ids) {
+    if (mockStore.endpointStates.get(endpoint) !== "disabled") {
+      mockStore.endpointStates.set(endpoint, connected ? "active" : "unplugged");
+      const output = MOCK_PHYS_DEVICES.find((d) => d.endpoint_id === endpoint);
+      if (output) output.online = connected;
+    }
+    if (!connected && mockStore.defaultOutId === endpoint) mockStore.defaultOutId = PHYS_A_ID;
+    if (!connected && mockStore.defaultOutCommId === endpoint) mockStore.defaultOutCommId = PHYS_A_ID;
+    if (!connected && mockStore.defaultInId === endpoint) mockStore.defaultInId = "{0.0.1.00000000}.{mic-usb}";
+    if (!connected && mockStore.defaultInCommId === endpoint) mockStore.defaultInCommId = "{0.0.1.00000000}.{mic-usb}";
+  }
+  window.dispatchEvent(new CustomEvent("submixr-mock:routes-updated"));
+}
+
+function activeInputs() {
+  return buildMockInputs(mockStore.defaultInId)
+    .filter((d) => mockStore.endpointStates.get(d.endpoint_id) === "active");
+}
 
 export function handleWindowAndSysAudioMock(
   cmd: string,
@@ -83,14 +127,14 @@ export function handleWindowAndSysAudioMock(
         is_default: d.endpoint_id === mockStore.defaultOutId,
       }));
     case "list_physical_inputs":
-      return buildMockInputs(mockStore.defaultInId);
+      return activeInputs();
     case "list_output_endpoints":
       return MOCK_PHYS_DEVICES.filter((d) => d.online).map((d) => ({
         endpoint_id: d.endpoint_id,
         friendly_name: d.friendly_name,
       })) satisfies EndpointItem[];
     case "list_input_endpoints":
-      return buildMockInputs(mockStore.defaultInId).map((i) => ({
+      return activeInputs().map((i) => ({
         endpoint_id: i.endpoint_id,
         friendly_name: i.friendly_name,
       }));
@@ -124,6 +168,10 @@ export function handleWindowAndSysAudioMock(
       return mockStore.sysAudio;
     case "play_volume_preview_tone":
       return true;
+    case "list_bluetooth_audio_devices":
+      return mockBluetoothSnapshot();
+    case "set_bluetooth_audio_connected":
+      return changeBluetoothConnection(String(args?.deviceId), Boolean(args?.connected));
     case "list_managed_audio_devices": {
       const flow: AudioDeviceFlow = args?.flow === "capture" ? "capture" : "render";
       const includeInactive = Boolean(args?.includeInactive);
@@ -195,7 +243,7 @@ export function handleWindowAndSysAudioMock(
               flow === "capture"
                 ? d.endpoint_id === mockStore.defaultInCommId
                 : d.endpoint_id === mockStore.defaultOutCommId,
-            battery: flow === "render" && d.endpoint_id === PHYS_C_ID ? mockHeadsetBattery : null,
+            battery: [BT_MIC_ID, PHYS_C_ID].includes(d.endpoint_id) && st === "active" ? mockHeadsetBattery : null,
           };
         })
         .filter((d) => includeInactive || d.state === "active");
@@ -203,7 +251,7 @@ export function handleWindowAndSysAudioMock(
       return {
         flow,
         devices,
-        other_batteries: flow === "capture" ? [mockHeadsetBattery, ...otherBatteries] : otherBatteries,
+        other_batteries: otherBatteries,
         battery_updated_at_ms: Date.now(),
         policy_config_available: true,
       } satisfies ManagedAudioDevicesResponse;
@@ -224,8 +272,11 @@ export function handleWindowAndSysAudioMock(
     case "set_audio_device_enabled": {
       const id = String(args?.endpointId ?? "");
       const enabled = Boolean(args?.enabled);
-      const next = enabled ? "active" : "disabled";
+      const owner = paired.find((d) => d.endpoint_ids.includes(id));
+      const next = enabled ? (owner && !owner.connected ? "unplugged" : "active") : "disabled";
       mockStore.endpointStates.set(id, next);
+      const output = MOCK_PHYS_DEVICES.find((item) => item.endpoint_id === id);
+      if (output) output.online = next === "active";
       return next;
     }
     case "open_windows_sound_panel":

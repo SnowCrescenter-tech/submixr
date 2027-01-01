@@ -70,7 +70,7 @@ Submixr introduces **Harmonic Split** — simply check the physical or virtual e
 
 </div>
 
-### Full Capability Overview (v0.4.1)
+### Features in the current source tree
 
 #### 1. Dual-Strategy Routing, Grouped Tray & Workspace
 - **Dual-Strategy Multi-Device Split**: Open any app detail view to switch per app between **Virtual Cable Multi-Output** and **WASAPI Loopback Mirror** (process-level loopback on Windows 11, automatic device-level loopback on Windows 10), with independent per-branch gain, mute, and millisecond delay alignment.
@@ -82,11 +82,12 @@ Submixr introduces **Harmonic Split** — simply check the physical or virtual e
 - **10-Band Vertical EQ & AI Denoise**: Built-in 31Hz–16kHz vertical parametric equalizer with **EqualizerAPO** preset import, paired with pure-Rust `nnnoiseless` neural voice suppression and VAD gating (~`0.6%` of a `10 ms` frame budget).
 - **Dual Themes & Three Official Icons**: Switch live between Obsidian Dark and Porcelain Light themes, choose from Ocean Blue / Obsidian / Porcelain official icons, and adjust window opacity under **Settings → Appearance**; configure startup delay, global hotkeys, diagnostics export, virtual cable count, buffer presets, and driver health repair across the four settings sections.
 
-#### 3. Experimental Labs (Opt-In)
-> Both experimental workspace tabs are **disabled by default** and can be toggled independently under **Settings → General → Experimental Features** with zero background cost when off.
+#### 3. Device management and Bluetooth reception
+Starting with **v0.5.2**, Device Management and Bluetooth Receiver appear in the workspace and tray menu by default. The receiver starts off on a new installation. Upgrades preserve your receiver preferences.
 
-- **Audio Device Management (Experimental)**: Dual playback/capture accordion list with inline live level sliders, default & communications role switching, **1.5 s stereo test tone**, and low-frequency multi-protocol wireless peripheral battery telemetry (headsets, speakers, gaming peripherals) with last-updated timestamps.
-- **Bluetooth A2DP Sink Receiver (Experimental)**: Uses the native Windows WinRT A2DP Sink API so your PC acts as a driver-free Bluetooth audio receiver for phones, tablets, or consoles with independent source volume control, optional CoD headphone/speaker preset spoofing, `pnputil` adapter reload with automatic rollback, non-blocking cancel, and hot recovery.
+- **Playback and Recording** let you adjust volume, mute devices and select default and communications devices. Playback devices offer a 1.5-second stereo test tone. Battery levels appear to the left of the volume sliders when available.
+- **Bluetooth Audio** lists paired headphones and speakers. Connect, disconnect or reconnect supported devices without removing their pairing. Disconnecting a headset may also disconnect its microphone. Open Bluetooth Settings to pair a new device or manage one that requires Windows controls.
+- **Bluetooth Receiver** uses the native Windows A2DP Sink interface to play audio from a phone or tablet on your PC. Adjust the source volume, choose a device class, cancel a connection or resume playback.
 
 #### 4. Ultra-Low Idle Footprint & Long-Run Engine Stability
 - **Idle-First Architecture**: Suspends hidden WebView2 surfaces, relies on event-driven waits, batches COM calls, eliminates hot-path heap allocations, and releases idle `1 ms` system timer periods automatically.
@@ -102,7 +103,7 @@ Submixr introduces **Harmonic Split** — simply check the physical or virtual e
 | **Installer Size** | **4.72 MB** | Built-in | ~10 MB | ~15–50 MB |
 | **Routing Scenes & Blacklist** | Full Routing Scenes (JSON I/O) + Hide Undo | None | None | Manual macro / XML config |
 | **EQ & AI Voice Denoise** | 10-band vertical EQ (EqualizerAPO) + `nnnoiseless` | None | None | EQ on select tiers; no built-in AI denoise |
-| **Bluetooth Sink & Battery Info** | Native WinRT A2DP Sink + wireless battery (Exp.) | External tools required | None | None |
+| **Bluetooth Sink & Battery Info** | Native WinRT A2DP Sink and wireless battery levels | External tools required | None | None |
 | **Muted / Idle Session Control** | Persistent visibility + self-loop guard | Hard to target when silent | Follows active OS sessions | Requires manual OS-side binding |
 | **License & Driver Transparency** | GPL-3.0 / Apache-2.0 (signed stock UDE driver) | Proprietary | MIT (no virtual audio driver) | Proprietary (donationware) |
 
@@ -137,7 +138,7 @@ The illustration shows the **v0.4.1** tray popover and workspace. Expand either 
 | :---: | :---: |
 | <img src="docs/brand/screenshots/dark-app-detail.png" alt="Dark Per-App Dual-Strategy Multi-Split and Delay Alignment" width="430"> | <img src="docs/brand/screenshots/dark-devices-expanded.png" alt="Dark Audio Device Management, Stereo Test Tone, and Wireless Battery" width="430"> |
 
-| Bluetooth A2DP Receiver (Experimental) | AI Voice Denoise & 10-Band Vertical EQ |
+| Bluetooth A2DP Receiver | AI Voice Denoise & 10-Band Vertical EQ |
 | :---: | :---: |
 | <img src="docs/brand/screenshots/dark-bluetooth-streaming.png" alt="Dark Bluetooth A2DP Sink Active Audio Streaming" width="430"> | <img src="docs/brand/screenshots/dark-settings-denoise.png" alt="Dark AI Voice Denoise and 10-Band Vertical EQ" width="430"> |
 
@@ -162,7 +163,7 @@ The illustration shows the **v0.4.1** tray popover and workspace. Expand either 
 | :---: | :---: |
 | <img src="docs/brand/screenshots/light-app-detail-fallback.png" alt="Light Per-App Dual-Strategy Multi-Split and Fallback State" width="430"> | <img src="docs/brand/screenshots/light-devices-expanded.png" alt="Light Audio Device Management, Stereo Test Tone, and Wireless Battery" width="430"> |
 
-| Bluetooth A2DP Receiver (Experimental) | AI Voice Denoise & 10-Band Vertical EQ |
+| Bluetooth A2DP Receiver | AI Voice Denoise & 10-Band Vertical EQ |
 | :---: | :---: |
 | <img src="docs/brand/screenshots/light-bluetooth-streaming.png" alt="Light Bluetooth A2DP Sink Active Audio Streaming" width="430"> | <img src="docs/brand/screenshots/light-settings-denoise.png" alt="Light AI Voice Denoise and 10-Band Vertical EQ" width="430"> |
 
@@ -283,9 +284,11 @@ Full third-party notices and attributions are documented in [THIRD_PARTY_NOTICES
 </details>
 
 <details>
-<summary><strong>How do I enable Bluetooth A2DP Receiver and Audio Device Management?</strong></summary>
+<summary><strong>Where do I connect headphones or receive audio from my phone?</strong></summary>
 
-Both tabs are opt-in experimental features disabled by default to keep the top bar focused. Open the Workspace window and go to **Settings → General → Experimental Features** to enable **Audio Device Management** or **Bluetooth Audio Receiver (A2DP Sink)**. Bluetooth reception uses Windows' native WinRT A2DP Sink API with any classic Bluetooth adapter (no custom Bluetooth driver needed). See the [Bluetooth A2DP Verification Guide (CN)](docs/蓝牙接收验证.md) for pairing and troubleshooting tips.
+Open **Device Management → Bluetooth Audio** to connect paired headphones or speakers. You can also expand their Playback or Recording rows. Select the default output separately if needed. If the device only offers a settings shortcut, use the Windows controls.
+
+To play audio from your phone on the PC, turn on **Bluetooth Receiver**. You can leave it off when managing headphones. See the [Bluetooth audio verification guide (Chinese)](docs/蓝牙接收验证.md).
 
 </details>
 

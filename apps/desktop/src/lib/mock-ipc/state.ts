@@ -17,6 +17,8 @@ import type {
   WindowFrameInfo,
 } from "../api/types";
 import {
+  BT_MIC_ID,
+  BT_SPEAKER_ID,
   buildInitialApps,
   type InternalApp,
   MOCK_PHYS_DEVICES,
@@ -50,6 +52,8 @@ export const mockStore = {
     [PHYS_B_ID, "active"],
     [PHYS_C_ID, "active"],
     [PHYS_D_ID, "disabled"],
+    [BT_SPEAKER_ID, "unplugged"],
+    [BT_MIC_ID, "active"],
     ["{0.0.1.00000000}.{mic-usb}", "active"],
     ["{0.0.1.00000000}.{mic-array}", "active"],
   ]),
@@ -557,7 +561,6 @@ export function initMockBrowserEnvironment() {
   const btState = sp.get("btState");
   if (btState === "streaming" || btState === "listening") {
     const isStreaming = btState === "streaming";
-    mockStore.settings.experimental_bt_sink = true;
     mockStore.settings.bt_sink_enabled = true;
     mockStore.btSink = {
       ...mockStore.btSink,

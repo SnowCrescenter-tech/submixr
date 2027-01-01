@@ -229,12 +229,12 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "w": 228,
             "h": 340,
             "fit_selector": '[data-testid="tray-context-menu"]',
-            "q": "?view=tray-menu&experimentalDevices=1&btState=streaming",
+            "q": "?view=tray-menu&btState=streaming",
             "steps": [
                 _shot(
                     "tray-menu-bt-streaming",
                     "03-tray-menu",
-                    "托盘右键菜单-全实验入口与蓝牙播放中",
+                    "托盘右键菜单-全部入口与蓝牙播放中",
                     note="包含设备管理、蓝牙接收绿点播放中状态与退出危险项",
                 ),
                 {"type": "hover", "selector": '[data-testid="tray-item-bluetooth"]', "wait": 0.15},
@@ -265,7 +265,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
                 _shot(
                     "tray-menu-standard",
                     "03-tray-menu",
-                    "托盘右键菜单-标准精简模式（未开实验功能）",
+                    "托盘右键菜单-默认入口与蓝牙接收未激活状态",
                 ),
                 {"type": "key", "key": "ArrowDown", "wait": 0.12},
                 {"type": "key", "key": "ArrowDown", "wait": 0.12},
@@ -286,7 +286,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "themes": ["dark", "light"],
             "w": 780,
             "h": 560,
-            "q": "?view=workspace&tab=apps&appsView=list&experimentalDevices=1&experimentalBt=1",
+            "q": "?view=workspace&tab=apps&appsView=list",
             "steps": [
                 _shot(
                     "apps-list-default",
@@ -647,7 +647,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "themes": ["dark", "light"],
             "w": 780,
             "h": 560,
-            "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+            "q": "?view=workspace&tab=devices",
             "steps": [
                 _shot(
                     "devices-render-grid",
@@ -709,7 +709,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "themes": ["dark"],
             "w": 780,
             "h": 560,
-            "q": "?view=workspace&tab=devices&experimentalDevices=1",
+            "q": "?view=workspace&tab=devices",
             "steps": [
                 # 显示已禁用设备并展开禁用卡
                 {"type": "click", "selector": '[data-testid="btn-toggle-inactive-devices"]', "wait": 0.28},
@@ -745,7 +745,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "themes": ["dark", "light"],
             "w": 780,
             "h": 560,
-            "q": "?view=workspace&tab=bluetooth&experimentalBt=1&experimentalDevices=1&btState=streaming",
+            "q": "?view=workspace&tab=bluetooth&btState=streaming",
             "steps": [
                 _shot(
                     "bt-streaming-top",
@@ -818,7 +818,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "themes": ["dark"],
             "w": 780,
             "h": 560,
-            "q": "?view=workspace&tab=bluetooth&experimentalBt=1&btState=listening",
+            "q": "?view=workspace&tab=bluetooth&btState=listening",
             "steps": [
                 _shot(
                     "bt-listening-countdown",
@@ -833,7 +833,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "themes": ["dark", "light"],
             "w": 780,
             "h": 560,
-            "q": "?view=workspace&tab=bluetooth&experimentalBt=1",
+            "q": "?view=workspace&tab=bluetooth",
             "steps": [
                 _shot(
                     "bt-inactive-onboarding",
@@ -907,13 +907,13 @@ def build_capture_flows() -> list[dict[str, Any]]:
                     "08-workspace-settings-general",
                     "设置常规-清空黑名单二次确认态",
                 ),
-                # 滚到底部展示实验开关、调试日志与重置清理区
+                # 滚到底部展示实验性功能空状态、调试日志与重置清理区
                 {"type": "scroll_main", "ratio": 1.0, "wait": 0.25},
                 {"type": "click", "selector": '[data-testid="switch-debug-logging"]', "wait": 0.22},
                 _shot(
                     "settings-general-bottom",
                     "08-workspace-settings-general",
-                    "设置常规-底部（实验开关、调试日志开启、重置区与版本）",
+                    "设置常规-底部（实验性功能空状态、调试日志开启、重置区与版本）",
                     note="展示实验功能卡片、调试日志级别选择器与底部重置操作",
                 ),
                 # 点击清空全部路由记忆二次确认
@@ -1343,7 +1343,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "themes": ["dark"],
             "w": 640,
             "h": 460,
-            "q": "?view=workspace&tab=apps&appsView=list&experimentalDevices=1&experimentalBt=1",
+            "q": "?view=workspace&tab=apps&appsView=list",
             "steps": [
                 _shot(
                     "narrow-640x460-apps-list",
@@ -1374,7 +1374,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "themes": ["dark"],
             "w": 640,
             "h": 460,
-            "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+            "q": "?view=workspace&tab=devices",
             "steps": [
                 _shot(
                     "narrow-640x460-devices",
@@ -1389,7 +1389,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "themes": ["dark"],
             "w": 1100,
             "h": 680,
-            "q": "?view=workspace&tab=apps&appsView=grid&experimentalDevices=1&experimentalBt=1",
+            "q": "?view=workspace&tab=apps&appsView=grid",
             "steps": [
                 _shot(
                     "wide-1100x680-apps-grid",
@@ -1406,7 +1406,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "w": 780,
             "h": 560,
             "hc": True,
-            "q": "?view=workspace&tab=apps&appsView=list&experimentalDevices=1&experimentalBt=1",
+            "q": "?view=workspace&tab=apps&appsView=list",
             "steps": [
                 _shot(
                     "a11y-high-contrast-apps",
