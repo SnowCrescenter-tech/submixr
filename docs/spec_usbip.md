@@ -161,7 +161,7 @@ loop {
     CmdSubmit:
       解析 SubmitBody + OUT 数据 + 等时包
       若 ep == 0 或非等时 → 同步处理（控制传输必须保序）
-      否则 → 预留完成时刻 → 开线程异步处理
+      否则 → 预留完成时刻 → 异步调度（当前实现已演进为单线程最小堆定时调度与录放分离）
     CmdUnlink:
       读 u32 target_seq + 24 字节保留
       cancel(target_seq)

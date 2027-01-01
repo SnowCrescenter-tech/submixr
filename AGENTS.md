@@ -10,7 +10,7 @@
 1. **单一事实来源**：仓库根 `Cargo.toml` 的 `[workspace.package].version` 为唯一版本真源，采用三段式纯数字语义版本 `X.Y.Z`（兼容 Windows PE 版本号与 NSIS `VIProductVersion`）。
 2. **手动按迭代升版（禁止编译自动改版本）**：
    - 日常编译（`scripts\build-desktop.ps1`）、构建安装包（`installer\build-installer.ps1`）与 CI 门禁（`scripts\ci.ps1`）均**只校验版本清单一致，不自动递增版本号**，避免污染 Git 工作树与提交历史。
-   - 需要发版或进入新迭代时，统一通过 `scripts\bump-version.ps1` 手动显式更新全部清单与 `Cargo.lock`（例如 `pwsh -File scripts\bump-version.ps1 -Version 0.4.0` 或 `-Bump patch`），禁止只修改单个清单文件。
+   - 需要发版或进入新迭代时，统一通过 `scripts\bump-version.ps1` 手动显式更新全部清单与 `Cargo.lock`（例如 `pwsh -File scripts\bump-version.ps1 -Version 0.5.2` 或 `-Bump patch`），禁止只修改单个清单文件。
 
 ## 2. 三层开源许可边界
 

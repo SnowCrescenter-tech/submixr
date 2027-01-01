@@ -1,7 +1,7 @@
 # THIRD-PARTY NOTICES — Submixr 第三方组件声明
 
 **项目**：Submixr
-**本文件版本**：v0.4.0 / 2026-12-27
+**本文件版本**：v0.5.2 / 2027-01-02
 **适用产品**：Submixr 桌面端（Windows x64 / ARM64）
 
 Submixr 的发布包中包含下列第三方软件。各组件的著作权归其各自作者所有，
@@ -163,7 +163,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 | `windows` / `windows-core` / `windows-*` 全家桶 | 0.62.x / 0.61.x | 微软官方 Windows API 绑定 |
 | `tauri` / `tauri-build` / `tauri-utils` / `tauri-runtime` / `tauri-runtime-wry` / `tauri-codegen` / `tauri-macros` | 2.11.x | 桌面应用框架 |
 | `wry` / `webview2-com` / `webview2-com-sys` | — | WebView2 嵌入 |
-| `tokio` / `hyper` / `reqwest` 等异步栈 | — | Tauri 运行时依赖 |
+| `tokio` / `hyper` / `reqwest` 等异步栈 | — | Tauri 运行时与桌面端按需电平时钟 |
+| `png` | 0.18.1 | 桌面端应用图标无损 PNG 压缩 |
 | `rtrb` | 0.3.6 | 无锁 SPSC 环形缓冲 |
 | `rubato` | 0.16.2 | 异步重采样器 |
 | `parking_lot` / `lock_api` | 0.12.x | 同步原语 |
@@ -318,6 +319,7 @@ warning: nothing to print.
 | 2026-11-18 | v0.2.x | 初版。建立双 workspace Rust 依赖、前端依赖与随包二进制组件完整许可声明 |
 | 2026-12-09 | v0.3.x | 新增 `Wireless-Device-Battery-Monitor`（GPL-3.0）桌面端无线外设电量探测核心声明与隔离边界说明 |
 | 2026-12-27 | v0.4.0 | 同步双 `Cargo.lock`（489 条第三方包记录 / 393 个唯一 crate）与前端 `package-lock.json`（162 条）统计，更新合规落地状态 |
+| 2027-01-02 | v0.5.2 | 将桌面端既有传递依赖 `png`、`tokio`、`windows-collections`、`windows-future` 提升为直接依赖（零新增第三方 crate，锁文件统计不变），同步功能正式化描述 |
 
 ---
 

@@ -1,6 +1,6 @@
 # CI 与构建指南
 
-> 版本：2026-12-27 ｜ 适用：`<repo-root>`（Windows / Rust + Tauri v2 + Svelte 5）
+> 版本：2027-01-02 ｜ 适用：`<repo-root>`（Windows / Rust + Tauri v2 + Svelte 5）
 > 本文的命令均已在 Windows 本地环境实测验证。
 
 ---
@@ -200,7 +200,7 @@ cargo test --release -p submixr-audio --lib -- fanout:: mic_chain::
 
 | job | 对应本地步骤 | 说明 |
 |---|---|---|
-| `frontend` | 3/6 | `npm ci` + `npm run build`，**产物 dist 上传为 artifact** |
+| `frontend` | 3/6 | `npm ci` + `npm run check` + 前端单测 + `npm run build`，**产物 dist 上传为 artifact** |
 | `root-tests` | 1/6 | stable 工具链，`cargo test --workspace --release --locked` |
 | `desktop-tests` | 2/6 | **`needs: frontend`**，下载 dist artifact，装 1.95，`cargo test --release --locked` |
 | `licenses` | 4/6 + 5/6 | 装 cargo-deny 0.21.0，根 + 桌面端各跑一次 |
@@ -315,7 +315,7 @@ CI 与构建脚本均**不自动修改版本号**，版本号按迭代由开发�
 
 ```powershell
 # 需要升版时，统一同步全部版本清单与 Cargo.lock
-pwsh -File scripts\bump-version.ps1 -Version 0.4.0
+pwsh -File scripts\bump-version.ps1 -Version 0.5.2
 # 或按语义递增（patch / minor / major）
 pwsh -File scripts\bump-version.ps1 -Bump patch
 
