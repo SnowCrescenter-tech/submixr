@@ -76,7 +76,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 380,
         "h": 620,
-        "q": "?view=popover&experimentalBt=1&btState=streaming",
+        "q": "?view=popover&btState=streaming",
     },
     {
         "id": "light-popover-bt",
@@ -84,7 +84,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "light",
         "w": 380,
         "h": 620,
-        "q": "?view=popover&experimentalBt=1&btState=streaming",
+        "q": "?view=popover&btState=streaming",
     },
     {
         "id": "dark-onboarding",
@@ -109,7 +109,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 224,
         "h": 340,
-        "q": "?view=tray-menu&experimentalDevices=1&experimentalBt=1&btState=streaming",
+        "q": "?view=tray-menu&btState=streaming",
     },
     {
         "id": "light-tray-menu",
@@ -117,7 +117,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "light",
         "w": 224,
         "h": 340,
-        "q": "?view=tray-menu&experimentalDevices=1&experimentalBt=1&btState=streaming",
+        "q": "?view=tray-menu&btState=streaming",
     },
     # 3. 独立工作区：多媒体控制（标准 780x560 + 最小窗 640x460 压测）
     {
@@ -126,7 +126,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=apps&appsView=list&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=apps&appsView=list",
     },
     {
         "id": "light-apps-list",
@@ -134,7 +134,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "light",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=apps&appsView=list&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=apps&appsView=list",
     },
     {
         "id": "dark-apps-list-narrow",
@@ -142,7 +142,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 640,
         "h": 460,
-        "q": "?view=workspace&tab=apps&appsView=list&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=apps&appsView=list",
     },
     {
         "id": "dark-apps-grid",
@@ -227,14 +227,14 @@ SCENARIOS: list[dict[str, Any]] = [
         "h": 560,
         "q": "?view=workspace&tab=apps&scenario=fallback&detail=cloudmusic.exe",
     },
-    # 4. 独立工作区：设备管理（实验页签）
+    # 4. 独立工作区：设备管理
     {
         "id": "dark-devices-render",
         "group": "devices",
         "theme": "dark",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=devices",
     },
     {
         "id": "light-devices-render",
@@ -242,7 +242,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "light",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=devices",
     },
     {
         "id": "dark-devices-expanded",
@@ -250,7 +250,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=devices",
         "actions": ["expand_first_device", "expand_other_batteries"],
     },
     {
@@ -259,7 +259,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "light",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=devices",
         "actions": ["expand_first_device", "expand_other_batteries"],
     },
     {
@@ -268,7 +268,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=devices",
         "actions": ["switch_devices_capture"],
     },
     {
@@ -277,16 +277,29 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 640,
         "h": 460,
-        "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=devices",
     },
-    # 5. 独立工作区：蓝牙接收（实验页签）
+    *[
+        {
+            "id": f"{theme}-devices-bluetooth{suffix}",
+            "group": "devices",
+            "theme": theme,
+            "w": width,
+            "h": height,
+            "q": "?view=workspace&tab=devices",
+            "actions": ["switch_devices_bluetooth"],
+        }
+        for theme in ("dark", "light")
+        for suffix, width, height in (("", 780, 560), ("-narrow", 640, 460))
+    ],
+    # 5. 独立工作区：蓝牙接收
     {
         "id": "dark-bluetooth-streaming",
         "group": "bluetooth",
         "theme": "dark",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=bluetooth&experimentalBt=1&experimentalDevices=1&btState=streaming",
+        "q": "?view=workspace&tab=bluetooth&btState=streaming",
     },
     {
         "id": "light-bluetooth-streaming",
@@ -294,7 +307,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "light",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=bluetooth&experimentalBt=1&experimentalDevices=1&btState=streaming",
+        "q": "?view=workspace&tab=bluetooth&btState=streaming",
     },
     {
         "id": "dark-bluetooth-cod",
@@ -302,7 +315,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=bluetooth&experimentalBt=1&experimentalDevices=1&btState=streaming",
+        "q": "?view=workspace&tab=bluetooth&btState=streaming",
         "actions": ["expand_bt_cod", "scroll_main_bottom"],
     },
     # 6. 独立工作区：设置中心
@@ -748,6 +761,7 @@ def run_action(cdp: CdpSession, action: str) -> None:
         "open_outputs": "grid-output-trigger-Spotify.exe",
         "onboarding_next": "onboarding-next",
         "expand_bt_output": "bt-output-toggle",
+        "switch_devices_bluetooth": "devices-tab-bluetooth",
     }
     if action in targets:
         cdp.eval_js(f"""document.querySelector('[data-testid="{targets[action]}"]').click()""")
@@ -1140,6 +1154,18 @@ JS_AUDIT_SCRIPT = """
   }
   checkRows('.app-card-host', ['.app-avatar', '.app-name', '.output-summary', '.msl-bar', '.app-more-trigger']);
   checkRows('[data-testid="managed-device-card"]', ['.device-icon-slot', '.msl-bar', '.device-row-tail']);
+  checkRows('[data-testid="bluetooth-device-card"]', ['.msl-bar']);
+  for (const battery of document.querySelectorAll('.device-battery')) {
+    const volume = battery.closest('article')?.querySelector('.device-inline-volume');
+    if (volume && battery.getBoundingClientRect().right > volume.getBoundingClientRect().left + 0.5) {
+      errors.push('电量徽章未在音量控件左侧');
+    }
+  }
+  if (sc.actions?.includes('switch_devices_bluetooth')) {
+    if (document.querySelectorAll('[data-testid="bluetooth-device-card"]').length !== 2) {
+      errors.push('已连接耳机或已配对音箱缺失');
+    }
+  }
   if (sc.actions?.includes('switch_devices_capture')) {
     const tracks = [...document.querySelectorAll('[data-testid="managed-device-card"] .msl-vol')];
     if (!tracks.length || tracks.some(track => !track.classList.contains('msl-vol-mic'))) {
@@ -1325,6 +1351,10 @@ def regression_cases() -> list[dict[str, Any]]:
         ("meter-recovery", "dark-settings-general"),
         ("meter-scheduling", "dark-apps-list"),
         ("bluetooth-resume", "dark-bluetooth-streaming"),
+        ("bluetooth-audio-controls", "dark-devices-render"),
+        ("bluetooth-audio-recovery", "light-devices-render"),
+        ("bluetooth-audio-unavailable", "light-devices-render"),
+        ("promoted-features", "light-settings-general"),
         ("dropdown", "dark-settings-engine"),
         ("picker", "light-apps-grid"),
         ("portable-general", "dark-settings-general"),
@@ -1338,7 +1368,7 @@ def regression_cases() -> list[dict[str, Any]]:
         if name == "retry":
             case["q"] += "&failFirstAppRead=1"
         if name.startswith("portable"):
-            case["q"] += "&platformPreview=portable&experimentalBt=1"
+            case["q"] += "&platformPreview=portable"
         extra.append(case)
     return extra
 

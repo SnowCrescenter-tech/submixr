@@ -22,11 +22,107 @@ async (sc) => {
     assert(get("ws-theme-toggle").getBoundingClientRect().right < get("ws-top-nav").getBoundingClientRect().left,
       "控制区与导航重叠");
     const prohibited = ["btn-restart-admin", "privilege-badge-user", "switch-autostart-admin",
-      "settings-driver-health-card", "btn-open-win-sound", "ws-nav-bluetooth", "switch-experimental-bt-sink"];
+      "settings-driver-health-card", "btn-open-win-sound", "ws-nav-bluetooth", "devices-tab-bluetooth"];
     assert(!prohibited.some(get), "缺少平台能力时仍在呈现专用操作");
     assert(!window.__mockCalls.some(({ cmd }) =>
-      ["get_driver_health", "get_virtual_audio_status", "get_bt_sink_status"].includes(cmd)), "查询了不支持的能力");
+      ["get_driver_health", "get_virtual_audio_status", "get_bt_sink_status",
+        "list_bluetooth_audio_devices"].includes(cmd)), "查询了不支持的能力");
     return "左侧控制区、系统字体与能力缺失检查通过";
+  }
+  if (sc.id === "promoted-features") {
+    const settings = await api.getAppSettings();
+    assert(!settings.experimental_bt_sink && !settings.experimental_audio_devices && !settings.bt_sink_enabled,
+      "测试初始状态应保持旧版开关与接收服务关闭");
+    assert(get("ws-nav-devices") && get("ws-nav-bluetooth"), "默认入口未显示");
+    assert(get("settings-experimental-card") && get("settings-experimental-empty"), "缺少实验区域空状态");
+    assert(!get("switch-experimental-bt-sink") && !get("switch-experimental-audio-devices"), "旧开关仍在界面显示");
+    await api.setBtSinkActive(true);
+    await api.setExperimentalBtSink(false);
+    await api.setExperimentalAudioDevices(false);
+    assert((await api.getBtSinkStatus()).active, "旧版开关影响接收服务");
+    await api.setBtSinkActive(false);
+    get("ws-nav-devices").click();
+    await until(() => get("device-battery-pill"), "默认电量不可见");
+    get("ws-nav-bluetooth").click();
+    await until(() => get("ws-nav-bluetooth")?.getAttribute("aria-current") === "page", "接收页跳转失败");
+    assert(!(await api.getBtSinkStatus()).active, "打开页面不应开启蓝牙接收");
+    return "正式入口、实验区域、旧接口兼容与接收启停通过";
+  }
+  if (sc.id === "bluetooth-audio-controls") {
+    const card = (id) => document.querySelector('[data-testid="bluetooth-device-card"][data-device-id="' + id + '"]');
+    const action = (id, verb) => card(id)?.querySelector('[data-testid="btn-' + verb + '-bluetooth"]');
+    const audioCalls = () => window.__mockCalls.filter(({ cmd }) => cmd === "set_bluetooth_audio_connected");
+    const headset = "bt-headset", speaker = "bt-speaker";
+    const playback = get("devices-tab-render");
+    playback.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    await until(() => action(headset, "disconnect") && action(speaker, "connect"), "蓝牙键盘导航或设备状态错误");
+    assert(document.querySelectorAll('[data-testid="bluetooth-device-card"]').length === 2, "耳机端点未合并");
+    const appRoute = async () => (await api.listApps()).find((app) => app.exe_name === "Discord.exe");
+    const initial = (await appRoute()).effective_targets[0];
+    assert(initial.endpoint_id === card(headset).dataset.endpointId, "预设路由未使用蓝牙耳机");
+    const disconnect = action(headset, "disconnect");
+    disconnect.click();
+    disconnect.click();
+    await until(() => action(headset, "connect") && !action(headset, "connect").disabled, "断开后未保留配对");
+    assert(audioCalls().length === 1 && audioCalls()[0].args.deviceId === headset, "重复断开或目标错误");
+    assert((await appRoute()).route_mode === "fallback", "离线时未回退默认设备");
+    action(headset, "connect").click();
+    action(speaker, "connect").click();
+    await until(() => [headset, speaker].every((id) => action(id, "disconnect") && card(id).querySelector(".msl-bar")),
+      "两台设备未独立上线");
+    assert(audioCalls().length === 3 && !(await api.getBtSinkStatus()).active, "误操作接收服务或请求次数异常");
+    const restored = (await appRoute()).effective_targets[0];
+    assert(restored.endpoint_id === initial.endpoint_id && restored.gain === initial.gain && restored.delay_ms === initial.delay_ms,
+      "重连后未恢复耳机路由、增益或延迟");
+    assert(!window.__mockCalls.some(({ cmd }) => cmd === "set_audio_device_enabled"), "断开蓝牙不应禁用音频端点");
+    get("devices-tab-capture").click();
+    const mic = () => document.querySelector('[data-testid="managed-device-card"][data-device-id="bt-headset"]');
+    await until(mic, "录音端点未与耳机关联");
+    mic().querySelector(".device-toggle-btn").click();
+    await until(() => mic()?.querySelector('[data-testid="btn-disconnect-bluetooth"]'), "录音页缺少快捷操作");
+    get("devices-tab-bluetooth").click();
+    await until(() => card(speaker)?.querySelector(".msl-bar") && card(headset)?.querySelector(".msl-bar"), "切页后未恢复音量条");
+    await wait(350);
+    return "键盘切换、多端点合并、断开防重、保留配对、并发连接及麦克风快捷操作通过";
+  }
+  if (sc.id === "bluetooth-audio-recovery") {
+    get("devices-tab-bluetooth").click();
+    const speaker = () => document.querySelector('[data-device-id="bt-speaker"]');
+    const button = (name) => speaker()?.querySelector('[data-testid="btn-' + name + '-bluetooth"]');
+    await until(() => button("connect") && !button("connect").disabled, "音箱不可连接");
+    const change = api.setBluetoothAudioConnected;
+    api.setBluetoothAudioConnected = async () => { throw new Error("蓝牙连接超时"); };
+    button("connect").click();
+    await until(() => document.body.innerText.includes("蓝牙连接超时") && !button("connect")?.disabled,
+      "请求超时后未提示或未恢复操作");
+    assert(button("connect") && !speaker().querySelector(".msl-bar"), "连接失败后误报音箱已经上线");
+    api.setBluetoothAudioConnected = change;
+    // 模拟从 Windows 设置里切换连接。应用的设备页只能通过系统事件得知变化。
+    await change("bt-speaker", true);
+    await until(() => button("disconnect") && speaker().querySelector(".msl-bar"), "未同步系统连接事件");
+    await change("bt-speaker", false);
+    await until(() => button("connect") && !speaker().querySelector(".msl-bar"), "未同步系统断开事件");
+    const start = window.__mockCalls.length;
+    window.dispatchEvent(new CustomEvent("submixr-mock:routes-updated", { detail: "sessions" }));
+    await wait(300);
+    assert(!window.__mockCalls.slice(start).some(({ cmd }) => cmd === "list_bluetooth_audio_devices"),
+      "仅应用会话变化时重复读取蓝牙");
+    get("btn-refresh-devices").click();
+    await until(() => !document.body.innerText.includes("蓝牙连接超时"), "刷新后未清除提示");
+    return "超时提示、失败恢复、系统连接状态同步和无关事件过滤通过";
+  }
+  if (sc.id === "bluetooth-audio-unavailable") {
+    const { devices } = await api.listBluetoothAudioDevices();
+    api.listBluetoothAudioDevices = async () => ({
+      radio_available: false,
+      devices: devices.map((device) => ({ ...device, connected: false, endpoint_ids: [] })),
+    });
+    get("devices-tab-bluetooth").click();
+    await until(() => get("bluetooth-unavailable") && get("btn-bluetooth-settings-fallback"), "未提供系统设置入口");
+    assert(!get("btn-connect-bluetooth") && !get("btn-disconnect-bluetooth"), "蓝牙关机时仍能发出连接操作");
+    get("btn-bluetooth-settings-fallback").click();
+    await until(() => window.__mockCalls.some(({ cmd }) => cmd === "open_bt_system_settings"), "系统蓝牙设置未打开");
+    return "蓝牙关闭时保留配对记录，替换为系统设置入口";
   }
   if (sc.id === "dropdown") {
     const trigger = get("settings-cable-count-select-trigger");
