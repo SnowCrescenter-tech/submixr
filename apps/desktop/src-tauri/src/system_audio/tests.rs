@@ -20,8 +20,19 @@ fn com_guard_is_reentrant_across_calls() {
 
 #[test]
 fn can_read_default_render_device() {
+    let devs = list_render_devices();
     let d = get_default_render();
-    assert!(d.is_some(), "读不到系统默认输出设备");
+    if devs.is_empty() {
+        // 无声卡环境（如无头 CI 虚拟机）允许无默认输出设备；若存在则仍校验格式。
+        if let Some(id) = d {
+            assert!(
+                id.starts_with("{") || id.starts_with("\\\\?\\"),
+                "端点 ID 格式异常：{id}"
+            );
+        }
+        return;
+    }
+    assert!(d.is_some(), "系统存在活跃输出设备但读不到默认输出设备");
     let id = d.unwrap();
     assert!(
         id.starts_with("{") || id.starts_with("\\\\?\\"),
@@ -32,7 +43,6 @@ fn can_read_default_render_device() {
 #[test]
 fn can_list_render_devices() {
     let devs = list_render_devices();
-    assert!(!devs.is_empty(), "渲染端点列表为空");
     for (id, name) in &devs {
         assert!(!id.is_empty(), "端点 ID 为空");
         assert!(!name.is_empty(), "端点 {id} 名称为空");

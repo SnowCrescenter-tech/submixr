@@ -21,7 +21,7 @@
   <a href="https://github.com/SnowCrescenter-tech/submixr/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/SnowCrescenter-tech/submixr?style=flat-square&color=0066D6&labelColor=161B25&label=Release"></a>
   <a href="https://github.com/SnowCrescenter-tech/submixr/actions/workflows/ci.yml"><img alt="CI Status" src="https://img.shields.io/github/actions/workflow/status/SnowCrescenter-tech/submixr/ci.yml?branch=main&style=flat-square&labelColor=161B25&label=CI"></a>
   <a href="#download--quick-start"><img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-007AFF?style=flat-square&labelColor=161B25"></a>
-  <a href="#download--quick-start"><img alt="Installer Size" src="https://img.shields.io/badge/Installer-4.80%20MB-28B84C?style=flat-square&labelColor=161B25"></a>
+  <a href="#download--quick-start"><img alt="Installer Size" src="https://img.shields.io/badge/Installer-4.81%20MB-28B84C?style=flat-square&labelColor=161B25"></a>
   <a href="#architecture--licensing"><img alt="License" src="https://img.shields.io/github/license/SnowCrescenter-tech/submixr?style=flat-square&color=4F4CE0&labelColor=161B25&label=License"></a>
   <a href="https://github.com/SnowCrescenter-tech/submixr/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/SnowCrescenter-tech/submixr?style=flat-square&color=FF9F0A&labelColor=161B25&label=Stars"></a>
 </p>
@@ -29,7 +29,7 @@
 <p>
   <strong>A modern zero-learning-curve per-app multi-device audio splitter and mixer for Windows 10/11.</strong><br>
   Powered by <code>Rust</code> + <code>WASAPI</code> + <code>USB/IP UAC 1.0</code> + <code>Tauri v2</code> + <code>Svelte 5</code>,<br>
-  streaming any application simultaneously to headphones, desktop speakers, and virtual tracks in a <strong>4.80 MB</strong> installer.
+  streaming any application simultaneously to headphones, desktop speakers, and virtual tracks in a <strong>4.81 MB</strong> installer.
 </p>
 
 </div>
@@ -100,7 +100,7 @@ Starting with **v0.5.2**, Device Management and Bluetooth Receiver appear in the
 |---|---|---|---|---|
 | **Per-App Multi-Device Sync** | Native (Virtual Cable + WASAPI Mirror) | No (1 output device per app) | No (quick switch to single output) | Yes (manual virtual bus wiring) |
 | **Learning Curve** | Minimal (check devices + grouped tray) | Minimal | Minimal | Steep (`A1/A2/B1/B2` routing matrix) |
-| **Installer Size** | **4.80 MB** | Built-in | ~10 MB | ~15–50 MB |
+| **Installer Size** | **4.81 MB** | Built-in | ~10 MB | ~15–50 MB |
 | **Routing Scenes & Blacklist** | Full Routing Scenes (JSON I/O) + Hide Undo | None | None | Manual macro / XML config |
 | **EQ & AI Voice Denoise** | 10-band vertical EQ (EqualizerAPO) + `nnnoiseless` | None | None | EQ on select tiers; no built-in AI denoise |
 | **Bluetooth Audio & Battery Info** | Native BT headset connect/disconnect, WinRT A2DP Sink & wireless battery | System settings or external tools | None | None |
@@ -196,8 +196,8 @@ Download the verified Windows x64 installer from [GitHub Releases v0.5.2](https:
 | Release Asset | Verified Value |
 |---|---|
 | **Installer Binary** | [`Submixr-0.5.2-x64-setup.exe`](https://github.com/SnowCrescenter-tech/submixr/releases/download/v0.5.2/Submixr-0.5.2-x64-setup.exe) |
-| **File Size** | `4.80 MB` (`5,036,566` bytes) |
-| **SHA-256 Digest** | `6D09DC52E7B5B17E2E2F17929C486FC0CC5AB9654835E5A29903E4F7853FF5F4` |
+| **File Size** | `4.81 MB` (`5,038,619` bytes) |
+| **SHA-256 Digest** | `73F5B9EA71226B4225C4EFC9961C18767AC2D94BC6789AD4FD750F77DF911EC9` |
 | **Platform** | Windows 10 (1903+) / Windows 11 64-bit (x64) with WebView2 |
 
 #### Verify Integrity (PowerShell)
@@ -205,7 +205,7 @@ Download the verified Windows x64 installer from [GitHub Releases v0.5.2](https:
 ```powershell
 # Verify the downloaded installer SHA-256 digest
 (Get-FileHash .\Submixr-0.5.2-x64-setup.exe -Algorithm SHA256).Hash -eq `
-  '6D09DC52E7B5B17E2E2F17929C486FC0CC5AB9654835E5A29903E4F7853FF5F4'
+  '73F5B9EA71226B4225C4EFC9961C18767AC2D94BC6789AD4FD750F77DF911EC9'
 ```
 
 #### Setup Notes

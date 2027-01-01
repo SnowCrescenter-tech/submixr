@@ -4,11 +4,88 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::OnceLock;
 
-use windows::core::{GUID, PCWSTR};
-use windows::Win32::Media::Audio::ERole;
+use windows::core::{w, GUID, PCWSTR};
+use windows::Win32::Media::Audio::{
+    eAll, ERole, DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, DEVICE_STATE_UNPLUGGED,
+};
 
 use crate::platform::com::{co_create_instance_raw, ComGuard};
 use crate::platform::win_str::to_wide;
+
+const SC_MANAGER_CONNECT: u32 = 0x0001;
+const SERVICE_QUERY_STATUS: u32 = 0x0004;
+const SERVICE_RUNNING: u32 = 0x0000_0004;
+
+#[repr(C)]
+#[derive(Default)]
+struct ServiceStatus {
+    dw_service_type: u32,
+    dw_current_state: u32,
+    dw_controls_accepted: u32,
+    dw_win32_exit_code: u32,
+    dw_service_specific_exit_code: u32,
+    dw_check_point: u32,
+    dw_wait_hint: u32,
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn OpenSCManagerW(lp_machine_name: PCWSTR, lp_database_name: PCWSTR, dw_desired_access: u32)
+        -> *mut c_void;
+    fn OpenServiceW(
+        h_sc_manager: *mut c_void,
+        lp_service_name: PCWSTR,
+        dw_desired_access: u32,
+    ) -> *mut c_void;
+    fn QueryServiceStatus(
+        h_service: *mut c_void,
+        lp_service_status: *mut ServiceStatus,
+    ) -> i32;
+    fn CloseServiceHandle(h_sc_object: *mut c_void) -> i32;
+}
+
+/// 检查 Windows Audio 服务（`Audiosrv`）是否明确处于未运行状态。
+///
+/// 在无头 Windows Server 或音频服务停止的环境中，直接实例化未文档化
+/// `AudioSes.dll!CPolicyConfigClient` 可能在系统 DLL 内部触发访问违例（`0xc0000005`）；
+/// 若因权限受限无法查询服务状态，则保守返回 `false`，交由后续端点枚举兜底判断。
+fn is_audiosrv_stopped() -> bool {
+    // SAFETY: 仅使用只读查询权限打开并立即释放 SCM/服务句柄，不修改任何系统状态。
+    unsafe {
+        let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT);
+        if scm.is_null() {
+            return false;
+        }
+        let svc = OpenServiceW(scm, w!("Audiosrv"), SERVICE_QUERY_STATUS);
+        if svc.is_null() {
+            CloseServiceHandle(scm);
+            return false;
+        }
+        let mut status = ServiceStatus::default();
+        let ok = QueryServiceStatus(svc, &mut status) != 0;
+        CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+        ok && status.dw_current_state != SERVICE_RUNNING
+    }
+}
+
+/// 通过标准 `IMMDeviceEnumerator` 确认系统至少存在一个音频端点（含活跃、禁用或未插入状态）。
+fn has_any_audio_endpoint() -> Result<bool, String> {
+    let ep = super::endpoints::enumerator()?;
+    let state_mask = DEVICE_STATE(
+        DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_DISABLED.0 | DEVICE_STATE_UNPLUGGED.0,
+    );
+    // SAFETY: `IMMDeviceEnumerator` 在调用方已初始化的 COM 单元内使用。
+    unsafe {
+        let coll = ep
+            .EnumAudioEndpoints(eAll, state_mask)
+            .map_err(|e| format!("枚举音频端点失败：{e}"))?;
+        let count = coll
+            .GetCount()
+            .map_err(|e| format!("读取音频端点数量失败：{e}"))?;
+        Ok(count > 0)
+    }
+}
 
 /// `CLSID_CPolicyConfigClient` —— `IPolicyConfig` 的实现类。
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870AF99C_171D_4F9E_AF0D_E63DF40C2BC9);
@@ -53,6 +130,18 @@ unsafe impl Send for PolicyConfig {}
 impl PolicyConfig {
     /// 创建 `IPolicyConfig` 实例（优先 Win7+ IID，失败回退 Vista IID）。
     pub(super) fn new() -> Result<Self, String> {
+        if is_audiosrv_stopped() {
+            return Err(
+                "Windows Audio 服务（Audiosrv）未运行，默认设备切换不可用，其余功能不受影响。"
+                    .into(),
+            );
+        }
+        if !has_any_audio_endpoint()? {
+            return Err(
+                "当前系统未检测到音频端点，默认设备切换不可用，其余功能不受影响。"
+                    .into(),
+            );
+        }
         // SAFETY: 传入静态合法 CLSID/IID 与局部输出指针，仅在 `hr >= 0` 且非空时接管所有权。
         unsafe {
             for iid in [&IID_IPOLICY_CONFIG, &IID_IPOLICY_CONFIG_VISTA] {
