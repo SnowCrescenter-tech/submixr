@@ -78,10 +78,10 @@
       <text x="33" y="21.8" fill="#F5F5F7" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600">Windows 10/11 x64 · 开源免费</text>
 
       <rect x="264" y="0" width="78" height="34" rx="17" fill="#0066D6"/>
-      <text x="303" y="21.8" text-anchor="middle" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="13" font-weight="700">v0.4.1</text>
+      <text x="303" y="21.8" text-anchor="middle" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="13" font-weight="700">v0.5.2</text>
 
       <rect x="352" y="0" width="86" height="34" rx="17" fill="rgba(0,122,255,0.18)" stroke="#2F6EC2" stroke-width="1"/>
-      <text x="395" y="21.8" text-anchor="middle" fill="#5EB8FF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="12.5" font-weight="700">4.72 MB</text>
+      <text x="395" y="21.8" text-anchor="middle" fill="#5EB8FF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="12.5" font-weight="700">4.80 MB</text>
 
       <text x="0" y="114" fill="#F5F5F7" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="76" font-weight="800" letter-spacing="-2.4">Submixr</text>
 

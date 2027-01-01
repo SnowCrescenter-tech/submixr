@@ -22,6 +22,12 @@
       <stop offset="0%" stop-color="#FFFFFF"/>
       <stop offset="100%" stop-color="#EAEFF6"/>
     </linearGradient>
+    <clipPath id="smx-ui-en-l-half-l">
+      <rect x="0" y="0" width="256" height="512"/>
+    </clipPath>
+    <clipPath id="smx-ui-en-l-half-r">
+      <rect x="256" y="0" width="256" height="512"/>
+    </clipPath>
     <filter id="smx-ui-en-l-winsh" x="-12%" y="-12%" width="124%" height="130%">
       <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#0F172A" flood-opacity="0.12"/>
     </filter>
@@ -161,23 +167,22 @@
       <text x="28" y="16" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700">Submixr</text>
     </g>
 
-    <!-- 居中四段导航胶囊（含设备管理与蓝牙接收） -->
-    <rect x="150" y="8" width="386" height="30" rx="9" fill="#E9EEF5" stroke="#DCE3EE"/>
+    <!-- 居中四段下划线导航（含设备管理与蓝牙接收） -->
     
-      <rect x="153" y="11" width="86" height="24" rx="7" fill="#E7F1FF" stroke="#8ABBF5" stroke-width="1"/>
-      <text x="196" y="27" text-anchor="middle" fill="#004DA8" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="650">Media</text>
+      <text x="193" y="27" text-anchor="middle" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="650">Media</text>
+      
+      <rect x="160" y="43.5" width="66" height="2.5" rx="1.25" fill="#007AFF"/>
+
+      <text x="286" y="27" text-anchor="middle" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="550">Devices</text>
+      
       
 
-      
-      <text x="287" y="27" text-anchor="middle" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="550">Devices</text>
+      <text x="387" y="27" text-anchor="middle" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="550">Bluetooth</text>
+      <circle cx="432" cy="16.5" r="3" fill="#28B84C"/>
       
 
+      <text x="490" y="27" text-anchor="middle" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="550">Settings</text>
       
-      <text x="386" y="27" text-anchor="middle" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="550">Bluetooth</text>
-      <circle cx="429" cy="15.5" r="3" fill="#28B84C"/>
-
-      
-      <text x="487" y="27" text-anchor="middle" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="550">Settings</text>
       
 
     <!-- 右上角主题切换 / 最小化 / 关闭 -->
@@ -295,13 +300,29 @@
     </g>
   </g>
 
-  <!-- 底部资产条：三款官方图标 + 四态系统托盘 -->
+  <!-- 底部资产条：四选一应用图标（自动跟随 + 三款主标） + 四态系统托盘 -->
   <rect x="30" y="420" width="518" height="100" rx="20" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1.2"/>
-  <text x="52" y="458" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700">Three Official App Icons</text>
-  <text x="52" y="482" fill="#52525C" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5">Switch live in Appearance settings</text>
-  <g transform="translate(338, 434)">
+  <text x="50" y="458" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700">Adaptive &amp; Official Icons</text>
+  <text x="50" y="482" fill="#52525C" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12">Auto-follow theme + 3 fixed icons</text>
+  <g transform="translate(294, 437)">
+    <g transform="scale(0.092)">
+      <g clip-path="url(#smx-ui-en-l-half-l)">
+        <path d="M 156,16 L 356,16 C 442,16 496,70 496,156 L 496,356 C 496,442 442,496 356,496 L 156,496 C 70,496 16,442 16,356 L 16,156 C 16,70 70,16 156,16 Z" fill="url(#smx-ui-en-l-obs)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="6"/>
+        <path d="M 138,256 C 234,256 244,346 368,346" stroke="#5E5CE6" stroke-width="58" stroke-linecap="round"/>
+        <path d="M 138,256 C 234,256 244,166 368,166" stroke="#5AC8FA" stroke-width="58" stroke-linecap="round"/>
+      </g>
+      <g clip-path="url(#smx-ui-en-l-half-r)">
+        <path d="M 156,16 L 356,16 C 442,16 496,70 496,156 L 496,356 C 496,442 442,496 356,496 L 156,496 C 70,496 16,442 16,356 L 16,156 C 16,70 70,16 156,16 Z" fill="url(#smx-ui-en-l-por)" stroke="#CBD5E1" stroke-width="8"/>
+        <path d="M 138,256 C 234,256 244,346 368,346" stroke="#5856D6" stroke-opacity="0.72" stroke-width="58" stroke-linecap="round"/>
+        <path d="M 138,256 C 234,256 244,166 368,166" stroke="#007AFF" stroke-width="58" stroke-linecap="round"/>
+        <circle cx="368" cy="256" r="29" fill="#007AFF"/>
+      </g>
+    </g>
+    <text x="23.5" y="67" text-anchor="middle" fill="#52525C" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="600">Auto</text>
+  </g>
+  <g transform="translate(354, 437)">
     
-  <g transform="translate(0, 0) scale(0.106)" >
+  <g transform="translate(0, 0) scale(0.092)" >
     <path d="M 156,16 L 356,16 C 442,16 496,70 496,156 L 496,356 C 496,442 442,496 356,496 L 156,496 C 70,496 16,442 16,356 L 16,156 C 16,70 70,16 156,16 Z" fill="url(#smx-ui-en-l-sqbg)"/>
     <path d="M 156,16 L 356,16 C 442,16 496,70 496,156 L 496,356 C 496,442 442,496 356,496 L 156,496 C 70,496 16,442 16,356 L 16,156 C 16,70 70,16 156,16 Z" fill="url(#smx-ui-en-l-sqglow)"/>
     <path d="M 156,16 L 356,16 C 442,16 496,70 496,156 L 496,356 C 496,442 442,496 356,496 L 156,496 C 70,496 16,442 16,356 L 16,156 C 16,70 70,16 156,16 Z" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="4"/>
@@ -309,25 +330,25 @@
     <path d="M 138,256 C 234,256 244,166 368,166" stroke="#FFFFFF" stroke-width="58" stroke-linecap="round"/>
     <circle cx="368" cy="256" r="29" fill="#FFFFFF" fill-opacity="0.94"/>
   </g>
-    <text x="27" y="72" text-anchor="middle" fill="#52525C" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="600">Ocean Blue</text>
+    <text x="23.5" y="67" text-anchor="middle" fill="#52525C" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="600">Ocean</text>
   </g>
-  <g transform="translate(406, 434)">
-    <g transform="scale(0.106)">
+  <g transform="translate(414, 437)">
+    <g transform="scale(0.092)">
       <path d="M 156,16 L 356,16 C 442,16 496,70 496,156 L 496,356 C 496,442 442,496 356,496 L 156,496 C 70,496 16,442 16,356 L 16,156 C 16,70 70,16 156,16 Z" fill="url(#smx-ui-en-l-obs)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="6"/>
       <path d="M 138,256 C 234,256 244,346 368,346" stroke="#5E5CE6" stroke-width="58" stroke-linecap="round"/>
       <path d="M 138,256 C 234,256 244,166 368,166" stroke="#5AC8FA" stroke-width="58" stroke-linecap="round"/>
       <circle cx="368" cy="256" r="29" fill="#9CE2FF"/>
     </g>
-    <text x="27" y="72" text-anchor="middle" fill="#52525C" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="600">Obsidian</text>
+    <text x="23.5" y="67" text-anchor="middle" fill="#52525C" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="600">Obsidian</text>
   </g>
-  <g transform="translate(474, 434)">
-    <g transform="scale(0.106)">
+  <g transform="translate(474, 437)">
+    <g transform="scale(0.092)">
       <path d="M 156,16 L 356,16 C 442,16 496,70 496,156 L 496,356 C 496,442 442,496 356,496 L 156,496 C 70,496 16,442 16,356 L 16,156 C 16,70 70,16 156,16 Z" fill="url(#smx-ui-en-l-por)" stroke="#CBD5E1" stroke-width="8"/>
       <path d="M 138,256 C 234,256 244,346 368,346" stroke="#5856D6" stroke-opacity="0.72" stroke-width="58" stroke-linecap="round"/>
       <path d="M 138,256 C 234,256 244,166 368,166" stroke="#007AFF" stroke-width="58" stroke-linecap="round"/>
       <circle cx="368" cy="256" r="29" fill="#007AFF"/>
     </g>
-    <text x="27" y="72" text-anchor="middle" fill="#52525C" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="600">Porcelain</text>
+    <text x="23.5" y="67" text-anchor="middle" fill="#52525C" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="600">Porcelain</text>
   </g>
 
   <rect x="572" y="420" width="518" height="100" rx="20" fill="#FFFFFF" stroke="#DCE3EE" stroke-width="1.2"/>

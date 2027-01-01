@@ -185,8 +185,8 @@
     
     </g>
     <text x="20" y="182" fill="#F5F5F7" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="17.5" font-weight="700">休眠零分配与单 ppm 同步</text>
-    <text x="20" y="210" fill="#D4D4DB" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">隐藏窗口休眠 WebView2 且音频热路径零分配，</text>
-    <text x="20" y="233" fill="#D4D4DB" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">共享线缆单 ppm 漂移补偿与断线隔离恢复。</text>
+    <text x="20" y="210" fill="#D4D4DB" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">休眠 WebView2、按需电平与有界图标缓存，</text>
+    <text x="20" y="233" fill="#D4D4DB" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">热路径零拷贝、单 ppm 补偿与断线隔离自愈。</text>
   </g>
   </g>
   <rect x="0.5" y="0.5" width="1119" height="619" rx="26" stroke="#273145" stroke-width="1"/>

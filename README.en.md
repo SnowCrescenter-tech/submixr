@@ -14,14 +14,14 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme/en/hero-banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/readme/en/hero-banner-light.svg">
-  <img alt="Submixr v0.4.1 - One Audio Stream. Every Device in Sync." src="docs/brand/readme/en/hero-banner-light.svg" width="100%">
+  <img alt="Submixr v0.5.2 - One Audio Stream. Every Device in Sync." src="docs/brand/readme/en/hero-banner-light.svg" width="100%">
 </picture>
 
 <p>
   <a href="https://github.com/SnowCrescenter-tech/submixr/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/SnowCrescenter-tech/submixr?style=flat-square&color=0066D6&labelColor=161B25&label=Release"></a>
   <a href="https://github.com/SnowCrescenter-tech/submixr/actions/workflows/ci.yml"><img alt="CI Status" src="https://img.shields.io/github/actions/workflow/status/SnowCrescenter-tech/submixr/ci.yml?branch=main&style=flat-square&labelColor=161B25&label=CI"></a>
   <a href="#download--quick-start"><img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-007AFF?style=flat-square&labelColor=161B25"></a>
-  <a href="#download--quick-start"><img alt="Installer Size" src="https://img.shields.io/badge/Installer-4.72%20MB-28B84C?style=flat-square&labelColor=161B25"></a>
+  <a href="#download--quick-start"><img alt="Installer Size" src="https://img.shields.io/badge/Installer-4.80%20MB-28B84C?style=flat-square&labelColor=161B25"></a>
   <a href="#architecture--licensing"><img alt="License" src="https://img.shields.io/github/license/SnowCrescenter-tech/submixr?style=flat-square&color=4F4CE0&labelColor=161B25&label=License"></a>
   <a href="https://github.com/SnowCrescenter-tech/submixr/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/SnowCrescenter-tech/submixr?style=flat-square&color=FF9F0A&labelColor=161B25&label=Stars"></a>
 </p>
@@ -29,7 +29,7 @@
 <p>
   <strong>A modern zero-learning-curve per-app multi-device audio splitter and mixer for Windows 10/11.</strong><br>
   Powered by <code>Rust</code> + <code>WASAPI</code> + <code>USB/IP UAC 1.0</code> + <code>Tauri v2</code> + <code>Svelte 5</code>,<br>
-  streaming any application simultaneously to headphones, desktop speakers, and virtual tracks in a <strong>4.72 MB</strong> installer.
+  streaming any application simultaneously to headphones, desktop speakers, and virtual tracks in a <strong>4.80 MB</strong> installer.
 </p>
 
 </div>
@@ -65,7 +65,7 @@ Submixr introduces **Harmonic Split** — simply check the physical or virtual e
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme/en/feature-bento-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/readme/en/feature-bento-light.svg">
-  <img alt="Submixr v0.4.1 Six-Pillar Feature Bento Grid" src="docs/brand/readme/en/feature-bento-light.svg" width="100%">
+  <img alt="Submixr v0.5.2 Six-Pillar Feature Bento Grid" src="docs/brand/readme/en/feature-bento-light.svg" width="100%">
 </picture>
 
 </div>
@@ -80,30 +80,30 @@ Submixr introduces **Harmonic Split** — simply check the physical or virtual e
 
 #### 2. Parametric EQ, AI Voice Denoise & Personalization
 - **10-Band Vertical EQ & AI Denoise**: Built-in 31Hz–16kHz vertical parametric equalizer with **EqualizerAPO** preset import, paired with pure-Rust `nnnoiseless` neural voice suppression and VAD gating (~`0.6%` of a `10 ms` frame budget).
-- **Dual Themes & Three Official Icons**: Switch live between Obsidian Dark and Porcelain Light themes, choose from Ocean Blue / Obsidian / Porcelain official icons, and adjust window opacity under **Settings → Appearance**; configure startup delay, global hotkeys, diagnostics export, virtual cable count, buffer presets, and driver health repair across the four settings sections.
+- **Adaptive Themes & Four Icon Choices**: Switch live between Follow System, Obsidian Dark, and Porcelain Light themes under **Settings → Appearance**, and pick from four icon styles (Auto-follow split theme icon plus Ocean Blue / Obsidian / Porcelain); configure startup delay, global hotkeys, app blacklist, diagnostics export, virtual cable count, buffer presets, and driver health repair across the four settings sections (General, Denoise & EQ, Performance & Channels, Appearance).
 
 #### 3. Device management and Bluetooth reception
 Starting with **v0.5.2**, Device Management and Bluetooth Receiver appear in the workspace and tray menu by default. The receiver starts off on a new installation. Upgrades preserve your receiver preferences.
 
-- **Playback and Recording** let you adjust volume, mute devices and select default and communications devices. Playback devices offer a 1.5-second stereo test tone. Battery levels appear to the left of the volume sliders when available.
+- **Playback and Recording** let you adjust volume, mute devices and select default and communications devices. Playback devices offer a 1.5-second stereo test tone. Battery levels appear to the left of the volume sliders when available, and expanding a device card shows the last update time.
 - **Bluetooth Audio** lists paired headphones and speakers. Connect, disconnect or reconnect supported devices without removing their pairing. Disconnecting a headset may also disconnect its microphone. Open Bluetooth Settings to pair a new device or manage one that requires Windows controls.
 - **Bluetooth Receiver** uses the native Windows A2DP Sink interface to play audio from a phone or tablet on your PC. Adjust the source volume, choose a device class, cancel a connection or resume playback.
 
 #### 4. Ultra-Low Idle Footprint & Long-Run Engine Stability
-- **Idle-First Architecture**: Suspends hidden WebView2 surfaces, relies on event-driven waits, batches COM calls, eliminates hot-path heap allocations, and releases idle `1 ms` system timer periods automatically.
+- **Idle-First & On-Demand Architecture**: Suspends hidden WebView2 surfaces, relies on event-driven waits, batches COM calls, and releases idle `1 ms` system timer periods automatically; streams audio meters strictly on demand (sharing 20 Hz samples across visible windows, coalescing silent zero frames, and removing background push threads), bounds lossless PNG icon caches (`512` entries / `2 MiB`), and avoids hot-path allocations with zero-copy resampler passthrough.
 - **Cross-Clock Sync & Hot-Plug Self-Healing**: Single-threaded min-heap USB/IP scheduler with split capture/playback interfaces; shared-cable output grouping with independent per-device **single-ppm clock drift compensation** and **dead-output isolation/recovery** (validated across four independent clock domains in 6-hour dropout recovery soak tests).
-- **Production Purity**: Strips mock IPC completely from production frontend bundles, backed by 78 headless UI regression checks and a modern dual-theme `720×540` installer/uninstaller wizard.
+- **Production Purity**: Strips mock IPC completely from production frontend bundles, backed by 103 headless UI scenarios and 11 interactive regression checks alongside a modern dual-theme `720×540` installer/uninstaller wizard.
 
 ### How Submixr Compares
 
-| Dimension | Submixr v0.4.1 | Windows Volume Mixer | EarTrumpet | VoiceMeeter |
+| Dimension | Submixr v0.5.2 | Windows Volume Mixer | EarTrumpet | VoiceMeeter |
 |---|---|---|---|---|
 | **Per-App Multi-Device Sync** | Native (Virtual Cable + WASAPI Mirror) | No (1 output device per app) | No (quick switch to single output) | Yes (manual virtual bus wiring) |
 | **Learning Curve** | Minimal (check devices + grouped tray) | Minimal | Minimal | Steep (`A1/A2/B1/B2` routing matrix) |
-| **Installer Size** | **4.72 MB** | Built-in | ~10 MB | ~15–50 MB |
+| **Installer Size** | **4.80 MB** | Built-in | ~10 MB | ~15–50 MB |
 | **Routing Scenes & Blacklist** | Full Routing Scenes (JSON I/O) + Hide Undo | None | None | Manual macro / XML config |
 | **EQ & AI Voice Denoise** | 10-band vertical EQ (EqualizerAPO) + `nnnoiseless` | None | None | EQ on select tiers; no built-in AI denoise |
-| **Bluetooth Sink & Battery Info** | Native WinRT A2DP Sink and wireless battery levels | External tools required | None | None |
+| **Bluetooth Audio & Battery Info** | Native BT headset connect/disconnect, WinRT A2DP Sink & wireless battery | System settings or external tools | None | None |
 | **Muted / Idle Session Control** | Persistent visibility + self-loop guard | Hard to target when silent | Follows active OS sessions | Requires manual OS-side binding |
 | **License & Driver Transparency** | GPL-3.0 / Apache-2.0 (signed stock UDE driver) | Proprietary | MIT (no virtual audio driver) | Proprietary (donationware) |
 
@@ -111,14 +111,14 @@ Starting with **v0.5.2**, Device Management and Bluetooth Receiver appear in the
 
 ## Real App Showcase
 
-The illustration shows the **v0.4.1** tray popover and workspace. Expand either theme to explore 20 screenshots captured at 2× resolution in WebView2 on Windows using sample apps, devices, and playback states.
+The illustration shows the **v0.5.2** tray popover and workspace. Expand either theme to explore 24 screenshots captured at 2× resolution on Windows using sample apps, devices, and playback states.
 
 <div align="center">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme/en/ui-showcase-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/readme/en/ui-showcase-light.svg">
-  <img alt="Submixr v0.4.1 Grouped Tray Popover, Workspace & Official Brand Icons" src="docs/brand/readme/en/ui-showcase-light.svg" width="100%">
+  <img alt="Submixr v0.5.2 Grouped Tray Popover, Workspace & Official Brand Icons" src="docs/brand/readme/en/ui-showcase-light.svg" width="100%">
 </picture>
 
 </div>
@@ -128,7 +128,7 @@ The illustration shows the **v0.4.1** tray popover and workspace. Expand either 
 | <img src="docs/brand/screenshots/dark-apps-list.png" alt="Obsidian Dark Media Control and Routing Scenes" width="460"> | <img src="docs/brand/screenshots/light-popover.png" alt="Porcelain Light 380px Grouped Tray Popover" width="290"> |
 
 <details>
-<summary><strong>Expand: Obsidian Dark Theme Screenshots (10 views)</strong></summary>
+<summary><strong>Expand: Obsidian Dark Theme Screenshots (12 views)</strong></summary>
 
 | Media Control Main Workspace | Routing Scenes Drawer & Presets |
 | :---: | :---: |
@@ -138,13 +138,17 @@ The illustration shows the **v0.4.1** tray popover and workspace. Expand either 
 | :---: | :---: |
 | <img src="docs/brand/screenshots/dark-app-detail.png" alt="Dark Per-App Dual-Strategy Multi-Split and Delay Alignment" width="430"> | <img src="docs/brand/screenshots/dark-devices-expanded.png" alt="Dark Audio Device Management, Stereo Test Tone, and Wireless Battery" width="430"> |
 
-| Bluetooth A2DP Receiver | AI Voice Denoise & 10-Band Vertical EQ |
+| Bluetooth Audio Device Management | Bluetooth A2DP Receiver |
 | :---: | :---: |
-| <img src="docs/brand/screenshots/dark-bluetooth-streaming.png" alt="Dark Bluetooth A2DP Sink Active Audio Streaming" width="430"> | <img src="docs/brand/screenshots/dark-settings-denoise.png" alt="Dark AI Voice Denoise and 10-Band Vertical EQ" width="430"> |
+| <img src="docs/brand/screenshots/dark-devices-bluetooth.png" alt="Dark Bluetooth Audio Device Connection and Management" width="430"> | <img src="docs/brand/screenshots/dark-bluetooth-streaming.png" alt="Dark Bluetooth A2DP Sink Active Audio Streaming" width="430"> |
 
-| Appearance & Three Brand Icons | 720x540 Modern Dual-Theme Setup Wizard |
+| AI Voice Denoise & 10-Band Vertical EQ | Performance, Channels & Driver Health |
 | :---: | :---: |
-| <img src="docs/brand/screenshots/dark-settings-appearance.png" alt="Dark Appearance Theme and Three Official Brand Icons" width="430"> | <img src="docs/brand/screenshots/dark-installer-welcome.png" alt="Dark 720x540 Modern Dual-Theme Setup Wizard" width="430"> |
+| <img src="docs/brand/screenshots/dark-settings-denoise.png" alt="Dark AI Voice Denoise and 10-Band Vertical EQ" width="430"> | <img src="docs/brand/screenshots/dark-settings-engine.png" alt="Dark Performance, Virtual Channels, and Driver Health Settings" width="430"> |
+
+| Appearance & Four Icon Options | 720x540 Modern Dual-Theme Setup Wizard |
+| :---: | :---: |
+| <img src="docs/brand/screenshots/dark-settings-appearance.png" alt="Dark Appearance Theme and Four Brand Icon Options" width="430"> | <img src="docs/brand/screenshots/dark-installer-welcome.png" alt="Dark 720x540 Modern Dual-Theme Setup Wizard" width="430"> |
 
 | 380px Grouped Tray Popover | 224px Custom Dual-Theme Tray Menu |
 | :---: | :---: |
@@ -153,7 +157,7 @@ The illustration shows the **v0.4.1** tray popover and workspace. Expand either 
 </details>
 
 <details>
-<summary><strong>Expand: Porcelain Light Theme Screenshots (10 views)</strong></summary>
+<summary><strong>Expand: Porcelain Light Theme Screenshots (12 views)</strong></summary>
 
 | Media Control Main Workspace | Routing Scenes Drawer & Presets |
 | :---: | :---: |
@@ -163,13 +167,17 @@ The illustration shows the **v0.4.1** tray popover and workspace. Expand either 
 | :---: | :---: |
 | <img src="docs/brand/screenshots/light-app-detail-fallback.png" alt="Light Per-App Dual-Strategy Multi-Split and Fallback State" width="430"> | <img src="docs/brand/screenshots/light-devices-expanded.png" alt="Light Audio Device Management, Stereo Test Tone, and Wireless Battery" width="430"> |
 
-| Bluetooth A2DP Receiver | AI Voice Denoise & 10-Band Vertical EQ |
+| Bluetooth Audio Device Management | Bluetooth A2DP Receiver |
 | :---: | :---: |
-| <img src="docs/brand/screenshots/light-bluetooth-streaming.png" alt="Light Bluetooth A2DP Sink Active Audio Streaming" width="430"> | <img src="docs/brand/screenshots/light-settings-denoise.png" alt="Light AI Voice Denoise and 10-Band Vertical EQ" width="430"> |
+| <img src="docs/brand/screenshots/light-devices-bluetooth.png" alt="Light Bluetooth Audio Device Connection and Management" width="430"> | <img src="docs/brand/screenshots/light-bluetooth-streaming.png" alt="Light Bluetooth A2DP Sink Active Audio Streaming" width="430"> |
 
-| Appearance & Three Brand Icons | 720x540 Modern Dual-Theme Setup Wizard |
+| AI Voice Denoise & 10-Band Vertical EQ | Performance, Channels & Driver Health |
 | :---: | :---: |
-| <img src="docs/brand/screenshots/light-settings-appearance.png" alt="Light Appearance Theme and Three Official Brand Icons" width="430"> | <img src="docs/brand/screenshots/light-installer-welcome.png" alt="Light 720x540 Modern Dual-Theme Setup Wizard" width="430"> |
+| <img src="docs/brand/screenshots/light-settings-denoise.png" alt="Light AI Voice Denoise and 10-Band Vertical EQ" width="430"> | <img src="docs/brand/screenshots/light-settings-engine.png" alt="Light Performance, Virtual Channels, and Driver Health Settings" width="430"> |
+
+| Appearance & Four Icon Options | 720x540 Modern Dual-Theme Setup Wizard |
+| :---: | :---: |
+| <img src="docs/brand/screenshots/light-settings-appearance.png" alt="Light Appearance Theme and Four Brand Icon Options" width="430"> | <img src="docs/brand/screenshots/light-installer-welcome.png" alt="Light 720x540 Modern Dual-Theme Setup Wizard" width="430"> |
 
 | 380px Grouped Tray Popover | 224px Custom Dual-Theme Tray Menu |
 | :---: | :---: |
@@ -183,21 +191,21 @@ The illustration shows the **v0.4.1** tray popover and workspace. Expand either 
 
 ### Option 1: Official Prebuilt Installer (Recommended)
 
-Download the verified Windows x64 installer from [GitHub Releases v0.4.1](https://github.com/SnowCrescenter-tech/submixr/releases/tag/v0.4.1) or [Latest Release](https://github.com/SnowCrescenter-tech/submixr/releases/latest):
+Download the verified Windows x64 installer from [GitHub Releases v0.5.2](https://github.com/SnowCrescenter-tech/submixr/releases/tag/v0.5.2) or [Latest Release](https://github.com/SnowCrescenter-tech/submixr/releases/latest):
 
 | Release Asset | Verified Value |
 |---|---|
-| **Installer Binary** | [`Submixr-0.4.1-x64-setup.exe`](https://github.com/SnowCrescenter-tech/submixr/releases/download/v0.4.1/Submixr-0.4.1-x64-setup.exe) |
-| **File Size** | `4.72 MB` (`4,947,649` bytes) |
-| **SHA-256 Digest** | `59E3F24752A2DC80564DD221DD96CA71C852EBD3655391B368660456E540973C` |
+| **Installer Binary** | [`Submixr-0.5.2-x64-setup.exe`](https://github.com/SnowCrescenter-tech/submixr/releases/download/v0.5.2/Submixr-0.5.2-x64-setup.exe) |
+| **File Size** | `4.80 MB` (`5,036,566` bytes) |
+| **SHA-256 Digest** | `6D09DC52E7B5B17E2E2F17929C486FC0CC5AB9654835E5A29903E4F7853FF5F4` |
 | **Platform** | Windows 10 (1903+) / Windows 11 64-bit (x64) with WebView2 |
 
 #### Verify Integrity (PowerShell)
 
 ```powershell
 # Verify the downloaded installer SHA-256 digest
-(Get-FileHash .\Submixr-0.4.1-x64-setup.exe -Algorithm SHA256).Hash -eq `
-  '59E3F24752A2DC80564DD221DD96CA71C852EBD3655391B368660456E540973C'
+(Get-FileHash .\Submixr-0.5.2-x64-setup.exe -Algorithm SHA256).Hash -eq `
+  '6D09DC52E7B5B17E2E2F17929C486FC0CC5AB9654835E5A29903E4F7853FF5F4'
 ```
 
 #### Setup Notes
@@ -345,5 +353,5 @@ If Submixr makes multi-device audio effortless on your desk, consider giving the
 </div>
 
 <p align="center">
-  <sub>Submixr v0.4.1 · Open Source under GPL-3.0-only / Apache-2.0 / BSD-2-Clause · Modern Multi-Device Audio Splitter for Windows</sub>
+  <sub>Submixr v0.5.2 · Open Source under GPL-3.0-only / Apache-2.0 / BSD-2-Clause · Modern Multi-Device Audio Splitter for Windows</sub>
 </p>

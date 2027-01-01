@@ -17,7 +17,7 @@
         [3/6] 前端构建                     npm run build（vite）
         [4/6] 根 workspace 许可门禁        cargo deny check licenses
         [5/6] 桌面端许可门禁               cargo deny check licenses（独立 workspace）
-        [6/6] 脚本卫生                     installer/*.ps1 的 UTF-8 BOM
+        [6/6] 脚本卫生与版本同步           PowerShell BOM / 编码 / NSIS 宏 / 版本清单一致性
 
     为什么桌面端必须单独跑、且必须换工具链：见 docs/CI与构建指南.md §1。
 
@@ -509,8 +509,8 @@ $steps = @(
     # -----------------------------------------------------------------------
     [pscustomobject]@{
         Id    = 'script-hygiene'
-        Title = '脚本卫生（PowerShell BOM / 编码）'
-        Hint  = 'installer/*.ps1 必须有 UTF-8 BOM；scripts/*.ps1 需 #Requires -Version 7.0 或 BOM'
+        Title = '脚本卫生与版本同步（BOM / 编码 / NSIS / 版本清单）'
+        Hint  = 'installer/*.ps1 必须有 UTF-8 BOM；scripts/*.ps1 需 #Requires -Version 7.0 或 BOM；版本清单一致'
         Route = {
             param($ctx)
             $checker = Join-Path $ctx.RepoRoot 'scripts/check-script-hygiene.ps1'

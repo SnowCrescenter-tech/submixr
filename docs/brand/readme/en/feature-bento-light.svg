@@ -185,8 +185,8 @@
     
     </g>
     <text x="20" y="182" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="17.5" font-weight="700">Ultra-Low Idle &amp; Auto-Heal</text>
-    <text x="20" y="210" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">Hidden WebView2 sleep &amp; zero hot-path</text>
-    <text x="20" y="233" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">allocs, 1-ppm drift sync &amp; dropout isolation.</text>
+    <text x="20" y="210" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">Hidden WebView2 sleep, demand meters &amp;</text>
+    <text x="20" y="233" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">bounded cache; 1-ppm sync &amp; auto-heal.</text>
   </g>
   </g>
   <rect x="0.5" y="0.5" width="1119" height="619" rx="26" stroke="#DCE3EE" stroke-width="1"/>

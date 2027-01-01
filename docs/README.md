@@ -26,13 +26,13 @@
 
 | 文件 | 说明 |
 |---|---|
-| [品牌视觉规范](brand/品牌视觉规范.md) | v2.3 谐波分流品牌规范、双色令牌系统、v0.4.1 矢量资产标准与 WCAG AA 对比度门禁 |
+| [品牌视觉规范](brand/品牌视觉规范.md) | v2.3 谐波分流品牌规范、双色令牌系统、v0.5.2 矢量资产标准与 WCAG AA 对比度门禁 |
 | [submixr_apple_svg.html](brand/submixr_apple_svg.html) | 主品牌与四态托盘、双色控件矢量母版原件 |
-| [submixr-github-banner.svg](brand/submixr-github-banner.svg) | 1200x630 开源仓库社交预览横幅（含 v0.4.1 版本与特性标识） |
+| [submixr-github-banner.svg](brand/submixr-github-banner.svg) | 1200x630 开源仓库社交预览横幅（含 v0.5.2 版本与特性标识） |
 | [submixr-hero-diagram.svg](brand/submixr-hero-diagram.svg) | 1120x400 双策略谐波分流与单 ppm 时钟自愈原理图 |
 | `docs\brand\icons\*` | 规范化 9 枚品牌主图标（海洋蓝/黑曜石/陶瓷白）、Wordmark 与四态托盘矢量 |
-| `docs\brand\readme\{zh,en}\*` | 中英双语、深浅自适应 README 高精 SVG 横幅、原理图、3x2 六维 Bento、v0.4.1 双窗展示图、三层许可架构图与分割线 |
-| `docs\brand\screenshots\*` | `shot_web.py` 采集的深/浅双主题 20 张 2x 实机软件界面截图（覆盖 10 组深浅双主题界面） |
+| `docs\brand\readme\{zh,en}\*` | 中英双语、深浅自适应 README 高精 SVG 横幅、原理图、3x2 六维 Bento、v0.5.2 双窗展示图、三层许可架构图与分割线 |
+| `docs\brand\screenshots\*` | `shot_web.py` 采集的深/浅双主题 24 张 2x 实机软件界面截图（覆盖 12 组深浅双主题界面） |
 
 ---
 
@@ -47,7 +47,7 @@
 | `scripts\verify-backend.ps1` | 后端功能链路实测脚本 |
 | `scripts\measure-desktop.ps1` | 只读测量已运行实例及 WebView2 子进程的 CPU 与私有工作集，支持按角色查看明细 |
 | `scripts\verify-paths.ps1` | 运行时音频状态变更路径穷举验证脚本 |
-| `scripts\ui-audit\*` | 无头浏览器截图验收、场景图鉴采集与 78 组交互回归脚本套件 |
+| `scripts\ui-audit\*` | 无头浏览器截图验收、场景图鉴采集与 103 组无头场景 / 11 项交互回归脚本套件 |
 | `scripts\brand\gen_apple_brand.mjs` | 应用图标与 40 枚托盘 PNG 光栅生成器 |
 | `scripts\brand\gen_readme_assets.mjs` | 双语双主题 README 与品牌标准化 SVG 资产生成器 |
 | `scripts\brand\sync-github-repo.ps1` | 一键将 README 占位仓库替换为真实 GitHub `owner/repo` |
@@ -73,7 +73,7 @@ $结果.进程明细 | Format-Table -AutoSize
 ## 五、分支管理与文档归属
 
 - **Git Flow 分支结构**：
-  - `main`：稳定发版分支，每次正式发布伴随带附注的版本标签（如 `v0.4.0`）。
+  - `main`：稳定发版分支，每次正式发布伴随带附注的版本标签（如 `v0.5.2`）。
   - `develop`：日常开发集成分支，功能开发从 `develop` 切出 `feature/*` 并回并。
   - 日常缺陷修复从 `develop` 切出 `bugfix/*`，性能优化使用 `feature/*`。分支名按工作内容命名，不使用工具名前缀。
   - `release/X.Y.Z` / `hotfix/*`：按标准 Git Flow 用于发布收敛与线上紧急修复。

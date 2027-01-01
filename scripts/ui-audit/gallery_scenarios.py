@@ -226,7 +226,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "id": "tray-menu-full",
             "group": "tray-menu",
             "themes": ["dark", "light"],
-            "w": 228,
+            "w": 224,
             "h": 340,
             "fit_selector": '[data-testid="tray-context-menu"]',
             "q": "?view=tray-menu&btState=streaming",
@@ -257,7 +257,7 @@ def build_capture_flows() -> list[dict[str, Any]]:
             "id": "tray-menu-basic",
             "group": "tray-menu",
             "themes": ["dark"],
-            "w": 228,
+            "w": 224,
             "h": 260,
             "fit_selector": '[data-testid="tray-context-menu"]',
             "q": "?view=tray-menu",
@@ -727,7 +727,16 @@ def build_capture_flows() -> list[dict[str, Any]]:
                     "06-workspace-devices",
                     "设备管理-录音设备（麦克风）网格视图",
                 ),
-                # 搜索无结果空态
+                # 切到蓝牙音频外设管理页签
+                {"type": "click", "selector": '[data-testid="devices-tab-bluetooth"]', "wait": 0.28},
+                _shot(
+                    "devices-bluetooth-tab",
+                    "06-workspace-devices",
+                    "设备管理-蓝牙音频外设连接与状态视图",
+                    note="展示已配对蓝牙耳机与音箱的连接、断开、重连与系统设置入口",
+                ),
+                # 切回播放页签再测试搜索无结果空态
+                {"type": "click", "selector": '[data-testid="devices-tab-render"]', "wait": 0.24},
                 {"type": "input", "selector": '[data-testid="devices-search-input"]', "value": "no-such-device", "wait": 0.2},
                 _shot(
                     "devices-search-empty",

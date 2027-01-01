@@ -54,7 +54,7 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # [3/5 的前置] 前端构建：必须先于桌面端（见文件头"顺序约束"）
+  # [3/6 的前置] 前端构建：必须先于桌面端（见文件头"顺序约束"）
   # ---------------------------------------------------------------------------
   frontend:
     name: 前端构建（vite）
@@ -76,6 +76,13 @@ jobs:
           # package-lock.json 若未入库就退回 npm install
           if (Test-Path package-lock.json) { npm ci } else { npm install --no-audit --no-fund }
 
+      - name: 前端类型检查与单元测试
+        working-directory: apps/desktop
+        shell: pwsh
+        run: |
+          npm run check
+          node --test tests/volume.test.mjs
+
       - name: 构建前端
         working-directory: apps/desktop
         shell: pwsh
@@ -91,7 +98,7 @@ jobs:
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
-  # [1/5] 根 workspace 测试
+  # [1/6] 根 workspace 测试
   # ---------------------------------------------------------------------------
   root-tests:
     name: 根 workspace 测试
@@ -122,7 +129,7 @@ jobs:
         run: cargo test --workspace --release --locked
 
   # ---------------------------------------------------------------------------
-  # [2/5] 桌面端测试（独立 workspace + 1.95 工具链）
+  # [2/6] 桌面端测试（独立 workspace + 1.95 工具链）
   # ---------------------------------------------------------------------------
   desktop-tests:
     name: 桌面端测试（1.95 工具链）
@@ -158,7 +165,7 @@ jobs:
           rustup run $env:DESKTOP_TOOLCHAIN cargo test --release --locked
 
   # ---------------------------------------------------------------------------
-  # [4/5] + [5/5] 许可门禁（cargo-deny）
+  # [4/6] + [5/6] 许可门禁（cargo-deny）
   # ---------------------------------------------------------------------------
   licenses:
     name: 许可合规（cargo-deny）
