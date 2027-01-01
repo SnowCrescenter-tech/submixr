@@ -51,7 +51,7 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
         online: d.online,
       }));
     case "enumerate_outputs":
-      return MOCK_PHYS_DEVICES.map((d) => ({
+      return MOCK_PHYS_DEVICES.filter((d) => d.online).map((d) => ({
         endpoint_id: d.endpoint_id,
         friendly_name: d.friendly_name,
         format: d.format,
@@ -65,7 +65,7 @@ export function handleRoutingMock(cmd: string, args?: Record<string, unknown>): 
     }
     case "get_popover_mixer_snapshot": {
       const rows = visibleRows();
-      const all_outputs = MOCK_PHYS_DEVICES.map((d) => ({
+      const all_outputs = MOCK_PHYS_DEVICES.filter((d) => d.online).map((d) => ({
         endpoint_id: d.endpoint_id,
         friendly_name: d.friendly_name,
         format: d.format,

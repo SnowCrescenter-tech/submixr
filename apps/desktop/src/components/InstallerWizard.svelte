@@ -366,7 +366,7 @@
 </script>
 
 <div class="relative flex h-full w-full flex-col overflow-hidden select-none" data-testid="installer-wizard">
-  <InstallerBackdrop {theme} active={isRunning} />
+  <InstallerBackdrop {theme} active={isRunning} welcome={ctx.mode === "install" && installStep === 1} />
 
   <header
     class="relative z-10 flex h-12 shrink-0 items-center justify-between gap-3 px-6"

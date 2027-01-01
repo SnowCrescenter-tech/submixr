@@ -209,14 +209,14 @@
   }
 </script>
 
-<div class="flex flex-col gap-3" data-testid="settings-engine-view">
+<div class="engine flex flex-col gap-3" data-testid="settings-engine-view">
   <!-- 缓冲策略 -->
   <section class="card p-4">
-    <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+    <h3 class="font-semibold">
       缓冲延迟
     </h3>
 
-    <div class="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3" role="group" aria-label="缓冲延迟档位">
+    <div class="profiles mt-3 grid grid-cols-3" role="group" aria-label="缓冲延迟档位">
       {#each BUFFER_PROFILES as bp (bp.id)}
         <button
           type="button"
@@ -227,16 +227,13 @@
           onclick={() => saveEngineConfig(bp.id, settings.virtual_cable_count)}
         >
           <div class="flex items-center justify-between gap-1">
-            <span class="text-[length:var(--text-xs)] font-semibold" style:color="var(--text-primary)">
-              {bp.name}
-            </span>
-            <span class="tnum chip {settings.buffer_profile === bp.id ? 'chip-accent' : 'chip-neutral'}">
-              {bp.latency}
-            </span>
+            <span class="font-semibold">{bp.name}</span>
+            <span class="tnum latency">{bp.latency}</span>
           </div>
-          <p class="mt-1 text-left text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-            {bp.desc}
-          </p>
+          <div class="mt-3 flex items-center justify-between">
+            <span class="secondary">{bp.desc}</span>
+            {#if settings.buffer_profile === bp.id}<UiIcon name="check" />{/if}
+          </div>
         </button>
       {/each}
     </div>
@@ -244,26 +241,26 @@
 
   {#if platform.driverTools}
   <!-- 多设备通道上限 -->
-  <section class="card flex flex-wrap items-center justify-between gap-3 p-4">
+  <section class="card flex flex-wrap items-center justify-between gap-3 py-3">
     <div class="flex flex-col gap-1">
       <div class="flex items-center gap-2">
-        <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+        <h3 class="font-semibold">
           多设备通道上限
         </h3>
         {#if driverReady && matrixStatus}
-          <span class="tnum chip chip-neutral">
+          <span class="tnum secondary">
             已用 {matrixStatus.active_cables} / {settings.virtual_cable_count} 路
           </span>
         {:else if !driverReady}
-          <span class="chip chip-neutral">驱动未就绪</span>
+          <span class="secondary">驱动未就绪</span>
         {/if}
       </div>
-      <p class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
+      <p class="secondary">
         按需自动分配多路输出通道，闲置后自动释放
       </p>
     </div>
 
-    <div class="w-48">
+    <div class="w-36">
       <SelectMenu
         options={CABLE_OPTIONS}
         value={String(settings.virtual_cable_count)}
@@ -276,18 +273,18 @@
   </section>
 
   <!-- 多设备音频驱动 -->
-  <section class="card p-4" data-testid="settings-driver-health-card">
-    <div class="flex flex-wrap items-start justify-between gap-3">
+  <section class="card py-3" data-testid="settings-driver-health-card">
+    <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-2">
-          <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
+          <h3 class="font-semibold">
             多设备音频驱动
           </h3>
-          <span class="chip {driverSummary.badgeCls}" data-testid="driver-status-badge">
+          <span class="driver-state chip {driverSummary.badgeCls}" data-testid="driver-status-badge">
             {driverSummary.badgeText}
           </span>
         </div>
-        <p class="mt-1 text-[length:var(--text-xs)] leading-relaxed" style:color="var(--text-secondary)">
+        <p class="mt-1 secondary">
           {driverSummary.friendlyDesc}
         </p>
       </div>
@@ -297,7 +294,7 @@
           {#if virtualStatus.repairable || driverHealth?.repairable}
             <button
               type="button"
-              class="btn btn-primary btn-sm"
+              class="btn btn-primary"
               disabled={virtBusy || engineBusy}
               data-testid="btn-repair-driver"
               onclick={handleRepairVirtualDriver}
@@ -307,7 +304,7 @@
           {/if}
           <button
             type="button"
-            class="btn btn-secondary btn-sm"
+            class="btn btn-secondary"
             disabled={virtBusy || engineBusy}
             data-testid="btn-retry-virt"
             onclick={handleRetryVirtualAudio}
@@ -317,11 +314,11 @@
         {:else}
           <button
             type="button"
-            class="btn btn-secondary btn-sm"
+            class="btn btn-secondary"
             disabled={engineBusy || virtBusy}
             onclick={handleRestartEngine}
           >
-            <UiIcon name="refresh" size={12} />
+            <UiIcon name="refresh" size={14} />
             <span>刷新状态</span>
           </button>
         {/if}
@@ -347,7 +344,7 @@
             </span>
             <button
               type="button"
-              class="btn btn-secondary btn-sm shrink-0"
+              class="btn btn-secondary shrink-0"
               disabled={engineBusy}
               onclick={handleRetryFailed}
             >
@@ -359,26 +356,27 @@
     {/if}
 
     <!-- 同级操作统一采用 btn-secondary btn-sm，保持圆角与高度严格一致 -->
-    <div class="mt-3 flex flex-wrap items-center gap-2">
+    <div class="engine-actions mt-3 flex flex-wrap items-center gap-2.5 pt-3">
       <button
         type="button"
-        class="btn btn-secondary btn-sm"
+        class="btn btn-secondary"
         aria-expanded={showDriverDetails}
         data-testid="btn-toggle-driver-details"
         onclick={() => (showDriverDetails = !showDriverDetails)}
       >
         <span class="inline-flex transition-transform duration-150" style:transform={showDriverDetails ? "rotate(180deg)" : "rotate(0deg)"}>
-          <UiIcon name="chevron-down" size={12} />
+          <UiIcon name="chevron-down" size={14} />
         </span>
         <span>{showDriverDetails ? "收起技术详情" : "技术详情"}</span>
       </button>
       <button
         type="button"
-        class="btn btn-secondary btn-sm"
+        class="btn btn-secondary"
         disabled={debugBusy}
         data-testid="btn-export-driver-diag"
         onclick={onExportDiagReport}
       >
+        <UiIcon name="download" />
         <span>导出诊断报告</span>
       </button>
     </div>
@@ -448,7 +446,7 @@
             style:color="var(--text-tertiary)"
             data-testid="driver-inactive-routes-hint"
           >
-            <UiIcon name="info" size={12} class="shrink-0" />
+            <UiIcon name="info" size={14} class="shrink-0" />
             <span>虚拟驱动未启动，暂无活跃多设备通路</span>
           </div>
         {:else if matrixStatus && matrixStatus.outputs.length > 0}
@@ -467,7 +465,7 @@
                   {#if out.state === "failed"}
                     <button
                       type="button"
-                      class="btn btn-secondary btn-sm"
+                      class="btn btn-secondary"
                       disabled={engineBusy}
                       onclick={handleRetryFailed}
                     >
@@ -491,3 +489,45 @@
     <p class="text-[length:var(--text-xs)]" style:color="var(--text-secondary)">当前平台由系统管理音频通道。</p>
   {/if}
 </div>
+
+<style>
+  .engine { font-size: var(--text-sm); }
+  section.card {
+    padding-inline: clamp(14px, 2.3vw, 18px);
+    box-shadow: none;
+  }
+  h3 {
+    font-size: calc(var(--text-base) + 1px);
+    line-height: var(--leading-heading);
+  }
+  .secondary { color: var(--text-secondary); }
+  .profiles { gap: clamp(10px, 1.8vw, 14px); }
+  .option-card {
+    background: transparent;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    padding: clamp(10px, calc(4vw - 15px), 16px);
+    color: var(--text-primary);
+  }
+  .option-card:hover:not(:disabled) { background: var(--surface-card-hover); }
+  .option-card-active, .option-card-active:hover:not(:disabled) {
+    border-color: var(--color-accent);
+    box-shadow: inset 0 0 0 0.5px var(--color-accent);
+  }
+  .latency, .option-card-active :global(svg) { color: var(--color-accent-text); }
+  .driver-state {
+    padding: 0;
+    background: transparent;
+    font-size: var(--text-sm);
+    gap: 6px;
+  }
+  .driver-state::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    background: currentColor;
+    border-radius: 50%;
+  }
+  .btn { font-size: var(--text-sm); gap: 8px; }
+  .engine-actions { border-top: 1px solid var(--border-default); }
+</style>

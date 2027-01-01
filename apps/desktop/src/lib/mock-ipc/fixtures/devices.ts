@@ -8,6 +8,8 @@ export const PHYS_A_ID = "{0.0.0.00000000}.{phys-a-desk}";
 export const PHYS_B_ID = "{0.0.0.00000000}.{phys-b-headset}";
 export const PHYS_C_ID = "{0.0.0.00000000}.{phys-c-tws}";
 export const PHYS_D_ID = "{0.0.0.00000000}.{phys-d-hdmi}";
+export const BT_SPEAKER_ID = "{0.0.0.00000000}.{bt-speaker}";
+export const BT_MIC_ID = "{0.0.1.00000000}.{bt-mic}";
 
 export const MOCK_PHYS_DEVICES: Array<PhysicalDevice & { online: boolean }> = [
   {
@@ -41,6 +43,14 @@ export const MOCK_PHYS_DEVICES: Array<PhysicalDevice & { online: boolean }> = [
     container_id: "{44444444-4444-4444-4444-444444444444}",
     is_default: false,
     online: true,
+  },
+  {
+    endpoint_id: BT_SPEAKER_ID,
+    friendly_name: "蓝牙音箱 (JBL Charge 5)",
+    container_id: "{77777777-7777-7777-7777-777777777777}",
+    is_default: false,
+    format: "48000 Hz / 2ch / Float32",
+    online: false,
   },
 ];
 
@@ -153,6 +163,13 @@ export function buildMockInputs(defaultInId: string): PhysicalDevice[] {
       format: "48000 Hz / 2ch / Float32",
       container_id: "{66666666-6666-6666-6666-666666666666}",
       is_default: defaultInId === "{0.0.1.00000000}.{mic-array}",
+    },
+    {
+      endpoint_id: BT_MIC_ID,
+      friendly_name: "蓝牙耳机麦克风 (WH-1000XM5 Hands-Free)",
+      format: "48000 Hz / 1ch / Float32",
+      container_id: "{33333333-3333-3333-3333-333333333333}",
+      is_default: defaultInId === BT_MIC_ID,
     },
   ];
 }

@@ -36,13 +36,55 @@ pub fn get_perf(state: tauri::State<'_, Arc<AppState>>) -> PerfReport {
 }
 
 #[tauri::command]
-pub fn poll_meter(
+pub async fn poll_meter(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
-) -> tauri::ipc::Response {
-    let frame =
-        MeterWindow::from_label(window.label()).and_then(|reader| state.telemetry.take(reader));
-    tauri::ipc::Response::new(frame.unwrap_or_default())
+    fresh: Option<bool>,
+) -> Result<tauri::ipc::Response, ()> {
+    let frame = match MeterWindow::from_label(window.label()) {
+        Some(reader) => {
+            state
+                .telemetry
+                .poll(&state.sessions, &state.wm, reader, fresh.unwrap_or(false))
+                .await
+        }
+        None => None,
+    };
+    Ok(tauri::ipc::Response::new(frame.unwrap_or_default()))
+}
+
+#[tauri::command]
+pub async fn stream_meter(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    frames: tauri::ipc::Channel<tauri::ipc::Response>,
+    sources: Option<crate::ipc::MeterSources>,
+) -> Result<(), ()> {
+    let reader = MeterWindow::from_label(window.label()).ok_or(())?;
+    state
+        .telemetry
+        .stream(
+            &state.sessions,
+            &state.wm,
+            reader,
+            frames,
+            sources.unwrap_or_default(),
+        )
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn update_meter_stream(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: u32,
+    active: bool,
+    idle: bool,
+) {
+    if let Some(reader) = MeterWindow::from_label(window.label()) {
+        state.telemetry.update_stream(reader, id, active, idle);
+    }
 }
 
 #[tauri::command]
@@ -73,30 +115,8 @@ pub fn tray_menu_action(
             window::show_popover(&app);
             crate::tray::sync_tray_icon(&app);
         }
-        "apps" => {
-            window::open_workspace(&app, "apps");
-            crate::tray::sync_tray_icon(&app);
-        }
-        "devices" => {
-            let target = if lock_unpoison(&state.settings).experimental_audio_devices {
-                "devices"
-            } else {
-                "apps"
-            };
-            window::open_workspace(&app, target);
-            crate::tray::sync_tray_icon(&app);
-        }
-        "bluetooth" => {
-            let target = if lock_unpoison(&state.settings).experimental_bt_sink {
-                "bluetooth"
-            } else {
-                "apps"
-            };
-            window::open_workspace(&app, target);
-            crate::tray::sync_tray_icon(&app);
-        }
-        "settings" => {
-            window::open_workspace(&app, "settings");
+        "apps" | "devices" | "bluetooth" | "settings" => {
+            window::open_workspace(&app, &action);
             crate::tray::sync_tray_icon(&app);
         }
         "hide" => {

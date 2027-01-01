@@ -76,7 +76,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 380,
         "h": 620,
-        "q": "?view=popover&experimentalBt=1&btState=streaming",
+        "q": "?view=popover&btState=streaming",
     },
     {
         "id": "light-popover-bt",
@@ -84,7 +84,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "light",
         "w": 380,
         "h": 620,
-        "q": "?view=popover&experimentalBt=1&btState=streaming",
+        "q": "?view=popover&btState=streaming",
     },
     {
         "id": "dark-onboarding",
@@ -109,7 +109,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 224,
         "h": 340,
-        "q": "?view=tray-menu&experimentalDevices=1&experimentalBt=1&btState=streaming",
+        "q": "?view=tray-menu&btState=streaming",
     },
     {
         "id": "light-tray-menu",
@@ -117,7 +117,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "light",
         "w": 224,
         "h": 340,
-        "q": "?view=tray-menu&experimentalDevices=1&experimentalBt=1&btState=streaming",
+        "q": "?view=tray-menu&btState=streaming",
     },
     # 3. 独立工作区：多媒体控制（标准 780x560 + 最小窗 640x460 压测）
     {
@@ -126,7 +126,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=apps&appsView=list&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=apps&appsView=list",
     },
     {
         "id": "light-apps-list",
@@ -134,7 +134,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "light",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=apps&appsView=list&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=apps&appsView=list",
     },
     {
         "id": "dark-apps-list-narrow",
@@ -142,7 +142,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 640,
         "h": 460,
-        "q": "?view=workspace&tab=apps&appsView=list&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=apps&appsView=list",
     },
     {
         "id": "dark-apps-grid",
@@ -227,14 +227,14 @@ SCENARIOS: list[dict[str, Any]] = [
         "h": 560,
         "q": "?view=workspace&tab=apps&scenario=fallback&detail=cloudmusic.exe",
     },
-    # 4. 独立工作区：设备管理（实验页签）
+    # 4. 独立工作区：设备管理
     {
         "id": "dark-devices-render",
         "group": "devices",
         "theme": "dark",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=devices",
     },
     {
         "id": "light-devices-render",
@@ -242,7 +242,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "light",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=devices",
     },
     {
         "id": "dark-devices-expanded",
@@ -250,7 +250,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=devices",
         "actions": ["expand_first_device", "expand_other_batteries"],
     },
     {
@@ -259,7 +259,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "light",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=devices",
         "actions": ["expand_first_device", "expand_other_batteries"],
     },
     {
@@ -268,7 +268,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=devices",
         "actions": ["switch_devices_capture"],
     },
     {
@@ -277,16 +277,29 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 640,
         "h": 460,
-        "q": "?view=workspace&tab=devices&experimentalDevices=1&experimentalBt=1",
+        "q": "?view=workspace&tab=devices",
     },
-    # 5. 独立工作区：蓝牙接收（实验页签）
+    *[
+        {
+            "id": f"{theme}-devices-bluetooth{suffix}",
+            "group": "devices",
+            "theme": theme,
+            "w": width,
+            "h": height,
+            "q": "?view=workspace&tab=devices",
+            "actions": ["switch_devices_bluetooth"],
+        }
+        for theme in ("dark", "light")
+        for suffix, width, height in (("", 780, 560), ("-narrow", 640, 460))
+    ],
+    # 5. 独立工作区：蓝牙接收
     {
         "id": "dark-bluetooth-streaming",
         "group": "bluetooth",
         "theme": "dark",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=bluetooth&experimentalBt=1&experimentalDevices=1&btState=streaming",
+        "q": "?view=workspace&tab=bluetooth&btState=streaming",
     },
     {
         "id": "light-bluetooth-streaming",
@@ -294,7 +307,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "light",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=bluetooth&experimentalBt=1&experimentalDevices=1&btState=streaming",
+        "q": "?view=workspace&tab=bluetooth&btState=streaming",
     },
     {
         "id": "dark-bluetooth-cod",
@@ -302,7 +315,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "theme": "dark",
         "w": 780,
         "h": 560,
-        "q": "?view=workspace&tab=bluetooth&experimentalBt=1&experimentalDevices=1&btState=streaming",
+        "q": "?view=workspace&tab=bluetooth&btState=streaming",
         "actions": ["expand_bt_cod", "scroll_main_bottom"],
     },
     # 6. 独立工作区：设置中心
@@ -329,7 +342,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "w": 780,
         "h": 560,
         "q": "?view=workspace&tab=settings&section=general&blacklist=1",
-        "actions": ["scroll_to_blacklist"],
+        "actions": ["scroll_to_blacklist", "open_blacklist"],
     },
     {
         "id": "dark-settings-general-bottom",
@@ -485,6 +498,41 @@ SCENARIOS: list[dict[str, Any]] = [
         "actions": ["toggle_uninstall_driver"],
     },
 ]
+
+
+def add_interactive_views() -> None:
+    """复用同一组窗口参数与模拟设备，校验操作后的独立窗口和次级状态。"""
+    templates = {case["id"]: case for case in SCENARIOS}
+    for theme in ("dark", "light"):
+        for base, suffix, action in [
+            ("onboarding", "ready", "onboarding_next"),
+            ("apps-grid", "outputs", "open_outputs"),
+            ("bluetooth-streaming", "outputs", "expand_bt_output"),
+        ]:
+            source = templates[f"{theme}-{base}"]
+            SCENARIOS.append({**source, "id": f"{theme}-{base}-{suffix}", "actions": [action]})
+        SCENARIOS.append({
+            **templates[f"{theme}-popover-bt"], "id": f"{theme}-popover-bt-full",
+        })
+        for step, suffix in [(2, "progress"), (3, "done")]:
+            SCENARIOS.append({
+                **templates[f"{theme}-installer-welcome"], "id": f"{theme}-uninstall-{suffix}",
+                "q": f"?view=installer&mode=uninstall&step={step}&theme={theme}",
+            })
+    SCENARIOS.append({
+        **templates["dark-devices-capture"], "id": "light-devices-capture", "theme": "light",
+    })
+    SCENARIOS.append({
+        **templates["dark-settings-general-blacklist"],
+        "id": "light-settings-general-blacklist", "theme": "light", "w": 640, "h": 460,
+    })
+    SCENARIOS.append({
+        **templates["dark-settings-general"],
+        "id": "dark-settings-general-narrow", "w": 640, "h": 460,
+    })
+
+
+add_interactive_views()
 
 
 @dataclass
@@ -708,7 +756,17 @@ class CdpSession:
 
 def run_action(cdp: CdpSession, action: str) -> None:
     """执行场景前置交互动作。"""
-    if action == "open_profiles":
+    targets = {
+        "open_blacklist": "btn-manage-blacklist",
+        "open_outputs": "grid-output-trigger-Spotify.exe",
+        "onboarding_next": "onboarding-next",
+        "expand_bt_output": "bt-output-toggle",
+        "switch_devices_bluetooth": "devices-tab-bluetooth",
+    }
+    if action in targets:
+        cdp.eval_js(f"""document.querySelector('[data-testid="{targets[action]}"]').click()""")
+        time.sleep(0.35)
+    elif action == "open_profiles":
         cdp.eval_js('document.querySelector(\'[data-testid="profile-menu-btn"]\')?.click()')
         time.sleep(0.28)
     elif action == "open_profiles_import":
@@ -1044,6 +1102,12 @@ JS_AUDIT_SCRIPT = """
     if (!pf || !(pf.innerText || '').includes('多媒体控制')) {
       errors.push('托盘底栏主按钮文案应包含「多媒体控制」');
     }
+    if (sc.id.endsWith('-popover-bt-full')) {
+      const bt = document.querySelector('[data-testid="popover-bluetooth-card"]');
+      if (!bt || !pf || bt.getBoundingClientRect().bottom > pf.getBoundingClientRect().top) {
+        errors.push('完整托盘的蓝牙卡片被固定底栏遮挡');
+      }
+    }
     if (sc.id.includes('-bt') && !document.querySelector('[data-testid="popover-bluetooth-card"]')) {
       errors.push('蓝牙活跃态托盘浮窗缺少 PopoverBluetoothCard');
     }
@@ -1066,6 +1130,61 @@ JS_AUDIT_SCRIPT = """
     }
   }
 
+  // 以卡片左上角为参照，列表与多列网格在不同缩放下均应使用同一组内边距。
+  function checkRows(rowSelector, parts) {
+    const rows = [...document.querySelectorAll(rowSelector)];
+    for (const selector of parts) {
+      const offsets = rows.flatMap(row => {
+        const part = row.querySelector(selector);
+        if (!part?.getClientRects().length) return [];
+        const bounds = row.getBoundingClientRect();
+        const box = part.getBoundingClientRect();
+        // 主、次设备轨道分别为 6px 和 5px，比较中心线可避免半像素的厚度差。
+        return [{ x: box.left - bounds.left, y: box.top + box.height / 2 - bounds.top, right: bounds.right - box.right }];
+      });
+      if (offsets.length < 2) continue;
+      for (const key of ['x', 'y', 'right']) {
+        if (key === 'right' && selector !== '.msl-bar') continue;
+        const values = offsets.map(item => item[key]);
+        if (Math.max(...values) - Math.min(...values) > 0.75) {
+          errors.push('组件栅格不齐 ' + selector + ' ' + key + ' ' + values.join(', '));
+        }
+      }
+    }
+  }
+  checkRows('.app-card-host', ['.app-avatar', '.app-name', '.output-summary', '.msl-bar', '.app-more-trigger']);
+  checkRows('[data-testid="managed-device-card"]', ['.device-icon-slot', '.msl-bar', '.device-row-tail']);
+  checkRows('[data-testid="bluetooth-device-card"]', ['.msl-bar']);
+  for (const battery of document.querySelectorAll('.device-battery')) {
+    const volume = battery.closest('article')?.querySelector('.device-inline-volume');
+    if (volume && battery.getBoundingClientRect().right > volume.getBoundingClientRect().left + 0.5) {
+      errors.push('电量徽章未在音量控件左侧');
+    }
+  }
+  if (sc.actions?.includes('switch_devices_bluetooth')) {
+    if (document.querySelectorAll('[data-testid="bluetooth-device-card"]').length !== 2) {
+      errors.push('已连接耳机或已配对音箱缺失');
+    }
+  }
+  if (sc.actions?.includes('switch_devices_capture')) {
+    const tracks = [...document.querySelectorAll('[data-testid="managed-device-card"] .msl-vol')];
+    if (!tracks.length || tracks.some(track => !track.classList.contains('msl-vol-mic'))) {
+      errors.push('录音设备未使用绿色麦克风音量轨道');
+    }
+  }
+
+  for (const [action, id] of Object.entries({
+    onboarding_next: 'onboarding-device-list',
+    open_blacklist: 'blacklist-dialog',
+    open_outputs: 'grid-output-picker',
+    expand_bt_output: 'bt-output-select-trigger',
+  })) {
+    if (!sc.actions?.includes(action)) continue;
+    const el = document.querySelector('[data-testid="' + id + '"]');
+    if (!el?.getClientRects().length || (el instanceof HTMLDialogElement && !el.open)) {
+      errors.push('操作后未显示 ' + id);
+    }
+  }
   if (sc.id.endsWith('-onboarding') && !document.querySelector('[data-testid="onboarding-routing-diagram"]')) {
     errors.push('引导页未展示应用分流示意图');
   }
@@ -1101,7 +1220,7 @@ JS_AUDIT_SCRIPT = """
     }
   }
   if (sc.id.endsWith('-settings-appearance')) {
-    for (const v of ['default', 'dark', 'light']) {
+    for (const v of ['auto', 'default', 'dark', 'light']) {
       if (!document.querySelector(`[data-testid="settings-icon-${v}"]`)) {
         errors.push(`设置外观页缺少品牌主图标选项 settings-icon-${v}`);
       }
@@ -1203,8 +1322,13 @@ INTERACTIONS = {
     "dark-apps-grid": "grid",
     "dark-settings-engine": "engine",
     "dark-app-detail": "detail",
-    "dark-settings-general": "general",
+    "dark-settings-general-narrow": "general",
+    "dark-settings-general-blacklist": "blacklist",
+    "dark-settings-appearance": "appearance",
+    "light-settings-appearance": "appearance",
     "dark-popover": "popover",
+    "dark-tray-menu": "tray-menu",
+    "light-tray-menu": "tray-menu",
 }
 
 
@@ -1225,6 +1349,12 @@ def regression_cases() -> list[dict[str, Any]]:
         ("retry", "dark-apps-list"),
         ("detail-order", "light-app-detail"),
         ("meter-recovery", "dark-settings-general"),
+        ("meter-scheduling", "dark-apps-list"),
+        ("bluetooth-resume", "dark-bluetooth-streaming"),
+        ("bluetooth-audio-controls", "dark-devices-render"),
+        ("bluetooth-audio-recovery", "light-devices-render"),
+        ("bluetooth-audio-unavailable", "light-devices-render"),
+        ("promoted-features", "light-settings-general"),
         ("dropdown", "dark-settings-engine"),
         ("picker", "light-apps-grid"),
         ("portable-general", "dark-settings-general"),
@@ -1238,7 +1368,7 @@ def regression_cases() -> list[dict[str, Any]]:
         if name == "retry":
             case["q"] += "&failFirstAppRead=1"
         if name.startswith("portable"):
-            case["q"] += "&platformPreview=portable&experimentalBt=1"
+            case["q"] += "&platformPreview=portable"
         extra.append(case)
     return extra
 
@@ -1347,6 +1477,11 @@ def main() -> int:
                 f"""
                 (async () => {{
                   document.documentElement.dataset.audit = 'true';
+                  // 常规截图也要覆盖电平和峰值。独立调度用例自行控制可见性。
+                  if ({json.dumps(sc not in extra)} && window.__visListeners && !window.__TAURI_INTERNALS__) {{
+                    window.__run = window.__visible = true;
+                    for (const notify of [...window.__visListeners]) notify(true);
+                  }}
                   if ({json.dumps(bool(sc.get('rt')))}) {{
                     document.documentElement.dataset.reducedTransparency = 'true';
                   }} else {{
@@ -1363,6 +1498,20 @@ def main() -> int:
 
             for act in sc.get("actions", []):
                 run_action(cdp, act)
+
+            # 模拟原生托盘随内容增高，同时保留固定小窗口用例检查滚动与底栏。
+            if sc["id"].endswith("-popover-bt-full"):
+                height = cdp.eval_js(
+                    """
+                    (() => {
+                      const area = document.querySelector('[data-testid="main-panel"] > main > div');
+                      return Math.ceil(innerHeight + area.scrollHeight - area.clientHeight);
+                    })()
+                    """
+                )
+                sc = {**sc, "h": int(height)}
+                cdp.set_viewport(sc["w"], sc["h"], args.scale)
+                time.sleep(0.18)
 
             # 对托盘右键菜单按内容高度紧凑适配视口，避免浏览器模式下底部拉出额外空白
             if sc["group"] == "tray-menu":

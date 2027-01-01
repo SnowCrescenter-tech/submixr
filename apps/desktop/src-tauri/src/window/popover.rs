@@ -8,6 +8,7 @@ use tauri::Manager;
 
 use crate::runtime_util::lock_unpoison;
 
+use super::blur::Popup;
 use super::geometry::{
     compute_anchored_position, compute_expanded_position, compute_fit_height, logical_size,
     work_area_and_scale, work_area_and_scale_for_point, work_area_tuple, TRAY_WORK_AREA_MARGIN_Y,
@@ -20,33 +21,23 @@ use super::webview_raf::{resume_webview, suspend_webview};
 /// 隐藏浮窗，挂起 WebView2 并视情况将后台会话降频。
 pub fn hide_popover(app: &tauri::AppHandle) {
     let wm = app.state::<Arc<crate::state::AppState>>().wm.clone();
-    let Some(w) = app.get_webview_window("popover") else {
-        return;
-    };
-
-    suspend_webview(&w);
-    let _ = w.hide();
+    if let Some(w) = app.get_webview_window("popover") {
+        suspend_webview(&w);
+        let _ = w.hide();
+    }
 
     *lock_unpoison(&wm.state) = PopoverState::Hidden;
 
     if !wm.any_visible() {
-        app.state::<Arc<crate::state::AppState>>().sessions.set_fast_poll(false);
+        app.state::<Arc<crate::state::AppState>>()
+            .sessions
+            .set_ui_visible(false);
     }
 }
 
-/// 托盘失焦自动收起（带 200ms 刚弹出防抖保护与自动化禁用开关）。
+/// 托盘失焦自动收起。
 pub fn handle_popover_blur(app: &tauri::AppHandle) {
-    let wm = app.state::<Arc<crate::state::AppState>>().wm.clone();
-    if !wm.auto_hide_on_blur.load(Ordering::Acquire) || wm.state() == PopoverState::Hidden {
-        return;
-    }
-    if let Some(shown_at) = *lock_unpoison(&wm.last_popover_show_at) {
-        if shown_at.elapsed() < Duration::from_millis(200) {
-            return;
-        }
-    }
-    *lock_unpoison(&wm.last_blur_hide_at) = Some(Instant::now());
-    hide_popover(app);
+    Popup::Popover.on_blur(app);
 }
 
 /// 显示浮窗（热窗路径），返回 `show()` 调用耗时。
@@ -56,7 +47,7 @@ pub fn show_popover(app: &tauri::AppHandle) -> Duration {
         return Duration::ZERO;
     };
 
-    *lock_unpoison(&wm.last_popover_show_at) = Some(Instant::now());
+    Popup::Popover.on_show(&wm);
 
     let t0 = Instant::now();
     let _ = w.show();
@@ -64,16 +55,15 @@ pub fn show_popover(app: &tauri::AppHandle) -> Duration {
     let _ = w.set_focus();
     let elapsed = t0.elapsed();
 
-    resume_webview(&w);
-
-    app.state::<Arc<crate::state::AppState>>().sessions.set_fast_poll(true);
-
     *lock_unpoison(&wm.state) = if wm.is_expanded() {
         PopoverState::VisibleExpanded
     } else {
         PopoverState::VisibleCollapsed
     };
-    wm.notify_visibility();
+    app.state::<Arc<crate::state::AppState>>()
+        .sessions
+        .set_ui_visible(true);
+    resume_webview(&w);
 
     wm.warm_show_micros
         .store(elapsed.as_micros() as u64, Ordering::SeqCst);

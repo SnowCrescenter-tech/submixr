@@ -578,8 +578,12 @@ fn build_popover_mixer_snapshot(state: &Arc<AppState>) -> PopoverMixerSnapshotDt
                 dedup.push(def.clone());
             }
         }
-        for ep_id in dedup {
-            grouped_apps.entry(ep_id).or_default().push(app.clone());
+        // 最后一个目标接管原始行，单路输出无需复制图标和路由列表。
+        if let Some(last) = dedup.pop() {
+            for ep_id in dedup {
+                grouped_apps.entry(ep_id).or_default().push(app.clone());
+            }
+            grouped_apps.entry(last).or_default().push(app);
         }
     }
 

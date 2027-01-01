@@ -9,8 +9,10 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITH
 
 use crate::platform::process::is_current_app_process;
 
-use super::bluetooth::{BluetoothMatcher, Candidate};
-use super::dto::{AggregatedApp, MeterSample, MeterWindow, SessionCmd, SessionState, RAMP_MS};
+use super::bluetooth::{BluetoothMatcher, Candidate, HostIdentity};
+use super::dto::{
+    AggregatedApp, MeterDemand, MeterSample, MeterWindow, SessionCmd, SessionState, RAMP_MS,
+};
 use super::lifecycle::{transition, SessionSubscriptions};
 use super::smoother::{PeakSmoothers, PEAK_DECAY};
 use super::wasapi_enum::{activate_endpoint_meter, enumerate_sessions};
@@ -18,6 +20,7 @@ use super::wasapi_enum::{activate_endpoint_meter, enumerate_sessions};
 /// 活动会话实体（仅存在于专属 COM 线程）。
 pub(super) struct LiveSession {
     host_display: Option<String>,
+    host_identity: Option<HostIdentity>,
     session_id: String,
     pid: u32,
     exe_name: Option<String>,
@@ -172,6 +175,21 @@ fn endpoint_peak(meter: &Option<IAudioMeterInformation>) -> f32 {
         .map_or(0.0, |m| unsafe { m.GetPeakValue().unwrap_or(0.0) })
 }
 
+/// 同一设备只读一次。仅浮窗订阅共享设备时，接口仍由工作区持有。
+fn requested_peaks(
+    workspace: bool,
+    popover: bool,
+    shared: bool,
+    read_workspace: impl FnOnce() -> f32,
+    read_popover: impl FnOnce() -> f32,
+) -> (Option<f32>, Option<f32>) {
+    if shared {
+        let peak = (workspace || popover).then(read_workspace);
+        return (peak.filter(|_| workspace), peak.filter(|_| popover));
+    }
+    (workspace.then(read_workspace), popover.then(read_popover))
+}
+
 /// 会话管理器（COM 指针全部驻留本结构内部，严禁跨线程传递）。
 pub struct SessionManager {
     bluetooth_source: Option<(String, String)>,
@@ -185,6 +203,7 @@ pub struct SessionManager {
     pub(super) last_refresh_us: u64,
     workspace: WindowMeters,
     popover: WindowMeters,
+    pub(super) endpoint_meters_dirty: bool,
     pub(super) meter_error: Option<String>,
     pub(super) refresh_error: Option<String>,
     smoothers: PeakSmoothers,
@@ -225,6 +244,7 @@ impl SessionManager {
             last_refresh_us: 0,
             workspace: WindowMeters::default(),
             popover: WindowMeters::default(),
+            endpoint_meters_dirty: false,
             meter_error: None,
             refresh_error: None,
             smoothers: PeakSmoothers::new(PEAK_DECAY),
@@ -234,7 +254,7 @@ impl SessionManager {
         }
     }
 
-    /// 重新执行全量 WASAPI 会话枚举并刷新聚合视图与端点电平表。
+    /// 会话变化仍要更新路由与应用列表，端点电平接口等到下次取帧再激活。
     pub(super) fn refresh(&mut self) {
         let t0 = Instant::now();
         // 启动时音频服务或默认设备可能尚未就绪。保留管理器和用户设置，后续刷新可自行恢复。
@@ -276,6 +296,7 @@ impl SessionManager {
 
             live.push(LiveSession {
                 host_display: r.host_display,
+                host_identity: r.host_identity,
                 session_id: r.session_id,
                 pid: r.pid,
                 exe_name: r.exe_name,
@@ -290,7 +311,7 @@ impl SessionManager {
 
         self.live = live;
         self.rebuild_aggregate();
-        self.refresh_endpoint_meters();
+        self.endpoint_meters_dirty = true;
     }
 
     pub(super) fn change_meter_focus(
@@ -311,11 +332,13 @@ impl SessionManager {
             input_id,
             ..WindowMeters::default()
         };
+        self.endpoint_meters_dirty = true;
         true
     }
 
     /// 相同端点共用一次激活和读取。会话峰值同样只采样一次。
     pub(super) fn refresh_endpoint_meters(&mut self) {
+        self.endpoint_meters_dirty = false;
         let mut errors: Vec<String> = Vec::new();
         let (ws, pop) = (&mut self.workspace, &mut self.popover);
         ws.output = activate_endpoint_meter(eRender, ws.output_id.as_deref(), &mut errors);
@@ -337,31 +360,52 @@ impl SessionManager {
         };
     }
 
+    /// 平滑器按帧衰减，长时间停采后不能把历史峰值带到恢复首帧。
+    pub(super) fn reset_meter_peaks(&mut self) {
+        self.smoothers.by_hash.clear();
+        self.workspace.smoothers = PeakSmoothers::new(PEAK_DECAY);
+        self.popover.smoothers = PeakSmoothers::new(PEAK_DECAY);
+    }
+
     /// 采一帧电平并经过轻量去抖平滑（纯热路径，无新分配或重枚举）。
     pub(super) fn sample_meters(&mut self, sample: &mut MeterSample) {
-        let (ws, pop) = (&mut self.workspace, &mut self.popover);
-        let output = endpoint_peak(&ws.output);
-        let mic = endpoint_peak(&ws.mic);
-        let pop_output = if pop.output_id == ws.output_id {
-            output
-        } else {
-            endpoint_peak(&pop.output)
-        };
-        let pop_mic = if pop.input_id == ws.input_id {
-            mic
-        } else {
-            endpoint_peak(&pop.mic)
-        };
-        sample.output_peak = ws.smoothers.output(output);
-        sample.mic_peak = ws.smoothers.mic(mic);
-        sample.popover_output_peak = pop.smoothers.output(pop_output);
-        sample.popover_mic_peak = pop.smoothers.mic(pop_mic);
+        self.sample_requested_meters(sample, MeterDemand::ALL);
+    }
 
+    pub(super) fn sample_requested_meters(
+        &mut self,
+        sample: &mut MeterSample,
+        demand: MeterDemand,
+    ) {
+        let (ws, pop) = (&mut self.workspace, &mut self.popover);
+        let (output, pop_output) = requested_peaks(
+            demand.output,
+            demand.popover_output,
+            pop.output_id == ws.output_id,
+            || endpoint_peak(&ws.output),
+            || endpoint_peak(&pop.output),
+        );
+        let (mic, pop_mic) = requested_peaks(
+            demand.mic,
+            demand.popover_mic,
+            pop.input_id == ws.input_id,
+            || endpoint_peak(&ws.mic),
+            || endpoint_peak(&pop.mic),
+        );
+        sample.demand = demand;
+        (sample.output_peak, sample.mic_peak) = ws.smoothers.endpoints(output, mic);
+        (sample.popover_output_peak, sample.popover_mic_peak) =
+            pop.smoothers.endpoints(pop_output, pop_mic);
+
+        sample.sessions.clear();
+        if !demand.sessions {
+            self.smoothers.by_hash.clear();
+            return;
+        }
         // 活跃集合只在聚合重建时变化。复用平滑器中的最新值，避免逐帧构建索引。
         for &(idx, hash) in &self.active_meters {
             self.smoothers.session(hash, self.live[idx].current_peak());
         }
-        sample.sessions.clear();
         sample.sessions.extend(self.aggregated.iter().map(|row| {
             let peak = self.smoothers.group_peak(&row.child_hashes);
             (row.primary_hash, peak)
@@ -402,6 +446,7 @@ impl SessionManager {
     fn rebuild_aggregate(&mut self) {
         let hosts: Vec<_> = self.live.iter().filter_map(|s| Some(Candidate {
             id: &s.session_id,
+            host: s.host_identity.as_ref(),
             display: s.host_display.as_deref()?,
             active: s.state == SessionState::Active,
         })).collect();
@@ -659,6 +704,95 @@ mod meter_tests {
     }
 
     #[test]
+    fn only_requested_endpoints_are_read_once_even_when_shared() {
+        for shared in [true, false] {
+            for workspace in [true, false] {
+                for popover in [true, false] {
+                    let (mut a, mut b) = (0, 0);
+                    let peaks = requested_peaks(
+                        workspace,
+                        popover,
+                        shared,
+                        || {
+                            a += 1;
+                            0.75
+                        },
+                        || {
+                            b += 1;
+                            0.25
+                        },
+                    );
+                    assert_eq!(
+                        peaks,
+                        (
+                            workspace.then_some(0.75),
+                            popover.then_some(if shared { 0.75 } else { 0.25 })
+                        )
+                    );
+                    assert_eq!(a, i32::from(workspace || (shared && popover)));
+                    assert_eq!(b, i32::from(!shared && popover));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn switching_meter_sources_clears_stale_envelopes() {
+        let mut mgr = SessionManager::empty();
+        mgr.workspace.output = Some(TestMeter(0.25).into());
+        mgr.workspace.smoothers.output(1.0);
+        mgr.smoothers.session(3, 0.5);
+        let mut sample = MeterSample::default();
+        mgr.sample_requested_meters(
+            &mut sample,
+            MeterDemand {
+                sessions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(sample.output_peak, 0.0);
+        mgr.sample_requested_meters(
+            &mut sample,
+            MeterDemand {
+                output: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(sample.output_peak, 0.25);
+        assert_eq!(mgr.smoothers.group_peak(&[3]), 0.0);
+        assert!(sample.sessions.is_empty());
+    }
+
+    #[test]
+    fn changing_focus_defers_endpoint_activation_until_a_reader_arrives() {
+        let mut mgr = SessionManager::empty();
+        assert!(!mgr.endpoint_meters_dirty);
+        assert!(!mgr.change_meter_focus(MeterWindow::Workspace, None, None));
+        assert!(!mgr.endpoint_meters_dirty);
+        assert!(mgr.change_meter_focus(MeterWindow::Workspace, Some("A".into()), None));
+        assert!(mgr.endpoint_meters_dirty);
+        assert!(mgr.workspace.output.is_none());
+        assert!(mgr.meter_error.is_none());
+    }
+
+    #[test]
+    fn resuming_after_idle_drops_all_held_peaks_and_keeps_the_endpoints() {
+        let mut mgr = SessionManager::empty();
+        mgr.workspace.output_id = Some("B".into());
+        mgr.workspace.output = Some(TestMeter(0.0).into());
+        mgr.smoothers.session(42, 0.9);
+        mgr.workspace.smoothers.output(1.0);
+        mgr.popover.smoothers.mic(0.8);
+        mgr.reset_meter_peaks();
+        assert_eq!(mgr.workspace.output_id.as_deref(), Some("B"));
+        assert!(mgr.workspace.output.is_some());
+        assert_eq!(mgr.smoothers.group_peak(&[42]), 0.0);
+        let mut sample = MeterSample::default();
+        mgr.sample_meters(&mut sample);
+        assert_eq!((sample.output_peak, sample.popover_mic_peak), (0.0, 0.0));
+    }
+
+    #[test]
     fn two_windows_keep_independent_endpoint_focus_and_peak_history() {
         let mut mgr = SessionManager::empty();
         let mut sample = MeterSample::default();
@@ -731,6 +865,7 @@ mod volume_tests {
         LiveSession {
             session_id: id.into(),
             host_display: Some(String::new()),
+            host_identity: None,
             pid: 42,
             exe_name: Some("svchost.exe".into()),
             exe_path: None,

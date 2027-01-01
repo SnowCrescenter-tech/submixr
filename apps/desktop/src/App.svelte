@@ -196,14 +196,8 @@
   .app-shell {
     border-radius: 0;
     border-color: var(--border-default);
-    border-top-color: var(--border-highlight);
     /* 纯净不透明分层实底，不依赖透明混合与 DWM 毛玻璃 */
     background-color: var(--surface-window);
-    background-image: radial-gradient(
-      120% 90% at 0% 0%,
-      var(--window-ambient-glow) 0%,
-      transparent 62%
-    );
     transition: border-color var(--dur-fast) var(--ease-apple);
   }
 
@@ -219,16 +213,24 @@
 
   /* 安装/卸载向导使用纯净底色搭配简约品牌 SVG 动画背景 */
   .app-shell[data-view="installer"] {
-    background-image: none;
     background-color: var(--installer-bg);
     border-color: var(--installer-border);
-    border-top-color: var(--installer-border);
   }
 
   /* 自定义托盘右键菜单采用纯净卡片实底与细腻轮廓 */
   .app-shell[data-view="tray-menu"] {
-    background-image: none;
     background-color: var(--surface-card);
     border-color: var(--border-default);
+  }
+
+  /* 两个托盘窗口共用紧凑版排印，避免更改工作区和安装向导的字号。 */
+  .app-shell:is([data-view="popover"], [data-view="tray-menu"]) {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+      "Inter", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    --text-xs: 12.5px;
+    --text-sm: 13.5px;
+    --text-base: 14.5px;
+    --text-md: 16.5px;
+    font-family: var(--font-sans);
   }
 </style>

@@ -119,6 +119,27 @@ fn brief_close_recovers_and_real_remote_close_keeps_listener() {
     assert_eq!(rt.devices[PHONE].state, "ready");
     assert_eq!(rt.devices[PHONE].conn_gen, handle);
     assert!(rt.snapshot().last_error.unwrap().contains("仍在监听"));
+    run_timers(&mut rt);
+    assert_eq!(rt.devices[PHONE].state, "ready");
+    assert_eq!(rt.devices[PHONE].conn_gen, handle);
+    assert!(rt.timers.is_empty());
+}
+
+#[test]
+fn incoming_reopen_without_a_callback_is_seen_once_without_dialling() {
+    let (mut rt, rx) = connecting();
+    set_state(&mut rt, LinkState::Opened);
+    finish(&mut rt, Ok(()));
+    assert!(rx.try_recv().unwrap().is_ok());
+    let request = rt.devices[PHONE].connect_gen;
+    set_state(&mut rt, LinkState::Closed);
+    rt.sync_connection(PHONE);
+    run_timers(&mut rt);
+    assert_eq!(rt.snapshot().overall_state, "listening");
+    set_state(&mut rt, LinkState::Opened);
+    run_timers(&mut rt);
+    assert_eq!(rt.snapshot().connected_device_id.as_deref(), Some(PHONE));
+    assert_eq!(rt.devices[PHONE].connect_gen, request);
     assert!(rt.timers.is_empty());
 }
 
@@ -159,6 +180,44 @@ fn radio_recovery_is_coalesced_and_cancelled_when_offline() {
 }
 
 #[test]
+fn delayed_radio_on_does_not_drop_a_new_or_existing_stream() {
+    let (mut rt, rx) = connecting();
+    rt.handle_radio_state_changed();
+    rt.watcher_generation = Some(rt.next_generation());
+    set_state(&mut rt, LinkState::Opened);
+    finish(&mut rt, Ok(()));
+    assert!(rx.try_recv().unwrap().is_ok());
+    let handle = rt.devices[PHONE].conn_gen;
+    for _ in 0..2 {
+        run_timers(&mut rt);
+        assert_eq!(rt.devices[PHONE].conn_gen, handle);
+        assert_eq!(rt.snapshot().connected_device_id.as_deref(), Some(PHONE));
+        assert!(rt.timers.is_empty());
+        rt.handle_radio_state_changed();
+    }
+    // 真正的关闭仍要复核，不能仅凭无线电可用就维持已连接状态。
+    set_state(&mut rt, LinkState::Closed);
+    run_timers(&mut rt);
+    assert!(rt.devices[PHONE].close_deadline.is_some());
+    run_timers(&mut rt);
+    assert_eq!(rt.devices[PHONE].state, "ready");
+}
+
+#[test]
+fn incomplete_enumeration_does_not_evict_a_live_device() {
+    let (mut rt, rx) = connecting();
+    set_state(&mut rt, LinkState::Opened);
+    finish(&mut rt, Ok(()));
+    assert!(rx.try_recv().unwrap().is_ok());
+    let handle = rt.devices[PHONE].conn_gen;
+    rt.remove_missing_sources(&[], 1);
+    assert_eq!(rt.devices[PHONE].conn_gen, handle);
+    assert_eq!(rt.publish_snapshot(false).overall_state, "streaming");
+    rt.remove_missing_sources(&[], 0);
+    assert!(rt.publish_snapshot(false).devices.is_empty());
+}
+
+#[test]
 fn old_watcher_cannot_remove_an_already_reconnected_device() {
     let (mut rt, rx) = connecting();
     let old = rt.next_generation();
@@ -173,9 +232,42 @@ fn old_watcher_cannot_remove_an_already_reconnected_device() {
     rt.handle_watcher_event(old, WatcherEvent::Stopped);
     assert_eq!(rt.snapshot().connected_device_id.as_deref(), Some(PHONE));
     assert!(rt.timers.is_empty());
+    set_state(&mut rt, LinkState::Closed);
     rt.handle_watcher_event(new, WatcherEvent::Removed(PHONE.into()));
     assert_eq!(rt.snapshot().overall_state, "listening");
     assert!(rt.snapshot().devices.is_empty());
+}
+
+#[test]
+fn live_stream_survives_remove_add_but_permanent_removal_releases_it() {
+    let (mut rt, rx) = connecting();
+    let generation = rt.next_generation();
+    rt.watcher_generation = Some(generation);
+    set_state(&mut rt, LinkState::Opened);
+    finish(&mut rt, Ok(()));
+    assert!(rx.try_recv().unwrap().is_ok());
+    let handle = rt.devices[PHONE].conn_gen;
+    for _ in 0..100 {
+        rt.handle_watcher_event(generation, WatcherEvent::Removed(PHONE.into()));
+        rt.sync_connection(PHONE);
+    }
+    assert_eq!(rt.timers.len(), 1);
+    rt.handle_watcher_event(
+        generation,
+        WatcherEvent::Added {
+            id: PHONE.into(),
+            name: PHONE.into(),
+            is_enabled: true,
+        },
+    );
+    assert!(rt.timers.is_empty());
+    assert_eq!(rt.devices[PHONE].conn_gen, handle);
+    assert_eq!(rt.snapshot().connected_device_id.as_deref(), Some(PHONE));
+    rt.handle_watcher_event(generation, WatcherEvent::Removed(PHONE.into()));
+    run_timers(&mut rt);
+    assert_eq!(rt.snapshot().overall_state, "listening");
+    assert!(rt.snapshot().devices.is_empty());
+    assert!(rt.timers.is_empty());
 }
 
 #[test]

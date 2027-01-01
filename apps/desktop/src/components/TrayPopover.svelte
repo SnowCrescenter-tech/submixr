@@ -18,9 +18,8 @@
     SystemAudioSupport,
   } from "../lib/api";
   import { subscribeTauriEvents } from "../lib/tauri-events";
-  import { ingestMeterFrame, POLL_MS } from "../lib/telemetry";
   import { subscribeBrandIcon, type BrandIconVariant } from "../lib/theme";
-  import { gatedInterval, onVisibilityChange, visible } from "../lib/ticker";
+  import { onVisibilityChange, visible } from "../lib/ticker";
   import { shortDeviceName } from "../lib/utils/format";
   import Onboarding from "./Onboarding.svelte";
   import AlertBanner from "./common/AlertBanner.svelte";
@@ -50,7 +49,6 @@
   let btStatus = $state<BluetoothSinkStatus | null>(null);
   let ungroupedBluetooth = $state<AppRow | null>(null);
   let refreshSeq = 0;
-  let experimentalBtSink = $state(false);
 
   let rootPanelEl: HTMLElement | undefined = $state();
   let headerEl: HTMLElement | undefined = $state();
@@ -178,14 +176,14 @@
   );
 
   const isBtStreaming = $derived(
-    experimentalBtSink && btStatus?.overall_state === "streaming",
+    platform.bluetoothSink && btStatus?.overall_state === "streaming",
   );
   const bluetoothOutputName = $derived(
     allOutputs.find((o) => o.endpoint_id.toLowerCase() === btStatus?.render_endpoint_id?.toLowerCase())?.friendly_name,
   );
 
   const hasBtCard = $derived(
-    Boolean(experimentalBtSink && btStatus && (btStatus.active || btStatus.overall_state === "streaming"
+    Boolean(platform.bluetoothSink && btStatus && (btStatus.active || btStatus.overall_state === "streaming"
       || btStatus.overall_state === "error" || btStatus.overall_state === "unavailable")),
   );
 
@@ -225,17 +223,8 @@
     if (!rootPanelEl || BROWSER_MOCK) return;
     let needed = 340;
     if (showOnboarding) {
-      const obPanel = rootPanelEl.querySelector<HTMLElement>('[data-testid="onboarding-panel"]');
-      const obScroll = obPanel?.querySelector<HTMLElement>(".ob-scroll");
-      const rootStyle = window.getComputedStyle(rootPanelEl);
-      const padY =
-        (parseFloat(rootStyle.paddingTop) || 0) + (parseFloat(rootStyle.paddingBottom) || 0);
-      if (obPanel && obScroll) {
-        const chromeH = obPanel.offsetHeight - obScroll.clientHeight;
-        needed = Math.max(410, Math.ceil(padY + chromeH + obScroll.scrollHeight + 8));
-      } else {
-        needed = Math.max(410, rootPanelEl.scrollHeight + 8);
-      }
+      // 两步共用同一窗口高度，长设备列表在内容区滚动，避免切换时浮窗跳动。
+      needed = 480;
     } else if (headerEl && contentEl && footerEl) {
       const rootStyle = window.getComputedStyle(rootPanelEl);
       const padY =
@@ -280,28 +269,28 @@
     const gainOverride = branchVolume.beginRead();
     const muteOverride = branchMute.beginRead();
     try {
-      const [snap, sup, mx, bt, cfg] = await Promise.all([
+      const [snap, sup, mx, bt] = await Promise.all([
         api.getPopoverMixerSnapshot(),
-        api.probeSystemAudio().catch(() => null),
+        // 宿主按进程缓存能力探测，只有首次请求失败时才需要重试。
+        sysAudio ?? api.probeSystemAudio().catch(() => null),
         api.getMatrixStatus().catch(() => null),
         platform.bluetoothSink ? api.getBtSinkStatus().catch(() => null) : null,
-        api.getAppSettings().catch(() => null),
       ]);
 
       if (seq !== refreshSeq) return;
       // 后台刷新可能早于本次拖动写入，保留各自尚未确认的音量。
       for (const group of snap.device_groups) {
         group.apps = group.apps.filter((row) => !row.is_bluetooth || isCurrentSource(row, bt));
-        group.volume = deviceOverride(group.endpoint_id) ?? group.volume;
+        group.volume = deviceOverride.get(group.endpoint_id) ?? group.volume;
         for (const app of group.apps) {
-          app.session_volume = appOverride(app.hash) ?? app.session_volume;
-          const sessionMuted = appMuteOverride(app.hash);
+          app.session_volume = appOverride.get(app.hash) ?? app.session_volume;
+          const sessionMuted = appMuteOverride.get(app.hash);
           if (sessionMuted !== undefined) app.session_muted = Boolean(sessionMuted);
           for (const target of app.effective_targets) {
             if (!target.independent) continue;
             const key = branchKey(app.exe_name, target.endpoint_id);
-            target.gain = gainOverride(key) ?? target.gain;
-            const muted = muteOverride(key);
+            target.gain = gainOverride.get(key) ?? target.gain;
+            const muted = muteOverride.get(key);
             if (muted !== undefined) target.muted = Boolean(muted);
           }
         }
@@ -310,8 +299,8 @@
       ungroupedBluetooth = isCurrentSource(candidate, bt) ? candidate : null;
       if (ungroupedBluetooth) {
         ungroupedBluetooth.session_volume =
-          appOverride(ungroupedBluetooth.hash) ?? ungroupedBluetooth.session_volume;
-        const sessionMuted = appMuteOverride(ungroupedBluetooth.hash);
+          appOverride.get(ungroupedBluetooth.hash) ?? ungroupedBluetooth.session_volume;
+        const sessionMuted = appMuteOverride.get(ungroupedBluetooth.hash);
         if (sessionMuted !== undefined) ungroupedBluetooth.session_muted = Boolean(sessionMuted);
       }
       allOutputs = snap.all_outputs;
@@ -326,7 +315,6 @@
       if (sup) sysAudio = sup;
       if (mx) matrixStatus = mx;
       if (bt) btStatus = bt;
-      if (cfg) experimentalBtSink = platform.bluetoothSink && cfg.experimental_bt_sink;
 
       const nextFocus =
         focusedOutId && snap.device_groups.some((g) => g.endpoint_id === focusedOutId)
@@ -339,15 +327,15 @@
     } catch (e) {
       if (seq === refreshSeq) actionError = String(e);
     } finally {
+      deviceOverride.close();
+      appOverride.close();
+      appMuteOverride.close();
+      gainOverride.close();
+      muteOverride.close();
       if (seq === refreshSeq) {
-        deviceVolume.endRead();
-        appVolume.endRead();
-        appMute.endRead();
-        branchVolume.endRead();
-        branchMute.endRead();
+        syncPopoverHeight();
+        schedulePopoverScroll();
       }
-      syncPopoverHeight();
-      schedulePopoverScroll();
     }
   }
 
@@ -380,38 +368,22 @@
     }
     schedulePopoverScroll();
 
-    // 一次场景切换会连续发出三类通知。快照已包含设置，合并后无需再次查询。
+    // 场景切换会同时更新路由与应用列表，合并为一次混音快照读取。
     let refreshTimer: number | undefined;
-    let needsSnapshot = false;
-    let settingsRevision = 0;
-    function queueRefresh(full: boolean) {
+    function queueRefresh() {
       if (!visible() && !BROWSER_MOCK) return;
-      needsSnapshot ||= full;
-      const revision = ++settingsRevision;
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(() => {
         refreshTimer = undefined;
-        const snapshot = needsSnapshot;
-        needsSnapshot = false;
         if (!visible() && !BROWSER_MOCK) return;
-        if (snapshot) {
-          void refreshAll();
-          return;
-        }
-        const seq = refreshSeq;
-        void api.getAppSettings().then((s) => {
-          if (revision !== settingsRevision || seq !== refreshSeq) return;
-          experimentalBtSink = platform.bluetoothSink && s.experimental_bt_sink;
-          syncPopoverHeight();
-        }).catch(() => {});
+        void refreshAll();
       }, 16);
     }
 
     const offEvents = subscribeTauriEvents([
       ["target-volume-updated", applyPeerVolume],
-      ["routes-updated", () => queueRefresh(true)],
-      ["apps-updated", () => queueRefresh(true)],
-      ["settings-updated", () => queueRefresh(false)],
+      ["routes-updated", queueRefresh],
+      ["apps-updated", queueRefresh],
       [
         "bt-sink-updated",
         (payload) => {
@@ -456,23 +428,12 @@
     });
 
     return () => {
-      settingsRevision++;
       window.clearTimeout(refreshTimer);
       window.clearTimeout(heightSyncTimer);
       if (popScrollRaf !== null) window.cancelAnimationFrame(popScrollRaf);
       offVis();
       offEvents();
     };
-  });
-
-  $effect(() => {
-    return gatedInterval(async () => {
-      try {
-        ingestMeterFrame(await api.pollMeter());
-      } catch {
-        /* 跳过单帧异常 */
-      }
-    }, POLL_MS);
   });
 
   function handleFocusDevice(endpointId: string) {
@@ -583,7 +544,7 @@
   }
 
   function openAppsWorkspace(exeName?: string, bluetooth?: boolean) {
-    if (bluetooth && experimentalBtSink) {
+    if (bluetooth && platform.bluetoothSink) {
       void api.openWorkspace("bluetooth");
       return;
     }
@@ -594,7 +555,7 @@
 
 <div
   bind:this={rootPanelEl}
-  class="flex h-full w-full flex-col gap-2 px-3 py-2.5 select-none"
+  class="flex h-full w-full flex-col gap-2.5 px-3 py-2.5 select-none"
   data-testid="main-panel"
 >
   {#if showOnboarding}
@@ -616,7 +577,7 @@
       class="flex w-full shrink-0 items-center justify-between gap-2 px-1 py-0.5"
       data-testid="popover-status-bar"
     >
-      <div class="flex min-w-0 flex-1 items-center gap-2 text-[length:var(--text-xs)] font-medium">
+      <div class="flex min-w-0 flex-1 items-center gap-2 text-[length:var(--text-xs)] font-medium leading-4">
         <BrandMark variant={brandIcon} size={16} />
         <span
           class="truncate"
@@ -789,6 +750,13 @@
 </div>
 
 <style>
+  /* 浮窗按双行排版压缩滑块的布局高度，保留输入控件完整的 24px 操作范围。 */
+  main {
+    --msl-height: 18px;
+    --msl-compact-height: 16px;
+    --volume-value-width: 2.5rem;
+  }
+
   /* 开麦态用柔和语义绿图标与极轻底色表达，消除紧贴边缘的“未读绿点”歧义 */
   .mic-btn-live {
     color: var(--color-success-text);

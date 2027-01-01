@@ -3,7 +3,7 @@
   /** 常驻菜单按可用能力呈现入口，并支持键盘导航。 */
   import { onMount, tick } from "svelte";
   import { api, BROWSER_MOCK } from "../lib/api";
-  import type { AppSettings, BluetoothSinkStatus } from "../lib/api";
+  import type { BluetoothSinkStatus } from "../lib/api";
   import { subscribeTauriEvents } from "../lib/tauri-events";
   import { onVisibilityChange, visible } from "../lib/ticker";
   import { subscribeBrandIcon, type BrandIconVariant } from "../lib/theme";
@@ -25,7 +25,6 @@
 
   let brandIcon = $state<BrandIconVariant>("dark");
   let version = $state("");
-  let settings = $state<AppSettings | null>(null);
   let btStatus = $state<BluetoothSinkStatus | null>(null);
   let focusedIndex = $state(-1);
   let menuContainerEl: HTMLDivElement | undefined = $state();
@@ -41,11 +40,9 @@
     const items: MenuItemDef[] = [
       { id: "show", label: "显示音量面板", icon: "volume-on", group: "main" },
       { id: "apps", label: "多媒体控制", icon: "sliders", group: "main" },
+      { id: "devices", label: "设备管理", icon: "speaker-wave", group: "main" },
     ];
-    if (settings?.experimental_audio_devices) {
-      items.push({ id: "devices", label: "设备管理", icon: "speaker-wave", group: "main" });
-    }
-    if (platform.bluetoothSink && settings?.experimental_bt_sink) {
+    if (platform.bluetoothSink) {
       items.push({
         id: "bluetooth",
         label: "蓝牙接收",
@@ -78,13 +75,11 @@
 
   async function refreshState() {
     try {
-      const [ver, cfg, bt] = await Promise.all([
-        api.getAppVersion().catch(() => version),
-        api.getAppSettings().catch(() => null),
+      const [ver, bt] = await Promise.all([
+        version || api.getAppVersion().catch(() => ""),
         platform.bluetoothSink ? api.getBtSinkStatus().catch(() => null) : null,
       ]);
       if (ver) version = ver;
-      if (cfg) settings = cfg;
       if (bt) btStatus = bt;
     } catch {
       /* ignore */
@@ -172,29 +167,9 @@
 
     const offEvents = subscribeTauriEvents([
       [
-        "tray-menu-opened",
-        () => {
-          focusedIndex = -1;
-          void refreshState().then(scheduleSyncHeight);
-        },
-      ],
-      [
-        "settings-updated",
-        () => {
-          if (!visible()) return;
-          void api
-            .getAppSettings()
-            .then((s) => {
-              settings = s;
-              scheduleSyncHeight();
-            })
-            .catch(() => {});
-        },
-      ],
-      [
         "bt-sink-updated",
         (payload) => {
-          if (!visible()) return;
+          if (!platform.bluetoothSink || !visible()) return;
           if (payload && typeof payload === "object" && "adapter" in payload) {
             btStatus = payload as BluetoothSinkStatus;
           }
@@ -204,6 +179,7 @@
 
     const offVis = onVisibilityChange((v) => {
       if (v) {
+        focusedIndex = -1;
         void refreshState().then(scheduleSyncHeight);
       }
     });
@@ -220,15 +196,15 @@
 
 <div
   bind:this={menuContainerEl}
-  class="tray-menu-root flex max-h-screen w-full flex-col gap-1 overflow-y-auto p-1.5 select-none"
+  class="tray-menu-root flex max-h-screen w-full flex-col gap-1 overflow-y-auto p-2 select-none"
   data-testid="tray-context-menu"
 >
   <!-- 顶部扁平品牌标题栏置于 role="menu" 外，保证菜单 ARIA 树纯净 -->
-  <header class="flex shrink-0 items-center justify-between gap-2 px-2.5 py-1.5">
-    <div class="flex min-w-0 items-center gap-2">
-      <BrandMark variant={brandIcon} size={16} />
+  <header class="flex shrink-0 items-center justify-between gap-2 px-2 py-1.5">
+    <div class="flex min-w-0 items-center gap-2.5">
+      <BrandMark variant={brandIcon} size={20} />
       <span
-        class="truncate text-[length:var(--text-xs)] font-semibold tracking-tight"
+        class="truncate text-[length:var(--text-sm)] font-semibold tracking-tight"
         style:color="var(--text-primary)"
       >
         Submixr
@@ -243,7 +219,7 @@
 
   <hr class="tray-menu-sep" aria-hidden="true" />
 
-  <div class="flex flex-col gap-0.5" role="menu" aria-label={`Submixr ${platform.panel}菜单`}>
+  <div class="flex flex-col" role="menu" aria-label={`Submixr ${platform.panel}菜单`}>
     <!-- 主导航菜单组 -->
     {#each mainItems as item, idx (item.id)}
       <button
@@ -259,7 +235,7 @@
         onclick={() => trigger(item.id)}
       >
         <span class="tray-menu-icon">
-          <UiIcon name={item.icon} size={14} />
+          <UiIcon name={item.icon} size={16} />
         </span>
         <span class="min-w-0 flex-1 truncate text-left">{item.label}</span>
         {#if item.dotTone === "success"}
@@ -295,7 +271,7 @@
         onclick={() => trigger(item.id)}
       >
         <span class="tray-menu-icon">
-          <UiIcon name={item.icon} size={14} />
+          <UiIcon name={item.icon} size={16} />
         </span>
         <span class="min-w-0 flex-1 truncate text-left">{item.label}</span>
       </button>
@@ -313,16 +289,16 @@
   .tray-menu-item {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     width: 100%;
-    height: 30px;
-    padding: 0 10px;
+    height: 33px;
+    padding: 0 8px;
     border: none;
-    border-radius: var(--radius-xs);
+    border-radius: 6px;
     background: transparent;
     color: var(--text-primary);
     font-family: var(--font-sans);
-    font-size: var(--text-xs);
+    font-size: 13px;
     font-weight: 500;
     cursor: pointer;
     transition: transform var(--dur-instant) var(--ease-out-expo);
@@ -345,8 +321,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 18px;
-    height: 18px;
+    width: 20px;
+    height: 20px;
     color: var(--text-secondary);
     flex-shrink: 0;
   }
@@ -379,8 +355,13 @@
 
   .tray-menu-sep {
     height: 1px;
-    margin: 3px 6px;
+    margin: 2px 0;
     border: 0;
     background: var(--border-subtle);
+  }
+
+  /* 两组共享键盘导航，分隔线不占用菜单项焦点。 */
+  [role="menu"] > .tray-menu-sep {
+    margin-block: 5px;
   }
 </style>

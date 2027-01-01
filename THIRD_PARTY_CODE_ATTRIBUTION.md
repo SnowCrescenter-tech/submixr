@@ -123,4 +123,4 @@ cargo deny check licenses --config deny.toml
 
 ---
 
-*最后更新：2026-12-27*
+*最后更新：2027-01-02*

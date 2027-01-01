@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -15,7 +15,7 @@ use super::proc_lookup::exe_name_from_pid;
 pub const RAMP_MS: u64 = 15;
 /// 会话 Inactive 后的宽限期（15 秒，期间仍显示滑块）。
 pub const INACTIVE_GRACE: Duration = Duration::from_secs(15);
-/// 浮窗可见态电平采样周期（50 ms / 20 Hz）。
+/// 与前端可见电平条的取帧周期一致（50 ms / 20 Hz）。
 pub const METER_TICK_MS: u64 = 50;
 
 /// 电平消费方由宿主窗口确定，前端不能替其他窗口切换采样目标。
@@ -97,12 +97,48 @@ pub struct AggregatedApp {
     pub render_endpoint_id: Option<String>,
 }
 
+/// 两个窗口独立选择端点，应用会话由两窗共享。按需采样的快照只能复用于其覆盖的来源。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MeterDemand {
+    pub output: bool,
+    pub mic: bool,
+    pub popover_output: bool,
+    pub popover_mic: bool,
+    pub sessions: bool,
+}
+
+impl MeterDemand {
+    pub const ALL: Self = Self {
+        output: true,
+        mic: true,
+        popover_output: true,
+        popover_mic: true,
+        sessions: true,
+    };
+
+    pub(super) fn endpoints(self) -> bool {
+        self.output || self.mic || self.popover_output || self.popover_mic
+    }
+
+    pub(super) fn covers(self, need: Self) -> bool {
+        (!need.output || self.output)
+            && (!need.mic || self.mic)
+            && (!need.popover_output || self.popover_output)
+            && (!need.popover_mic || self.popover_mic)
+            && (!need.sessions || self.sessions)
+    }
+}
+
 /// 单次电平采样结果（纯数据快照）。
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct MeterSample {
-    /// 仅用于进程内识别断流，避免给停滞的快照反复分配新序号。
+    /// 序号跟随采样推进，两窗消费同一个样本时序号相同。
     #[serde(skip)]
-    pub(crate) sampled_at: Option<std::time::Instant>,
+    pub(crate) seq: u32,
+    #[serde(skip)]
+    pub(crate) sampled_at: Option<Instant>,
+    #[serde(skip)]
+    pub(crate) demand: MeterDemand,
     /// 输出端点峰值。
     pub output_peak: f32,
     /// 麦克风端点峰值。
@@ -186,10 +222,14 @@ pub enum SessionCmd {
         mute: bool,
         reply: Option<Sender<bool>>,
     },
-    /// 切换可见/隐藏刷新节流节奏。
-    SetFastPoll {
-        /// `true` 表示可见态快速采样。
-        fast: bool,
+    /// 可见性只决定会话列表复核周期，电平由实际取帧请求驱动。
+    SetUiVisible(bool),
+    /// 两窗交错取帧时共享同一周期的采样，恢复后的首帧必须是新样本。
+    ReadMeters {
+        requested: Instant,
+        fresh: bool,
+        demand: MeterDemand,
+        reply: tauri::async_runtime::Sender<Instant>,
     },
     /// 采一帧缓存电平（热路径，不做重枚举）。
     MeterTick,
@@ -226,6 +266,10 @@ impl SessionSender {
     }
 
     pub(super) fn send(&self, cmd: SessionCmd) -> bool {
+        // 只读电平请求不封住正在合并的音量批次。
+        if matches!(cmd, SessionCmd::ReadMeters { .. }) {
+            return self.tx.send(cmd).is_ok();
+        }
         let mut pending = lock_unpoison(&self.pending);
         *pending = None;
         self.tx.send(cmd).is_ok()
@@ -374,9 +418,44 @@ impl SessionHandle {
         rx
     }
 
-    /// 切换前台快速采样开关。
-    pub fn set_fast_poll(&self, fast: bool) {
-        let _ = self.tx.send(SessionCmd::SetFastPoll { fast });
+    /// 显示后立即复核会话，全部收起后仅响应必要的系统事件。
+    pub fn set_ui_visible(&self, visible: bool) {
+        let _ = self.tx.send(SessionCmd::SetUiVisible(visible));
+    }
+
+    /// 只在有取帧请求时唤醒 COM 线程。等待时不持有锁，不阻塞窗口线程。
+    pub(crate) async fn read_meters<T>(
+        &self,
+        fresh: bool,
+        demand: MeterDemand,
+        read: impl FnOnce(&MeterSample) -> Option<T>,
+    ) -> Option<T> {
+        let requested = Instant::now();
+        if !fresh {
+            // 另一窗刚完成采样时直接借用，避免再分配应答通道和唤醒 COM 线程。
+            let snap = lock_unpoison(&self.snap);
+            if snap.meters.demand.covers(demand)
+                && !super::actor::needs_sample(snap.meters.sampled_at, requested, false)
+            {
+                return read(&snap.meters);
+            }
+        }
+        let (reply, mut ready) = tauri::async_runtime::channel(1);
+        if !self.tx.send(SessionCmd::ReadMeters {
+            requested,
+            fresh,
+            demand,
+            reply,
+        }) {
+            return None;
+        }
+        let sampled_at = ready.recv().await?;
+        let snap = lock_unpoison(&self.snap);
+        // 迟到的旧请求不能取走恢复后生成的首帧。
+        if snap.meters.sampled_at != Some(sampled_at) || !snap.meters.demand.covers(demand) {
+            return None;
+        }
+        read(&snap.meters)
     }
 
     /// 请求采一帧电平。
@@ -435,6 +514,83 @@ mod request_tests {
             changes: Default::default(),
         };
         (handle, rx)
+    }
+
+    #[test]
+    fn a_recent_sample_is_shared_but_never_used_for_resume() {
+        let (handle, rx) = session_channel();
+        // 没有采样线程时，只有同周期的普通读取可以直接返回。
+        drop(rx);
+        tauri::async_runtime::block_on(async {
+            {
+                let mut snap = lock_unpoison(&handle.snap);
+                snap.meters.sampled_at = Some(Instant::now());
+                snap.meters.seq = 17;
+                snap.meters.demand.sessions = true;
+            }
+            let apps = MeterDemand {
+                sessions: true,
+                ..Default::default()
+            };
+            assert_eq!(
+                handle.read_meters(false, apps, |m| Some(m.seq)).await,
+                Some(17)
+            );
+            assert_eq!(
+                handle
+                    .read_meters(false, MeterDemand::ALL, |m| Some(m.seq))
+                    .await,
+                None
+            );
+            assert_eq!(handle.read_meters(true, apps, |m| Some(m.seq)).await, None);
+            lock_unpoison(&handle.snap).meters.sampled_at = None;
+            assert_eq!(handle.read_meters(false, apps, |m| Some(m.seq)).await, None);
+        });
+    }
+
+    #[test]
+    fn delayed_reply_cannot_consume_a_newer_sample() {
+        let (handle, rx) = session_channel();
+        let snap = handle.snap.clone();
+        let worker = std::thread::spawn(move || {
+            let SessionCmd::ReadMeters {
+                requested, reply, ..
+            } = rx.recv().unwrap()
+            else {
+                panic!("预期收到电平读取请求");
+            };
+            lock_unpoison(&snap).meters.sampled_at = Some(requested + Duration::from_millis(1));
+            reply.try_send(requested).unwrap();
+        });
+        assert_eq!(
+            tauri::async_runtime::block_on(handle.read_meters(
+                true,
+                MeterDemand::default(),
+                |_| Some(())
+            )),
+            None
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn polling_does_not_split_a_volume_batch() {
+        let (handle, rx) = session_channel();
+        handle.set_volume(4, 0.25);
+        let (reply, _ready) = tauri::async_runtime::channel(1);
+        assert!(handle.tx.send(SessionCmd::ReadMeters {
+            requested: Instant::now(),
+            fresh: false,
+            demand: MeterDemand::ALL,
+            reply,
+        }));
+        handle.set_volume(4, 0.75);
+        let SessionCmd::SetVolumes(batch) = rx.try_recv().unwrap() else {
+            panic!("预期收到同一批音量请求");
+        };
+        assert_eq!(lock_unpoison(&batch).targets, [(4, 0.75)]);
+        assert!(matches!(rx.try_recv(), Ok(SessionCmd::ReadMeters { .. })));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

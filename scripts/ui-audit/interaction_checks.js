@@ -202,6 +202,83 @@ async (scenario) => {
       return "首尾定位、逐项可见、取消及确认通过";
     }
 
+    if (scenario === "appearance") {
+      const auto = get("settings-icon-auto");
+      const colors = root => [...root.querySelectorAll("stop")].map(el => el.getAttribute("stop-color")).join();
+      const dark = colors(get("settings-icon-dark"));
+      const light = colors(get("settings-icon-light"));
+      const verify = () => {
+        const left = auto.querySelector(".icon-split-left");
+        const right = auto.querySelector(".icon-split-right");
+        check(left && right && dark !== light && colors(left) === dark && colors(right) === light,
+          "自动图标未使用左深右浅的原图");
+        const rect = left.getBoundingClientRect();
+        check(rect.width === 40 && rect.left === right.getBoundingClientRect().left &&
+          getComputedStyle(left).clipPath.startsWith("inset(0px 50% 0px 0px") &&
+          getComputedStyle(right).clipPath.startsWith("inset(0px 0px 0px 50%"), "自动图标未左右等分");
+      };
+      auto.click();
+      verify();
+      for (const theme of ["light", "dark"]) {
+        get("settings-theme-" + theme).click();
+        await until(() => get("settings-brand-icons").innerText.includes(theme === "light" ? "陶瓷白" : "黑曜石"),
+          "图标未跟随主题");
+        verify();
+      }
+      for (const id of ["default", "auto"]) {
+        get("settings-icon-" + id).click();
+        await until(() => get("settings-icon-" + id).ariaPressed === "true", "无法切换图标");
+      }
+      return "自动跟随、原图左右等分及手动选择通过";
+    }
+
+    if (scenario === "blacklist") {
+      const exe = "RtkAudUService64.exe";
+      const search = () => get("input-blacklist-exe");
+      const box = name => get("checkbox-blacklist-" + name);
+      const entries = async () => (await api.getAppSettings()).blacklisted_apps.map(n => n.toLowerCase());
+      const initial = await entries();
+      const viewport = get("settings-panel").querySelector(".scroll-fade-viewport");
+      const top = viewport.scrollTop;
+      const closed = () => until(() => !get("blacklist-dialog"), "黑名单窗口未关闭");
+      await until(() => box(exe), "缺少运行中的进程");
+      get("blacklist-running-toggle").click();
+      await wait();
+      check(!box(exe)?.offsetHeight, "进程未折叠");
+      input(search(), "realtek");
+      await until(() => box(exe)?.offsetHeight, "无法按软件名称搜索并展开");
+      box(exe).click();
+      get("btn-cancel-blacklist").click();
+      await closed();
+      check((await entries()).join() === initial.join() && viewport.scrollTop === top,
+        "取消黑名单编辑时修改了数据或常规页位置");
+      get("btn-manage-blacklist").click();
+      await until(() => box(exe), "进程列表未重新加载");
+      check(!box(exe).checked, "取消后仍保留勾选草稿");
+      box(exe).click();
+      input(search(), "Test-Manual.exe");
+      await wait();
+      await key("Enter");
+      await until(() => box("Test-Manual.exe")?.checked, "手动录入失败");
+      get("blacklist-selected-only").click();
+      await wait();
+      check(!box("Spotify.exe") && box(exe)?.checked, "仅看已选无效");
+      get("btn-apply-blacklist").click();
+      await closed();
+      const saved = await entries();
+      check(saved.includes(exe.toLowerCase()) && saved.includes("test-manual.exe") &&
+        saved.length === initial.length + 2, "批量保存失败");
+      const undo = document.querySelectorAll(".toast-action-btn");
+      check(undo.length === 1, "批量隐藏应只有一个撤销入口");
+      undo[0].click();
+      await until(() => get("blacklist-count-chip").innerText.startsWith(initial.length + " "), "批量撤销未恢复全部项目");
+      check((await entries()).join() === initial.join(), "批量撤销修改了原有黑名单");
+      get("btn-clear-blacklist").click();
+      await wait();
+      check(get("btn-confirm-clear-blacklist") && (await entries()).length === initial.length, "缺少清空二次确认");
+      return "黑名单独立滚动、搜索、展开、勾选、手动添加、取消、批量保存和撤销通过";
+    }
+
     if (scenario === "general") {
       const viewport = () => get("settings-panel").querySelector(".scroll-fade-viewport");
       for (const section of ["denoise", "general"]) {
@@ -212,7 +289,20 @@ async (scenario) => {
         await wait();
         check(viewport().scrollTop === 0, "F12 切换设置分类后滚动位置未重置");
       }
-      return "常规与音效设置互切滚动归零";
+      for (const id of ["apps", "settings"]) {
+        const current = get("ws-nav-" + id);
+        current.click();
+        await wait(400);
+        const ref = get("ws-nav-" + (id === "apps" ? "settings" : "apps"));
+        const style = getComputedStyle(current);
+        const normal = getComputedStyle(ref);
+        const ink = get("ws-top-nav").querySelector(".tab-ink").getBoundingClientRect();
+        const rect = current.getBoundingClientRect();
+        check(parseFloat(style.fontSize) > parseFloat(normal.fontSize) && +style.fontWeight > +normal.fontWeight &&
+          ink.width > 0 && Math.abs(ink.left + ink.width / 2 - rect.left - rect.width / 2) < 1,
+          "主导航字号、字重或底部高光未跟随选中项");
+      }
+      return "常规与音效设置互切滚动归零、主导航切换与高光居中通过";
     }
 
     if (scenario === "detail") {
@@ -240,7 +330,44 @@ async (scenario) => {
       check(held > initial + 10 && read() === held && writes.at(-1) === held, "F10 长按松手步进错误");
       plus().click();
       await until(() => writes.at(-1) === held + 5, "F10 键盘等价点击未步进 5 毫秒");
-      return "快速离页、长按松手与单步延迟通过";
+      for (const event of ["blur", "hide"]) {
+        const before = read();
+        plus().dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true }));
+        await until(() => read() >= before + 10, "F10 未进入持续步进");
+        if (event === "blur") window.dispatchEvent(new Event("blur"));
+        else for (const notify of [...window.__visListeners]) notify(false);
+        const stopped = read();
+        await wait(220);
+        check(read() === stopped && writes.at(-1) === stopped, "F10 失焦或隐藏后仍在步进");
+        if (event === "hide") for (const notify of [...window.__visListeners]) notify(true);
+      }
+      return "快速离页、长按松手、失焦与隐藏停止步进通过";
+    }
+
+    if (scenario === "tray-menu") {
+      const items = [...get("tray-context-menu").querySelectorAll('[role="menuitem"]')];
+      check(get("tray-item-devices"), "托盘菜单缺少正式设备管理入口");
+      check(get("tray-item-bluetooth")?.innerText.includes("播放中"), "右键菜单缺少蓝牙播放状态");
+      check(items.every(item => item.offsetHeight === 33), "右键菜单行高异常");
+      const before = window.__mockCalls.length;
+      for (const notify of [...window.__visListeners]) notify(true);
+      await wait(100);
+      const refreshes = cmd => window.__mockCalls.slice(before).filter(item => item.cmd === cmd).length;
+      check(!refreshes("get_app_settings") && refreshes("get_bt_sink_status") === 1
+        && !refreshes("get_app_version"), "右键菜单重复查询或未刷新");
+      const calls = [];
+      api.trayMenuAction = async action => { calls.push(action); };
+      api.hideTrayMenu = async () => { calls.push("close"); };
+      await key("Home");
+      check(document.activeElement === items[0], "菜单首页键未选中首项");
+      await key("ArrowUp");
+      check(document.activeElement === items.at(-1), "菜单向上未循环至末项");
+      await key("ArrowDown");
+      check(document.activeElement === items[0], "菜单向下未循环至首项");
+      await key("Enter");
+      await key("Escape");
+      check(calls.join() === "show,close", "菜单确认或关闭命令异常");
+      return "蓝牙状态、菜单行高、跨组键盘导航与命令通过";
     }
 
     if (scenario === "popover") {
@@ -249,16 +376,54 @@ async (scenario) => {
         window.dispatchEvent(new CustomEvent("submixr-mock:" + event));
       }
       await wait(200);
-      for (const cmd of ["get_popover_mixer_snapshot", "get_app_settings"]) {
+      check(!window.__mockCalls.slice(count).some(({ cmd }) => cmd === "get_app_settings"),
+        "浮窗仍在查询旧实验开关");
+      for (const cmd of ["get_popover_mixer_snapshot", "get_bt_sink_status"]) {
         check(window.__mockCalls.slice(count).filter((item) => item.cmd === cmd).length === 1,
           "E02 托盘通知未合并 " + cmd);
       }
+      check(!window.__mockCalls.slice(count).some(item => item.cmd === "probe_system_audio"),
+        "浮窗重复探测进程级系统音频能力");
       const spotify = () => row("Spotify.exe");
       const before = await spotify();
       const branches = document.querySelectorAll('[data-app="Spotify.exe"][data-scope="branch"]');
       check(branches.length === 2, "V01 缺少独立分路");
       const slider = branches[1].querySelector('input[type="range"]');
       const mute = branches[1].querySelector("button[aria-pressed]");
+      const scope = branches[1].querySelector(".scope-hint");
+      const defaultButton = branches[1].closest("section").querySelector(".device-set-default-btn");
+      // 只比较同一设备内的相邻行，避免把设备卡片的间距算进应用行距。
+      const appRow = '[data-testid="popover-app-row"]';
+      const next = document.querySelector(`${appRow} + ${appRow}`);
+      check(next, "托盘样本缺少相邻应用行");
+      const rect = next.getBoundingClientRect();
+      const step = rect.top - next.previousElementSibling.getBoundingClientRect().top;
+      check(Math.abs(rect.height - 36) < 1 && Math.abs(step - 36) < 1,
+        `托盘双行布局异常，行高 ${rect.height}px，行距 ${step}px`);
+      const group = next.closest("section");
+      for (const selector of ['input[type="range"]', '.tnum']) {
+        const right = group.querySelector(selector).getBoundingClientRect().right;
+        check([...group.querySelectorAll(appRow + " " + selector)].every(el =>
+          Math.abs(el.getBoundingClientRect().right - right) < 1), "托盘滑轨或百分比未与主音量右对齐");
+      }
+      const name = branches[1].querySelector(".truncate");
+      check(name?.textContent.trim() === before.display_name &&
+        name.getBoundingClientRect().bottom <= slider.getBoundingClientRect().top + slider.offsetHeight / 2,
+        "托盘应用名未位于音量条上方");
+      // 用同一托盘的主题变量解析实际颜色，避免把工作区色值或特定主题写死。
+      const sample = document.createElement("span");
+      sample.style.color = "var(--text-tertiary)";
+      branches[1].append(sample);
+      const tertiary = getComputedStyle(sample).color;
+      sample.remove();
+      check(getComputedStyle(name).color === tertiary, "托盘应用名未使用三级文字色");
+      if (matchMedia("(hover: hover) and (pointer: fine)").matches) {
+        const idleHint = document.querySelector(`${appRow}:not(:hover, :focus-within) .scope-hint`);
+        check(idleHint?.getBoundingClientRect().width === 0, "未悬停时音量范围提示仍占用应用名宽度");
+      }
+      slider.focus();
+      check(scope?.textContent.includes("分路音量") && scope.offsetWidth > 0 && getComputedStyle(scope).opacity === "1" &&
+        getComputedStyle(defaultButton).opacity === "1", "键盘调音时缺少作用范围或默认设备操作");
       const calls = [];
       api.setAppTargetGain = (...args) => {
         calls.push(args);
@@ -288,9 +453,11 @@ async (scenario) => {
       await until(() => mute.ariaPressed === "false", "V01 无法解除静音");
       const restored = (await spotify()).desired_targets[1];
       check(!restored.muted && restored.gain === 0.22, "V01 解除静音未恢复增益");
-      check(document.querySelector('[data-scope="session"]')?.innerText.includes("应用总音量"),
+      const session = document.querySelector('[data-scope="session"]');
+      session?.querySelector('input[type="range"]')?.focus();
+      check(session?.innerText.includes("应用总音量"),
         "V01 直出行未明确音量范围");
-      return "托盘通知合并、横滑、连续调音、松手提交、分路隔离和静音恢复通过";
+      return "托盘双行布局、提示显隐、通知合并、横滑、连续调音、松手提交、分路隔离和静音恢复通过";
     }
     throw new Error("未知交互检查场景：" + scenario);
   } finally {

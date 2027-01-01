@@ -3,9 +3,9 @@ use super::dwm_backdrop::{
     resolve_backdrop_strategy, windows_build_number, BackdropKind,
 };
 use super::frameless::{
-    frameless_ensure_style_mask, frameless_strip_style_mask, WindowRole, WS_BORDER_BIT,
-    WS_CAPTION_BIT, WS_DLGFRAME_BIT, WS_MAXIMIZEBOX_BIT, WS_MINIMIZEBOX_BIT, WS_SYSMENU_BIT,
-    WS_THICKFRAME_BIT,
+    activation_lparam, frameless_ensure_style_mask, frameless_strip_style_mask, WindowRole,
+    WS_BORDER_BIT, WS_CAPTION_BIT, WS_DLGFRAME_BIT, WS_MAXIMIZEBOX_BIT, WS_MINIMIZEBOX_BIT,
+    WS_SYSMENU_BIT, WS_THICKFRAME_BIT,
 };
 use super::geometry::{
     clamp_window_to_work_area, compute_anchored_position, compute_expanded_position,
@@ -153,6 +153,19 @@ fn frameless_strip_and_ensure_masks_match_os_tiers() {
         let ws11 = frameless_strip_style_mask(win11, WindowRole::Workspace);
         assert_eq!(ws11 & WS_THICKFRAME_BIT, 0);
         assert_eq!(ws11 & WS_MINIMIZEBOX_BIT, 0);
+    }
+}
+
+#[test]
+fn activation_suppresses_only_win10_nonclient_repaint() {
+    for original in [0, 0x1234] {
+        for build in [17_763, 19_045] {
+            assert_eq!(activation_lparam(build, false, original), -1);
+            assert_eq!(activation_lparam(build, true, original), original);
+        }
+        for build in [0, 22_000, 26_100] {
+            assert_eq!(activation_lparam(build, false, original), original);
+        }
     }
 }
 

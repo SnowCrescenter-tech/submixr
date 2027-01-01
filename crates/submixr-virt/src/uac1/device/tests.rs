@@ -7,6 +7,22 @@ fn dev() -> Device {
 }
 
 #[test]
+fn only_exposed_streams_reserve_audio_buffers() {
+    for ms in [80, 140, 250] {
+        let bytes = FRAME_BYTES * ms as usize;
+        for (direction, playback, capture) in [
+            (AudioDirection::Playback, bytes, 0),
+            (AudioDirection::Capture, 0, bytes),
+            (AudioDirection::Duplex, bytes, bytes),
+        ] {
+            let device = Device::with_direction(1, ms, direction).unwrap();
+            assert_eq!(device.playback_ring.capacity(), playback);
+            assert_eq!(device.capture_ring.capacity(), capture);
+        }
+    }
+}
+
+#[test]
 fn single_direction_exposes_only_the_requested_stream() {
     for (direction, ep, link) in [(AudioDirection::Playback, 0x01, 1), (AudioDirection::Capture, 0x82, 6)] {
         let mut device = Device::with_direction(1, 80, direction).unwrap();
@@ -668,16 +684,68 @@ fn capture_keeps_frame_alignment_across_urbs() {
 }
 
 #[test]
+fn capture_matches_frame_by_frame_across_urb_boundaries() {
+    use std::collections::VecDeque;
+
+    let mut device = Device::new(1, MIN_LATENCY_MS).unwrap();
+    activate_capture(&mut device);
+    let capacity = device.capture_ring.capacity();
+    let mut queued = VecDeque::<u8>::new();
+    let mut pending = VecDeque::new();
+
+    // 刻意跨过环形缓冲末尾，并在半帧欠供后补入新数据，防止新样本覆盖已确定的静音。
+    for (offset, (write, read)) in [
+        (capacity - 17, FRAME_BYTES * 7 + 3),
+        (capacity, FRAME_BYTES * 5 + 13),
+        (0, capacity - 16),
+        (31, 0),
+        (0, 1),
+        (capacity, FRAME_BYTES - 1),
+        (0, capacity),
+        (0, capacity + 7),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let payload: Vec<u8> = (0..write).map(|i| ((i + offset) % 251 + 1) as u8).collect();
+        let accepted = write.min(capacity - queued.len());
+        assert_eq!(device.write_capture_data(&payload).written(), accepted);
+        queued.extend(&payload[..accepted]);
+
+        // 参考模型每次只取一毫秒，先补齐整帧，再按主机请求长度消费。
+        while pending.len() < read {
+            let end = pending.len() + FRAME_BYTES;
+            pending.extend(queued.drain(..queued.len().min(FRAME_BYTES)));
+            pending.resize(end, 0u8);
+        }
+        let expected: Vec<_> = pending.drain(..read).collect();
+        let mut actual = vec![0xFF; read];
+        assert_eq!(device.read_capture(&mut actual), read);
+        assert_eq!(actual, expected, "第 {offset} 次请求");
+        assert_eq!(device.capture_buffered(), queued.len());
+    }
+}
+
+#[test]
 fn capture_deactivates_cleanly() {
     let mut d = dev();
     activate_capture(&mut d);
     d.write_capture_data(&[0x33u8; FRAME_BYTES]);
 
+    let mut first = [0; 7];
+    d.read_capture(&mut first);
+    assert_eq!(first, [0x33; 7]);
     d.handle_control(std_req(false, REQUEST_SET_INTERFACE, 0, 2, 0), &[]);
     assert!(!d.capture_active());
     let mut out = vec![0xFFu8; FRAME_BYTES];
     assert_eq!(d.read_capture(&mut out), FRAME_BYTES);
     assert!(out.iter().all(|&b| b == 0));
+
+    d.handle_control(std_req(false, REQUEST_SET_INTERFACE, 1, 2, 0), &[]);
+    assert!(d.capture_active());
+    d.write_capture_data(&[0x42; FRAME_BYTES]);
+    d.read_capture(&mut out);
+    assert_eq!(out, [0x42; FRAME_BYTES], "重新激活后不得重放旧帧");
 }
 
 #[test]

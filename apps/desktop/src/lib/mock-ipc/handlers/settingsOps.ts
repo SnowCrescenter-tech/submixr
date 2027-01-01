@@ -31,18 +31,7 @@ export function handleSettingsOpsMock(cmd: string, args?: Record<string, unknown
       );
       return { ...mockStore.settings };
     case "set_experimental_bt_sink": {
-      const enabled = Boolean(args?.enabled);
-      mockStore.settings.experimental_bt_sink = enabled;
-      if (!enabled) {
-        mockStore.settings.bt_sink_enabled = false;
-        mockStore.btSink = {
-          ...mockStore.btSink,
-          active: false,
-          overall_state: "inactive",
-          connected_device_id: null,
-          connected_device_name: null,
-        };
-      }
+      mockStore.settings.experimental_bt_sink = Boolean(args?.enabled);
       return { ...mockStore.settings };
     }
     case "set_experimental_audio_devices": {

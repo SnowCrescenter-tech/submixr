@@ -487,10 +487,10 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 flex-col gap-2" data-testid="app-detail-view">
+<div class="detail-view flex h-full min-h-0 flex-col gap-3" data-testid="app-detail-view">
   <!-- 无外框 Page Header：返回按钮直接铺在画布上，与 App 信息保持清晰呼吸间距 -->
   <header class="detail-page-header flex flex-wrap items-center justify-between gap-2.5">
-    <div class="flex min-w-0 flex-1 items-center gap-3">
+    <div class="flex min-w-0 flex-1 items-center gap-2.5">
       <button
         type="button"
         class="btn btn-ghost btn-icon-md detail-back-btn shrink-0"
@@ -499,7 +499,7 @@
         aria-label="返回应用列表"
         title="返回应用声音列表"
       >
-        <UiIcon name="arrow-left" size={15} />
+        <UiIcon name="arrow-left" size={19} />
       </button>
 
       <div class="flex min-w-0 flex-1 items-center gap-2.5">
@@ -522,18 +522,18 @@
               <span class="chip chip-neutral shrink-0">跟随系统默认</span>
             {/if}
           </div>
-          <div class="tnum truncate text-[length:var(--text-2xs)]" title={app.exe_name} style:color="var(--text-tertiary)">
+          <div class="tnum truncate text-[length:var(--text-sm)]" title={app.exe_name} style:color="var(--text-tertiary)">
             {app.exe_name}
           </div>
         </div>
       </div>
     </div>
 
-    <div class="flex shrink-0 flex-wrap items-center gap-2">
+    <div class="flex shrink-0 flex-wrap items-center gap-2.5">
       {#if app.exe_readable && onBlacklistApp}
         <button
           type="button"
-          class="btn btn-secondary btn-sm"
+          class="btn btn-secondary"
           disabled={busy}
           data-testid="detail-blacklist-btn"
           title="隐藏 {app.display_name} 并释放自定义路由"
@@ -547,7 +547,7 @@
       {#if app.desired_targets.length > 0}
         <button
           type="button"
-          class="btn btn-secondary btn-sm"
+          class="btn btn-secondary"
           disabled={busy || app.pid === 0}
           data-testid="detail-reset-default"
           onclick={handleResetDefault}
@@ -558,7 +558,7 @@
     </div>
   </header>
 
-  <ScrollFadeArea contentClass="flex flex-col gap-2">
+  <ScrollFadeArea contentClass="flex flex-col gap-3">
     <!-- 告警优先级聚合：按 错误 > 权限 > 驱动 > 热插拔离线 展示最高优先级，避免多条横幅把核心操作挤出首屏 -->
     {#if routeError}
       <AlertBanner kind="danger" variant="notice" role="alert" text={routeError}>
@@ -615,13 +615,13 @@
           variant="notice"
           text={hotplugNoticeText}
           testId="detail-hotplug-notice"
-          extraClass="leading-relaxed"
+          extraClass="detail-hotplug"
         />
       </div>
     {/if}
 
     <!-- 1. 应用总音量（复用 VolumeMeterRow 与下方分路保持右缘轴线像素级对齐） -->
-    <section class="card p-3">
+    <section class="card detail-master">
       <div class="flex items-center gap-2.5">
         <h3 class="shrink-0 text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
           应用总音量
@@ -629,7 +629,7 @@
 
         <div class="min-w-0 flex-1">
           <VolumeMeterRow
-            source={{ session: app.hash }}
+            source={app.has_session ? { session: app.hash } : "none"}
             value={app.session_volume}
             muted={app.session_muted}
             disabled={!app.has_session}
@@ -655,8 +655,8 @@
     </section>
 
     <!-- 2. 输出设备与分路音量 -->
-    <section class="card p-3">
-      <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+    <section class="card detail-outputs">
+      <div class="flex min-h-[50px] flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="text-[length:var(--text-sm)] font-semibold" style:color="var(--text-primary)">
             输出设备
@@ -696,7 +696,7 @@
 
         {#if !isMirrorMode && virtualStatus?.available && matrixStatus}
           <div class="flex items-center gap-1">
-            <span class="tnum chip chip-neutral">
+            <span class="tnum text-[length:var(--text-sm)]" style:color="var(--text-secondary)">
               通道 {matrixStatus.active_cables} / {matrixStatus.total_cables}
             </span>
             <button
@@ -746,7 +746,7 @@
           </button>
         </div>
       {:else}
-        <div class="flex flex-col gap-2">
+        <div>
           {#each deviceRows as dev (dev.endpoint_id)}
             <DetailDeviceRow
               {dev}
@@ -797,7 +797,46 @@
 <style>
   /* 无外框页面头部：直接平铺于画布，减少卡片套娃并保留充足纵向内容空间 */
   .detail-page-header {
-    padding-inline: 2px;
+    min-height: 46px;
+    flex: none;
+  }
+
+  .detail-page-header h2 { font-size: calc(var(--text-base) + 3px); }
+  .detail-page-header .btn,
+  .detail-outputs .seg-btn { font-size: var(--text-sm); }
+  .detail-outputs .seg-btn { padding-inline: 9px; }
+  .detail-view :global(.detail-hotplug) {
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    padding: 9px 13px;
+    border-color: transparent;
+  }
+
+  /* 总音量和分路共享同一套刻度边界，切换通道或调整窗口时保持纵向对齐。 */
+  .detail-view {
+    --detail-rail-start: 132px;
+    --volume-value-width: 46px;
+    --detail-gap: 10px;
+  }
+  .detail-master,
+  .detail-outputs {
+    flex: none;
+    padding-inline: 18px;
+    box-shadow: none;
+  }
+  .detail-master { padding-block: 12px; }
+  .detail-outputs:has(.surface-well) { padding-bottom: 12px; }
+  .detail-view h3 { font-size: calc(var(--text-base) + 1px); }
+  .detail-master h3 {
+    width: calc(var(--detail-rail-start) - var(--ctrl-h-sm) - 2 * var(--detail-gap));
+  }
+  .detail-master :global(.tnum) { font-size: var(--text-base); }
+  .detail-master :global(.btn-icon) { width: var(--ctrl-h-sm); }
+  .detail-master > div > div > :global(div) { gap: var(--detail-gap); }
+  @media (max-width: 740px) {
+    .detail-master,
+    .detail-outputs { padding-inline: 14px; }
+    .detail-page-header .btn-secondary { padding-inline: 8px; }
   }
 
   .detail-back-btn {

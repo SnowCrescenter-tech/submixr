@@ -216,7 +216,7 @@ pub struct PopoverMixerSnapshotDto {
     pub custom_app_count: usize,
 }
 
-/// 实验性“音频设备管理”页面单台设备完整快照。
+/// 设备管理页单台设备完整快照。
 #[derive(Debug, Clone, Serialize)]
 pub struct ManagedAudioDeviceDto {
     pub endpoint_id: String,
@@ -235,7 +235,7 @@ pub struct ManagedAudioDeviceDto {
     pub battery: Option<WirelessBatteryDto>,
 }
 
-/// 实验性“音频设备管理”页面枚举响应（含音频端点与未匹配到的其余无线外设电量）。
+/// 设备管理页枚举响应（含音频端点与未匹配到的其余无线外设电量）。
 #[derive(Debug, Clone, Serialize)]
 pub struct ManagedAudioDevicesResponse {
     pub flow: String,

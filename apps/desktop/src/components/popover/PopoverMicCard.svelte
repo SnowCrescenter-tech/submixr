@@ -68,7 +68,7 @@
       </span>
       <button
         type="button"
-        class="swx swx-glow"
+        class="swx"
         role="switch"
         aria-checked={denoiseOn}
         aria-label="切换麦克风 AI 降噪"

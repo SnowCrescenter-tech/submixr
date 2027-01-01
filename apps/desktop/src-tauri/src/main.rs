@@ -8,6 +8,7 @@ mod app_settings;
 mod art_tokens;
 mod audio_common;
 mod audio_engine;
+mod bluetooth_audio;
 mod bluetooth_sink;
 mod bootstrap;
 mod cli_auto;

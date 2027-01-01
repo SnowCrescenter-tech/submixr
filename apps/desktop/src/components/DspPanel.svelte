@@ -10,8 +10,8 @@
   /**
    * 麦克风 AI 降噪与 10 段均衡器容器面板，负责状态加载、VAD 轮询与错误捕获展示。
    */
-  import { api } from "../lib/api";
-  import { gatedInterval } from "../lib/ticker";
+  import { api, BROWSER_MOCK } from "../lib/api";
+  import { gatedInterval, onVisibilityChange, visible } from "../lib/ticker";
   import AlertBanner from "./common/AlertBanner.svelte";
   import DenoiseCard from "./dsp/DenoiseCard.svelte";
   import EqualizerCard from "./dsp/EqualizerCard.svelte";
@@ -25,15 +25,32 @@
   let settings = $state<DspSettings | null>(cachedSettings);
   let loading = $state(false);
   let errorMsg = $state<string | null>(null);
-  let micStatus = $state<MicChainStatus | null>(cachedMicStatus);
+  let micStatus = $state.raw<MicChainStatus | null>(cachedMicStatus);
 
-  async function loadMicStatus() {
+  let micRevision = 0;
+  let micPending = false;
+  let micActive = false;
+
+  function suspendMicStatus() {
+    micActive = false;
+    micRevision++;
+    micPending = false;
+  }
+
+  async function loadMicStatus(refresh = false) {
+    // 慢枚举期间不堆积轮询。用户刚切换降噪时，立即读取新状态并丢弃旧结果。
+    if (!micActive || (micPending && !refresh)) return;
+    const revision = ++micRevision;
+    micPending = true;
     try {
       const next = await api.getMicChainStatus();
+      if (revision !== micRevision) return;
       micStatus = next;
       cachedMicStatus = next;
     } catch {
-      /* ignore */
+      // 暂时不可用时保留最近一次状态，下一轮重试。
+    } finally {
+      if (revision === micRevision) micPending = false;
     }
   }
 
@@ -57,7 +74,6 @@
     if (open && !lastOpen) {
       lastOpen = true;
       void load();
-      void loadMicStatus();
     } else if (!open && lastOpen) {
       lastOpen = false;
     }
@@ -65,9 +81,21 @@
 
   $effect(() => {
     if (!open) return;
-    return gatedInterval(() => {
+    function poll() {
+      micActive = true;
       void loadMicStatus();
-    }, 600);
+    }
+    // 原生窗口由可见性定时器立即取首帧，独立浏览器预览没有宿主的显示通知。
+    if (BROWSER_MOCK && !visible()) poll();
+    const stop = gatedInterval(poll, 600);
+    const off = onVisibilityChange((show) => {
+      if (!show) suspendMicStatus();
+    });
+    return () => {
+      stop();
+      off();
+      suspendMicStatus();
+    };
   });
 </script>
 
@@ -103,7 +131,7 @@
         settings = next;
         cachedSettings = next;
       }}
-      onMicRefresh={() => void loadMicStatus()}
+      onMicRefresh={() => void loadMicStatus(true)}
       onError={(msg) => (errorMsg = msg)}
     />
 

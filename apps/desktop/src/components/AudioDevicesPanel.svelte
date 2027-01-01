@@ -11,14 +11,18 @@
    * - 常规成功操作反馈通过全局悬浮 Toast 展示，避免顶部横幅顶跳列表。
    */
   import { onDestroy, onMount } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import { api, BROWSER_MOCK } from "../lib/api";
   import type {
     AudioDefaultRole,
     AudioDeviceFlow,
+    BluetoothAudioDevice,
+    BluetoothAudioSnapshot,
     ManagedAudioDevice,
     WirelessBatteryInfo,
   } from "../lib/api";
   import { subscribeTauriEvents } from "../lib/tauri-events";
+  import { audioDeviceRows, type DeviceRow } from "../lib/domain/bluetoothAudio";
   import { onVisibilityChange, visible } from "../lib/ticker";
   import { toast } from "../lib/toast";
   import { createVolumeUpdater } from "../lib/utils/volume";
@@ -39,15 +43,27 @@
 
   let { onDevicesChanged }: Props = $props();
 
-  let flow = $state<AudioDeviceFlow>("render");
+  type DeviceTab = AudioDeviceFlow | "bluetooth";
+
+  const tabs: DeviceTab[] = platform.bluetoothAudio
+    ? ["render", "capture", "bluetooth"]
+    : ["render", "capture"];
+  let tab = $state<DeviceTab>("render");
+  const bluetoothTab = $derived(tab === "bluetooth");
+  const flow = $derived<AudioDeviceFlow>(tab === "capture" ? "capture" : "render");
   let includeInactive = $state(false);
   let searchQuery = $state("");
-  let loading = $state(false);
+  let loadingEndpoints = $state(false);
+  let loadingBluetooth = $state(false);
+  const loading = $derived(loadingEndpoints || (bluetoothTab && loadingBluetooth));
+  let bluetooth = $state<BluetoothAudioSnapshot>({ devices: [], radio_available: null });
+  let bluetoothError = $state("");
+  const pendingBluetooth = new SvelteMap<string, boolean>();
   let busyEndpointId = $state<string | null>(null);
   let testingEndpointId = $state<string | null>(null);
   let focusedEndpointId = $state<string | null>(null);
 
-  let pinnedEndpointId = $state<string | null>(null);
+  let pinnedRowKey = $state<string | null>(null);
 
   let otherSectionOpen = $state(false);
   let pinnedOtherKey = $state<string | null>(null);
@@ -64,6 +80,8 @@
   const mutingIds = new Set<string>();
 
   let loadSeq = 0;
+  let bluetoothSeq = 0;
+  let refreshTimer: number | undefined;
   let disposed = false;
   let testToneTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -79,51 +97,45 @@
   });
 
   function handleFlowTabKeyDown(e: KeyboardEvent, index: number) {
-    const order: AudioDeviceFlow[] = ["render", "capture"];
     let next = -1;
-    if (e.key === "ArrowRight") next = (index + 1) % order.length;
-    else if (e.key === "ArrowLeft") next = (index - 1 + order.length) % order.length;
+    if (e.key === "ArrowRight") next = (index + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
     else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = order.length - 1;
+    else if (e.key === "End") next = tabs.length - 1;
     else return;
     e.preventDefault();
-    switchFlow(order[next]);
+    switchTab(tabs[next]);
     flowTabEls[next]?.focus();
   }
 
-  const filteredDevices = $derived.by(() => {
+  const rows = $derived(audioDeviceRows(devices, bluetooth.devices, bluetoothTab));
+
+  const filteredRows = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return devices;
-    return devices.filter(
-      (d) =>
-        d.friendly_name.toLowerCase().includes(q) ||
-        d.device_desc.toLowerCase().includes(q) ||
-        (d.battery?.name.toLowerCase().includes(q) ?? false),
+    if (!q) return rows;
+    return rows.filter(({ device: d, bluetooth: bt }) =>
+      [d?.friendly_name, d?.device_desc, d?.battery?.name, bt?.name, bt && (bt.is_headset ? "蓝牙耳机" : "蓝牙音箱")]
+        .some((part) => part?.toLowerCase().includes(q)),
     );
   });
 
   const activeCount = $derived(devices.filter((d) => d.state === "active").length);
-
-  function isCardExpanded(endpointId: string): boolean {
-    return pinnedEndpointId === endpointId;
-  }
+  const connectedCount = $derived(bluetooth.devices.filter((bt) => bt.connected).length);
 
   function isOtherExpanded(key: string): boolean {
     return pinnedOtherKey === key;
   }
 
-  function toggleDeviceCard(dev: ManagedAudioDevice) {
-    const closing = pinnedEndpointId === dev.endpoint_id;
-    pinnedEndpointId = closing ? null : dev.endpoint_id;
-    if (!closing) {
-      focusDeviceMeter(dev);
-    }
+  function toggleDeviceCard(row: DeviceRow) {
+    const closing = pinnedRowKey === row.key;
+    pinnedRowKey = closing ? null : row.key;
+    if (!closing && row.device && (!bluetoothTab || row.bluetooth?.connected)) focusDeviceMeter(row.device);
   }
 
-  function handleCardTogglePin(dev: ManagedAudioDevice, e: MouseEvent) {
+  function handleCardTogglePin(row: DeviceRow, e: MouseEvent) {
     const el = e.target as HTMLElement | null;
     if (el?.closest("button, input, [data-stop-toggle]")) return;
-    toggleDeviceCard(dev);
+    toggleDeviceCard(row);
   }
 
   function toggleOtherCard(key: string) {
@@ -145,8 +157,10 @@
     banner = null;
   }
 
-  function syncFocusForList(list: ManagedAudioDevice[]) {
-    const activeList = list.filter((d) => d.state === "active");
+  function syncFocusForList() {
+    const activeList = rows.flatMap(({ device, bluetooth }) =>
+      device?.state === "active" && (!bluetoothTab || bluetooth?.connected) ? [device] : [],
+    );
     const keep = activeList.find((d) => d.endpoint_id === focusedEndpointId);
     const next =
       keep ??
@@ -155,7 +169,7 @@
       activeList[0] ??
       null;
     if (next) focusDeviceMeter(next);
-    else {
+    else if (focusedEndpointId) {
       focusedEndpointId = null;
       void api.setMeterFocus(null, null).catch(() => {});
     }
@@ -181,47 +195,108 @@
     const seq = ++loadSeq;
     const volumeOverride = volumeUpdater.beginRead();
     const reqFlow = flow;
-    const reqInactive = includeInactive;
-    loading = true;
+    const reqInactive = bluetoothTab || includeInactive;
+    loadingEndpoints = true;
     try {
       const resp = await api.listManagedAudioDevices(reqFlow, reqInactive, refreshBattery);
       if (seq !== loadSeq) return;
       devices = resp.devices.map((dev) => ({
         ...dev,
-        volume: volumeOverride(dev.endpoint_id) ?? dev.volume,
+        volume: volumeOverride.get(dev.endpoint_id) ?? dev.volume,
       }));
       otherBatteries = resp.other_batteries;
       batteryUpdatedAtMs = resp.battery_updated_at_ms;
       policyConfigAvailable = resp.policy_config_available;
-      if (pinnedEndpointId && !resp.devices.some((d) => d.endpoint_id === pinnedEndpointId)) {
-        pinnedEndpointId = null;
+      if (!bluetoothTab && pinnedRowKey && !resp.devices.some((d) => d.endpoint_id === pinnedRowKey)) {
+        pinnedRowKey = null;
       }
       if (pinnedOtherKey && !resp.other_batteries.some((b) => b.key === pinnedOtherKey)) {
         pinnedOtherKey = null;
       }
-      syncFocusForList(resp.devices);
+      syncFocusForList();
     } catch (e) {
       if (seq === loadSeq) {
         notifyError(`加载音频设备失败：${String(e)}`);
       }
     } finally {
-      if (seq === loadSeq) {
-        volumeUpdater.endRead();
-        loading = false;
+      volumeOverride.close();
+      if (seq === loadSeq) loadingEndpoints = false;
+    }
+  }
+
+  async function loadBluetooth() {
+    if (!platform.bluetoothAudio || disposed) return;
+    const seq = ++bluetoothSeq;
+    loadingBluetooth = true;
+    try {
+      const snapshot = await api.listBluetoothAudioDevices();
+      if (seq !== bluetoothSeq) return;
+      bluetooth = snapshot;
+      bluetoothError = "";
+      if (bluetoothTab && pinnedRowKey && !snapshot.devices.some((bt) => bt.id === pinnedRowKey)) {
+        pinnedRowKey = null;
+      }
+    } catch (e) {
+      if (seq !== bluetoothSeq) return;
+      bluetooth = { devices: [], radio_available: null };
+      bluetoothError = e instanceof Error ? e.message : String(e);
+    } finally {
+      if (seq === bluetoothSeq) {
+        loadingBluetooth = false;
+        if (bluetoothTab) syncFocusForList();
       }
     }
   }
 
-  function switchFlow(nextFlow: AudioDeviceFlow) {
-    if (flow === nextFlow) return;
+  function refreshAll(refreshBattery = false) {
+    if (disposed || (!visible() && !BROWSER_MOCK)) return;
+    window.clearTimeout(refreshTimer);
+    // 两个列表分开读取，蓝牙驱动响应慢时仍可立即操作普通音频端点。
+    void loadDevices(refreshBattery);
+    void loadBluetooth();
+  }
+
+  function canToggleBluetooth(bt: BluetoothAudioDevice): boolean {
+    return bluetooth.radio_available !== false && (bt.connected ? bt.can_disconnect : bt.can_connect);
+  }
+
+  function openBluetoothSettings() {
+    void api.openBtSystemSettings().catch((e) => notifyError(`打开蓝牙设置失败：${String(e)}`));
+  }
+
+  async function toggleBluetooth(bt: BluetoothAudioDevice) {
+    if (pendingBluetooth.has(bt.id) || !canToggleBluetooth(bt)) return;
+    const connect = !bt.connected;
+    pendingBluetooth.set(bt.id, connect);
+    clearNotice();
+    try {
+      // 等待后端确认端点就绪或超时，避免在驱动刚接受操作时就提示成功。
+      await api.setBluetoothAudioConnected(bt.id, connect);
+      if (!disposed) toast.ok(`已${connect ? "连接" : "断开"}「${bt.name}」`);
+    } catch (e) {
+      if (!disposed) notifyError(e instanceof Error ? e.message : String(e));
+    } finally {
+      // 超时后系统仍可能完成操作，保留系统实况，不在前端反转连接状态。
+      if (!disposed && (visible() || BROWSER_MOCK)) {
+        window.clearTimeout(refreshTimer);
+        onDevicesChanged?.();
+        void loadDevices();
+        await loadBluetooth();
+      }
+      pendingBluetooth.delete(bt.id);
+    }
+  }
+
+  function switchTab(nextTab: DeviceTab) {
+    if (tab === nextTab) return;
     // 切换方向时不能让旧列表的播放设备短暂充当录音设备，读取失败也必须保持隔离。
     devices = [];
     otherBatteries = [];
-    flow = nextFlow;
-    focusedEndpointId = null;
-    pinnedEndpointId = null;
+    tab = nextTab;
+    syncFocusForList();
+    pinnedRowKey = null;
     clearNotice();
-    void loadDevices(false);
+    refreshAll();
   }
 
   function toggleIncludeInactive() {
@@ -277,7 +352,7 @@
     busyEndpointId = dev.endpoint_id;
     clearNotice();
     try {
-      await api.setDeviceDefaultRole(dev.endpoint_id, flow, role);
+      await api.setDeviceDefaultRole(dev.endpoint_id, dev.flow, role);
       const roleLabel =
         role === "communications"
           ? "默认通信设备"
@@ -313,7 +388,7 @@
   }
 
   async function handleTestTone(dev: ManagedAudioDevice) {
-    if (dev.state !== "active" || flow !== "render") return;
+    if (dev.state !== "active" || dev.flow !== "render") return;
     focusDeviceMeter(dev);
     if (testToneTimer) {
       clearTimeout(testToneTimer);
@@ -395,31 +470,28 @@
   }
 
   onMount(() => {
-    let dirty = false;
-    if (visible() || BROWSER_MOCK) {
-      void loadDevices(false);
-    } else {
-      dirty = true;
+    refreshAll();
+    function scheduleRefresh() {
+      if (!visible() && !BROWSER_MOCK) return;
+      window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => refreshAll(), 160);
     }
     const offEvents = subscribeTauriEvents([
       [
         "routes-updated",
-        () => {
-          if (!visible() && !BROWSER_MOCK) {
-            dirty = true;
-            return;
-          }
-          void loadDevices(false);
+        (payload) => {
+          if (payload !== "sessions") scheduleRefresh();
         },
       ],
     ]);
     const offVis = onVisibilityChange((v) => {
-      if (v && dirty) {
-        dirty = false;
-        void loadDevices(false);
-      }
+      if (v) scheduleRefresh();
     });
+    // 在 Windows 设置里配对新设备可能不会立刻产生音频端点事件。
+    window.addEventListener("focus", scheduleRefresh);
     return () => {
+      window.clearTimeout(refreshTimer);
+      window.removeEventListener("focus", scheduleRefresh);
       offVis();
       offEvents();
     };
@@ -428,6 +500,7 @@
   onDestroy(() => {
     disposed = true;
     ++loadSeq;
+    ++bluetoothSeq;
     volumeUpdater.dispose();
     if (testToneTimer) {
       clearTimeout(testToneTimer);
@@ -437,55 +510,72 @@
   });
 </script>
 
+{#snippet bluetoothAction(bt: BluetoothAudioDevice, disabled: boolean)}
+  {@const pending = pendingBluetooth.get(bt.id)}
+  {@const busy = pending !== undefined}
+  {#if canToggleBluetooth(bt) || busy}
+    <button
+      type="button"
+      class="btn btn-sm bluetooth-action shrink-0"
+      class:btn-secondary={bt.connected}
+      class:btn-primary={!bt.connected}
+      disabled={busy || disabled}
+      aria-busy={busy}
+      data-testid={bt.connected ? "btn-disconnect-bluetooth" : "btn-connect-bluetooth"}
+      title={bt.connected
+        ? bt.is_headset ? "断开播放和麦克风连接，保留配对。" : "断开音频播放，保留配对。"
+        : "连接已配对的蓝牙音频设备"}
+      aria-label="{bt.connected ? '断开' : '连接'}蓝牙设备 {bt.name}"
+      onclick={() => void toggleBluetooth(bt)}
+    >
+      {busy ? (pending ? "连接中…" : "断开中…") : bt.connected ? "断开" : "连接"}
+    </button>
+  {:else}
+    <button
+      type="button"
+      class="btn btn-sm btn-secondary bluetooth-action shrink-0"
+      data-testid="btn-bluetooth-settings-fallback"
+      title="请在 Windows 蓝牙设置中管理此设备"
+      aria-label="在 Windows 蓝牙设置中管理 {bt.name}"
+      onclick={openBluetoothSettings}
+    >
+      <UiIcon name="external-link" size={12} />
+      去设置
+    </button>
+  {/if}
+{/snippet}
+
 <div class="flex h-full min-h-0 flex-col gap-3" data-testid="audio-devices-panel">
-  <!-- 顶部弹性等高工具栏：对称短文案防跳变、全员严格 32px 等高、窄屏左对齐紧凑换行 -->
+  <!-- 方向切换时保留工具栏宽度，避免搜索框和操作组移动。 -->
   <div class="devices-toolbar shrink-0" data-testid="devices-toolbar">
     <div
       class="seg-ctrl seg-ctrl-sub shrink-0"
       role="tablist"
-      aria-label="音频设备方向"
+      aria-label="音频设备类别"
       data-testid="devices-flow-tabs"
     >
-      <button
-        bind:this={flowTabEls[0]}
-        type="button"
-        id="{tabIdPrefix}-tab-render"
-        role="tab"
-        aria-selected={flow === "render"}
-        aria-controls="{tabIdPrefix}-panel"
-        tabindex={flow === "render" ? 0 : -1}
-        class="seg-btn"
-        class:seg-btn-active={flow === "render"}
-        data-testid="devices-tab-render"
-        onclick={() => switchFlow("render")}
-        onkeydown={(e) => handleFlowTabKeyDown(e, 0)}
-      >
-        <UiIcon name="volume-on" size={13} />
-        <span>播放</span>
-        {#if flow === "render"}
-          <span class="tnum text-[length:var(--text-2xs)] font-semibold">{activeCount}</span>
-        {/if}
-      </button>
-      <button
-        bind:this={flowTabEls[1]}
-        type="button"
-        id="{tabIdPrefix}-tab-capture"
-        role="tab"
-        aria-selected={flow === "capture"}
-        aria-controls="{tabIdPrefix}-panel"
-        tabindex={flow === "capture" ? 0 : -1}
-        class="seg-btn"
-        class:seg-btn-active={flow === "capture"}
-        data-testid="devices-tab-capture"
-        onclick={() => switchFlow("capture")}
-        onkeydown={(e) => handleFlowTabKeyDown(e, 1)}
-      >
-        <UiIcon name="mic-on" size={13} />
-        <span>录音</span>
-        {#if flow === "capture"}
-          <span class="tnum text-[length:var(--text-2xs)] font-semibold">{activeCount}</span>
-        {/if}
-      </button>
+      {#each tabs as item, index (item)}
+        <button
+          bind:this={flowTabEls[index]}
+          type="button"
+          id="{tabIdPrefix}-tab-{item}"
+          role="tab"
+          aria-selected={tab === item}
+          aria-controls="{tabIdPrefix}-panel"
+          tabindex={tab === item ? 0 : -1}
+          class="seg-btn"
+          class:seg-btn-active={tab === item}
+          data-testid="devices-tab-{item}"
+          onclick={() => switchTab(item)}
+          onkeydown={(e) => handleFlowTabKeyDown(e, index)}
+        >
+          <UiIcon name={item === "render" ? "volume-on" : item === "capture" ? "mic-on" : "bluetooth"} size={13} />
+          <span>{item === "render" ? "播放" : item === "capture" ? "录音" : "蓝牙音频"}</span>
+          {#if tab === item}
+            <span class="tnum text-[length:var(--text-2xs)] font-semibold">{bluetoothTab ? connectedCount : activeCount}</span>
+          {/if}
+        </button>
+      {/each}
     </div>
 
     <div class="search-field devices-search-slot">
@@ -513,19 +603,21 @@
     </div>
 
     <div class="devices-toolbar-actions">
-      <button
-        type="button"
-        class="btn"
-        class:filter-toggle-active={includeInactive}
-        class:btn-secondary={!includeInactive}
-        aria-pressed={includeInactive}
-        data-testid="btn-toggle-inactive-devices"
-        title={includeInactive ? "隐藏已禁用与未插入设备" : "显示已禁用与未插入设备"}
-        onclick={toggleIncludeInactive}
-      >
-        <UiIcon name={includeInactive ? "eye" : "eye-off"} size={13} />
-        <span>显示已禁用</span>
-      </button>
+      {#if !bluetoothTab}
+        <button
+          type="button"
+          class="btn"
+          class:filter-toggle-active={includeInactive}
+          class:btn-secondary={!includeInactive}
+          aria-pressed={includeInactive}
+          data-testid="btn-toggle-inactive-devices"
+          title={includeInactive ? "隐藏已禁用与未插入设备" : "显示已禁用与未插入设备"}
+          onclick={toggleIncludeInactive}
+        >
+          <UiIcon name={includeInactive ? "eye" : "eye-off"} size={13} />
+          <span>{includeInactive ? "隐藏已禁用" : "显示已禁用"}</span>
+        </button>
+      {/if}
 
       <button
         type="button"
@@ -534,12 +626,23 @@
         data-testid="btn-refresh-devices"
         title="刷新设备状态与无线电量（10 秒冷却）"
         aria-label="刷新设备列表"
-        onclick={() => void loadDevices(true)}
+        onclick={() => { clearNotice(); refreshAll(true); }}
       >
         <UiIcon name="refresh" size={13} class={showRefreshSpin ? "animate-spin" : ""} />
       </button>
 
-      {#if platform.systemSoundPanel}
+      {#if bluetoothTab}
+        <button
+          type="button"
+          class="btn btn-secondary shrink-0"
+          data-testid="btn-open-win-bluetooth"
+          title="在 Windows 蓝牙设置中配对新设备"
+          onclick={openBluetoothSettings}
+        >
+          <UiIcon name="external-link" size={13} />
+          <span>蓝牙设置</span>
+        </button>
+      {:else if platform.systemSoundPanel}
         <button
           type="button"
           class="btn btn-secondary shrink-0"
@@ -560,6 +663,16 @@
     </div>
   {/if}
 
+  {#if bluetoothTab && (bluetoothError || bluetooth.radio_available === false)}
+    <div class="shrink-0" data-testid="bluetooth-unavailable">
+      <AlertBanner
+        kind="warn"
+        text={bluetoothError || "蓝牙已关闭或适配器不可用，请打开蓝牙设置检查。"}
+        role="alert"
+      />
+    </div>
+  {/if}
+
   {#if !policyConfigAvailable}
     <div
       class="shrink-0 rounded-lg px-3 py-2 text-[length:var(--text-xs)] notice-warn notice-warn-text"
@@ -569,30 +682,41 @@
   {/if}
 
   <!-- 单列宽列表手风琴滚动区 -->
-  <ScrollFadeArea class="min-h-0 flex-1" contentClass="flex flex-col gap-3 pr-1 pb-3">
-    {#if loading && devices.length === 0}
+  <ScrollFadeArea class="min-h-0 flex-1" contentClass="flex flex-col gap-3">
+    {#if loading && rows.length === 0}
       <div
+        id="{tabIdPrefix}-panel"
+        role="tabpanel"
+        aria-labelledby="{tabIdPrefix}-tab-{tab}"
+        aria-busy="true"
         class="card card-pad flex items-center justify-center py-10 text-[length:var(--text-xs)]"
         style:color="var(--text-tertiary)"
       >
-        正在读取系统音频设备...
+        {bluetoothTab ? "正在读取已配对的蓝牙音频设备…" : "正在读取系统音频设备..."}
       </div>
-    {:else if filteredDevices.length === 0}
+    {:else if filteredRows.length === 0}
       {@const trimmedQuery = searchQuery.trim()}
       {@const hasQuery = trimmedQuery.length > 0}
       <div
+        id="{tabIdPrefix}-panel"
+        role="tabpanel"
+        aria-labelledby="{tabIdPrefix}-tab-{tab}"
         class="card card-pad flex flex-col items-center justify-center gap-2 py-10 text-center"
         data-testid="devices-empty-state"
       >
         <div class="text-[length:var(--text-sm)] font-medium" style:color="var(--text-secondary)">
           {hasQuery
             ? `未找到与「${trimmedQuery}」匹配的设备`
-            : flow === "render"
-              ? "当前没有可显示的播放设备"
-              : "当前没有可显示的录音设备"}
+            : bluetoothTab
+              ? "暂无可显示的蓝牙音频设备"
+              : flow === "render"
+                ? "当前没有可显示的播放设备"
+                : "当前没有可显示的录音设备"}
         </div>
         <div class="text-[length:var(--text-2xs)]" style:color="var(--text-tertiary)">
-          {#if hasQuery}
+          {#if bluetoothTab}
+            {hasQuery ? "请尝试更换关键词，或清空搜索条件查看全部设备" : "可在蓝牙设置中配对耳机或音箱，完成后点击刷新。"}
+          {:else if hasQuery}
             {includeInactive
               ? "请尝试更换关键词，或清空搜索条件查看全部设备"
               : "请尝试更换关键词、清空搜索，或开启上方「显示已禁用」"}
@@ -619,19 +743,26 @@
       <div
         id="{tabIdPrefix}-panel"
         role="tabpanel"
-        aria-labelledby="{tabIdPrefix}-tab-{flow}"
+        aria-labelledby="{tabIdPrefix}-tab-{tab}"
         class="devices-accordion-list"
+        class:playback-list={flow === "render"}
+        class:bluetooth-list={bluetoothTab}
         data-testid="devices-grid"
       >
-        {#each filteredDevices as dev, devIdx (dev.endpoint_id)}
-          {@const isActive = dev.state === "active"}
-          {@const isExpanded = isCardExpanded(dev.endpoint_id)}
-          {@const isFocused = isActive && focusedEndpointId === dev.endpoint_id}
-          {@const isBusy = busyEndpointId === dev.endpoint_id}
-          {@const devBatTime = dev.battery ? formatEpochTime(dev.battery.updated_at_epoch_ms) : ""}
-          {@const devVia = dev.battery?.via?.trim() || ""}
-          {@const nameParts = splitDeviceName(dev.friendly_name)}
-          {@const subMeta = buildSubMeta(dev, nameParts.detail ?? "")}
+        {#each filteredRows as row, devIdx (row.key)}
+          {@const dev = row.device}
+          {@const bt = row.bluetooth}
+          {@const isActive = dev?.state === "active" && (!bluetoothTab || bt?.connected)}
+          {@const isExpanded = pinnedRowKey === row.key}
+          {@const isFocused = isActive && focusedEndpointId === dev?.endpoint_id}
+          {@const isBusy = busyEndpointId === dev?.endpoint_id || (!!bt && pendingBluetooth.has(bt.id))}
+          {@const battery = bluetoothTab && !bt?.connected ? null : dev?.battery}
+          {@const devBatTime = battery ? formatEpochTime(battery.updated_at_epoch_ms) : ""}
+          {@const devVia = battery?.via?.trim() || ""}
+          {@const nameParts = splitDeviceName(dev?.friendly_name ?? "")}
+          {@const subMeta = bluetoothTab
+            ? [bt?.connected ? "已连接" : "已配对", isActive ? dev?.format : bt?.connected && !loadingEndpoints ? "播放不可用" : ""].filter(Boolean).join(" · ")
+            : dev ? buildSubMeta(dev, nameParts.detail ?? "") : ""}
           {@const bodyId = `${tabIdPrefix}-dev-body-${devIdx}`}
 
           <!-- 外层仅透传空白区域点击以兼容测试钩子，真实展开按钮为内部原生 button -->
@@ -640,28 +771,38 @@
             class="device-tile"
             class:device-tile-expanded={isExpanded}
             class:device-tile-inactive={!isActive}
-            data-testid="managed-device-card"
-            data-endpoint-id={dev.endpoint_id}
+            data-testid={bluetoothTab ? "bluetooth-device-card" : "managed-device-card"}
+            data-endpoint-id={dev?.endpoint_id}
+            data-device-id={bt?.id}
             data-meter-focused={isFocused}
-            onclick={(e) => handleCardTogglePin(dev, e)}
+            onclick={(e) => handleCardTogglePin(row, e)}
           >
-            <!-- 主行：独立语义展开按钮（含图标/名称/徽章） + 兄弟音量条 + 电池与展开箭头 -->
+            <!-- 电量栏在同组设备之间共享宽度，防止个别设备的电量挤短滑轨。 -->
             <div class="device-tile-head">
               <button
                 type="button"
                 class="device-row-identity device-toggle-btn"
                 aria-expanded={isExpanded}
                 aria-controls={bodyId}
-                onclick={() => toggleDeviceCard(dev)}
+                onclick={() => toggleDeviceCard(row)}
               >
                 <div
                   class="device-icon-slot"
                   class:device-icon-monitoring={isFocused}
                   title={isFocused ? "正在监测此设备电平" : undefined}
-                  class:device-icon-default={isActive && dev.is_default}
-                  class:device-icon-comm={isActive && !dev.is_default && dev.is_default_comm}
+                  class:device-icon-default={isActive && dev?.is_default}
+                  class:device-icon-comm={isActive && !dev?.is_default && dev?.is_default_comm}
                 >
-                  <DeviceIcon kind={inferDeviceKind(dev.friendly_name, dev.flow)} size={16} />
+                  <DeviceIcon
+                    kind={bluetoothTab ? (bt?.is_headset ? "headphones" : "speaker") : inferDeviceKind(dev?.friendly_name, dev?.flow)}
+                    size={18}
+                  />
+                  {#if bt && !bluetoothTab}
+                    <span class="bluetooth-badge" data-testid="badge-bluetooth" title="蓝牙音频设备">
+                      <UiIcon name="bluetooth" size={12} />
+                      <span class="sr-only">蓝牙</span>
+                    </span>
+                  {/if}
                 </div>
 
                 <div class="min-w-0 flex-1 text-left">
@@ -669,22 +810,22 @@
                     <span
                       class="device-name min-w-0 truncate text-[length:var(--text-sm)] font-semibold leading-snug"
                       style:color={isActive ? "var(--text-primary)" : "var(--text-secondary)"}
-                      title={dev.friendly_name}
+                      title={bluetoothTab ? bt?.name : dev?.friendly_name}
                     >
-                      {nameParts.primary}
+                      {bluetoothTab ? bt?.name : nameParts.primary}
                     </span>
-                    {#if isActive && dev.is_default}
+                    {#if isActive && dev?.is_default}
                       <span class="chip chip-accent shrink-0" data-testid="badge-default-role">
                         默认
                       </span>
                     {/if}
-                    {#if isActive && dev.is_default_comm}
+                    {#if isActive && dev?.is_default_comm}
                       <span class="chip chip-success shrink-0" data-testid="badge-comm-role">
                         通信
                       </span>
                     {/if}
-                    {#if !isActive}
-                      <span class="chip chip-neutral shrink-0">{stateLabel(dev.state)}</span>
+                    {#if !bluetoothTab && dev && !isActive}
+                      <span class="chip chip-neutral shrink-0">{bt && dev.state === "unplugged" ? "未连接" : stateLabel(dev.state)}</span>
                     {/if}
                   </div>
                   {#if subMeta}
@@ -699,7 +840,12 @@
                 </div>
               </button>
 
-              {#if isActive}
+              {#if battery}
+                <div class="device-battery">
+                  <BatteryBadge {battery} testId="device-battery-pill" />
+                </div>
+              {/if}
+              {#if isActive && dev}
                 <div
                   class="device-inline-volume"
                   role="group"
@@ -712,12 +858,11 @@
                     source={isFocused ? (flow === "capture" ? "mic" : "output") : "none"}
                     value={dev.volume}
                     muted={dev.muted}
+                    disabled={!!bt && pendingBluetooth.has(bt.id)}
                     tone={flow === "capture" ? "mic" : "output"}
                     tier={dev.is_default ? "primary" : "secondary"}
                     wheelEnabled
                     iconKind={flow === "capture" ? "mic" : "volume"}
-                    compact
-                    small
                     ariaLabel={`${dev.friendly_name} 音量`}
                     muteTitle={dev.muted ? "取消静音" : "静音"}
                     muteAriaLabel={dev.muted
@@ -730,11 +875,10 @@
                 </div>
               {/if}
 
+              {#if bluetoothTab && bt}
+                {@render bluetoothAction(bt, isBusy)}
+              {/if}
               <div class="device-row-tail">
-                {#if dev.battery}
-                  <BatteryBadge battery={dev.battery} testId="device-battery-pill" />
-                {/if}
-
                 <span
                   class="device-tile-chevron inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md"
                   class:is-rotated={isExpanded}
@@ -757,18 +901,37 @@
             >
               <div class="device-collapse-inner">
                 <div class="device-collapse-body">
-                  {#if dev.battery}
+                  {#if bt}
+                    <div
+                      class="bluetooth-detail flex flex-wrap items-center gap-2 text-[length:var(--text-xs)]"
+                      style:color="var(--text-secondary)"
+                    >
+                      <span class="min-w-0 flex-1">
+                        {#if !canToggleBluetooth(bt)}
+                          请在 Windows 蓝牙设置中管理这台设备。
+                        {:else if bt.connected}
+                          {bt.is_headset ? "断开将同时中断这副耳机的播放和麦克风，保留配对。" : "断开将停止这台设备的音频播放，保留配对。"}
+                        {:else}
+                          已保留配对。请打开设备并将它放在电脑附近。
+                        {/if}
+                      </span>
+                      {#if !bluetoothTab}
+                        {@render bluetoothAction(bt, isBusy)}
+                      {/if}
+                    </div>
+                  {/if}
+                  {#if battery}
                     <div
                       class="mb-2.5 flex flex-wrap items-center gap-x-6 gap-y-1 text-[length:var(--text-2xs)]"
                       style:color="var(--text-tertiary)"
                     >
                       <span class="truncate">
                         无线通道：{devVia || "蓝牙 / 无线"}
-                        {#if dev.battery.charging}
+                        {#if battery.charging}
                           · 充电中
-                        {:else if dev.battery.full}
+                        {:else if battery.full}
                           · 已充满
-                        {:else if dev.battery.asleep}
+                        {:else if battery.asleep}
                           · 休眠待机
                         {/if}
                       </span>
@@ -778,7 +941,7 @@
                     </div>
                   {/if}
 
-                  {#if isActive}
+                  {#if isActive && dev}
                     <div class="device-actions-bar">
                       <button
                         type="button"
@@ -821,21 +984,29 @@
                         </button>
                       {/if}
 
-                      <span class="device-action-divider" aria-hidden="true"></span>
+                      {#if dev.format}
+                        <span class="device-format tnum">{dev.format}</span>
+                      {/if}
 
-                      <button
-                        type="button"
-                        class="btn btn-secondary btn-sm"
-                        disabled={isBusy || !policyConfigAvailable}
-                        data-testid="btn-disable-device"
-                        title="禁用该音频端点（可随时重新启用）"
-                        onclick={() => void handleToggleEnabled(dev, false)}
-                      >
-                        <UiIcon name="power" size={12} />
-                        <span>禁用</span>
-                      </button>
+                      {#if !bluetoothTab}
+                        <button
+                          type="button"
+                          class="btn btn-secondary btn-sm ml-auto"
+                          disabled={isBusy || !policyConfigAvailable}
+                          data-testid="btn-disable-device"
+                          title="禁用该音频端点（可随时重新启用）"
+                          onclick={() => void handleToggleEnabled(dev, false)}
+                        >
+                          <UiIcon name="power" size={12} />
+                          <span>禁用</span>
+                        </button>
+                      {/if}
                     </div>
-                  {:else}
+                  {:else if bluetoothTab && bt?.connected}
+                    <div class="text-[length:var(--text-xs)]" style:color="var(--text-tertiary)">
+                      {dev?.state === "disabled" ? "播放设备已禁用，可切换到「播放」页重新启用。" : "暂时没有可用的播放设备，请稍后刷新。"}
+                    </div>
+                  {:else if !bluetoothTab && dev && (!bt || dev.state === "disabled")}
                     <div class="surface-well flex flex-wrap items-center gap-3 rounded-xl px-3 py-2">
                       <span
                         class="text-[length:var(--text-xs)]"
@@ -868,7 +1039,7 @@
     {/if}
 
     <!-- 其他无线外设电量：轻量分组标题栏 + 统一单列手风琴卡片 -->
-    {#if otherBatteries.length > 0}
+    {#if !bluetoothTab && otherBatteries.length > 0}
       <section class="flex flex-col gap-2 pt-1" data-testid="other-wireless-batteries-card">
         <button
           type="button"
@@ -1014,18 +1185,31 @@
 </div>
 
 <style>
-  /* 顶部弹性工具栏：全员严格 32px 等高，窄屏左对齐紧凑换行 */
+  /* 640px 工作区保留单排工具栏，继续缩小时允许换行。 */
   .devices-toolbar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     min-height: var(--ctrl-h-md);
   }
 
   .devices-search-slot {
-    flex: 1 1 140px;
-    min-width: 120px;
+    flex: 1 1 110px;
+    min-width: 108px;
+  }
+
+  .devices-toolbar :is(.btn, .seg-btn, .inpx),
+  .device-actions-bar .btn {
+    font-size: var(--text-sm);
+  }
+
+  .devices-toolbar .seg-btn {
+    padding-inline: 8px;
+  }
+
+  .devices-toolbar .inpx {
+    background: var(--surface-card);
   }
 
   .devices-toolbar-actions {
@@ -1060,7 +1244,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    padding: 11px 14px;
+    padding: 0 14px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-card);
     background: var(--surface-card);
@@ -1100,6 +1284,8 @@
 
   .device-tile-head {
     display: flex;
+    min-height: 62px;
+    padding-block: 8px;
     align-items: center;
     gap: 12px;
     min-width: 0;
@@ -1130,11 +1316,12 @@
   }
 
   .device-icon-slot {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     flex-shrink: 0;
     border-radius: 999px;
     background: var(--surface-inset);
@@ -1146,8 +1333,17 @@
     color: var(--color-accent-text);
   }
 
-  .device-icon-monitoring {
-    position: relative;
+  .bluetooth-badge {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    display: grid;
+    width: 16px;
+    height: 16px;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--surface-card);
+    color: var(--color-accent-text);
   }
 
   .device-icon-monitoring::after {
@@ -1173,14 +1369,128 @@
     color: var(--color-success-text);
   }
 
+  /* 每行从右侧预留相同的箭头、音量与电量栏。搜索或异步补上电量时滑轨不移动。 */
+  .devices-accordion-list[role="tabpanel"] {
+    --device-pad: 18px;
+    --volume-col: clamp(186px, 33%, 268px);
+    --battery-col: 68px;
+  }
+
+  .devices-accordion-list[role="tabpanel"]:not(.playback-list) .device-tile {
+    padding-inline: var(--device-pad);
+  }
+
+  .devices-accordion-list[role="tabpanel"] .device-tile-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--battery-col) var(--volume-col) 24px;
+    grid-template-areas: "label battery volume tail";
+  }
+
+  .devices-accordion-list.bluetooth-list .device-tile-head {
+    --action-col: 68px;
+    grid-template-columns: minmax(0, 1fr) var(--battery-col) var(--volume-col) var(--action-col) 24px;
+    grid-template-areas: "label battery volume action tail";
+  }
+
+  .devices-accordion-list.bluetooth-list .device-tile-inactive .device-tile-head {
+    grid-template-columns: minmax(0, 1fr) var(--battery-col) var(--action-col) 24px;
+    grid-template-areas: "label battery action tail";
+  }
+
+  .bluetooth-action {
+    grid-area: action;
+    min-width: 56px;
+    padding-inline: 5px;
+    font-size: var(--text-xs);
+  }
+
+  .bluetooth-detail:not(:last-child) {
+    margin-bottom: 10px;
+  }
+
+  .bluetooth-list .device-row-identity .chip {
+    padding-inline: 5px;
+  }
+
+  .playback-list {
+    gap: 0;
+    padding-inline: var(--device-pad);
+    border: 1px solid var(--border-card);
+    border-radius: var(--radius-card);
+    background: var(--surface-card);
+  }
+
+  .playback-list .device-tile {
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  /* 分隔线不占行高，首行与其余设备的按钮和滑轨共用同一中心线。 */
+  .playback-list .device-tile + .device-tile {
+    box-shadow: inset 0 1px 0 var(--border-default);
+  }
+
+  .playback-list .device-tile-head {
+    min-height: 76px;
+  }
+
+  .device-row-identity {
+    grid-area: label;
+  }
+
+  .device-row-identity .device-name {
+    font-size: var(--text-base);
+  }
+
+  .device-row-identity div.device-name {
+    font-size: var(--text-sm);
+    margin-top: 4px;
+    line-height: 1.4;
+  }
+
   .device-inline-volume {
-    flex: 0 0 clamp(176px, 28%, 240px);
+    grid-area: volume;
     min-width: 0;
     cursor: default;
   }
 
+  .device-inline-volume :global(.tnum) {
+    font-size: var(--text-base);
+  }
+
+  .device-battery {
+    grid-area: battery;
+    min-width: 0;
+    text-align: right;
+  }
+
+  .device-battery :global(.battery-badge) {
+    max-width: 100%;
+    padding-inline: 0;
+    border: 0;
+    background: transparent;
+    font-size: var(--text-xs);
+  }
+
+  .device-battery :global(.battery-badge > span) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .device-tile-expanded .device-battery :global(.battery-badge) {
+    height: auto;
+    line-height: 1.4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .device-row-tail {
     display: flex;
+    grid-area: tail;
     align-items: center;
     gap: 8px;
     flex: 0 0 auto;
@@ -1233,7 +1543,7 @@
     cursor: default;
   }
 
-  /* 展开态底部操作栏：左对齐紧凑排布，避免宽屏下禁用按钮被甩向极远右下角 */
+  /* 设备停用与日常操作分开，降低误触概率。 */
   .device-actions-bar {
     display: flex;
     flex-wrap: wrap;
@@ -1242,12 +1552,13 @@
     gap: 8px;
   }
 
-  .device-action-divider {
-    width: 1px;
-    height: 16px;
-    margin: 0 2px;
-    background: var(--border-default);
-    flex-shrink: 0;
+  .device-format {
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
+  }
+
+  .device-actions-bar .btn {
+    height: var(--ctrl-h-md);
   }
 
   /* 原地双向 CSS Grid Row 手风琴展开：零内容缩放畸变、可随时中断反转 */
@@ -1271,8 +1582,7 @@
   }
 
   .device-collapse-body {
-    margin-top: 10px;
-    padding-top: 10px;
+    padding-block: 10px;
     border-top: 1px solid var(--border-subtle);
     transform: translateY(-4px);
     transition: transform 220ms var(--ease-apple);
@@ -1282,7 +1592,35 @@
     transform: translateY(0);
   }
 
-  @media (max-width: 719px) {
+  @media (max-width: 720px) {
+    .devices-toolbar :is(.btn:not(.btn-icon-md), .seg-btn),
+    .device-actions-bar .btn {
+      padding-inline: 7px;
+    }
+
+    .devices-accordion-list[role="tabpanel"] {
+      --device-pad: 14px;
+      --volume-col: 31%;
+    }
+
+    .devices-accordion-list[role="tabpanel"] .device-tile-head {
+      gap: 6px;
+    }
+
+    .devices-toolbar .seg-btn {
+      gap: 4px;
+    }
+
+    .devices-toolbar-actions {
+      gap: 5px;
+    }
+
+    .device-row-identity {
+      gap: 6px;
+    }
+  }
+
+  @media (max-width: 605px) {
     .devices-toolbar-actions {
       width: 100%;
       justify-content: flex-start;
@@ -1290,26 +1628,18 @@
       gap: 8px;
     }
 
-    /* 640px 最小工作区下自动折行，确保设备名+徽章+电量与滑块互不挤压 */
-    .device-tile-head {
-      flex-wrap: wrap;
+    /* 窄窗把电量和音量整体移到第二行，仍与右侧箭头保持同一列边界。 */
+    .devices-accordion-list[role="tabpanel"] .device-tile:not(.device-tile-inactive) .device-tile-head {
+      grid-template-columns: var(--battery-col) minmax(0, 1fr) var(--action-col, auto) 24px;
+      grid-template-areas:
+        "label label action tail"
+        "battery volume volume tail";
       row-gap: 8px;
     }
 
-    .device-row-identity {
-      order: 1;
-      flex: 1 1 0%;
-    }
-
-    .device-row-tail {
-      order: 2;
-      margin-left: 0;
-    }
-
-    .device-inline-volume {
-      order: 3;
-      flex: 1 0 100%;
-      padding-left: 44px;
+    .devices-accordion-list[role="tabpanel"]:not(.bluetooth-list) .device-tile-inactive .device-tile-head {
+      grid-template-columns: minmax(0, 1fr) var(--battery-col) 24px;
+      grid-template-areas: "label battery tail";
     }
   }
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 响度与音量一体化滑块（仿 Windows 现代音量合成器视觉，且维持 60fps 零 Svelte 响应式更新）。
+   * 响度与音量一体化滑块。音量输入实时生效，电平跟随采样单独更新。
    *
    * 视觉层次：
    * - 轨道底层：--msl-track-bg
@@ -8,7 +8,8 @@
    * - 实时响度流：onTick 直接计算 `shown * currentScale` 写入 GPU transform，严格等比例约束在设定音量内
    */
   import { createVolumeWheel, wheelStep } from "../lib/utils/volume";
-  import { onTick, wakeAnimationLoop } from "../lib/ticker";
+  import { METER_SILENCE_THRESHOLD, onMeterTick } from "../lib/controllers/meter";
+  import { wakeAnimationLoop } from "../lib/ticker";
   import { outputPeak, micPeak, sessionPeak } from "../lib/telemetry";
 
   export type MeterSliderTier = "primary" | "secondary" | "app";
@@ -64,22 +65,17 @@
     return () => mq.removeEventListener("change", onChange);
   });
 
-  // 非响应式动画基准（60fps rAF 直接读取，静音时归零确保 rAF 休眠至 0 FPS）
+  // 拖动与静音不等下一次采样，避免电平条短时超出音量范围。
   let currentScale = 1;
   $effect(() => {
     currentScale = muted ? 0 : Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
-    if (shown > 0.0005 || peak > 0.0005) {
+    if (shown > METER_SILENCE_THRESHOLD || peak > METER_SILENCE_THRESHOLD) {
       wakeAnimationLoop();
     }
   });
 
-  function readPeak(): number {
-    const s = source;
-    if (s === "none") return 0;
-    if (s === "output") return outputPeak();
-    if (s === "mic") return micPeak();
-    return sessionPeak(s.session);
-  }
+  // 会话列表刷新会替换对象。只在实际音源改变时重新订阅，避免打断唯一电平条的取帧时钟。
+  const meterKey = $derived(typeof source === "object" ? source.session : source);
 
   // svelte-ignore non_reactive_update
   let levelEl: HTMLDivElement | undefined;
@@ -98,24 +94,29 @@
   let lastPeakVisible = false;
 
   $effect(() => {
-    if (source === "none") {
+    const key = meterKey;
+    if (key === "none") {
       shown = 0;
       peak = 0;
       lastTickAt = 0;
       lastScaled = 0;
       lastPeakScaled = 0;
       lastPeakVisible = false;
-      if (levelEl) levelEl.style.transform = "scaleX(0)";
+      if (levelEl) {
+        levelEl.style.transform = "scaleX(0)";
+        levelEl.style.willChange = "";
+      }
       if (peakEl) peakEl.style.opacity = "0";
       return;
     }
-    return onTick((now) => {
-      const raw = currentScale <= 0.002 ? 0 : readPeak();
-
+    const readPeak = key === "output" ? outputPeak : key === "mic" ? micPeak : () => sessionPeak(key);
+    const kind = typeof key === "number" ? "sessions" : key;
+    return onMeterTick(kind, () => currentScale <= 0.002 ? 0 : readPeak(), (now, raw) => {
       // 完全静音且残影与峰值线均已归零时主动返回 false，令受控 rAF 休眠至 0 FPS
-      if (raw <= 0.0005 && shown < 0.001 && peak <= 0.008) {
+      if (raw <= METER_SILENCE_THRESHOLD && shown < 0.001 && peak <= 0.008) {
         shown = 0;
         peak = 0;
+        if (levelEl && lastTickAt) levelEl.style.willChange = "";
         lastTickAt = 0;
         if (levelEl && lastScaled !== 0) {
           lastScaled = 0;
@@ -146,6 +147,8 @@
         return true;
       }
 
+      // 只为活动中的电平条提示合成，避免长列表里静止的滑块一直占用图层。
+      if (levelEl && !lastTickAt) levelEl.style.willChange = "transform";
       // 基于真实帧间隔做指数包络平滑，确保 60Hz/120Hz/240Hz 显示器下落速度一致
       const dt = lastTickAt > 0 ? Math.min(100, Math.max(4, now - lastTickAt)) : 16.67;
       lastTickAt = now;
@@ -158,10 +161,12 @@
         levelEl.style.transform = `scaleX(${scaled.toFixed(4)})`;
       }
 
-      if (raw > peak) {
+      if (peakHoldMs <= 0) {
+        peak = 0;
+      } else if (raw > peak) {
         peak = raw;
         peakAt = now;
-      } else if (peakHoldMs > 0 && now - peakAt > peakHoldMs) {
+      } else if (now - peakAt > peakHoldMs) {
         const peakAlpha = 1 - Math.exp(-dt / 130);
         peak += (raw - peak) * peakAlpha;
       }
@@ -270,10 +275,10 @@
     align-items: center;
     width: 100%;
     min-width: 0;
-    height: 20px;
+    height: var(--msl-height, 20px);
   }
   .msl-compact {
-    height: 18px;
+    height: var(--msl-compact-height, 18px);
     --msl-track-h: 5.5px;
     --msl-thumb-size: 12px;
   }
@@ -312,7 +317,8 @@
     height: var(--msl-track-h);
     border-radius: var(--radius-pill);
     background: var(--msl-track-bg);
-    overflow: hidden;
+    contain: paint;
+    overflow: clip;
     pointer-events: none;
   }
 

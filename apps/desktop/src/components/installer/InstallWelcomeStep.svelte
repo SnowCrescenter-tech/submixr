@@ -28,7 +28,11 @@
   const isUnknownDisk = $derived(!usbCheckLoading && usbCheck?.status === "unknown");
   const guardTitle = $derived.by(() => {
     if (usbCheckLoading) return "正在检查系统磁盘环境…";
-    if (usbCheck?.status === "ok") return "启动介质检查通过，可安全安装";
+    if (usbCheck?.status === "ok") {
+      return ctx.driver_payload_available
+        ? "启动介质检查通过，可以安装虚拟音频驱动。"
+        : "启动介质检查通过，可以安装基础版。";
+    }
     if (isUsbBoot) return "检测到 USB 启动环境，仅支持安装基础版";
     return "无法确认系统盘类型";
   });
@@ -69,7 +73,7 @@
         {/if}
       </div>
       <p class="mt-2 text-[length:var(--text-base)]" style:color="var(--text-secondary)">
-        为每个应用自由指定多台音频设备，拔插自动流转。
+        为每个应用指定输出设备，支持多设备同播与自动切换。
       </p>
     </div>
   </div>

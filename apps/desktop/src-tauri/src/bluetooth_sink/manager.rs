@@ -48,7 +48,7 @@ impl Default for BluetoothSinkManager {
 }
 
 impl BluetoothSinkManager {
-    /// 构造蓝牙接收管理器句柄（延迟到首次实际访问时才启动后台线程与 WinRT 蓝牙栈，未开启实验功能零常驻开销）。
+    /// 构造蓝牙接收管理器句柄，首次主动访问时才启动后台线程与 WinRT 蓝牙栈。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -75,7 +75,7 @@ impl BluetoothSinkManager {
         Ok(tx_clone)
     }
 
-    /// 仅在后台线程已启动时返回通道，避免未启用蓝牙实验功能时被被动事件意外唤醒。
+    /// 仅在后台线程已启动时返回通道，避免被动事件意外唤醒蓝牙接收服务。
     fn tx_if_started(&self) -> Option<mpsc::Sender<BtCmd>> {
         if self.shutting_down.load(Ordering::Acquire) {
             return None;

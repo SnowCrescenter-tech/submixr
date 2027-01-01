@@ -223,15 +223,18 @@ pub fn load_eqapo_config(
 }
 
 #[tauri::command]
-pub fn get_mic_chain_status(
+pub async fn get_mic_chain_status(
     state: tauri::State<'_, Arc<AppState>>,
-) -> audio_engine::MicChainStatusDto {
-    let mut dto = state.audio_engine.mic_status();
+) -> Result<audio_engine::MicChainStatusDto, String> {
+    let engine = Arc::clone(&state.audio_engine);
+    let mut dto = tauri::async_runtime::spawn_blocking(move || engine.mic_status())
+        .await
+        .map_err(|e| format!("读取麦克风状态任务失败：{e}"))?;
     if let Ok(s) = state.dsp.lock() {
         dto.denoise_enabled = s.denoise_enabled;
         dto.denoise_mix = if s.denoise_enabled { s.denoise_mix } else { 0 };
     }
-    dto
+    Ok(dto)
 }
 
 #[tauri::command]

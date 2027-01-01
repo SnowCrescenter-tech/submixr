@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 use crate::commands::{
+    bluetooth_audio as cmd_bt_audio,
     bluetooth_sink as cmd_bt_sink, dsp_profiles, legacy_routing, onboarding, routing,
     settings_ops, system_audio as cmd_sysaudio, window_perf,
 };
@@ -81,14 +82,11 @@ pub fn run(args: Vec<String>) {
     let opts = LaunchOptions::parse(&args);
     let wm = Arc::new(window::WindowManager::new());
     let router = Arc::new(Router::new());
-    let telemetry = Arc::new(ipc::Telemetry::new());
+    let telemetry = Arc::new(ipc::Telemetry::with_enabled(!opts.no_telemetry && !opts.no_session));
     let sessions = session::spawn();
 
-    if !opts.no_telemetry {
-        ipc::spawn_pusher(telemetry.clone(), wm.clone(), sessions.clone());
-    }
     if opts.no_session {
-        eprintln!("[probe] --no-session：会话线程已禁用");
+        eprintln!("[probe] --no-session 已关闭界面电平和规则引擎，保留基础会话服务");
     }
 
     let process_start = Instant::now();
@@ -122,7 +120,6 @@ pub fn run(args: Vec<String>) {
     let loaded_routes =
         app_routing::AppRouteManager::load_from(&app_routing::routes_path(), initial_cable_limit);
 
-    let initial_experimental_bt = loaded_settings.experimental_bt_sink;
     let initial_bt_enabled = loaded_settings.bt_sink_enabled;
     let initial_bt_auto_discover = loaded_settings.bt_sink_auto_discover;
     let initial_bt_auto_reconnect = loaded_settings.bt_sink_auto_reconnect;
@@ -221,7 +218,7 @@ pub fn run(args: Vec<String>) {
                     let _ = h_bt.emit("bt-sink-updated", snap.clone().with_session(&st_bt_cb.sessions));
                     tray::sync_tray_icon(&h_bt);
                 }));
-                if initial_experimental_bt && initial_bt_enabled && !no_audio {
+                if initial_bt_enabled && !no_audio {
                     let bt_mgr = Arc::clone(&st_bt.bt_sink);
                     let last_id = initial_bt_last_id.clone();
                     std::thread::Builder::new()
@@ -578,6 +575,8 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default().invoke_handler(tauri::generate_handler![
         window_perf::get_perf,
         window_perf::poll_meter,
+        window_perf::stream_meter,
+        window_perf::update_meter_stream,
         window_perf::hide_popover,
         window_perf::hide_tray_menu,
         window_perf::set_tray_menu_height,
@@ -690,6 +689,8 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
         cmd_sysaudio::get_endpoint_mute,
         cmd_sysaudio::probe_system_audio,
         cmd_sysaudio::list_managed_audio_devices,
+        cmd_bt_audio::list_bluetooth_audio_devices,
+        cmd_bt_audio::set_bluetooth_audio_connected,
         cmd_sysaudio::set_device_default_role,
         cmd_sysaudio::set_audio_device_enabled,
         cmd_sysaudio::open_windows_sound_panel,

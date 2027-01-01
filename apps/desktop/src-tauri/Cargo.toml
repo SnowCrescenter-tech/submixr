@@ -1,6 +1,6 @@
 [package]
 name = "submixr-desktop"
-version = "0.4.0"
+version = "0.5.2"
 description = "Submixr 桌面端（托盘常驻 + 浮窗 + 路由抽屉）"
 license = "GPL-3.0-only"
 edition = "2021"
@@ -35,6 +35,10 @@ tauri = { version = "~2.11", default-features = false, features = [
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 复用托盘图像依赖的 PNG 库，无损压缩应用图标。
+png = "0.18.1"
+# 与 Tauri 共用异步运行时，只为可见窗口启用电平时钟。
+tokio = { version = "1", features = ["time"] }
 
 # ---- 与 tauri-runtime-wry 2.11.4 对齐的 WebView2 / windows 版本 ----
 # 必须锁 ~0.38：caret 到 0.39 会出现两个 webview2_com_sys，导致
@@ -46,6 +50,7 @@ windows = { version = "0.61", features = [
     # WASAPI 会话控音
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Threading",
@@ -84,6 +89,7 @@ windows = { version = "0.61", features = [
     "Win32_Devices_Bluetooth",
 ] }
 windows-core = "0.61"
+windows-collections = "0.2"
 windows-future = "0.2"
 
 # ---- 仓库内部 crate ----
