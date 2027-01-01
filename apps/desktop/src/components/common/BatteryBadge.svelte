@@ -76,7 +76,7 @@
   const titleText = $derived.by((): string => {
     const name = battery.name?.trim() || "无线设备";
     const via = battery.via?.trim() || "无线";
-    return `${name}（${via}）`;
+    return `${name}（${via}） · ${displayText}${battery.charging ? " · 充电中" : ""}`;
   });
 </script>
 

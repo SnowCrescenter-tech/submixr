@@ -5,6 +5,7 @@ import { invoke } from "../transport";
 import type {
   AudioDefaultRole,
   AudioDeviceFlow,
+  BluetoothAudioSnapshot,
   EndpointItem,
   ManagedAudioDevicesResponse,
   PhysicalDevice,
@@ -12,6 +13,11 @@ import type {
 } from "../types";
 
 export const systemAudioApi = {
+  listBluetoothAudioDevices: () =>
+    invoke<BluetoothAudioSnapshot>("list_bluetooth_audio_devices"),
+  setBluetoothAudioConnected: (deviceId: string, connected: boolean) =>
+    invoke<void>("set_bluetooth_audio_connected", { deviceId, connected }),
+
   /** 拖动设备音量滑块结束时播放短促测试反馈音 */
   playVolumePreviewTone: (endpointId: string | null) =>
     invoke<boolean>("play_volume_preview_tone", { endpointId }),
@@ -21,7 +27,7 @@ export const systemAudioApi = {
   /** 枚举全部物理输入设备（已屏蔽 Submixr 自有虚拟麦） */
   listPhysicalInputs: () => invoke<PhysicalDevice[]>("list_physical_inputs"),
 
-  /** 枚举实验性“音频设备管理”页全状态音频端点与无线外设电量 */
+  /** 枚举设备管理页全状态音频端点与无线外设电量 */
   listManagedAudioDevices: (
     flow: AudioDeviceFlow,
     includeInactive: boolean,

@@ -158,6 +158,23 @@ export interface WirelessBatteryInfo {
   batteries: BatteryComponent[];
 }
 
+/** 每台物理蓝牙外设只占一行，可同时关联媒体、通话和麦克风端点。 */
+export interface BluetoothAudioDevice {
+  id: string;
+  name: string;
+  container_id: string;
+  endpoint_ids: string[];
+  connected: boolean;
+  can_connect: boolean;
+  can_disconnect: boolean;
+  is_headset: boolean;
+}
+
+export interface BluetoothAudioSnapshot {
+  devices: BluetoothAudioDevice[];
+  radio_available: boolean | null;
+}
+
 export interface ManagedAudioDevice {
   endpoint_id: string;
   flow: AudioDeviceFlow;

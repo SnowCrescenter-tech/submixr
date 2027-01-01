@@ -10,5 +10,6 @@ export const platform = {
   elevation: !portable,
   driverTools: !portable,
   systemSoundPanel: !portable,
+  bluetoothAudio: !portable,
   bluetoothSink: !portable,
 } as const;
