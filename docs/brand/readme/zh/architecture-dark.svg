@@ -20,7 +20,7 @@
     <text x="118" y="66" text-anchor="middle" fill="#D4D4DB" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="650">GPL-3.0-only</text>
 
     <text x="240" y="43" fill="#F5F5F7" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700">Tauri v2 桌面宿主与 Svelte 5 双色界面</text>
-    <text x="240" y="71" fill="#D4D4DB" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="500">分组托盘浮窗 · 四大工作区（多媒体 / 设备与电量 / WinRT 蓝牙接收 / 设置）· WebView2 休眠</text>
+    <text x="240" y="71" fill="#D4D4DB" font-family="'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="500">分组托盘浮窗 · 四大工作区（多媒体 / 设备与蓝牙音频 / 蓝牙接收 / 设置）· 按需电平与休眠</text>
   </g>
 
   <path d="M 200,122 V 154 M 560,122 V 154 M 920,122 V 154" stroke="#007AFF" stroke-width="2.2" stroke-dasharray="4 4"/>

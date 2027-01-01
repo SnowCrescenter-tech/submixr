@@ -29,7 +29,7 @@ const readmeRootDir = path.join(repoRoot, "docs", "brand", "readme");
 const socialBannerPath = path.join(repoRoot, "docs", "brand", "submixr-github-banner.svg");
 const heroDiagramPath = path.join(repoRoot, "docs", "brand", "submixr-hero-diagram.svg");
 
-const INSTALLER_SIZE = "4.72 MB";
+const INSTALLER_SIZE = "4.80 MB";
 const SANS_ZH =
   "'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif";
 const SANS_EN =
@@ -253,8 +253,8 @@ function copy(lang, version) {
         {
           tag: "06 · RESILIENCE &amp; LOW IDLE",
           title: "Ultra-Low Idle &amp; Auto-Heal",
-          line1: "Hidden WebView2 sleep &amp; zero hot-path",
-          line2: "allocs, 1-ppm drift sync &amp; dropout isolation.",
+          line1: "Hidden WebView2 sleep, demand meters &amp;",
+          line2: "bounded cache; 1-ppm sync &amp; auto-heal.",
           m1: "WebView2 Sleep",
           m2: "1-ppm Heal",
         },
@@ -291,9 +291,9 @@ function copy(lang, version) {
         wsApp4Name: "iPhone 16 Pro",
         wsApp4Tag: "BT Sink",
         wsApp4Dev: "Desk Speaker A",
-        iconsTitle: "Three Official App Icons",
-        iconsSub: "Switch live in Appearance settings",
-        iconLabels: ["Ocean Blue", "Obsidian", "Porcelain"],
+        iconsTitle: "Adaptive &amp; Official Icons",
+        iconsSub: "Auto-follow theme + 3 fixed icons",
+        iconLabels: ["Auto", "Ocean", "Obsidian", "Porcelain"],
         trayTitle: "Four-State System Tray",
         traySub: "16px pixel-aligned engine status",
         trayLabels: ["Idle", "Active", "Muted", "Heal"],
@@ -301,7 +301,7 @@ function copy(lang, version) {
       arch: {
         topLic: "GPL-3.0-only",
         topTitle: "Tauri v2 Desktop Host &amp; Svelte 5 Dual-Theme UI",
-        topSub: "Grouped Tray Popover · Media / Devices &amp; Battery / WinRT BT A2DP / Settings · WebView2 Suspend",
+        topSub: "Grouped Tray · Media / Devices &amp; BT Audio / BT A2DP Sink / Settings · Demand Meters &amp; Sleep",
         crates: [
           {
             path: "crates/submixr-audio",
@@ -409,8 +409,8 @@ function copy(lang, version) {
       {
         tag: "06 · 超低空闲与长稳自愈",
         title: "休眠零分配与单 ppm 同步",
-        line1: "隐藏窗口休眠 WebView2 且音频热路径零分配，",
-        line2: "共享线缆单 ppm 漂移补偿与断线隔离恢复。",
+        line1: "休眠 WebView2、按需电平与有界图标缓存，",
+        line2: "热路径零拷贝、单 ppm 补偿与断线隔离自愈。",
         m1: "WebView2 休眠",
         m2: "单 ppm 自愈",
       },
@@ -447,9 +447,9 @@ function copy(lang, version) {
       wsApp4Name: "iPhone 16 Pro",
       wsApp4Tag: "蓝牙接收",
       wsApp4Dev: "桌面有源音箱 A",
-      iconsTitle: "三款官方应用图标",
-      iconsSub: "外观设置实时切换，适配深浅桌面",
-      iconLabels: ["海洋蓝", "黑曜石", "陶瓷白"],
+      iconsTitle: "自动跟随与三款主标",
+      iconsSub: "外观页四选一，随深浅主题切换",
+      iconLabels: ["自动跟随", "海洋蓝", "黑曜石", "陶瓷白"],
       trayTitle: "四态系统托盘图标",
       traySub: "16px 整数像素对齐，实时反馈状态",
       trayLabels: ["待机", "同播", "静音", "自愈"],
@@ -457,7 +457,7 @@ function copy(lang, version) {
     arch: {
       topLic: "GPL-3.0-only",
       topTitle: "Tauri v2 桌面宿主与 Svelte 5 双色界面",
-      topSub: "分组托盘浮窗 · 四大工作区（多媒体 / 设备与电量 / WinRT 蓝牙接收 / 设置）· WebView2 休眠",
+      topSub: "分组托盘浮窗 · 四大工作区（多媒体 / 设备与蓝牙音频 / 蓝牙接收 / 设置）· 按需电平与休眠",
       crates: [
         {
           path: "crates/submixr-audio",
@@ -980,26 +980,24 @@ function buildUiShowcase(lang, mode, version, squirclePath) {
     mslVolPrimary: "#0070E8",
   } : { ...t, textSecondary: "#3A3A40", textTertiary: "#43434A" };
 
-  // 居中计算右窗顶部 4 段导航胶囊
-  const tabGap = 4;
+  // 居中计算右窗顶部第二版下划线导航
+  const tabGap = 6;
   const totalTabsW = c.ui.wsTabs.reduce((acc, item) => acc + item.w, 0) + tabGap * (c.ui.wsTabs.length - 1);
-  const navPad = 3;
-  const navW = totalTabsW + navPad * 2;
-  const navX = Math.round((686 - navW) / 2);
-  let curTabX = navX + navPad;
+  const navX = Math.round((686 - totalTabsW) / 2);
+  let curTabX = navX;
   const navTabNodes = c.ui.wsTabs.map((tab) => {
     const tx = curTabX;
     curTabX += tab.w + tabGap;
-    const activeRect = tab.active
-      ? `<rect x="${tx}" y="11" width="${tab.w}" height="24" rx="7" fill="${t.navActiveBg}" stroke="${t.navActiveBorder}" stroke-width="1"/>`
+    const activeInk = tab.active
+      ? `<rect x="${tx + 10}" y="43.5" width="${tab.w - 20}" height="2.5" rx="1.25" fill="${t.accent}"/>`
       : "";
     const btDot = tab.btDot
-      ? `<circle cx="${tx + tab.w - 8}" cy="15.5" r="3" fill="${t.green}"/>`
+      ? `<circle cx="${tx + tab.w - 6}" cy="16.5" r="3" fill="${t.green}"/>`
       : "";
     return `
-      ${activeRect}
-      <text x="${tx + tab.w / 2}" y="27" text-anchor="middle" fill="${tab.active ? t.navActiveText : t.textSecondary}" font-family="${c.sans}" font-size="11.5" font-weight="${tab.active ? "650" : "550"}">${tab.label}</text>
-      ${btDot}`;
+      <text x="${tx + tab.w / 2}" y="27" text-anchor="middle" fill="${tab.active ? t.textPrimary : t.textSecondary}" font-family="${c.sans}" font-size="11.5" font-weight="${tab.active ? "650" : "550"}">${tab.label}</text>
+      ${btDot}
+      ${activeInk}`;
   });
 
   const tag1W = lang === "en" ? 56 : 64;
@@ -1031,6 +1029,12 @@ function buildUiShowcase(lang, mode, version, squirclePath) {
       <stop offset="0%" stop-color="#FFFFFF"/>
       <stop offset="100%" stop-color="#EAEFF6"/>
     </linearGradient>
+    <clipPath id="${p}-half-l">
+      <rect x="0" y="0" width="256" height="512"/>
+    </clipPath>
+    <clipPath id="${p}-half-r">
+      <rect x="256" y="0" width="256" height="512"/>
+    </clipPath>
     <filter id="${p}-winsh" x="-12%" y="-12%" width="124%" height="130%">
       <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="${t.shadowColor}" flood-opacity="${mode === "dark" ? "0.52" : "0.12"}"/>
     </filter>
@@ -1154,8 +1158,7 @@ function buildUiShowcase(lang, mode, version, squirclePath) {
       <text x="28" y="16" fill="${t.textPrimary}" font-family="${SANS_EN}" font-size="14" font-weight="700">Submixr</text>
     </g>
 
-    <!-- 居中四段导航胶囊（含设备管理与蓝牙接收） -->
-    <rect x="${navX}" y="8" width="${navW}" height="30" rx="9" fill="${t.surfaceWinInset}" stroke="${t.border}"/>
+    <!-- 居中四段下划线导航（含设备管理与蓝牙接收） -->
     ${navTabNodes.join("\n")}
 
     <!-- 右上角主题切换 / 最小化 / 关闭 -->
@@ -1273,31 +1276,47 @@ function buildUiShowcase(lang, mode, version, squirclePath) {
     </g>
   </g>
 
-  <!-- 底部资产条：三款官方图标 + 四态系统托盘 -->
+  <!-- 底部资产条：四选一应用图标（自动跟随 + 三款主标） + 四态系统托盘 -->
   <rect x="30" y="420" width="518" height="100" rx="20" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>
-  <text x="52" y="458" fill="${t.textPrimary}" font-family="${c.sans}" font-size="15" font-weight="700">${c.ui.iconsTitle}</text>
-  <text x="52" y="482" fill="${t.textTertiary}" font-family="${c.sans}" font-size="12.5">${c.ui.iconsSub}</text>
-  <g transform="translate(338, 434)">
-    ${renderSquircleMark(squirclePath, p, 0, 0, 0.106)}
-    <text x="27" y="72" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.iconLabels[0]}</text>
+  <text x="50" y="458" fill="${t.textPrimary}" font-family="${c.sans}" font-size="15" font-weight="700">${c.ui.iconsTitle}</text>
+  <text x="50" y="482" fill="${t.textTertiary}" font-family="${c.sans}" font-size="12">${c.ui.iconsSub}</text>
+  <g transform="translate(294, 437)">
+    <g transform="scale(0.092)">
+      <g clip-path="url(#${p}-half-l)">
+        <path d="${squirclePath}" fill="url(#${p}-obs)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="6"/>
+        <path d="M 138,256 C 234,256 244,346 368,346" stroke="#5E5CE6" stroke-width="58" stroke-linecap="round"/>
+        <path d="M 138,256 C 234,256 244,166 368,166" stroke="#5AC8FA" stroke-width="58" stroke-linecap="round"/>
+      </g>
+      <g clip-path="url(#${p}-half-r)">
+        <path d="${squirclePath}" fill="url(#${p}-por)" stroke="#CBD5E1" stroke-width="8"/>
+        <path d="M 138,256 C 234,256 244,346 368,346" stroke="#5856D6" stroke-opacity="0.72" stroke-width="58" stroke-linecap="round"/>
+        <path d="M 138,256 C 234,256 244,166 368,166" stroke="#007AFF" stroke-width="58" stroke-linecap="round"/>
+        <circle cx="368" cy="256" r="29" fill="#007AFF"/>
+      </g>
+    </g>
+    <text x="23.5" y="67" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="10.5" font-weight="600">${c.ui.iconLabels[0]}</text>
   </g>
-  <g transform="translate(406, 434)">
-    <g transform="scale(0.106)">
+  <g transform="translate(354, 437)">
+    ${renderSquircleMark(squirclePath, p, 0, 0, 0.092)}
+    <text x="23.5" y="67" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="10.5" font-weight="600">${c.ui.iconLabels[1]}</text>
+  </g>
+  <g transform="translate(414, 437)">
+    <g transform="scale(0.092)">
       <path d="${squirclePath}" fill="url(#${p}-obs)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="6"/>
       <path d="M 138,256 C 234,256 244,346 368,346" stroke="#5E5CE6" stroke-width="58" stroke-linecap="round"/>
       <path d="M 138,256 C 234,256 244,166 368,166" stroke="#5AC8FA" stroke-width="58" stroke-linecap="round"/>
       <circle cx="368" cy="256" r="29" fill="#9CE2FF"/>
     </g>
-    <text x="27" y="72" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.iconLabels[1]}</text>
+    <text x="23.5" y="67" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="10.5" font-weight="600">${c.ui.iconLabels[2]}</text>
   </g>
-  <g transform="translate(474, 434)">
-    <g transform="scale(0.106)">
+  <g transform="translate(474, 437)">
+    <g transform="scale(0.092)">
       <path d="${squirclePath}" fill="url(#${p}-por)" stroke="#CBD5E1" stroke-width="8"/>
       <path d="M 138,256 C 234,256 244,346 368,346" stroke="#5856D6" stroke-opacity="0.72" stroke-width="58" stroke-linecap="round"/>
       <path d="M 138,256 C 234,256 244,166 368,166" stroke="#007AFF" stroke-width="58" stroke-linecap="round"/>
       <circle cx="368" cy="256" r="29" fill="#007AFF"/>
     </g>
-    <text x="27" y="72" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="11" font-weight="600">${c.ui.iconLabels[2]}</text>
+    <text x="23.5" y="67" text-anchor="middle" fill="${t.textTertiary}" font-family="${c.sans}" font-size="10.5" font-weight="600">${c.ui.iconLabels[3]}</text>
   </g>
 
   <rect x="572" y="420" width="518" height="100" rx="20" fill="${t.surfaceCard}" stroke="${t.border}" stroke-width="1.2"/>

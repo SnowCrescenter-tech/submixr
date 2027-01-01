@@ -14,14 +14,14 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme/zh/hero-banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/readme/zh/hero-banner-light.svg">
-  <img alt="Submixr v0.4.1 - 同一路声音，同时流向多台设备" src="docs/brand/readme/zh/hero-banner-light.svg" width="100%">
+  <img alt="Submixr v0.5.2 - 同一路声音，同时流向多台设备" src="docs/brand/readme/zh/hero-banner-light.svg" width="100%">
 </picture>
 
 <p>
   <a href="https://github.com/SnowCrescenter-tech/submixr/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/SnowCrescenter-tech/submixr?style=flat-square&color=0066D6&labelColor=161B25&label=Release"></a>
   <a href="https://github.com/SnowCrescenter-tech/submixr/actions/workflows/ci.yml"><img alt="CI 门禁状态" src="https://img.shields.io/github/actions/workflow/status/SnowCrescenter-tech/submixr/ci.yml?branch=main&style=flat-square&labelColor=161B25&label=CI"></a>
   <a href="#%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B"><img alt="支持平台" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-007AFF?style=flat-square&labelColor=161B25"></a>
-  <a href="#%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B"><img alt="安装包体积" src="https://img.shields.io/badge/Installer-4.72%20MB-28B84C?style=flat-square&labelColor=161B25"></a>
+  <a href="#%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B"><img alt="安装包体积" src="https://img.shields.io/badge/Installer-4.80%20MB-28B84C?style=flat-square&labelColor=161B25"></a>
   <a href="#%E5%B7%A5%E7%A8%8B%E6%9E%B6%E6%9E%84%E4%B8%8E%E5%BC%80%E6%BA%90%E8%AE%B8%E5%8F%AF"><img alt="开源许可" src="https://img.shields.io/github/license/SnowCrescenter-tech/submixr?style=flat-square&color=4F4CE0&labelColor=161B25&label=License"></a>
   <a href="https://github.com/SnowCrescenter-tech/submixr/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/SnowCrescenter-tech/submixr?style=flat-square&color=FF9F0A&labelColor=161B25&label=Stars"></a>
 </p>
@@ -29,7 +29,7 @@
 <p>
   <strong>面向 Windows 10/11 的零学习成本应用级多设备音频分流与混音桌面软件。</strong><br>
   由 <code>Rust</code> + <code>WASAPI</code> + <code>USB/IP UAC 1.0</code> + <code>Tauri v2</code> + <code>Svelte 5</code> 驱动，<br>
-  让任意一款应用同时同步输出至多副耳机、桌面音箱与直播虚拟声卡，安装包仅 <strong>4.72 MB</strong>。
+  让任意一款应用同时同步输出至多副耳机、桌面音箱与直播虚拟声卡，安装包仅 <strong>4.80 MB</strong>。
 </p>
 
 </div>
@@ -65,7 +65,7 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme/zh/feature-bento-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/readme/zh/feature-bento-light.svg">
-  <img alt="Submixr v0.4.1 六维核心能力矩阵" src="docs/brand/readme/zh/feature-bento-light.svg" width="100%">
+  <img alt="Submixr v0.5.2 六维核心能力矩阵" src="docs/brand/readme/zh/feature-bento-light.svg" width="100%">
 </picture>
 
 </div>
@@ -80,7 +80,7 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 
 #### 2. 参量均衡、AI 降噪与外观定制
 - **10 段垂直参量 EQ 与 AI 语音降噪**：内置 31Hz–16kHz 垂直参量均衡器并支持 **EqualizerAPO** 配置导入；集成纯 Rust `nnnoiseless` 神经网络语音降噪与 VAD 门控，单帧运算仅占约 `0.6%` 预算。
-- **双色主题与三款官方图标**：在「设置 → 外观」支持黑曜石深色 / 陶瓷白浅色瞬时切换、海洋蓝 / 黑曜石 / 陶瓷白三款官方主标切换与窗口透明度调节；「设置 → 常规」支持开机自启延迟、全局快捷键录制与诊断报告导出；「设置 → 性能与通道」支持虚拟通道数、缓冲档位切换与驱动健康检查/修复。
+- **双色主题与四选一品牌图标**：在「设置 → 外观」支持跟随系统 / 黑曜石深色 / 陶瓷白浅色瞬时切换，以及自动跟随主题（深浅拼合）与海洋蓝 / 黑曜石 / 陶瓷白四选一主标；「设置 → 常规」支持开机自启延迟、全局快捷键录制、应用黑名单管理与诊断报告导出；「设置 → 性能与通道」支持虚拟通道数、缓冲档位切换与驱动健康检查/修复。
 
 #### 3. 设备管理与蓝牙接收
 从 **v0.5.2** 起，工作台和托盘右键菜单直接提供「设备管理」与「蓝牙接收」。首次安装时接收服务默认关闭，升级后沿用原有接收偏好。
@@ -90,20 +90,20 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 - **蓝牙接收** 使用 Windows 原生 A2DP Sink 接口，在电脑上播放手机、平板等音源传入的声音。可独立调节音源音量、选择设备类别、取消连接和恢复接收。
 
 #### 4. 超低空闲占用与长稳音频引擎
-- **极致空闲优化**：隐藏窗口自动休眠 WebView2、全面事件驱动等待、批处理 COM 调用、消除音频热路径堆分配，并自动释放闲置的 `1 ms` 系统时钟精度。
+- **极致空闲与按需采样优化**：隐藏窗口自动休眠 WebView2、全面事件驱动等待、批处理 COM 调用并自动释放闲置的 `1 ms` 系统时钟精度；改用按需流式电平采样（可见双窗共享 20 Hz 样本、静音衰减后合并全零帧并移除独立定时投递线程）、应用图标无损 PNG 压缩与有界 LRU 缓存（`512` 条 / `2 MiB`），以及音频热路径零分配与零拷贝重采样直通。
 - **跨时钟域同步与热插拔自愈**：USB/IP 服务端采用单线程最小堆调度并分离录放接口；多输出混音引擎按共享线缆分组调度，内置按设备独立的 **单 ppm 级时钟漂移补偿** 与 **断线输出隔离自愈**（已通过四种独立时钟源各 6 小时连续断流恢复回归）。
-- **发布纯度保障**：生产前端包彻底剥离模拟 IPC 代码，通过 78 组无头界面回归测试与现代双色 `720×540` 安装/卸载向导验收。
+- **发布纯度保障**：生产前端包彻底剥离模拟 IPC 代码，通过 103 组无头界面场景与 11 项交互回归验收，配套现代双色 `720×540` 安装/卸载向导。
 
 ### 同类方案横向对比
 
-| 维度 | Submixr v0.4.1 | Windows 原生音量合成器 | EarTrumpet | VoiceMeeter |
+| 维度 | Submixr v0.5.2 | Windows 原生音量合成器 | EarTrumpet | VoiceMeeter |
 |---|---|---|---|---|
 | **单应用多设备同播** | 原生支持（虚拟声卡 + WASAPI 镜像双策略） | 不支持（单应用仅限 1 台） | 不支持（仅快捷切换单设备） | 支持（需手动连线虚拟总线） |
 | **上手与交互成本** | 极低（勾选硬件即生效 + 托盘分组控音） | 极低 | 极低 | 较高（需理解 `A1/A2/B1/B2` 矩阵） |
-| **安装包体积** | **4.72 MB** | 系统内置 | 约 10 MB | 约 15–50 MB |
+| **安装包体积** | **4.80 MB** | 系统内置 | 约 10 MB | 约 15–50 MB |
 | **场景管理与黑名单** | 完整路由场景（JSON 导入导出）+ 隐藏撤销 | 无 | 无 | 需手动管理宏与配置文件 |
 | **均衡器与 AI 语音降噪** | 10 段垂直 EQ（EqualizerAPO）+ `nnnoiseless` | 无 | 无 | 部分版本含 EQ，无内置 AI 降噪 |
-| **蓝牙接收与外设电量** | 原生 WinRT A2DP 接收与无线电量 | 需手动切系统音频或第三方应用 | 无 | 无 |
+| **蓝牙音频管理与外设电量** | 原生蓝牙耳机/音箱连断管理、WinRT A2DP 接收与无线电量 | 需手动进系统设置或第三方应用 | 无 | 无 |
 | **静音 / 待机会话可控** | 支持（常驻可控 + 防自身回环） | 仅发声时易定位 | 依赖系统活跃会话 | 依赖系统端手动绑定 |
 | **开源许可与驱动透明性** | GPL-3.0 / Apache-2.0（原版签名 UDE 驱动） | 闭源 | MIT（无虚拟声卡） | 闭源（捐赠软件） |
 
@@ -111,14 +111,14 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 
 ## 实机界面预览
 
-下图概览 **v0.4.1** 的托盘浮窗和工作区。展开深浅主题可查看 20 张双倍分辨率截图，均在 Windows 上使用 WebView2 采集，应用、设备和播放状态采用示例数据。
+下图概览 **v0.5.2** 的托盘浮窗和工作区。展开深浅主题可查看 24 张双倍分辨率截图，均在 Windows 上按 2x 像素比采集，应用、设备和播放状态采用示例数据。
 
 <div align="center">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme/zh/ui-showcase-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/readme/zh/ui-showcase-light.svg">
-  <img alt="Submixr v0.4.1 托盘分组控音浮窗、工作台与官方品牌图标预览" src="docs/brand/readme/zh/ui-showcase-light.svg" width="100%">
+  <img alt="Submixr v0.5.2 托盘分组控音浮窗、工作台与官方品牌图标预览" src="docs/brand/readme/zh/ui-showcase-light.svg" width="100%">
 </picture>
 
 </div>
@@ -128,7 +128,7 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 | <img src="docs/brand/screenshots/dark-apps-list.png" alt="黑曜石深色主题多媒体控制与路由场景界面" width="460"> | <img src="docs/brand/screenshots/light-popover.png" alt="陶瓷白浅色主题托盘分组控音浮窗" width="290"> |
 
 <details>
-<summary><strong>点击展开：黑曜石深色主题（Obsidian Dark）完整实机截图（10 张）</strong></summary>
+<summary><strong>点击展开：黑曜石深色主题（Obsidian Dark）完整实机截图（12 张）</strong></summary>
 
 | 多媒体控制主工作台 | 全路由场景抽屉与方案管理 |
 | :---: | :---: |
@@ -138,13 +138,17 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 | :---: | :---: |
 | <img src="docs/brand/screenshots/dark-app-detail.png" alt="深色模式单应用双策略多路分流与延迟对齐" width="430"> | <img src="docs/brand/screenshots/dark-devices-expanded.png" alt="深色模式音频设备管理、测试音与无线外设电量" width="430"> |
 
-| 蓝牙 A2DP 音频接收 | AI 语音降噪与 10 段垂直均衡器 |
+| 蓝牙音频外设连接与管理 | 蓝牙 A2DP 音频接收 |
 | :---: | :---: |
-| <img src="docs/brand/screenshots/dark-bluetooth-streaming.png" alt="深色模式蓝牙 A2DP 音频接收流媒体连接态" width="430"> | <img src="docs/brand/screenshots/dark-settings-denoise.png" alt="深色模式 AI 语音降噪与 10 段垂直均衡器" width="430"> |
+| <img src="docs/brand/screenshots/dark-devices-bluetooth.png" alt="深色模式蓝牙音频外设连接、断开与状态管理" width="430"> | <img src="docs/brand/screenshots/dark-bluetooth-streaming.png" alt="深色模式蓝牙 A2DP 音频接收流媒体连接态" width="430"> |
 
-| 外观主题与三款品牌图标 | 720x540 现代双色安装向导 |
+| AI 语音降噪与 10 段垂直均衡器 | 性能与通道及驱动健康检查 |
 | :---: | :---: |
-| <img src="docs/brand/screenshots/dark-settings-appearance.png" alt="深色模式外观主题与三款品牌图标设置" width="430"> | <img src="docs/brand/screenshots/dark-installer-welcome.png" alt="深色模式 720x540 现代双色安装向导" width="430"> |
+| <img src="docs/brand/screenshots/dark-settings-denoise.png" alt="深色模式 AI 语音降噪与 10 段垂直均衡器" width="430"> | <img src="docs/brand/screenshots/dark-settings-engine.png" alt="深色模式性能与通道及驱动健康检查设置" width="430"> |
+
+| 外观主题与四选一品牌图标 | 720x540 现代双色安装向导 |
+| :---: | :---: |
+| <img src="docs/brand/screenshots/dark-settings-appearance.png" alt="深色模式外观主题与四选一品牌图标设置" width="430"> | <img src="docs/brand/screenshots/dark-installer-welcome.png" alt="深色模式 720x540 现代双色安装向导" width="430"> |
 
 | 380px 托盘分组控音浮窗 | 224px 自绘双色托盘右键菜单 |
 | :---: | :---: |
@@ -153,7 +157,7 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 </details>
 
 <details>
-<summary><strong>点击展开：陶瓷白浅色主题（Porcelain Light）完整实机截图（10 张）</strong></summary>
+<summary><strong>点击展开：陶瓷白浅色主题（Porcelain Light）完整实机截图（12 张）</strong></summary>
 
 | 多媒体控制主工作台 | 全路由场景抽屉与方案管理 |
 | :---: | :---: |
@@ -163,13 +167,17 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 | :---: | :---: |
 | <img src="docs/brand/screenshots/light-app-detail-fallback.png" alt="浅色模式单应用双策略多路分流与断连回退态" width="430"> | <img src="docs/brand/screenshots/light-devices-expanded.png" alt="浅色模式音频设备管理、测试音与无线外设电量" width="430"> |
 
-| 蓝牙 A2DP 音频接收 | AI 语音降噪与 10 段垂直均衡器 |
+| 蓝牙音频外设连接与管理 | 蓝牙 A2DP 音频接收 |
 | :---: | :---: |
-| <img src="docs/brand/screenshots/light-bluetooth-streaming.png" alt="浅色模式蓝牙 A2DP 音频接收流媒体连接态" width="430"> | <img src="docs/brand/screenshots/light-settings-denoise.png" alt="浅色模式 AI 语音降噪与 10 段垂直均衡器" width="430"> |
+| <img src="docs/brand/screenshots/light-devices-bluetooth.png" alt="浅色模式蓝牙音频外设连接、断开与状态管理" width="430"> | <img src="docs/brand/screenshots/light-bluetooth-streaming.png" alt="浅色模式蓝牙 A2DP 音频接收流媒体连接态" width="430"> |
 
-| 外观主题与三款品牌图标 | 720x540 现代双色安装向导 |
+| AI 语音降噪与 10 段垂直均衡器 | 性能与通道及驱动健康检查 |
 | :---: | :---: |
-| <img src="docs/brand/screenshots/light-settings-appearance.png" alt="浅色模式外观主题与三款品牌图标设置" width="430"> | <img src="docs/brand/screenshots/light-installer-welcome.png" alt="浅色模式 720x540 现代双色安装向导" width="430"> |
+| <img src="docs/brand/screenshots/light-settings-denoise.png" alt="浅色模式 AI 语音降噪与 10 段垂直均衡器" width="430"> | <img src="docs/brand/screenshots/light-settings-engine.png" alt="浅色模式性能与通道及驱动健康检查设置" width="430"> |
+
+| 外观主题与四选一品牌图标 | 720x540 现代双色安装向导 |
+| :---: | :---: |
+| <img src="docs/brand/screenshots/light-settings-appearance.png" alt="浅色模式外观主题与四选一品牌图标设置" width="430"> | <img src="docs/brand/screenshots/light-installer-welcome.png" alt="浅色模式 720x540 现代双色安装向导" width="430"> |
 
 | 380px 托盘分组控音浮窗 | 224px 自绘双色托盘右键菜单 |
 | :---: | :---: |
@@ -183,21 +191,21 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 
 ### 方式一：下载官方桌面安装包（推荐）
 
-前往 [GitHub Releases v0.4.1](https://github.com/SnowCrescenter-tech/submixr/releases/tag/v0.4.1) 或 [Latest Release](https://github.com/SnowCrescenter-tech/submixr/releases/latest) 获取正式版 Windows x64 安装包：
+前往 [GitHub Releases v0.5.2](https://github.com/SnowCrescenter-tech/submixr/releases/tag/v0.5.2) 或 [Latest Release](https://github.com/SnowCrescenter-tech/submixr/releases/latest) 获取正式版 Windows x64 安装包：
 
 | 发布资产 | 真实参数 |
 |---|---|
-| **安装包文件** | [`Submixr-0.4.1-x64-setup.exe`](https://github.com/SnowCrescenter-tech/submixr/releases/download/v0.4.1/Submixr-0.4.1-x64-setup.exe) |
-| **安装包体积** | `4.72 MB`（`4,947,649` 字节） |
-| **SHA-256 校验值** | `59E3F24752A2DC80564DD221DD96CA71C852EBD3655391B368660456E540973C` |
+| **安装包文件** | [`Submixr-0.5.2-x64-setup.exe`](https://github.com/SnowCrescenter-tech/submixr/releases/download/v0.5.2/Submixr-0.5.2-x64-setup.exe) |
+| **安装包体积** | `4.80 MB`（`5,036,566` 字节） |
+| **SHA-256 校验值** | `6D09DC52E7B5B17E2E2F17929C486FC0CC5AB9654835E5A29903E4F7853FF5F4` |
 | **系统要求** | Windows 10 (1903+) / Windows 11 64 位（x64），自带 WebView2 运行时 |
 
 #### 完整性校验（PowerShell）
 
 ```powershell
 # 在下载目录核验官方安装包 SHA-256
-(Get-FileHash .\Submixr-0.4.1-x64-setup.exe -Algorithm SHA256).Hash -eq `
-  '59E3F24752A2DC80564DD221DD96CA71C852EBD3655391B368660456E540973C'
+(Get-FileHash .\Submixr-0.5.2-x64-setup.exe -Algorithm SHA256).Hash -eq `
+  '6D09DC52E7B5B17E2E2F17929C486FC0CC5AB9654835E5A29903E4F7853FF5F4'
 ```
 
 #### 安装与首次使用说明
@@ -345,5 +353,5 @@ Submixr 的实现离不开以下优秀开源项目的贡献：
 </div>
 
 <p align="center">
-  <sub>Submixr v0.4.1 · 以 GPL-3.0-only / Apache-2.0 / BSD-2-Clause 清晰边界开源 · 专为 Windows 打造的现代桌面音频分流器</sub>
+  <sub>Submixr v0.5.2 · 以 GPL-3.0-only / Apache-2.0 / BSD-2-Clause 清晰边界开源 · 专为 Windows 打造的现代桌面音频分流器</sub>
 </p>

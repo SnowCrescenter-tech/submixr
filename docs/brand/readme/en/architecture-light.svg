@@ -20,7 +20,7 @@
     <text x="118" y="66" text-anchor="middle" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="650">GPL-3.0-only</text>
 
     <text x="240" y="43" fill="#1D1D1F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="19" font-weight="700">Tauri v2 Desktop Host &amp; Svelte 5 Dual-Theme UI</text>
-    <text x="240" y="71" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="500">Grouped Tray Popover · Media / Devices &amp; Battery / WinRT BT A2DP / Settings · WebView2 Suspend</text>
+    <text x="240" y="71" fill="#37373F" font-family="'Noto Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="500">Grouped Tray · Media / Devices &amp; BT Audio / BT A2DP Sink / Settings · Demand Meters &amp; Sleep</text>
   </g>
 
   <path d="M 200,122 V 154 M 560,122 V 154 M 920,122 V 154" stroke="#007AFF" stroke-width="2.2" stroke-dasharray="4 4"/>
