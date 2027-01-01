@@ -2951,7 +2951,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "submixr-audio"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "rtrb",
  "rubato",
@@ -2965,7 +2965,7 @@ dependencies = [
 
 [[package]]
 name = "submixr-desktop"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cc",
  "png 0.18.1",
@@ -2986,14 +2986,14 @@ dependencies = [
 
 [[package]]
 name = "submixr-dsp"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "nnnoiseless",
 ]
 
 [[package]]
 name = "submixr-virt"
-version = "0.5.1"
+version = "0.5.2"
 
 [[package]]
 name = "swift-rs"
