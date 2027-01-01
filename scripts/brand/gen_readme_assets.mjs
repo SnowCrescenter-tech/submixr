@@ -29,7 +29,7 @@ const readmeRootDir = path.join(repoRoot, "docs", "brand", "readme");
 const socialBannerPath = path.join(repoRoot, "docs", "brand", "submixr-github-banner.svg");
 const heroDiagramPath = path.join(repoRoot, "docs", "brand", "submixr-hero-diagram.svg");
 
-const INSTALLER_SIZE = "4.80 MB";
+const INSTALLER_SIZE = "4.81 MB";
 const SANS_ZH =
   "'Noto Sans SC', 'Noto Sans', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif";
 const SANS_EN =

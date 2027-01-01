@@ -21,7 +21,7 @@
   <a href="https://github.com/SnowCrescenter-tech/submixr/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/SnowCrescenter-tech/submixr?style=flat-square&color=0066D6&labelColor=161B25&label=Release"></a>
   <a href="https://github.com/SnowCrescenter-tech/submixr/actions/workflows/ci.yml"><img alt="CI 门禁状态" src="https://img.shields.io/github/actions/workflow/status/SnowCrescenter-tech/submixr/ci.yml?branch=main&style=flat-square&labelColor=161B25&label=CI"></a>
   <a href="#%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B"><img alt="支持平台" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-007AFF?style=flat-square&labelColor=161B25"></a>
-  <a href="#%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B"><img alt="安装包体积" src="https://img.shields.io/badge/Installer-4.80%20MB-28B84C?style=flat-square&labelColor=161B25"></a>
+  <a href="#%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B"><img alt="安装包体积" src="https://img.shields.io/badge/Installer-4.81%20MB-28B84C?style=flat-square&labelColor=161B25"></a>
   <a href="#%E5%B7%A5%E7%A8%8B%E6%9E%B6%E6%9E%84%E4%B8%8E%E5%BC%80%E6%BA%90%E8%AE%B8%E5%8F%AF"><img alt="开源许可" src="https://img.shields.io/github/license/SnowCrescenter-tech/submixr?style=flat-square&color=4F4CE0&labelColor=161B25&label=License"></a>
   <a href="https://github.com/SnowCrescenter-tech/submixr/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/SnowCrescenter-tech/submixr?style=flat-square&color=FF9F0A&labelColor=161B25&label=Stars"></a>
 </p>
@@ -29,7 +29,7 @@
 <p>
   <strong>面向 Windows 10/11 的零学习成本应用级多设备音频分流与混音桌面软件。</strong><br>
   由 <code>Rust</code> + <code>WASAPI</code> + <code>USB/IP UAC 1.0</code> + <code>Tauri v2</code> + <code>Svelte 5</code> 驱动，<br>
-  让任意一款应用同时同步输出至多副耳机、桌面音箱与直播虚拟声卡，安装包仅 <strong>4.80 MB</strong>。
+  让任意一款应用同时同步输出至多副耳机、桌面音箱与直播虚拟声卡，安装包仅 <strong>4.81 MB</strong>。
 </p>
 
 </div>
@@ -100,7 +100,7 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 |---|---|---|---|---|
 | **单应用多设备同播** | 原生支持（虚拟声卡 + WASAPI 镜像双策略） | 不支持（单应用仅限 1 台） | 不支持（仅快捷切换单设备） | 支持（需手动连线虚拟总线） |
 | **上手与交互成本** | 极低（勾选硬件即生效 + 托盘分组控音） | 极低 | 极低 | 较高（需理解 `A1/A2/B1/B2` 矩阵） |
-| **安装包体积** | **4.80 MB** | 系统内置 | 约 10 MB | 约 15–50 MB |
+| **安装包体积** | **4.81 MB** | 系统内置 | 约 10 MB | 约 15–50 MB |
 | **场景管理与黑名单** | 完整路由场景（JSON 导入导出）+ 隐藏撤销 | 无 | 无 | 需手动管理宏与配置文件 |
 | **均衡器与 AI 语音降噪** | 10 段垂直 EQ（EqualizerAPO）+ `nnnoiseless` | 无 | 无 | 部分版本含 EQ，无内置 AI 降噪 |
 | **蓝牙音频管理与外设电量** | 原生蓝牙耳机/音箱连断管理、WinRT A2DP 接收与无线电量 | 需手动进系统设置或第三方应用 | 无 | 无 |
@@ -196,8 +196,8 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 | 发布资产 | 真实参数 |
 |---|---|
 | **安装包文件** | [`Submixr-0.5.2-x64-setup.exe`](https://github.com/SnowCrescenter-tech/submixr/releases/download/v0.5.2/Submixr-0.5.2-x64-setup.exe) |
-| **安装包体积** | `4.80 MB`（`5,036,566` 字节） |
-| **SHA-256 校验值** | `6D09DC52E7B5B17E2E2F17929C486FC0CC5AB9654835E5A29903E4F7853FF5F4` |
+| **安装包体积** | `4.81 MB`（`5,038,619` 字节） |
+| **SHA-256 校验值** | `73F5B9EA71226B4225C4EFC9961C18767AC2D94BC6789AD4FD750F77DF911EC9` |
 | **系统要求** | Windows 10 (1903+) / Windows 11 64 位（x64），自带 WebView2 运行时 |
 
 #### 完整性校验（PowerShell）
@@ -205,7 +205,7 @@ Submixr 以 **“谐波分流（Harmonic Split）”** 重塑交互体验——�
 ```powershell
 # 在下载目录核验官方安装包 SHA-256
 (Get-FileHash .\Submixr-0.5.2-x64-setup.exe -Algorithm SHA256).Hash -eq `
-  '6D09DC52E7B5B17E2E2F17929C486FC0CC5AB9654835E5A29903E4F7853FF5F4'
+  '73F5B9EA71226B4225C4EFC9961C18767AC2D94BC6789AD4FD750F77DF911EC9'
 ```
 
 #### 安装与首次使用说明
